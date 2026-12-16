@@ -112,3 +112,43 @@ impl Spring {
         if next.position == follower.position && next.velocity.abs() <= follower.velocity.abs() { settled } else { next }
     }
 }
+
+pub fn scroll_tau() -> f32 {
+    crate::live::get().map_or(crate::generated::MOTIONS.scroll, |live| live.motions.scroll).seconds()
+}
+
+pub fn scroll_eps(scale: f32) -> f32 {
+    0.25 / scale.max(1.0)
+}
+
+pub fn scroll_drift_eps() -> f32 {
+    0.5
+}
+
+pub fn glide_step(current: f32, target: f32, dt: f32, tau: f32, eps: f32, launching: bool) -> f32 {
+    let diff = target - current;
+    if diff == 0.0 || diff.abs() <= eps {
+        return target;
+    }
+    let step_dt = if launching && dt > 0.05 { 1.0 / 120.0 } else { dt.clamp(0.0, 0.05) };
+    if step_dt <= 0.0 {
+        return current;
+    }
+    let alpha = 1.0 - (-step_dt / tau.max(0.001)).exp();
+    let next = current + diff * alpha;
+    if (target - next).abs() <= eps || next == current { target } else { next }
+}
+
+pub fn list_glide_step(current: f32, target: f32, dt: f32, motion: Motion) -> (f32, f32) {
+    let step_dt = dt.clamp(0.0, 0.05);
+    if step_dt <= 0.0 {
+        return (current, 0.0);
+    }
+    let max_tau = scroll_tau().max(0.001);
+    let min_tau = 0.035_f32.min(max_tau);
+    let tau = (motion.duration_ms as f32 * 0.00035).clamp(min_tau, max_tau);
+    let alpha = 1.0 - (-step_dt / tau).exp();
+    let next = current + (target - current) * alpha;
+    let settled = (target - next).abs() <= 0.25 || next == current;
+    (if settled { target } else { next }, step_dt)
+}

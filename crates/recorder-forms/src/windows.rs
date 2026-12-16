@@ -685,22 +685,21 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                 && let Some(amended) = form.amended
             {
                 let amended_table = TableId::Form(amended);
-                let held_stretches: Vec<Stretch> = line
-                    .stretches
-                    .iter()
-                    .copied()
-                    .filter(|s| s.last > lo && s.first <= hi && reader.run_holds(s.run, amended_table))
-                    .collect();
-                if !held_stretches.is_empty() {
-                    let comp_line = Line { id: line.id, stretches: Arc::from(held_stretches), joins: Arc::new([]) };
-                    if reader.log_amended(&comp_line, amended_table, (lo + 1)..=hi) {
-                        valid = false;
-                    } else {
-                        let mut batch = reader.batch(generation);
-                        let slot = batch.born(&comp_line, amended_table, (lo + 1)..=hi);
-                        let births_am = batch.run(None).take(slot)?;
-                        if births_am.stretches.iter().any(|(_, rows)| rows.start < rows.end) {
+                let reread_empty = line.stretches.iter().any(|s| s.first > s.last && s.first > lo && s.last <= hi && reader.run_holds(s.run, amended_table));
+                if reread_empty {
+                    valid = false;
+                } else {
+                    let any_held = line.stretches.iter().any(|s| s.last > lo && s.first <= hi && reader.run_holds(s.run, amended_table));
+                    if any_held {
+                        if reader.log_amended(line, amended_table, (lo + 1)..=hi) {
                             valid = false;
+                        } else {
+                            let mut batch = reader.batch(generation);
+                            let slot = batch.born_if_held(line, amended_table, (lo + 1)..=hi);
+                            let births_am = batch.run(None).take(slot)?;
+                            if births_am.stretches.iter().any(|(_, rows)| rows.start < rows.end) {
+                                valid = false;
+                            }
                         }
                     }
                 }
@@ -985,33 +984,29 @@ fn check_companion_amended(
     amended: Option<recording::FormId>,
     lo: i32,
     hi: i32,
-) -> (bool, Option<(Line, TableId)>, Vec<(RunId, u64)>) {
+) -> (bool, Option<TableId>, Vec<(RunId, u64)>) {
     let Some(amended) = amended else {
         return (false, None, Vec::new());
     };
     let table = TableId::Form(amended);
-    let held_stretches: Vec<Stretch> = line
-        .stretches
-        .iter()
-        .copied()
-        .filter(|s| s.last > lo && s.first <= hi && reader.run_holds(s.run, table))
-        .collect();
-    if held_stretches.is_empty() {
+    if line.stretches.iter().any(|s| s.first > s.last && s.first > lo && s.last <= hi && reader.run_holds(s.run, table)) {
+        return (true, None, Vec::new());
+    }
+    if !line.stretches.iter().any(|s| s.last > lo && s.first <= hi && reader.run_holds(s.run, table)) {
         return (false, None, Vec::new());
     }
-    let comp_line = Line { id: line.id, stretches: Arc::from(held_stretches), joins: Arc::new([]) };
-    match reader.log_amended_rows(&comp_line, table, (lo + 1)..=hi) {
+    match reader.log_amended_rows(line, table, (lo + 1)..=hi) {
         Some(list) => {
             let mut rows: Vec<(RunId, u64)> = list.into_iter().map(|(run, row, _)| (run, row)).collect();
             rows.sort_unstable();
             rows.dedup();
-            (false, Some((comp_line, table)), rows)
+            (false, Some(table), rows)
         }
         None => {
-            if reader.log_amended(&comp_line, table, (lo + 1)..=hi) {
+            if reader.log_amended(line, table, (lo + 1)..=hi) {
                 (true, None, Vec::new())
             } else {
-                (false, Some((comp_line, table)), Vec::new())
+                (false, Some(table), Vec::new())
             }
         }
     }
@@ -1044,7 +1039,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             let mut batch = reader.batch(generation);
             let born_slot = batch.carried(&at, form.index);
             let standing_slot = batch.standings(line, index, first_hour..=hour);
-            let amended_slot = comp_query.as_ref().map(|(comp_line, table)| batch.born(comp_line, *table, (hour + 1)..=prev.hour));
+            let amended_slot = comp_query.map(|table| batch.born_if_held(line, table, (hour + 1)..=prev.hour));
             let mut answers = batch.run(None);
             let born = answers.take(born_slot)?;
             let standings = answers.take(standing_slot)?;
@@ -1064,7 +1059,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                         patch_rows.push((run, row_id));
                     }
                 }
-                if let Some((_, comp_table)) = comp_query.as_ref() {
+                if let Some(comp_table) = comp_query {
                     let mut ranges_to_read: Vec<(usize, Range<u64>)> = Vec::new();
                     if let Some(ab) = &amended_births {
                         for (stretch, rows) in &ab.stretches {
@@ -1096,7 +1091,11 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                         let mut cbatch = reader.batch(generation);
                         let slots: Vec<_> = ranges_to_read
                             .iter()
-                            .map(|(s_idx, range)| cbatch.line_log_fields(&at_prev, *comp_table, *s_idx, range.clone(), &[]))
+                            .map(|(s_idx, range)| {
+                                let s = line.stretches[*s_idx];
+                                let at_s = if s.first <= s.last { at_of(reader, line, s.last.min(prev.hour).max(s.first)) } else { at_prev };
+                                cbatch.line_log_fields(&at_s, comp_table, *s_idx, range.clone(), &[])
+                            })
                             .collect();
                         let mut canswers = cbatch.run(None);
                         for slot in slots {
@@ -1358,7 +1357,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 let s_births = batch.carried(&at_of(reader, line, hour), form.index);
                 let s_stand = batch.standings(line, index, (prev.hour + 1)..=hour);
                 let s_child = include_children.then(|| batch.born(line, children_table, (prev.hour + 1)..=hour));
-                let s_amended = comp_query.as_ref().map(|(comp_line, table)| batch.born(comp_line, *table, (prev.hour + 1)..=hour));
+                let s_amended = comp_query.map(|table| batch.born_if_held(line, table, (prev.hour + 1)..=hour));
                 let mut answers = batch.run(None);
                 let child_births = match s_child {
                     Some(slot) => Some(answers.take(slot)?),
@@ -1376,7 +1375,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
             let mut inherited_amended = false;
             if born_am_count > 0 || !comp_amended_rows.is_empty() {
                 if can_patch_companion
-                    && let Some((_, comp_table)) = comp_query.as_ref()
+                    && let Some(comp_table) = comp_query
                 {
                     let mut ranges_to_read: Vec<(usize, Range<u64>)> = Vec::new();
                     if let Some(births) = &amended_births {
@@ -1409,7 +1408,11 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                         let mut batch = reader.batch(generation);
                         let slots: Vec<_> = ranges_to_read
                             .iter()
-                            .map(|(s_idx, range)| batch.line_log_fields(&at, *comp_table, *s_idx, range.clone(), &[]))
+                            .map(|(s_idx, range)| {
+                                let s = line.stretches[*s_idx];
+                                let at_s = if s.first <= s.last { at_of(reader, line, s.last.min(hour).max(s.first)) } else { at };
+                                batch.line_log_fields(&at_s, comp_table, *s_idx, range.clone(), &[])
+                            })
                             .collect();
                         let mut answers = batch.run(None);
                         let mut seen_patch: std::collections::HashSet<(RunId, u64)> = patch_rows.iter().copied().collect();

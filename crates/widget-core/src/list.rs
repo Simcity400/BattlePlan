@@ -418,6 +418,104 @@ pub fn track<T>(rows: &impl Rows<T>) -> Track<impl Fn(f32) -> (f32, f32) + '_> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmoothScroll {
+    pub current: f32,
+    pub target: f32,
+    pub started: bool,
+}
+
+impl SmoothScroll {
+    pub fn new(at: f32) -> Self {
+        Self { current: at, target: at, started: false }
+    }
+
+    pub fn moving(&self) -> bool {
+        (self.target - self.current).abs() > 0.0
+    }
+
+    pub fn jump(&mut self, to: f32, max: f32) {
+        let clamped = to.clamp(0.0, max.max(0.0));
+        self.current = clamped;
+        self.target = clamped;
+        self.started = false;
+    }
+
+    pub fn clamp(&mut self, max: f32) {
+        let limit = max.max(0.0);
+        self.current = self.current.clamp(0.0, limit);
+        self.target = self.target.clamp(0.0, limit);
+        if !self.moving() {
+            self.started = false;
+        }
+    }
+
+    pub fn add_direct(&mut self, delta: f32, max: f32) {
+        if !delta.is_finite() {
+            return;
+        }
+        let next = (self.current + delta).clamp(0.0, max.max(0.0));
+        self.current = next;
+        self.target = next;
+        self.started = false;
+    }
+
+    pub fn add_smooth(&mut self, delta: f32, max: f32) {
+        if !delta.is_finite() || delta == 0.0 {
+            return;
+        }
+        let was_moving = self.moving();
+        let limit = max.max(0.0);
+        let remaining = self.target - self.current;
+        let base = if remaining != 0.0 && remaining.signum() != delta.signum() {
+            self.current
+        } else {
+            self.target
+        };
+        self.target = (base + delta).clamp(0.0, limit);
+        if !was_moving || !self.moving() {
+            self.started = false;
+        }
+    }
+
+    pub fn glide_to(&mut self, to: f32, max: f32) {
+        if !to.is_finite() {
+            return;
+        }
+        let was_moving = self.moving();
+        self.target = to.clamp(0.0, max.max(0.0));
+        if !was_moving || !self.moving() {
+            self.started = false;
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32, max: f32, reduced: bool, eps: f32) -> bool {
+        let before = self.current;
+        let limit = max.max(0.0);
+        self.current = self.current.clamp(0.0, limit);
+        self.target = self.target.clamp(0.0, limit);
+        let diff = self.target - self.current;
+        if diff == 0.0 {
+            self.started = false;
+            return self.current != before;
+        }
+        if reduced || diff.abs() <= eps {
+            self.current = self.target;
+            self.started = false;
+            return self.current != before;
+        }
+        if dt > 0.0 {
+            let launching = !self.started;
+            self.started = true;
+            self.current = scene_style::glide_step(self.current, self.target, dt, scene_style::scroll_tau(), eps, launching);
+            if !self.moving() {
+                self.started = false;
+            }
+        }
+        self.current != before
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Drift {
     #[default]
     Rest,
@@ -455,11 +553,12 @@ impl Scroll {
         if matches!(self.drift, Drift::Glide { to: was, .. } if was == to) {
             return;
         }
+        let already_gliding = matches!(self.drift, Drift::Glide { started: true, .. });
         self.drift = if same(to, self.at) {
             self.at = to;
             Drift::Rest
         } else {
-            Drift::Glide { from: self.at, to, age: 0.0, started: false }
+            Drift::Glide { from: self.at, to, age: 0.0, started: already_gliding }
         };
     }
 
@@ -500,17 +599,22 @@ impl Scroll {
         let before = self.at;
         match &mut self.drift {
             Drift::Rest => {}
-            Drift::Glide { from, to, age, started } => {
-                if *started {
-                    *age += dt.max(0.0);
-                }
+            Drift::Glide { to, age, started, .. } => {
+                let was_started = *started;
                 *started = true;
-                let k = if reduced { 1.0 } else { motion.progress(*age) };
-                if k >= 1.0 {
-                    self.at = *to;
+                let to = *to;
+                if reduced {
+                    self.at = to;
                     self.drift = Drift::Rest;
-                } else {
-                    self.at = *from + (*to - *from) * k;
+                } else if was_started {
+                    let (next, step_dt) = scene_style::list_glide_step(self.at, to, dt, motion);
+                    *age += step_dt;
+                    if step_dt > 0.0 {
+                        self.at = next;
+                        if next == to {
+                            self.drift = Drift::Rest;
+                        }
+                    }
                 }
             }
             Drift::Loose { to, idle, started } => {
@@ -704,12 +808,22 @@ impl<T: Clone + PartialEq> ListState<T> {
                     Step::Free if delta.y != 0.0 => s.scroll.free(delta.y, &track),
                     Step::Free => {}
                     Step::Notches(n) => {
-                        let edge = track.step(s.scroll.at(), n);
-                        s.scroll.follow(edge, edge);
+                        let base = if (n > 0 && s.scroll.target() < s.scroll.at()) || (n < 0 && s.scroll.target() > s.scroll.at()) {
+                            s.scroll.at()
+                        } else {
+                            s.scroll.target()
+                        };
+                        let edge = track.step(base, n);
+                        s.scroll.glide(edge);
                     }
                     Step::Pages(n) => {
-                        let edge = track.page(s.scroll.at(), n);
-                        s.scroll.follow(edge, edge);
+                        let base = if (n > 0 && s.scroll.target() < s.scroll.at()) || (n < 0 && s.scroll.target() > s.scroll.at()) {
+                            s.scroll.at()
+                        } else {
+                            s.scroll.target()
+                        };
+                        let edge = track.page(base, n);
+                        s.scroll.glide(edge);
                     }
                 }
             }
@@ -953,6 +1067,47 @@ mod tests {
     }
 
     #[test]
+    fn smooth_scroll_glides_across_frames_reverses_immediately_and_snaps_on_direct_or_reduced() {
+        let mut s = SmoothScroll::default();
+        s.add_smooth(120.0, 1000.0);
+        assert!(s.tick(5.0, 1000.0, false, 0.25));
+        assert!(s.current > 0.0 && s.current < 40.0, "idle dt should launch smoothly, got {}", s.current);
+        assert!(s.moving());
+        s.add_smooth(120.0, 1000.0);
+        assert_eq!(s.target, 240.0);
+        assert!(s.tick(0.0083, 1000.0, false, 0.25));
+        let before_rev = s.current;
+        s.add_smooth(-60.0, 1000.0);
+        assert!(s.target < before_rev);
+        for _ in 0..80 {
+            s.tick(0.0083, 1000.0, false, 0.25);
+        }
+        assert!(!s.moving());
+        assert_eq!(s.current, s.target);
+        s.add_direct(45.0, 1000.0);
+        assert!(!s.moving());
+        assert_eq!(s.current, s.target);
+        s.add_smooth(100.0, 1000.0);
+        assert!(s.tick(0.0083, 1000.0, true, 0.25));
+        let mut large = SmoothScroll::new(2_400_000.0);
+        large.add_smooth(30.0, 3_000_000.0);
+        for _ in 0..80 {
+            large.tick(1.0 / 120.0, 3_000_000.0, false, 0.25);
+        }
+        assert!(!large.moving());
+        assert_eq!(large.current, 2_400_030.0);
+        let mut slow = SmoothScroll::default();
+        slow.add_smooth(120.0, 1000.0);
+        assert!(slow.tick(5.0, 1000.0, false, 0.25));
+        assert!(slow.current < 40.0, "first frame launches gently after idle");
+        for _ in 0..10 {
+            slow.tick(0.055, 1000.0, false, 0.25);
+        }
+        assert!(!slow.moving(), "sustained slow frames settle within half a second");
+        assert_eq!(slow.current, 120.0);
+    }
+
+    #[test]
     fn a_followed_row_is_held_at_the_nearer_edge_until_it_is_wholly_in_sight() {
         let span = |i: usize| (i as f32 * ROW, ROW);
         let window = 5.0 * ROW;
@@ -1086,15 +1241,22 @@ mod tests {
     }
 
     #[test]
-    fn wheel_notches_move_whole_rows_immediately_and_keys_glide_by_row_page_and_end() {
+    fn wheel_notches_glide_whole_rows_smoothly_and_keys_glide_by_row_page_and_end() {
         let rows = Even(even(30));
         let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
         let (one, _) = ListState::default().reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
-        let (two, _) = one.reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
-        assert_eq!((one.scroll.at(), two.scroll.at()), (20.0, 40.0), "a burst of turns advances the list even when each frame brings another turn");
-        assert_eq!(two.scroll.due(0.12), Some(0.12), "hover cards wait for the wheel to stop");
-        let (back, _) = two.reduce(&wheel(Step::Notches(-1), -36.0), &rows, &rules);
-        assert_eq!(back.scroll.at(), 20.0, "reversing the wheel never waits on earlier turns");
+        let (mut two, _) = one.reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
+        assert_eq!((one.scroll.target(), two.scroll.target()), (20.0, 40.0), "a burst of turns accumulates on the target even when each frame brings another turn");
+        assert_eq!(two.scroll.due(0.12), Some(0.0), "a wheel glide requests frames immediately while suppressing hover cards");
+        two.scroll.tick(0.0, settle(), 0.12, false);
+        assert!(two.scroll.tick(0.016, settle(), 0.12, false));
+        assert!(two.scroll.at() > 0.0 && two.scroll.at() < 40.0, "gliding advances smoothly toward the target");
+        let (mut back, _) = two.reduce(&wheel(Step::Notches(-1), -36.0), &rows, &rules);
+        assert_eq!(back.scroll.target(), 0.0, "reversing mid-glide rebases from the current position instead of fighting stale forward target");
+        for _ in 0..40 {
+            back.scroll.tick(0.016, settle(), 0.12, false);
+        }
+        assert_eq!((back.scroll.at(), back.scroll.is_resting()), (0.0, true));
         let s = input(&ListState::default(), &rows, wheel(Step::Notches(-2), -72.0));
         assert_eq!(s.scroll.at(), 0.0);
         let s = input(&ListState::default(), &rows, wheel(Step::Pages(1), 210.0));

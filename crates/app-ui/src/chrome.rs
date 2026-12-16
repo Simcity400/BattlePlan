@@ -172,7 +172,11 @@ pub struct Chrome {
     focus_search: bool,
     drafts: BTreeMap<crate::settings_page::Folder, String>,
     scroll_by: f32,
+    scroll_direct: f32,
     scroll_to: Option<f32>,
+    page_scroll: std::collections::HashMap<app_state::layout::PageId, widget_core::list::SmoothScroll>,
+    page_scrolling: bool,
+    page_scrolled: bool,
     kit: Kit,
     mirror: crate::kept::Mirror,
     published: crate::access::Published,
@@ -227,7 +231,11 @@ impl Chrome {
             focus_search: false,
             drafts: Default::default(),
             scroll_by: 0.0,
+            scroll_direct: 0.0,
             scroll_to: None,
+            page_scroll: std::collections::HashMap::new(),
+            page_scrolling: false,
+            page_scrolled: false,
             kit: Kit::new(tokens, styles, reduced),
             mirror: Default::default(),
             published: Default::default(),
@@ -347,10 +355,28 @@ impl Chrome {
 
     pub fn scroll_to(&mut self, points: f32) {
         self.scroll_to = Some(points);
+        self.scroll_by = 0.0;
+        self.scroll_direct = 0.0;
     }
 
     pub fn scroll_by(&mut self, points: f32) {
         self.scroll_by += points;
+    }
+
+    pub fn scroll_by_direct(&mut self, points: f32) {
+        self.scroll_direct += points;
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.page_scrolling || self.scroll_by != 0.0 || self.scroll_direct != 0.0
+    }
+
+    pub fn chrome_scrolling(&self) -> bool {
+        self.frame.scroll.moving() || crate::menu::host::any_scrolling(&self.ctx, &self.menus)
+    }
+
+    pub fn scrolled_this_frame(&self) -> bool {
+        self.page_scrolled
     }
 
     pub fn focus_search(&mut self) {
@@ -522,7 +548,8 @@ impl Chrome {
         let moving = self.frame.motion.moving();
         let layout_moving = self.frame.motion.layout_moving();
         let frame = crate::kept::Frame { size, pixels_per_point, zoom, focused };
-        let keepable = crate::kept::Inputs::keepable(shown) && !layout_moving && !self.focus_search && self.scroll_by == 0.0 && self.scroll_to.is_none() && !kit_ui::any_popover_open(&self.ctx);
+        let scrolling_now = self.scrolling() || self.page_scrolled || self.chrome_scrolling();
+        let keepable = crate::kept::Inputs::keepable(shown) && !layout_moving && !self.focus_search && !scrolling_now && self.scroll_to.is_none() && !kit_ui::any_popover_open(&self.ctx);
         if events.is_empty()
             && keepable
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
@@ -563,7 +590,9 @@ impl Chrome {
         let search = &mut self.search;
         let drafts = &mut self.drafts;
         let scroll_by = std::mem::take(&mut self.scroll_by);
+        let scroll_direct = std::mem::take(&mut self.scroll_direct);
         let scroll_to = self.scroll_to.take();
+        let page_id = shown.app.pages().shown().clone();
         let mut scroll = 0.0;
         let settings = shown.app.settings().value();
         let factor = settings.typography.factor();
@@ -572,6 +601,10 @@ impl Chrome {
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
         let overlay = &mut self.overlay;
+        let page_scroll = &mut self.page_scroll;
+        let mut page_moving = false;
+        let mut page_moved = false;
+        let eps = scene_style::scroll_eps(pixels_per_point * zoom);
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             if moving {
@@ -583,6 +616,8 @@ impl Chrome {
             crate::settings_keys::sync(ui.ctx(), app, &mut acts);
             if !model.full_screen {
                 crate::frame::input::interact(ui, shell_frame, crate::frame::input::Wiring { kit: &kit, shown, model: &model, search, acts: &mut acts });
+            } else {
+                shell_frame.scroll.stop();
             }
             let analytics = app.page() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
@@ -595,7 +630,29 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset, kit.c.caption_resize_edge), scroll_by, scroll_to, app.expanded().is_some());
+                            let expanded = app.expanded().is_some();
+                            let view_h = (ui.max_rect().height() - shown.grid_inset - shown.grid_inset).max(0.0);
+                            let max_scroll = (shown.grid_height - view_h).max(0.0);
+                            let entry = page_scroll.entry(page_id.clone()).or_default();
+                            let before_scroll = entry.current;
+                            let desired = if !expanded {
+                                let (desired, moving) = step_page_scroll(entry, max_scroll, (scroll_to, scroll_by, scroll_direct), (dt as f32, kit.reduced, eps));
+                                page_moving = moving;
+                                if page_moving {
+                                    ui.ctx().request_repaint();
+                                }
+                                desired
+                            } else {
+                                page_moving = false;
+                                None
+                            };
+                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset, kit.c.caption_resize_edge), 0.0, desired, expanded);
+                            if !expanded {
+                                sync_page_scroll(entry, offset, max_scroll, desired, &mut page_moving);
+                            } else {
+                                entry.jump(offset, max_scroll);
+                            }
+                            page_moved = !expanded && (page_moving || (offset - before_scroll).abs() > f32::EPSILON);
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
@@ -785,7 +842,9 @@ impl Chrome {
         if let Some(kept) = self.kept.as_mut() {
             kept.speed_keys = speed_keys;
         }
-        let repaint = if animated { Some(0.0) } else { repaint };
+        self.page_scrolling = page_moving;
+        self.page_scrolled = page_moved;
+        let repaint = if animated || page_moving || self.chrome_scrolling() { Some(0.0) } else { repaint };
         Out { acts, scroll, central, typing, speed_keys, repaint, platform: output.platform_output }
     }
 
@@ -999,6 +1058,22 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn scroll_by(&mut self, points: f32) {
         Chrome::scroll_by(self, points);
+    }
+
+    fn scroll_by_direct(&mut self, points: f32) {
+        Chrome::scroll_by_direct(self, points);
+    }
+
+    fn scrolling(&self) -> bool {
+        Chrome::scrolling(self)
+    }
+
+    fn chrome_scrolling(&self) -> bool {
+        Chrome::chrome_scrolling(self)
+    }
+
+    fn scrolled_this_frame(&self) -> bool {
+        Chrome::scrolled_this_frame(self)
     }
 
     fn expansion(&self) -> Option<app_base::ui_types::Expansion> {
@@ -1800,6 +1875,8 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     if frame.library_query.as_deref() != query {
         frame.library_query = query.map(str::to_owned);
         frame.scroll.library = 0.0;
+        frame.scroll.library_target = 0.0;
+        frame.scroll.library_started = false;
     }
     model
 }
@@ -3096,10 +3173,11 @@ pub(crate) mod tests {
         shown_for!(&app, shown);
         let (region, extent) = drive.frame.laid.as_ref().unwrap().library.expect("the archive has a scroll region");
         let wheel = |by| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, by), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move };
+        let row_step = drive.kit.c.lib_row_height + drive.kit.c.lib_list_gap;
         drive.run(&shown, vec![wheel(-1.0)]);
-        assert_eq!(drive.frame.scroll.library, drive.kit.c.lib_row_height + drive.kit.c.lib_list_gap, "one wheel line moves one row immediately");
+        assert_eq!((drive.frame.scroll.library, drive.frame.scroll.library_target), (row_step, row_step), "under reduced motion one wheel line moves one row immediately");
         drive.run(&shown, vec![wheel(1.0)]);
-        assert_eq!(drive.frame.scroll.library, 0.0, "a reversal stops immediately");
+        assert_eq!((drive.frame.scroll.library, drive.frame.scroll.library_target), (0.0, 0.0), "a reversal stops immediately");
         let (track, thumb) = widget_core::list::rail(region, (0.0, region.height(), extent), &drive.kit.frame).expect("a draggable thumb");
         let start = egui::pos2(thumb.centre().x, thumb.centre().y);
         let bottom = egui::pos2(start.x, track.y1);
@@ -3642,6 +3720,68 @@ pub(crate) mod tests {
         let chip = nodes.iter().find(|(label, ..)| label == crate::frame::input::SHOW_PLAYHEAD).expect("the playhead chip is a button that opens the calendar");
         assert!(chip.2.is_some());
         assert!(!has(&nodes, "Previous Hour") && !has(&nodes, "Next Hour"), "there are no hour arrows");
+    }
+
+    #[test]
+    fn page_scroll_preserves_target_across_consecutive_zero_dt_frames_and_settles() {
+        let mut entry = widget_core::list::SmoothScroll::default();
+        let eps = scene_style::scroll_eps(1.0);
+        let (desired, mut moving) = step_page_scroll(&mut entry, 1000.0, (None, 120.0, 0.0), (0.0, false, eps));
+        assert_eq!((desired, moving), (Some(0.0), true));
+        sync_page_scroll(&mut entry, 0.0, 1000.0, desired, &mut moving);
+        assert_eq!((entry.current, entry.target, moving), (0.0, 120.0, true));
+
+        let (desired, mut moving) = step_page_scroll(&mut entry, 1000.0, (None, 0.0, 0.0), (0.0, false, eps));
+        assert_eq!((desired, moving), (Some(0.0), true));
+        sync_page_scroll(&mut entry, 0.0, 1000.0, desired, &mut moving);
+        assert_eq!((entry.current, entry.target, moving), (0.0, 120.0, true));
+
+        for _ in 0..45 {
+            let (desired, mut m) = step_page_scroll(&mut entry, 1000.0, (None, 0.0, 0.0), (1.0 / 60.0, false, eps));
+            let offset = desired.unwrap_or(entry.current);
+            sync_page_scroll(&mut entry, offset, 1000.0, desired, &mut m);
+            moving = m;
+        }
+        assert_eq!((entry.current, entry.target, moving), (120.0, 120.0, false));
+    }
+}
+
+fn step_page_scroll(
+    entry: &mut widget_core::list::SmoothScroll,
+    max_scroll: f32,
+    (scroll_to, scroll_by, scroll_direct): (Option<f32>, f32, f32),
+    (dt, reduced, eps): (f32, bool, f32),
+) -> (Option<f32>, bool) {
+    let mut forced = false;
+    if let Some(to) = scroll_to {
+        entry.jump(to, max_scroll);
+        forced = true;
+    }
+    if scroll_by != 0.0 {
+        entry.add_smooth(scroll_by, max_scroll);
+        forced = true;
+    }
+    if scroll_direct != 0.0 {
+        entry.add_direct(scroll_direct, max_scroll);
+        forced = true;
+    }
+    if entry.tick(dt, max_scroll, reduced, eps) {
+        forced = true;
+    }
+    let moving = entry.moving();
+    ((forced || moving).then_some(entry.current), moving)
+}
+
+fn sync_page_scroll(
+    entry: &mut widget_core::list::SmoothScroll,
+    offset: f32,
+    max_scroll: f32,
+    desired: Option<f32>,
+    page_moving: &mut bool,
+) {
+    if desired.is_none() || (offset - entry.current).abs() > scene_style::scroll_drift_eps() {
+        entry.jump(offset, max_scroll);
+        *page_moving = false;
     }
 }
 

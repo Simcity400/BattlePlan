@@ -476,9 +476,13 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
                 let width = size.x - nav_width - c.control_stroke;
                 m.boxed(Style { size: taffy::Size { width: auto(), height: length(body) }, ..build::column(0.0) }, |m| {
                     let ctx = m.ctx();
-                    let (switched, before) = since(&ctx, egui::Id::new("settings page shown"), &at);
-                    if before.is_some() && switched >= ctx.input(|input| input.time) {
+                    let page_key = egui::Id::new("settings page shown");
+                    let previous = ctx.data(|data| data.get_temp::<Section>(page_key));
+                    if previous.is_some_and(|was| was != at) {
                         crate::menu::build::set_offset(&ctx, egui::Id::new(("settings page", at)), 0.0);
+                    }
+                    if previous != Some(at) {
+                        ctx.data_mut(|data| data.insert_temp(page_key, at));
                     }
                     m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, (width, window), acts));
                 });

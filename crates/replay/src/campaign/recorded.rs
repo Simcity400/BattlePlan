@@ -774,6 +774,59 @@ fn refresh_path(folder: &Path) -> PathBuf {
 }
 
 #[cfg(feature = "recording")]
+fn refresh_temp_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(".battleplan.")?.strip_suffix(".refresh.tmp")?;
+    let (pid, seq) = rest.split_once('.')?;
+    let _ = seq.parse::<u64>().ok()?;
+    pid.parse::<u32>().ok()
+}
+
+#[cfg(feature = "recording")]
+fn pid_is_definitely_dead(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0};
+        use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
+        // SAFETY: OpenProcess takes no pointers; null return and GetLastError are checked.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: GetLastError reads the calling thread's last-error slot set by OpenProcess.
+            return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
+        }
+        // SAFETY: handle is a valid owned process handle with SYNCHRONIZE rights.
+        let exited = unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 };
+        // SAFETY: handle is owned exclusively by this function and closed once.
+        unsafe { CloseHandle(handle) };
+        exited
+    }
+    #[cfg(target_os = "linux")]
+    {
+        !Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(feature = "recording")]
+fn sweep_orphaned_refresh_temps(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let Some(pid) = refresh_temp_pid(&name) else { continue };
+        if pid_is_definitely_dead(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(feature = "recording")]
 fn rebuild_temporary(
     src: &recording_format::RecordingFile,
     folder: &Path,
@@ -903,11 +956,13 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         if !writable(&temp) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "The temporary folder is protected."));
         }
+        sweep_orphaned_refresh_temps(&temp);
         rebuild_temporary(src, &temp, &options, opened).map(|(path, _)| (path, false))
     };
     let result = if !writable(parent) || std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly()) {
         fallback()
     } else {
+        sweep_orphaned_refresh_temps(parent);
         match rebuild_temporary(src, parent, &options, opened) {
             Ok((beside, _)) => Ok((beside, true)),
             Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => fallback(),
@@ -1952,6 +2007,24 @@ mod open_refresh_tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["campaign.battleplan".to_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_orphaned_refresh_temps_removes_dead_pid_files_only() {
+        let dir = scratch_dir("sweep-orphans");
+        let live = dir.join(format!(".battleplan.{}.0.refresh.tmp", std::process::id()));
+        let dead = dir.join(".battleplan.999999999.0.refresh.tmp");
+        let keep = dir.join("campaign.battleplan");
+        std::fs::write(&live, b"live").unwrap();
+        std::fs::write(&dead, b"dead").unwrap();
+        std::fs::write(&keep, b"keep").unwrap();
+
+        sweep_orphaned_refresh_temps(&dir);
+
+        assert!(live.exists(), "live process temp file must stay");
+        assert!(!dead.exists(), "dead process orphan temp file must be removed");
+        assert!(keep.exists(), "recording file must stay");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

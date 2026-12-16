@@ -2077,6 +2077,13 @@ impl Scene {
         Self::install_bridges(&mut self.bridges, bridges, field)
     }
 
+    pub fn warm_added_bridges(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if let Some(pass) = &mut self.bridges {
+            pass.warm_added(device, self.map_size, self.graphics.samples)?;
+        }
+        Ok(())
+    }
+
     fn install_bridges(
         pass: &mut Option<ModelPass>,
         bridges: &Bridges,
@@ -2299,6 +2306,20 @@ impl Scene {
         if let Some(pass) = &mut self.sprawl {
             let field = sprawl.field.clone();
             pass.set_field(&sprawl.library, field);
+        }
+        Ok(())
+    }
+
+    pub fn warm_added_sprawl(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if let Some(pass) = &mut self.sprawl {
+            pass.warm_added(device, self.map_size, self.graphics.samples)?;
+        }
+        Ok(())
+    }
+
+    pub fn warm_added_map_buildings(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if let Some(pass) = &mut self.map_buildings {
+            pass.warm_added(device, self.map_size, self.graphics.samples)?;
         }
         Ok(())
     }
@@ -3696,7 +3717,7 @@ impl Scene {
                 self.detail_laps.lap("poses_before_residency");
                 let streams_materials = matches!(
                     residency_lap,
-                    "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units",
+                    "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units" | "poses_aircraft" | "poses_trains",
                 );
                 if !self.settled_builds && streams_materials {
                     if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {

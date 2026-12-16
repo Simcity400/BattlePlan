@@ -306,6 +306,22 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     let path = PathBuf::from(shot["path"].as_str().unwrap());
     assert!(path.starts_with(&folder) && path.is_file(), "a screenshot lands in the session's own folder");
     assert!(shot["size"][0].as_u64().unwrap() <= 480);
+    let score_box = |nodes: &Value| {
+        nodes["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["name"] == "Scoreboard")
+            .and_then(|node| node["box"].as_array())
+            .map(|b| (b[0].as_f64().unwrap(), b[1].as_f64().unwrap(), b[3].as_f64().unwrap()))
+            .expect("Scoreboard bounds")
+    };
+    let (sx0, sy0, sy1) = score_box(&ui);
+    let gap_at = format!("at:{:.1},{:.1}", (sx0 - 4.0).max(1.0), sy0 + 8.0);
+    ok(&root, &["app", "scroll", &gap_at, "--by", "-6", "--session", "test-1"]);
+    let scrolled_ui = ok(&root, &["app", "ui", "--session", "test-1", "--all", "--limit", "0"]);
+    let after_y1 = score_box(&scrolled_ui).2;
+    assert!(after_y1 < sy1 - 100.0, "app scroll settles smooth page scroll before returning: before_y1={sy1} after_y1={after_y1} at={gap_at}");
     let (unknown, refused) = cli(&root, &["app", "state", "--session", "tset-1"]);
     assert_eq!((unknown.status.code(), refused["error"]["code"].as_str()), (Some(4), Some("session.unknown")), "a typo starts nothing");
     for option in [["--limit", "0"], ["--format", "csv"]] {
@@ -409,6 +425,28 @@ fn only_a_published_ui_listing_refreshes_stale_refs() {
     assert_eq!(refused["error"]["code"], "ui.stale", "{refused}");
     let target = format!("ref:{}", fresh["nodes"][0]["ref"].as_str().unwrap());
     ok(&root, &["app", "shot", "--target", &target, "--session", "default"]);
+    ok(&root, &["app", "show", "settings:key-bindings", "--session", "default"]);
+    let keys_ui = ok(&root, &["app", "ui", "--session", "default", "--limit", "0"]);
+    let first_row = keys_ui["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"].as_str().is_some_and(|name| name.starts_with("Change ")))
+        .expect("a Change binding button inside key-bindings settings body");
+    let row_name = first_row["name"].as_str().unwrap().to_owned();
+    let row_y = first_row["box"][1].as_f64().unwrap();
+    let scroll_at = format!("at:{:.1},{:.1}", (first_row["box"][0].as_f64().unwrap() + first_row["box"][2].as_f64().unwrap()) * 0.5, row_y + 10.0);
+    let scrolled = ok(&root, &["app", "scroll", &scroll_at, "--by", "-6", "--session", "default"]);
+    assert_eq!(scrolled["pictured"], true, "scrolling settings without a campaign settles cleanly: {scrolled}");
+    let after_ui = ok(&root, &["app", "ui", "--session", "default", "--all", "--limit", "0"]);
+    let after_y = after_ui["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == row_name)
+        .and_then(|node| node["box"][1].as_f64())
+        .expect("scrolled Change binding button");
+    assert!(after_y < row_y - 20.0, "settings key-bindings body scrolled and settled: before={row_y} after={after_y} at={scroll_at} row={row_name}");
 }
 
 #[test]

@@ -358,6 +358,7 @@ pub struct Held {
     pub focus: Option<Hit>,
     pub keys: bool,
     pub scroll: f32,
+    scroll_smooth: widget_core::list::SmoothScroll,
     pub pin_notice: Option<String>,
     pub menu: Option<Menu>,
     pub shut: BTreeSet<Fold>,
@@ -382,6 +383,7 @@ impl Held {
             focus: None,
             keys: false,
             scroll: 0.0,
+            scroll_smooth: widget_core::list::SmoothScroll::default(),
             pin_notice: None,
             menu: None,
             shut: BTreeSet::new(),
@@ -716,7 +718,9 @@ impl Leaders {
                     height = previous.unwrap_or(height);
                 }
                 let max_scroll = (laid.content_height + laid.body.y0 - height).max(0.0);
-                let clamped = held.scroll.clamp(0.0, max_scroll);
+                held.scroll_smooth.current = held.scroll;
+                held.scroll_smooth.clamp(max_scroll);
+                let clamped = held.scroll_smooth.current;
                 if (clamped - held.scroll).abs() > 0.5 || (height - laid.body.y1).abs() > 0.5 {
                     held.scroll = clamped;
                     laid = paint(held, height);
@@ -794,21 +798,51 @@ impl Leaders {
     pub fn scroll_by(&mut self, id: DetailId, by: f32) -> bool {
         let Some(held) = self.held.get_mut(&id) else { return false };
         let max_scroll = held.laid.as_ref().map_or(0.0, |laid| (laid.content_height - laid.body.height()).max(0.0));
-        let next = (held.scroll + by).clamp(0.0, max_scroll);
-        if (next - held.scroll).abs() <= f32::EPSILON {
+        let before = held.scroll;
+        held.scroll_smooth.current = held.scroll;
+        held.scroll_smooth.add_direct(by, max_scroll);
+        held.scroll = held.scroll_smooth.current;
+        if (held.scroll - before).abs() <= f32::EPSILON {
             return false;
         }
-        held.scroll = next;
         held.drawn = None;
         true
+    }
+
+    pub fn scroll_smooth_by(&mut self, id: DetailId, by: f32) -> bool {
+        let Some(held) = self.held.get_mut(&id) else { return false };
+        let max_scroll = held.laid.as_ref().map_or(0.0, |laid| (laid.content_height - laid.body.height()).max(0.0));
+        let before = held.scroll_smooth.target;
+        held.scroll_smooth.current = held.scroll;
+        held.scroll_smooth.add_smooth(by, max_scroll);
+        (held.scroll_smooth.target - before).abs() > f32::EPSILON || held.scroll_smooth.moving()
     }
 
     pub fn scroll_to(&mut self, id: DetailId, to: f32) {
         if let Some(held) = self.held.get_mut(&id) {
             let max_scroll = held.laid.as_ref().map_or(0.0, |laid| (laid.content_height - laid.body.height()).max(0.0));
-            held.scroll = to.clamp(0.0, max_scroll);
+            held.scroll_smooth.jump(to, max_scroll);
+            held.scroll = held.scroll_smooth.current;
             held.drawn = None;
         }
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.held.values().any(|held| held.scroll_smooth.moving())
+    }
+
+    pub fn tick_scroll(&mut self, dt: f32, reduced: bool, eps: f32) -> bool {
+        let mut moving = false;
+        for held in self.held.values_mut() {
+            let max_scroll = held.laid.as_ref().map_or(0.0, |laid| (laid.content_height - laid.body.height()).max(0.0));
+            held.scroll_smooth.current = held.scroll;
+            if held.scroll_smooth.tick(dt, max_scroll, reduced, eps) {
+                held.scroll = held.scroll_smooth.current;
+                held.drawn = None;
+            }
+            moving |= held.scroll_smooth.moving();
+        }
+        moving
     }
 
     pub fn access(&self, details: &Details, ppp: f32) -> Vec<crate::access::Window> {

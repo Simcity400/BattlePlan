@@ -35,11 +35,32 @@ pub(crate) mod batch;
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const PROCESS_BUDGET_MB: usize = 1_024;
+const MAX_REBUILD_ALLOWANCE_MB: usize = 1_536;
 
-fn process_headroom_mb() -> usize {
+fn occupied_mb() -> usize {
     let memory = platform::meter::memory();
-    let occupied = memory.private.max(memory.working_set).div_ceil(1 << 20) as usize;
-    PROCESS_BUDGET_MB.saturating_sub(occupied)
+    let bytes = if memory.private_working_set > 0 {
+        memory.private_working_set
+    } else {
+        memory.private.max(memory.working_set)
+    };
+    bytes.div_ceil(1 << 20) as usize
+}
+
+fn rebuild_ceiling_mb(occupied: usize, available_phys_mb: Option<usize>) -> usize {
+    match available_phys_mb {
+        Some(avail) => occupied
+            .saturating_add((avail / 3).min(MAX_REBUILD_ALLOWANCE_MB))
+            .max(PROCESS_BUDGET_MB),
+        None => PROCESS_BUDGET_MB,
+    }
+}
+
+fn process_rebuild_budget() -> (usize, usize) {
+    let occupied = occupied_mb();
+    let available = platform::meter::available_physical_memory().map(|bytes| (bytes >> 20) as usize);
+    let ceiling = rebuild_ceiling_mb(occupied, available);
+    (ceiling, ceiling.saturating_sub(occupied))
 }
 
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
@@ -824,7 +845,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = BudgetQueue::new(buckets, process_headroom_mb());
+    let queue = BudgetQueue::for_process(buckets);
     let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: shared.as_ref(), queue: &queue };
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
@@ -1922,6 +1943,7 @@ struct BudgetState {
 }
 
 struct BudgetQueue {
+    ceiling_mb: usize,
     limit: usize,
     reserve: usize,
     state: Mutex<BudgetState>,
@@ -1930,8 +1952,19 @@ struct BudgetQueue {
 }
 
 impl BudgetQueue {
+    fn for_process(pending: Vec<BucketTask>) -> Self {
+        let (ceiling_mb, headroom) = process_rebuild_budget();
+        Self::with_ceiling(pending, ceiling_mb, headroom)
+    }
+
+    #[cfg(test)]
     fn new(pending: Vec<BucketTask>, headroom: usize) -> Self {
+        Self::with_ceiling(pending, occupied_mb().saturating_add(headroom), headroom)
+    }
+
+    fn with_ceiling(pending: Vec<BucketTask>, ceiling_mb: usize, headroom: usize) -> Self {
         Self {
+            ceiling_mb,
             limit: headroom * 3 / 5,
             reserve: headroom / 5,
             state: Mutex::new(BudgetState { pending, used: 0, active: 0, paused: 0, error: None }),
@@ -1944,7 +1977,7 @@ impl BudgetQueue {
         if state.active == state.paused {
             usize::MAX
         } else {
-            process_headroom_mb().saturating_sub(self.reserve)
+            self.ceiling_mb.saturating_sub(occupied_mb()).saturating_sub(self.reserve)
         }
     }
 
@@ -2730,6 +2763,18 @@ mod tests {
         });
         let error = done.recv_timeout(Duration::from_secs(30)).expect("the other worker stops instead of waiting for budget the panicked task never gave back").unwrap_err();
         assert!(error.to_string().contains("the first task's form panics"), "{error}");
+    }
+
+    #[test]
+    fn rebuild_ceiling_preserves_parallel_headroom_above_desktop_baseline() {
+        let ceiling = rebuild_ceiling_mb(650, Some(12_000));
+        assert_eq!(ceiling, 650 + MAX_REBUILD_ALLOWANCE_MB);
+        assert_eq!(ceiling - 650, MAX_REBUILD_ALLOWANCE_MB);
+
+        let tight = rebuild_ceiling_mb(650, Some(900));
+        assert_eq!(tight, 1_024);
+
+        assert_eq!(rebuild_ceiling_mb(650, None), PROCESS_BUDGET_MB);
     }
 
     #[test]

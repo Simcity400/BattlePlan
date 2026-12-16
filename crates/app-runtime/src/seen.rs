@@ -38,6 +38,23 @@ pub struct Seen {
     revision: u64,
     rebuilt: usize,
     spots_open: Option<PlacementId>,
+    pending_access_sync: bool,
+}
+
+fn shift_controls(controls: &mut SpotControls, delta: egui::Vec2) {
+    let shift = |r: &mut Option<egui::Rect>| {
+        if let Some(rect) = r {
+            *rect = rect.translate(delta);
+        }
+    };
+    shift(&mut controls.menu);
+    shift(&mut controls.expand);
+    shift(&mut controls.grip);
+    shift(&mut controls.country);
+    shift(&mut controls.time);
+    shift(&mut controls.view_menu);
+    shift(&mut controls.measure);
+    shift(&mut controls.icon);
 }
 
 fn points(rect: scene_marks::Rect, ppp: f32) -> egui::Rect {
@@ -98,7 +115,7 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
 }
 
 impl Seen {
-    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, ppp: f32, header_height: f32, feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>) {
+    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, ppp: f32, header_height: f32, feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>, scrolling: bool) {
         let scale = (ppp, header_height);
         let generation = dashboard.generation();
         let widgets = dashboard.widgets();
@@ -111,6 +128,33 @@ impl Seen {
             let epoch = dashboard.semantics_epoch(at);
             let shown = dashboard.shown_rect(widget);
             if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
+                continue;
+            }
+            if let Some(held) = self.widgets.get_mut(&widget.placement)
+                && held.epoch == epoch
+                && held.title == widget.title
+                && held.name == widget.name
+                && held.scale == scale
+                && (held.rect.width() - shown.width()).abs() <= 0.01
+                && (held.rect.height() - shown.height()).abs() <= 0.01
+            {
+                let delta = egui::vec2((shown.x0 - held.rect.x0) / ppp, (shown.y0 - held.rect.y0) / ppp);
+                shift_controls(&mut held.controls, delta);
+                held.rect = shown;
+                spots_dirty = true;
+                if let Some(&idx) = self.frame_index.get(&widget.placement.0) {
+                    let rect = points(shown, ppp);
+                    if self.frames[idx].rect != rect {
+                        self.frames[idx].rect = rect;
+                        if scrolling {
+                            self.pending_access_sync = true;
+                        } else {
+                            self.revision += 1;
+                            self.frames[idx].revision = self.revision;
+                            moved = true;
+                        }
+                    }
+                }
                 continue;
             }
             let semantics = dashboard.semantics(at);
@@ -161,6 +205,13 @@ impl Seen {
         }
         for frame in &mut self.frames {
             frame.stamp = generation;
+        }
+        if !scrolling && std::mem::take(&mut self.pending_access_sync) {
+            self.revision += 1;
+            for frame in &mut self.frames {
+                frame.revision = self.revision;
+            }
+            moved = true;
         }
         if moved {
             crate::access::reading_order(&mut self.frames);
@@ -217,6 +268,10 @@ impl Seen {
 
     pub fn frames(&self) -> &[Frame] {
         &self.frames
+    }
+
+    pub fn pending_access_sync(&self) -> bool {
+        self.pending_access_sync
     }
 
     pub fn spots(&self) -> &[Spot] {

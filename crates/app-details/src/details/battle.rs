@@ -687,6 +687,7 @@ pub struct Held {
     pub fold_heights: BTreeMap<Section, f32>,
     pub rows: RowsState,
     pub scroll: f32,
+    scroll_smooth: widget_core::list::SmoothScroll,
     pub content_height: f32,
     pub clock: Option<Local>,
     pub ending: Option<Ending>,
@@ -751,6 +752,7 @@ impl Held {
             fold_heights: BTreeMap::new(),
             rows: RowsState::Wanted,
             scroll: 0.0,
+            scroll_smooth: widget_core::list::SmoothScroll::default(),
             content_height: 0.0,
             clock: None,
             ending: None,
@@ -857,10 +859,20 @@ impl Held {
     }
 
     pub fn scroll_by(&mut self, dy: f32) {
-        if !dy.is_finite() {
-            return;
-        }
-        self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll());
+        self.scroll_smooth.current = self.scroll;
+        self.scroll_smooth.add_direct(dy, self.max_scroll());
+        self.scroll = self.scroll_smooth.current;
+    }
+
+    pub fn scroll_smooth_by(&mut self, dy: f32) {
+        self.scroll_smooth.current = self.scroll;
+        self.scroll_smooth.add_smooth(dy, self.max_scroll());
+        self.scroll = self.scroll_smooth.current;
+    }
+
+    pub fn scroll_to(&mut self, to: f32) {
+        self.scroll_smooth.jump(to, self.max_scroll());
+        self.scroll = self.scroll_smooth.current;
     }
 
     pub fn selection(&self) -> Option<&BattleSelection> {
@@ -1527,7 +1539,9 @@ impl Battles {
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                 held.content_height = laid.content_height;
                 held.fold_heights.extend(laid.folds.iter().copied());
-                held.scroll = held.scroll.clamp(0.0, laid.max_scroll);
+                held.scroll_smooth.current = held.scroll;
+                held.scroll_smooth.clamp(laid.max_scroll);
+                held.scroll = held.scroll_smooth.current;
                 held.laid = Some(laid);
                 held.drawn = Some(stamp);
             } else if held.fading || opening {
@@ -1549,6 +1563,23 @@ impl Battles {
         }
         self.closing = kept;
         Ok(())
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.held.values().any(|held| held.scroll_smooth.moving())
+    }
+
+    pub fn tick_scroll(&mut self, dt: f32, reduced: bool, eps: f32) -> bool {
+        let mut moving = false;
+        for held in self.held.values_mut() {
+            let max = held.max_scroll();
+            held.scroll_smooth.current = held.scroll;
+            if held.scroll_smooth.tick(dt, max, reduced, eps) {
+                held.scroll = held.scroll_smooth.current;
+            }
+            moving |= held.scroll_smooth.moving();
+        }
+        moving
     }
 
     pub fn scrollbar(&self, id: DetailId, styles: &scene_style::FamilyStyles) -> Option<widget_core::list::Rail> {

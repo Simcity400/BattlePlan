@@ -1236,6 +1236,10 @@ impl<F: Family> Panel<F> {
         self.pose.due().into_iter().chain(self.scroll_due).reduce(f32::min)
     }
 
+    pub fn scrolling(&self) -> bool {
+        self.scroll_due.is_some()
+    }
+
     pub fn waited_long(&self) -> bool {
         self.said
     }
@@ -1423,7 +1427,7 @@ impl<F: Family> Panel<F> {
         if F::empty(model, layout) {
             return None;
         }
-        let inside = self.frame.expand == Some(crate::Expand::Restore);
+        let inside = true;
         let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
@@ -1441,7 +1445,7 @@ impl<F: Family> Panel<F> {
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
         self.ensure_zoom(cx);
         let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
-        let was = F::scroll(&mut self.state).map(|scroll| scroll.at());
+        let was = F::scroll(&mut self.state).map(|scroll| (scroll.at(), scroll.target()));
         let across = F::scroll_x(&mut self.state).copied();
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (mut state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
@@ -1451,7 +1455,7 @@ impl<F: Family> Panel<F> {
             }
             scroll.due(crate::pose::seconds(cx.styles.frame.scroll_rest_ms))
         });
-        let moved = F::scroll(&mut state).map(|scroll| scroll.at()) != was || F::scroll_x(&mut state).copied() != across;
+        let moved = F::scroll(&mut state).map(|scroll| (scroll.at(), scroll.target())) != was || F::scroll_x(&mut state).copied() != across;
         let (drills, intents): (Vec<Intent>, Vec<Intent>) = intents.into_iter().partition(|intent| matches!(intent, Intent::Drill(_)));
         let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
             let source = match &input {

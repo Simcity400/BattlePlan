@@ -167,6 +167,7 @@ mod os {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::{
         BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes, OpenProcess,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, SetPriorityClass, WaitForSingleObject,
@@ -343,6 +344,15 @@ mod os {
         sample_handle(unsafe { GetCurrentProcess() }).unwrap_or_default()
     }
 
+    pub fn available_physical_memory() -> Option<u64> {
+        // SAFETY: MEMORYSTATUSEX is plain data and dwLength is set to its exact byte size.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = u32::try_from(size_of::<MEMORYSTATUSEX>()).ok()?;
+        // SAFETY: status is a valid initialized local out-pointer.
+        let ok = unsafe { GlobalMemoryStatusEx(&raw mut status) };
+        (ok != 0 && status.ullAvailPhys > 0).then_some(status.ullAvailPhys)
+    }
+
     pub fn lower_priority() -> bool {
         // SAFETY: the pseudo-handle of the current process is always valid.
         unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) != 0 }
@@ -446,13 +456,22 @@ mod os {
         parse_proc_status(&status)
     }
 
+    pub fn available_physical_memory() -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        info.lines()
+            .find_map(|line| line.strip_prefix("MemAvailable:"))
+            .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            .filter(|&kb| kb > 0)
+            .map(|kb| kb * 1024)
+    }
+
     pub fn lower_priority() -> bool {
         // SAFETY: setpriority on the calling process with a fixed niceness has no memory effects.
         unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) == 0 }
     }
 }
 
-pub use os::{ProcessHandle, anchor, lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+pub use os::{ProcessHandle, anchor, available_physical_memory, lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
 
 #[cfg(test)]
 mod tests {

@@ -79,7 +79,7 @@ pub(crate) enum Ask {
     Moves { from: At, to: At, column: ColumnId },
     Next { at: At, columns: Vec<ColumnId>, scope: Scope },
     History { line: Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour> },
-    Born { line: Line, table: TableId, hours: RangeInclusive<Hour> },
+    Born { line: Line, table: TableId, hours: RangeInclusive<Hour>, optional: bool },
     Lifetimes { line: Line, table: TableId, hours: RangeInclusive<Hour> },
     Log { at: At, table: TableId, rows: Range<u64> },
     LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64>, fields: Option<Box<[u16]>> },
@@ -303,7 +303,11 @@ impl<'r> Batch<'r> {
     }
 
     pub fn born(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Births> {
-        self.ask(Ask::Born { line: line.clone(), table, hours })
+        self.ask(Ask::Born { line: line.clone(), table, hours, optional: false })
+    }
+
+    pub fn born_if_held(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Births> {
+        self.ask(Ask::Born { line: line.clone(), table, hours, optional: true })
     }
 
     pub fn lifetimes(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Lifetimes> {
@@ -1270,7 +1274,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::TableChanges { from, to, watched }, Planned::Later) => crate::scan::table_changes(ctx, from, to, watched).map(|c| Answer::TableChanges(Box::new(c))),
         (Ask::Moves { from, to, column }, Planned::Later) => crate::scan::moves(ctx, from, to, *column).map(Answer::Moves),
         (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),
-        (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),
+        (Ask::Born { line, table, hours, optional }, Planned::Later) => born(ctx, line, *table, hours.clone(), *optional).map(Answer::Born),
         (Ask::Lifetimes { line, table, hours }, Planned::Later) => crate::lives::lifetimes(ctx, line, *table, hours.clone()).map(Answer::Lifetimes),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
         (Ask::LineLog { at, table, stretch, rows, fields }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone(), fields.as_deref()).map(Answer::Log),
@@ -1292,12 +1296,17 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
     }
 }
 
-fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Result<Births, Refusal> {
+fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>, optional: bool) -> Result<Births, Refusal> {
     let resolved = ctx.line(line)?;
     let mut stretches = Vec::new();
     for (index, stretch) in resolved.line.stretches.iter().enumerate() {
         let Some((first, last)) = resolved.line.read_within(index, *hours.start(), *hours.end()) else { continue };
-        let (_, info) = ctx.table(stretch.run, table)?;
+        let info = if optional {
+            let Some((_, info)) = ctx.table_if_held(stretch.run, table)? else { continue };
+            info
+        } else {
+            ctx.table(stretch.run, table)?.1
+        };
         if !info.log {
             return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
         }

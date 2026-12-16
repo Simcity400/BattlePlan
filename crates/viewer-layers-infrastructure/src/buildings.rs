@@ -2281,7 +2281,8 @@ impl Layer for Buildings {
 fn install(gpu: &mut Gpu<'_>, (product, continues): Install) -> io::Result<()> {
     let continued: &[&wire::Buildings] = &[];
     let map_buildings = gpu.content.map_buildings.try_load()?;
-    gpu.scene.set_map_buildings(map_buildings, product, continues.then_some(continued))
+    gpu.scene.set_map_buildings(map_buildings, product, continues.then_some(continued))?;
+    gpu.scene.warm_added_map_buildings(gpu.device)
 }
 
 pub fn summary(side: &viewer_layer_core::playhead_host::MapSide<impl viewer_layer_core::playhead_host::PlaybackProducts>) -> serde_json::Value {

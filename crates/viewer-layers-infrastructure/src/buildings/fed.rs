@@ -813,6 +813,10 @@ impl Layer for BuildingsFed {
         if self.refused.is_some() || self.pending.is_none() {
             return Ok(());
         }
+        if !gpu.whole && !gpu.content.map_buildings.is_ready() {
+            gpu.content.map_buildings.warm(|| {});
+            return Ok(());
+        }
         let started = Instant::now();
         self.install_pending(|install| super::install(gpu, install))?;
         self.install_ns += Instant::now().duration_since(started).as_nanos() as u64;

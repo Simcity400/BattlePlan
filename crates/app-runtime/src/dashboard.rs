@@ -18,7 +18,7 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
-pub const UPDATE_SHARE: f64 = 0.5;
+pub const UPDATE_SHARE: f64 = 0.65;
 pub const AFTER_UPDATE_NS: u64 = 1_250_000;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
@@ -429,7 +429,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
 }
 
 pub fn projection_threads() -> usize {
-    viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 4)
+    viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 8)
 }
 
 pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
@@ -655,6 +655,10 @@ impl Dashboard {
 
     pub fn due(&self) -> Option<f32> {
         self.page.iter().chain(self.parts.iter().map(|part| &part.page)).filter_map(Page::due).reduce(f32::min)
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.page.iter().chain(self.parts.iter().map(|part| &part.page)).any(Page::scrolling)
     }
 
     pub fn parts(&self) -> usize {
@@ -1401,8 +1405,8 @@ impl Dashboard {
         for at in 0..self.widgets.len() {
             let quiet = match self.hosted(at).map(|hosted| hosted.body()) {
                 Some(Body::UpdatingAnalytics { quiet, .. }) => {
-                    flipped_updating |= !quiet;
-                    true
+                    flipped_updating |= *quiet;
+                    false
                 }
                 _ => self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read))),
             };

@@ -434,7 +434,11 @@ impl Scene {
         let mut in_place = true;
         let ends = build.ends();
         self.faults.clone_from(&build.faults);
-        let advancing = matches!((self.clock, build.clock), (Some(old), Some(new)) if new > old);
+        let step = match (self.clock, build.clock) {
+            (Some(old), Some(new)) if new > old => numbers::ClockStep::Advancing,
+            (Some(old), Some(new)) if new == old => numbers::ClockStep::Same,
+            _ => numbers::ClockStep::Reset,
+        };
         self.clock = build.clock;
         self.resolved = std::cell::OnceCell::new();
         let Build { marks: built, records, items: built_items, fresh, .. } = &*build;
@@ -445,7 +449,7 @@ impl Scene {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, kind: m.kind, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
-            let outgoing = self.numbers.update(m, st, &self.pool, recs, advancing);
+            let outgoing = self.numbers.update(m, st, &self.pool, recs, step);
             let len = recs.len() + outgoing.len();
             let kept_len = st.pool.len().min(len) as u32;
             let placed = st.at != UNPLACED;
@@ -473,6 +477,7 @@ impl Scene {
                     self.dirty_records.push(i);
                 }
             }
+            self.numbers.tint(m.key, &st.pool, &mut self.pool, &mut self.dirty_records);
             st.group = group;
             st.slot = slot;
             st.kind = m.kind;

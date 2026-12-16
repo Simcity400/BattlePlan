@@ -31,6 +31,9 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
             out.b.sector(*key, *centre, *radii, *angles, *gap, *colour);
             out.b.select_slot(within);
         }
+        Mark::SectorHit { key, centre, radii, angles, gap } => {
+            out.b.sector(*key, *centre, *radii, *angles, *gap, Color::TRANSPARENT);
+        }
         Mark::Band { key, rect, colour, radius } => out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius)),
         Mark::Text { key, origin, text, ink } => out.b.text(*key, *origin, text, *ink),
         Mark::Line { key, from, to, width, colour } => out.b.line(*key, (*from, *to), *width, *colour),
