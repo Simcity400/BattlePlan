@@ -1,10 +1,10 @@
-mod cost;
+pub(crate) mod cost;
 mod edit;
 mod picker;
 
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender, GameWindowTooltip, Made, Modifiers, Prepared, Service, Wanted,
-    compose::{collect_template_assets, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
+    compose::{collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
     equipment_designer::{cached_resource_db, loc_or, witnessed_rows, witnessed_single_key},
     facts::{Art, Facts, Reads, View, Window, request_of},
     layout_window, missing_window_refusal,
@@ -122,14 +122,9 @@ const UNIT_ICON_FRAME: i32 = 1;
 const NOT_READ: &str = "The template's composition was not read at this hour";
 const NO_SETTINGS: &str = "The template's settings were not read at this hour";
 const NO_WIDTH: &str = "The template's base combat width was not recorded at this hour";
-const HIDDEN: [&str; 22] = [
+const HIDDEN: [&str; 17] = [
     "select_model",
     "toggle_model_selector_button",
-    "experience",
-    "duplicate_button",
-    "reset_button",
-    "save_button",
-    "save_and_deploy_button",
     "niche_icon_selector",
     "colonial_force_flag",
     "colonial_force_flag_frame",
@@ -917,6 +912,8 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     };
     let tag = country_tag(&frame, raw.owner);
     let panels = Panels {
+        experience: army_experience(&frame, raw.owner),
+        edited: edit.edited(),
         adjusters: adjusters_of(art, &template, layout.as_ref(), rows(&frame).map(|rows| (rows, raw.scope)), &sheets),
         resources: resources_of(layout.as_ref(), rows(&frame), raw.scope, &sheets, cached_resource_db(&art.layers)),
         needs: needs_of(&frame, &raw, layout.as_ref(), read.shown.template),
@@ -933,7 +930,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         |shared| {
             let mut assets = Assets::default();
             collect_template_assets(shared.guis.as_ref(), shared.localisation.as_ref(), &[REGIMENT_ENTRY, SUPPORT_ENTRY, STAT_ENTRY, CATEGORY_ENTRY, SUBUNIT_ENTRY, ADJUSTER_ENTRY], &mut assets);
-            assets.add_text(&format!("{ICON}increase_reversed_texticon {ICON}decrease_reversed_texticon "));
+            assets.add_text(&format!("{ICON}increase_reversed_texticon {ICON}decrease_reversed_texticon {ICON}army_experience "));
             for need in panels.needs.iter().flatten() {
                 assets.add_text(&need_value(need));
             }
@@ -1019,6 +1016,11 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 stats_panel(plan, layout, root, guis, resources, path, &rows, loc_or(localisation, NO_STAT))?;
             }
             adjuster_panel(plan, layout, root, guis, resources, localisation, &panels.adjusters, &tag, state)?;
+            if panels.edited
+                && let Some(reset) = find_direct(root, "reset_button")
+            {
+                plan.view_links.insert(reset.path.clone(), Edit::default().view());
+            }
             if let Some(opened) = &opened {
                 if let Some(element) = find_direct(root, PICKER_BACK) {
                     plan.view_links.insert(element.path.clone(), back.clone());
@@ -1075,6 +1077,20 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     let no_stat = loc_or(localisation, NO_STAT);
     for name in HIDDEN {
         hide_by_name(instance, root, name);
+    }
+    if template.hq {
+        disable_by_name(instance, root, "save_and_deploy_button");
+    } else {
+        hide_by_name(instance, root, "save_and_deploy_button");
+    }
+    for name in ["duplicate_button", "save_button"] {
+        disable_by_name(instance, root, name);
+    }
+    if !panels.edited {
+        disable_by_name(instance, root, "reset_button");
+    }
+    if let Ok(points) = &panels.experience {
+        set_text_by_name(instance, root, "experience", localised(localisation, "DESIGNER_ARMY_EXPERIENCE", &[("VALUE", Argument::Int32(i32::try_from(points / 100_000).unwrap_or(i32::MAX)))]));
     }
     if !picking {
         hide_by_name(instance, root, PICKER);
@@ -1554,6 +1570,8 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Panels {
+    experience: Result<i64, String>,
+    edited: bool,
     adjusters: Adjusters,
     resources: Result<String, String>,
     needs: Result<Vec<Need>, String>,

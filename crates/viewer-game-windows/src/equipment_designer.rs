@@ -77,6 +77,7 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::CountryUnitBonuses,
     TableId::ModifierDefinitions,
     TableId::DesignCountryModifiers,
+    TableId::CountryExperience,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -341,6 +342,7 @@ struct EquipmentDesignData {
     factory_speed: Result<i64, String>,
     subunit: Option<Result<SubunitPart, String>>,
     restricted: Option<Result<ProductionCostCap, String>>,
+    experience: Option<Result<i64, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1065,15 +1067,8 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 
 pub const SUBJECT: &str = "design:";
 
-const EDITING_CONTROLS: [&str; 22] = [
-    "experience_bg",
-    "experience",
+const EDITING_CONTROLS: [&str; 15] = [
     "refit_cost",
-    "reset_button",
-    "duplicate_button",
-    "auto_button",
-    "auto_upgrade_button",
-    "save_button",
     "save_to_file_button",
     "historical_design_button",
     "upgrade_assigned_industrial_org",
@@ -1325,6 +1320,7 @@ fn made(
     if !matches!(kind, DesignerKind::Upgrade(_)) {
         data.restricted = production_cost_cap(&frame, lexical, definition);
     }
+    data.experience = Some(country_experience(&frame, definition.creator_link, edit::Experience::of(definition.classifier_flags)));
     let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
@@ -1573,6 +1569,7 @@ fn made(
             add_sprite(&mut extra, "GFX_EMI_unknown");
             add_sprite(&mut extra, "GFX_idea_unknown");
             extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
+            extra.add_text(&format!("{ICON}{} ", edit::Experience::of(data.category_mask).icon()));
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
                 if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {
@@ -1814,6 +1811,11 @@ fn made(
             );
         },
         |plan, main_layout, root, guis, resources, localisation, visuals| {
+            if data.editing.edit.edited()
+                && let Some(reset) = find_direct(root, "reset_button")
+            {
+                plan.view_links.insert(reset.path.clone(), edit::Edit::default().view());
+            }
             compose_sub_windows(
                 plan,
                 main_layout,
@@ -2390,6 +2392,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         factory_speed: Err("The factory speed defines have not been read".to_owned()),
         subunit: None,
         restricted: None,
+        experience: None,
     }
 }
 
@@ -2779,6 +2782,23 @@ fn configure_main_window(
         mio_sprite,
     } = ctx;
     hide_every(instance, root, &EDITING_CONTROLS);
+    for name in ["duplicate_button", "auto_button", "auto_upgrade_button", "save_button"] {
+        disable_by_name(instance, root, name);
+    }
+    if !data.editing.edit.edited() {
+        disable_by_name(instance, root, "reset_button");
+    }
+    if let Some(Ok(points)) = &data.experience {
+        let key = match edit::Experience::of(data.category_mask) {
+            edit::Experience::Army => "DESIGNER_ARMY_EXPERIENCE",
+            edit::Experience::Navy => "DESIGNER_NAVY_EXPERIENCE",
+            edit::Experience::Air => "DESIGNER_AIR_EXPERIENCE",
+        };
+        let whole = i32::try_from(points / 100_000).unwrap_or(i32::MAX);
+        if let Ok(text) = localisation.localise_with_fallbacks(key.as_bytes(), &[("VALUE", Argument::Int32(whole))]).0 {
+            set_text_by_name(instance, root, "experience", text);
+        }
+    }
     let display_name = resolve_display_name(data, localisation);
     let version_suffix = if data.version_suffix.is_empty() {
         String::new()
@@ -4079,6 +4099,17 @@ fn production_cost_tooltip(data: &EquipmentDesignData, localisation: &Localisati
 struct ProductionCostCap {
     modifier: String,
     value: i64,
+}
+
+fn country_experience(frame: &DecodedFrame, country: u32, branch: edit::Experience) -> Result<i64, String> {
+    let rows = frame.complete::<tables::CountryExperience>().map_err(|why| format!("The country's experience is missing at this hour: {why}"))?;
+    let row = rows.iter().find(|row| row.country == country).ok_or_else(|| "The recording holds no experience for the design's country".to_owned())?;
+    let raw = match branch {
+        edit::Experience::Army => row.army_raw,
+        edit::Experience::Navy => row.navy_raw,
+        edit::Experience::Air => row.air_raw,
+    };
+    crate::division_designer::cost::points(raw).ok_or_else(|| "The country's recorded experience is out of range".to_owned())
 }
 
 fn production_cost_cap(frame: &DecodedFrame, lexical: &[LexicalTokenRow], definition: &VariantDefinitionRow) -> Option<Result<ProductionCostCap, String>> {
