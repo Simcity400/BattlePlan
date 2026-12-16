@@ -584,7 +584,9 @@ impl<F: Family> Panel<F> {
     }
 
     fn held_body(&self, body: Rect) -> Rect {
-        self.natural.filter(|_| self.expanded() && !self.frame.pane).map_or(body, |natural| natural.held(body))
+        let natural = self.natural.filter(|_| self.expanded());
+        let natural = if self.frame.pane { natural.map(|n| crate::natural::Natural { aspect: n.aspect.map(|a| a.max(1.0)), ..n }) } else { natural };
+        natural.map_or(body, |natural| natural.held(body))
     }
 
     fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {

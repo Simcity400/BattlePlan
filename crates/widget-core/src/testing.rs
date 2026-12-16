@@ -1094,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_lent_as_a_pane_keeps_its_aspect_down_a_tall_window_while_a_tile_keeps_its_height() {
+    fn a_chart_lent_as_a_pane_fills_it_up_to_a_square_down_a_tall_window_while_a_tile_keeps_its_height() {
         bare_frame();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
@@ -1109,7 +1109,7 @@ mod tests {
             *panel.layout().expect("a laid body")
         };
         let pane = laid(true);
-        assert!((pane.height() - 800.0).abs() < 1.0, "a companion chart under a tall expanded widget stops at half its width, not 2,400 points down: {pane:?}");
+        assert!((pane.height() - 1600.0).abs() < 1.0, "a companion chart fills its pane as far as a square, so a pane beside a list holds no band under its chart, yet under a tall window it stops at its width, not 2,400 points down: {pane:?}");
         assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
     }
 

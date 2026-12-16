@@ -302,15 +302,14 @@ pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usiz
     }
 }
 
-fn target_cap(m: &Moment<'_>, wide: bool, room: f32, cx: &Ctx<'_>) -> usize {
+fn target_cap(wide: bool, room: f32, cx: &Ctx<'_>) -> usize {
     let st = &cx.styles.table;
     if !wide {
         return (st.feed_target_narrow_count as usize).max(1);
     }
     let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
     let fits = ((room - st.feed_part_gap - arrow + st.flags_gap) / (st.flag_w + st.flags_gap)).floor().max(0.0) as usize;
-    let cap = fits.max(st.feed_target_wide_count as usize).max(1);
-    if cap >= m.targets.len() { cap } else { (fits.saturating_sub(1)).max(st.feed_target_wide_count as usize).max(1) }
+    fits.max(st.feed_target_wide_count as usize).max(1)
 }
 
 fn targets_width(m: &Moment<'_>, cap: usize, cx: &Ctx<'_>) -> f32 {
@@ -412,7 +411,7 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, cued, acts): (bool, bool, bool), 
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
     }
-    let cap = if m.war() { target_cap(m, size == Size::Wide, right - x - cx.text.width(&words(&m.title()), &cx.ty(st.name_font)), cx) } else { 0 };
+    let cap = if m.war() { target_cap(size == Size::Wide, right - x - cx.text.width(&words(&m.title()), &cx.ty(st.name_font)), cx) } else { 0 };
     let after = if m.war() { targets_width(m, cap, cx) } else { 0.0 };
     right -= after;
     if size == Size::Wide && m.chosen.is_some() {
