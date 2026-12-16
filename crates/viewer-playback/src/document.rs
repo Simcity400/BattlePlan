@@ -2014,7 +2014,7 @@ impl Document {
                         visual_revision = plan.revision;
                         if !plan.order.is_empty() {
                             warnings.push(format!(
-                                "Visual mods shown over the recorded artwork, lowest precedence first: {}. Map geometry and every recorded fact come from the recording.",
+                                "Visual mods shown over the recording, lowest precedence first: {}. Their art, interface layouts and text are drawn; the map's geometry, numbers and rules stay the recording's.",
                                 plan.order
                                     .iter()
                                     .map(|choice| choice.name.as_str())

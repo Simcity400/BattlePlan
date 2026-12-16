@@ -6045,7 +6045,7 @@ pub fn playback(
         layer.release_files();
     }
     notes.push(
-        "Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own."
+        "Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own, except text a chosen visual mod replaces on the map."
             .to_owned(),
     );
     if !unshown.is_empty() {

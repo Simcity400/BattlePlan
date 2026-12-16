@@ -52,6 +52,21 @@ fn an_unreadable_group_refuses_only_what_it_could_declare() {
     assert!(ideologies.group_of("late_sub").is_err());
     assert!(ideologies.group_of("elsewhere").is_err(), "a sub-ideology no known group holds may be in the gap");
     assert!(ideologies.frame("elsewhere").is_err());
+    let root = std::env::temp_dir().join(format!("content-reader-ideologies-own-gap-{}", std::process::id()));
+    let directory = root.join("common/ideologies");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("00_own.txt"),
+        b"ideologies = { a = { color = { 1 0 0 } types = { a_sub = { } } } } ideologies = { \"\xfe\" = { } a = { } }",
+    )
+    .unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let (own, _) = read(&layers).unwrap();
+    drop(layers);
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(own.get("a").is_err(), "the unread rest of its own file may reset it");
+    assert!(own.frame("a").is_err());
+    assert!(own.group_of("a_sub").is_err());
 }
 
 #[cfg(feature = "test-support")]
