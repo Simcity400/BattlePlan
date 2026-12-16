@@ -57,7 +57,7 @@ fn an_unreadable_group_refuses_only_what_it_could_declare() {
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
         directory.join("00_own.txt"),
-        b"ideologies = { a = { color = { 1 0 0 } types = { a_sub = { } } } } ideologies = { \"\xfe\" = { } a = { } }",
+        b"ideologies = { a = { color = { 1 0 0 } types = { a_sub = { } } } } ideologies = { b = { types = { b_sub = { } } } \"\xfe\" = { } a = { } }",
     )
     .unwrap();
     let layers = ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
@@ -67,6 +67,8 @@ fn an_unreadable_group_refuses_only_what_it_could_declare() {
     assert!(own.get("a").is_err(), "the unread rest of its own file may reset it");
     assert!(own.frame("a").is_err());
     assert!(own.group_of("a_sub").is_err());
+    assert!(own.groups().0.iter().any(|group| group.types.iter().any(|kind| kind == "b_sub")), "b and its sub-ideology were read before the gap");
+    assert!(own.group_of("b_sub").is_err(), "a sub-ideology found in a group its own file leaves unread is unknown");
 }
 
 #[cfg(feature = "test-support")]
