@@ -121,6 +121,14 @@ fn script(path: &[u8]) -> bool {
 impl Reach {
     fn build(layers: &ResolvedLayers) -> Self {
         let mut reach = Reach::default();
+        let mut listed_at: BTreeMap<LayerPath, Vec<(usize, LayerPath)>> = BTreeMap::new();
+        for (index, layer) in layers.layers.iter().enumerate() {
+            if layers.unproven_layer(index).is_none() {
+                for path in layer.listed_keys().filter(|path| script(&path.to_ascii_lowercase())) {
+                    listed_at.entry(path.to_ascii_lowercase()).or_default().push((index, path.to_vec()));
+                }
+            }
+        }
         for (index, layer) in layers.layers.iter().enumerate() {
             let Some(why) = layers.unproven_layer(index) else { continue };
             let name = layer.display_name().unwrap_or(&layer.id).to_owned();
@@ -148,10 +156,12 @@ impl Reach {
             for path in layer.listed_keys().map(<[u8]>::to_vec).collect::<Vec<_>>() {
                 let lower = path.to_ascii_lowercase();
                 let keys = if script(&lower) && layer.unproven_fact(&path).is_some() {
-                    layers
-                        .read_unproven(index, &path)
-                        .map_err(|error| format!("{} cannot be read: {error}", display(&path)))
-                        .and_then(|bytes| keys_of(&path, &bytes))
+                    let replaced = listed_at.get(&lower).into_iter().flatten().filter(|(below, _)| *below < index);
+                    std::iter::once((index, path.clone())).chain(replaced.cloned()).try_fold(BTreeSet::new(), |mut keys, (at, path)| {
+                        let bytes = ResolvedLayers::read_in(&layers.layers[at], &path).map_err(|error| format!("{} cannot be read: {error}", display(&path)))?;
+                        keys.extend(keys_of(&path, &bytes)?);
+                        Ok::<_, String>(keys)
+                    })
                 } else {
                     Ok(BTreeSet::new())
                 };
@@ -261,6 +271,13 @@ mod tests {
         assert!(icons.layers[0].listed_keys().any(|path| path == b"interface/icons/icon.dds"), "the installed art is listed beneath the replaced folder");
         let unknown = icons.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
         assert!(unknown.contains("does not carry"), "installed art is no evidence that the folder's definitions were carried: {unknown}");
+        let mut vanilla = folder_of("vanilla", &root.join("copied_vanilla"), &[("common/ideas/ger.txt", b"ideas = { country = { kept = { } dropped = { } } }")]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of("utility", &root.join("copied_utility"), &[("common/ideas/ger.txt", b"ideas = { country = { kept = { } } }")]);
+        utility.role = LayerRole::Mod;
+        let copied = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap().as_loaded(&unproven).unwrap();
+        let dropped = copied.unproven_reach().catalogue(&["common/ideas"]).key("dropped").unwrap_err();
+        assert!(dropped.contains("utility could change it"), "a key the base file defines and the mod's copy of that file drops is withheld too: {dropped}");
         let interface = stack("interface");
         let whole = interface.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
         assert!(whole.contains("interface/base.gfx") && whole.contains("utility could change it"), "{whole}");

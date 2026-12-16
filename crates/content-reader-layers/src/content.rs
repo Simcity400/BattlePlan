@@ -3032,6 +3032,10 @@ impl ResolvedLayers {
             .get(index)
             .filter(|layer| layer.unproven.is_some())
             .ok_or_else(|| invalid("not a layer the game did not prove"))?;
+        Self::read_in(layer, relative)
+    }
+
+    fn read_in(layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
         match &layer.facts {
             Some(facts) => {
                 let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
