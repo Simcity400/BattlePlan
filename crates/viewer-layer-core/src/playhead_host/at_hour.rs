@@ -859,8 +859,8 @@ impl HourTables {
             }
             complete.then_some(built)
         };
-        let all_fresh = from_any.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none())
-            && (!overlap_logs || pending_logs.iter().all(|&(idx, _)| from_any[idx].is_none()));
+        let all_fresh = froms.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none())
+            && (!overlap_logs || pending_logs.iter().all(|&(idx, _)| froms[idx].is_none()));
         let any_at_same_hour = declared.iter().any(|table| table.at == Some(at));
         let whole = gap || (all_fresh && !any_at_same_hour && (shown.is_none() || only.is_none()));
         if whole {

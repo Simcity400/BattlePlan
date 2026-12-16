@@ -325,17 +325,17 @@ pub struct Catalogue {
 #[cfg(windows)]
 const WINDOWS_FALLBACK_FILES: &[&str] = &[
     "segoeui.ttf",
-    "seguisym.ttf",
-    "arial.ttf",
-    "seguihis.ttf",
     "Nirmala.ttc",
-    "leelawui.ttf",
-    "ebrima.ttf",
-    "gadugi.ttf",
     "msyh.ttc",
     "YuGothR.ttc",
     "malgun.ttf",
+    "leelawui.ttf",
     "msjh.ttc",
+    "ebrima.ttf",
+    "gadugi.ttf",
+    "seguihis.ttf",
+    "seguisym.ttf",
+    "arial.ttf",
 ];
 
 static SYSTEM: OnceLock<Arc<Catalogue>> = OnceLock::new();
@@ -702,14 +702,22 @@ impl Fonts {
                     if path.is_file() {
                         let before = fast.db.len();
                         if fast.db.load_font_file(&path).is_ok() && fast.db.len() > before {
-                            let mut new_ids: Vec<(u16, fontdb::ID)> = fast
+                            let mut new_ids: Vec<(usize, u16, fontdb::ID)> = fast
                                 .db
                                 .faces()
                                 .filter(|f| f.style == fontdb::Style::Normal && !fast.ids.contains(&f.id))
-                                .map(|f| (f.weight.0.abs_diff(400), f.id))
+                                .map(|f| {
+                                    let rank = f
+                                        .families
+                                        .iter()
+                                        .filter_map(|(name, _)| PREFERRED_FALLBACKS.iter().position(|p| p.eq_ignore_ascii_case(name)))
+                                        .min()
+                                        .unwrap_or(PREFERRED_FALLBACKS.len());
+                                    (rank, f.weight.0.abs_diff(400), f.id)
+                                })
                                 .collect();
-                            new_ids.sort_by_key(|&(diff, _)| diff);
-                            fast.ids.extend(new_ids.into_iter().map(|(_, id)| id));
+                            new_ids.sort_by_key(|&(rank, diff, _)| (rank, diff));
+                            fast.ids.extend(new_ids.into_iter().map(|(_, _, id)| id));
                         }
                     }
                 }

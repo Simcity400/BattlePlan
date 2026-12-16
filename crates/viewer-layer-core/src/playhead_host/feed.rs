@@ -516,7 +516,7 @@ impl ReaderFeed {
         };
         let sought = held.is_some() || decided != epoch;
         let playing = self.clock.live_playing();
-        let scope = scope.filter(|_| !self.blocking && !self.strict && shown.is_some());
+        let scope = scope.filter(|_| (!sought || playing) && !self.blocking && !self.strict && shown.is_some());
         let stride = if sought {
             self.jump_target = Some(head);
             if let Some(ahead) = &self.ahead {
@@ -537,7 +537,7 @@ impl ReaderFeed {
             }
             stride
         };
-        let deadline = (!self.blocking && !self.strict && playing && shown.is_some())
+        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {

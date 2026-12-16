@@ -2905,18 +2905,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             if let Some(mirrors) = self.mirrors.as_deref().filter(|_| !self.superseded) {
                 let applied = self.applied;
                 let mut joins = vec![false; self.layers.len()];
-                let mut ran = vec![false; self.layers.len()];
                 for at in 0..self.layers.len() {
                     if self.reads[at].is_ok() && self.ready[at] {
-                        let upstream_ran = self.upstream[at].iter().any(|&upper| ran[upper] || joins[upper]);
-                        let already_exact = !upstream_ran
-                            && applied.is_some_and(|hour| self.layers[at].made_at(hour))
-                            && self.layers[at].carried().entities == 0
-                            && self.layers[at].published() == crate::layers::Published::Current;
-                        if already_exact {
-                            continue;
-                        }
-                        ran[at] = true;
                         let (before, rest) = self.layers.split_at_mut(at);
                         let upstream = Upstream::new(before);
                         joins[at] = rest[0].ask_settling(mirrors, &upstream, Settling::Whole)? || self.upstream[at].iter().any(|&upper| joins[upper]);
@@ -2935,7 +2925,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 hand_naval(&self.names, &mut self.layers, &self.reads, &self.ready);
                 for at in 0..self.layers.len() {
-                    if self.reads[at].is_ok() && self.ready[at] && ran[at] {
+                    if self.reads[at].is_ok() && self.ready[at] {
                         self.layers[at].stage()?;
                         if let (true, Some(hour)) = (self.layers[at].timed(), applied) {
                             let composed = self.composed.load(Ordering::Acquire);

@@ -69,7 +69,6 @@ const VARIANT_MODEL_COLS: u64 = replay_data::rows::mask::<replay_data::rows::Var
     "explicit_entity",
     "archetype_token",
 ]);
-const CLOCK_MODEL_COLS: u64 = replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed"]);
 
 fn model_needs(tables: &[TableId]) -> Vec<Need> {
     tables
@@ -79,7 +78,6 @@ fn model_needs(tables: &[TableId]) -> Vec<Need> {
             TableId::DivisionStatus => Need::columns(table, meshes::DIVISION_STATUS_MESH),
             TableId::LexicalTokens => Need::columns(table, LEXICAL_LITERAL),
             TableId::VariantDefinitions => Need::columns(table, VARIANT_MODEL_COLS),
-            TableId::Clock => Need::columns(table, CLOCK_MODEL_COLS),
             _ => Need::every(table),
         })
         .collect()

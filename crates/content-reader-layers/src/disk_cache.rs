@@ -204,7 +204,9 @@ pub(crate) fn read_witnessed(
         Witnesses::default()
     };
     let offset = HEADER_LEN + 4 + length;
-    Some((witnesses, std::sync::Arc::new(bytes), offset))
+    bytes.drain(..offset);
+    bytes.shrink_to_fit();
+    Some((witnesses, std::sync::Arc::new(bytes), 0))
 }
 
 pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> {

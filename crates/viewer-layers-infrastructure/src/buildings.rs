@@ -2230,6 +2230,9 @@ impl Layer for Buildings {
     }
 
     fn carried(&self) -> Carried {
+        if self.fresh_vision.load(Ordering::Acquire) {
+            return Carried { entities: 1 };
+        }
         if self.columns.is_none() || self.refused.is_some() {
             return Carried::default();
         }

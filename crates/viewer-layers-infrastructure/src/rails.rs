@@ -454,16 +454,16 @@ impl Rails {
         self.edges_since = None;
         self.held = Some(held);
         self.inputs.clear();
-        if !held.naval_whole {
-            if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
-                && let Some(columns) = self.columns
-            {
-                let slots = supply.slots();
-                self.inputs.resize(slots, 0);
-                for slot in supply.rows() {
-                    self.inputs[slot as usize] = Source::of(&columns, supply, slot);
-                }
+        if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+            && let Some(columns) = self.columns
+        {
+            let slots = supply.slots();
+            self.inputs.resize(slots, 0);
+            for slot in supply.rows() {
+                self.inputs[slot as usize] = Source::of(&columns, supply, slot);
             }
+        }
+        if !held.naval_whole {
             return;
         }
         if held.edges
@@ -877,16 +877,16 @@ impl Rails {
         self.pairs_since = None;
         self.edges_since = None;
         self.inputs.clear();
-        if !held.naval_whole {
-            if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
-                && let Some(columns) = self.columns
-            {
-                let slots = supply.slots();
-                self.inputs.resize(slots, 0);
-                for slot in supply.rows() {
-                    self.inputs[slot as usize] = Source::of(&columns, supply, slot);
-                }
+        if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+            && let Some(columns) = self.columns
+        {
+            let slots = supply.slots();
+            self.inputs.resize(slots, 0);
+            for slot in supply.rows() {
+                self.inputs[slot as usize] = Source::of(&columns, supply, slot);
             }
+        }
+        if !held.naval_whole {
             return;
         }
         if held.edges {
