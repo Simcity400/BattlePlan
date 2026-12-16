@@ -347,7 +347,7 @@ impl DefinitionSource for LandDefs {
     }
 
     fn equipment_rank(&self, query: &definitions::EquipmentRankQuery<'_>) -> Result<Option<definitions::EquipmentRank>, String> {
-        Ok((query.equipment == "zq_rifle_1").then(|| definitions::EquipmentRank { depth: 1, modular: false, failures: Vec::new() }))
+        Ok((query.equipment == "zq_rifle_1").then(|| definitions::EquipmentRank { depth: 1, modular: false, plane: false, failures: Vec::new() }))
     }
 
     fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {

@@ -14,7 +14,7 @@ use content_reader_key_names::{equipment::Database as EquipmentDatabase, resourc
 use content_reader_localisation::localisation::{Argument, Localisation};
 use dashboard_text::{
     catalogue::CachedResult,
-    subunit_requirements::{Content as SubUnitSheets, Sheet},
+    subunit_requirements::{Content as SubUnitSheets, Definition, Sheet, Sources},
 };
 use dataset::definitions::Definitions;
 use edit::{Edit, LINE, Limits, SUPPORT, State};
@@ -151,7 +151,9 @@ const DEPLOY_COST: &str = "hq_view/deploy_cost_container/hq_deploy_cost";
 const DEPLOY_TIME: &str = "hq_view/deploy_time_container/hq_deploy_time";
 const HEADLINE: [(&str, &str); 4] = [("hardness_stat/stat_text", "hardness"), ("org_stat/stat_text", "organisation"), ("strength_stat/stat_text", "hp"), ("speed_stat/stat_text", "speed")];
 
-const COST: &str = "production-cost";
+const PRODUCTION_LINE: &str = "production_value";
+const PRODUCTION_SINGLE: &str = "DIVISION_PRODUCTION_COST_SINGLE_VAL";
+const PRODUCTION_RANGE: &str = "DIVISION_PRODUCTION_COST_VAL";
 const OTHER_HOUR: &str = "The table showed this template's designer stats at another date; open the template from the table again to read them at this date";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -805,7 +807,7 @@ fn content_checks(content: Option<[i64; 3]>, raw: &Raw) -> [Result<(), String>; 
     std::array::from_fn(|at| content.filter(|totals| Some(totals[at]) == recorded[at]).map(|_| ()).ok_or_else(|| reasons[at].to_owned()))
 }
 
-fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Option<Figures>) {
+fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Result<Figures, String>) {
     let own = editing.picked(edit, None);
     let figures = grouped.clone().and_then(|()| editing.figures(layout, &own));
     let totals = editing.totals(layout, figures.as_ref().ok());
@@ -823,7 +825,7 @@ fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout,
     let shown = [stats.manpower.is_ok(), stats.training.is_ok()];
     let now = [totals.manpower, totals.training];
     let stats = Stats { changes: std::array::from_fn(|at| now[at].zip(before[at]).filter(|_| shown[at])), ..stats };
-    (stats, figures.ok())
+    (stats, figures)
 }
 
 fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool, wanted: Wanted) -> Result<Made, GameWindowError> {
@@ -895,15 +897,15 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         _ => None,
     };
     let grouped = if template_stats::grouped(recorded.unwrap_or(&TemplateLayout::default())) == raw.subunits { Ok(()) } else { Err(NOT_GROUPED.to_owned()) };
-    let (stats, base) = match (editing.as_mut(), &layout) {
+    let (stats, figures) = match (editing.as_mut(), &layout) {
         (Some(editing), Some(layout)) if edit.edited() => edited_stats(editing, &edit, layout, &grouped),
-        (Some(editing), Some(layout)) if edit.open.is_some() => {
+        (Some(editing), Some(layout)) => {
             let own = editing.picked(&edit, None);
-            let base = grouped.clone().and_then(|()| editing.figures(layout, &own)).ok();
-            (Stats::recorded(shown, hour, &template), base)
+            (Stats::recorded(shown, hour, &template), grouped.clone().and_then(|()| editing.figures(layout, &own)))
         }
-        _ => (Stats::recorded(shown, hour, &template), None),
+        _ => (Stats::recorded(shown, hour, &template), Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned()))),
     };
+    let base = figures.as_ref().ok();
     let mut stats = stats;
     if edit.edited() && editing.is_none() {
         stats.command_power = Err(NO_EDIT_COMMAND_POWER.to_owned());
@@ -912,13 +914,14 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     let current = view.sub_view.clone().unwrap_or_else(|| edit.view());
     let plans = layout.as_ref().map(|layout| slot_plans(&edit, editing.as_ref().filter(|_| refused.is_none()), layout, &current)).unwrap_or_default();
     let opened = match (editing.as_mut(), &layout) {
-        (Some(editing), Some(layout)) if refused.is_none() => opened(&edit, editing, layout, base.as_ref()),
+        (Some(editing), Some(layout)) if refused.is_none() => opened(&edit, editing, layout, base),
         _ => None,
     };
     let tag = country_tag(&frame, raw.owner);
     let panels = Panels {
         adjusters: adjusters_of(art, &template, layout.as_ref(), rows(&frame).map(|rows| (rows, raw.scope)), &sheets),
-        resources: resources_of(layout.as_ref(), rows(&frame), raw.scope, &sheets, cached_resource_db(&art.layers)),
+        resources: resources_of(&frame, layout.as_ref(), raw.scope, &sheets, cached_resource_db(&art.layers)),
+        production: figures.as_ref().map_err(Clone::clone).and_then(Figures::production),
         needs: needs_of(&frame, &raw, layout.as_ref(), read.shown.template),
         priorities: read.definitions.0.as_deref().ok_or_else(|| NO_DEFINITIONS.to_owned()).and_then(|definitions| definitions.define_i32("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_COUNT").map_err(|why| format!("{NO_PRIORITY_COUNT}: {why}"))),
     };
@@ -939,6 +942,11 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             }
             if let Ok(line) = &panels.resources {
                 assets.add_text(line);
+            }
+            if let Ok(estimate) = &panels.production
+                && let Some(text) = production_text(shared.localisation.as_ref(), *estimate)
+            {
+                assets.add_text(&text);
             }
             let declared = |sprite: &str| shared.registry.sprite(sprite.as_bytes()).is_some();
             let mut units = BTreeMap::new();
@@ -1136,13 +1144,32 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     }
     let width_path = if template.hq { "hq_overlay_images/combat_width_view_hq/combat_width_text" } else { "combat_width_view/combat_width_text" };
     set_text_by_name(instance, root, width_path, stats.width.clone().unwrap_or_else(|_| no_stat.clone()));
-    let cost = stats.get(COST);
-    set_text_by_name(instance, root, "production_value", cost.clone().unwrap_or_else(|_| no_stat.clone()));
-    for (path, value) in [(width_path, stats.width.as_ref().map(|_| ())), ("production_value", cost.as_ref().map(|_| ()))] {
-        if let (Err(why), Some(element)) = (value, find_direct(root, path)) {
-            tooltips.insert(element.path.clone(), missing(why));
+    if let (Err(why), Some(element)) = (&stats.width, find_direct(root, width_path)) {
+        tooltips.insert(element.path.clone(), missing(why));
+    }
+    match &panels.production {
+        Ok(estimate) => match production_text(localisation, *estimate) {
+            Some(text) => set_text_by_name(instance, root, PRODUCTION_LINE, text),
+            None => hide_by_name(instance, root, PRODUCTION_LINE),
+        },
+        Err(why) => {
+            set_text_by_name(instance, root, PRODUCTION_LINE, no_stat);
+            if let Some(element) = find_direct(root, PRODUCTION_LINE) {
+                tooltips.insert(element.path.clone(), missing(why));
+            }
         }
     }
+}
+
+fn production_text(localisation: &Localisation, [low, high]: [i64; 2]) -> Option<String> {
+    if low <= 0 || high <= 0 {
+        return None;
+    }
+    Some(if low == high {
+        localised_raw(localisation, PRODUCTION_SINGLE, &[("VALUE", Argument::Fixed5(low))])
+    } else {
+        localised_raw(localisation, PRODUCTION_RANGE, &[("MINVALUE", Argument::Fixed5(low)), ("MAXVALUE", Argument::Fixed5(high))])
+    })
 }
 
 fn priority_frame(at: i32, priority: i32, count: i32) -> i32 {
@@ -1556,6 +1583,7 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
 struct Panels {
     adjusters: Adjusters,
     resources: Result<String, String>,
+    production: Result<[i64; 2], String>,
     needs: Result<Vec<Need>, String>,
     priorities: Result<i32, String>,
 }
@@ -1654,30 +1682,54 @@ fn adjusted(grids: &[Grid; 3], names: &[String], of: impl Fn(&str, usize) -> Res
         .collect()
 }
 
-fn resources_of(layout: Option<&TemplateLayout>, rows: Result<Rows<'_>, String>, scope: u32, sheets: &Result<Arc<SubUnitSheets>, GameWindowError>, strategic: Result<Arc<ResourceDatabase>, String>) -> Result<String, String> {
+fn resources_of(frame: &DecodedFrame, layout: Option<&TemplateLayout>, scope: u32, sheets: &Result<Arc<SubUnitSheets>, GameWindowError>, strategic: Result<Arc<ResourceDatabase>, String>) -> Result<String, String> {
     let layout = layout.ok_or_else(|| NOT_READ.to_owned())?;
-    let rows = rows?;
     let sheets = sheets.as_ref().map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
     let strategic = strategic.map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
-    let mut archetypes = Vec::new();
-    for unit in template_stats::grouped(layout) {
+    let lexical = frame.complete::<tables::LexicalTokens>().map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
+    let recorded = frame.complete::<tables::SubunitDesigns>().ok();
+    let sources = std::cell::OnceCell::new();
+    let authored = |unit: &TemplateSubunit| -> Result<Vec<String>, String> {
+        let sources = sources.get_or_init(|| Sources::read(frame).map_err(|why| format!("{NO_RESOURCES}: {why}"))).as_ref().map_err(Clone::clone)?;
+        let key = spell(lexical, unit.token).ok_or_else(|| format!("Lexical tokens do not spell sub-unit token {}", unit.token))?;
+        let subunit = sheets.subunit(&key).ok_or_else(|| format!("{NO_RESOURCES}: sub-unit {key} is not defined in the recorded mod stack"))?;
+        let identity = if unit.local == 0 {
+            Definition::Global(unit.token)
+        } else {
+            let links = frame.complete::<tables::CountryLinks>().map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
+            let country = links.binary_search_by_key(&scope, |row| row.id).map(|at| links[at].canonical_slot).map_err(|_| format!("{NO_RESOURCES}: the template's country has no recorded country link"))?;
+            Definition::Local { country, token: unit.token }
+        };
+        let needs = sheets.requirements(identity, subunit, sources).map_err(|why| format!("{NO_RESOURCES}: {why}"))?;
+        Ok(needs.iter().map(|(archetype, _)| archetype.clone()).collect())
+    };
+    let archetypes = needed_archetypes(&template_stats::grouped(layout), scope, recorded, |token| spell(lexical, token), authored)?;
+    resource_line(&archetypes, sheets.equipment_content(), &strategic)
+}
+
+fn needed_archetypes(units: &[TemplateSubunit], scope: u32, recorded: Option<&[SubunitDesignRow]>, spelled: impl Fn(u32) -> Option<String>, authored: impl Fn(&TemplateSubunit) -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+    let mut archetypes: Vec<String> = Vec::new();
+    for unit in units {
         let at = if unit.local != 0 { scope } else { SubunitDesignRow::GLOBAL };
-        let row = rows.design_row(at, unit.token).ok_or_else(|| format!("The recording holds no stat block for sub-unit token {}, so the equipment it needs is not known", unit.token))?;
-        for need in &row.design.requirements {
-            if !archetypes.contains(&need.archetype_token) {
-                archetypes.push(need.archetype_token);
+        let row = recorded.and_then(|rows| rows.binary_search_by_key(&(at, unit.token), |row| (row.scope, row.token)).ok().map(|found| &rows[found]));
+        let needs = match row {
+            Some(row) => row.design.requirements.iter().map(|need| spelled(need.archetype_token).ok_or_else(|| format!("Lexical tokens do not spell equipment token {}", need.archetype_token))).collect::<Result<Vec<String>, String>>()?,
+            None => authored(unit)?,
+        };
+        for need in needs {
+            if !archetypes.iter().any(|held| held.eq_ignore_ascii_case(&need)) {
+                archetypes.push(need);
             }
         }
     }
-    resource_line(&archetypes, |token| spell(rows.lexical, token), sheets.equipment_content(), &strategic)
+    Ok(archetypes)
 }
 
-fn resource_line(archetypes: &[u32], spelled: impl Fn(u32) -> Option<String>, equipment: &EquipmentDatabase, strategic: &ResourceDatabase) -> Result<String, String> {
+fn resource_line(archetypes: &[String], equipment: &EquipmentDatabase, strategic: &ResourceDatabase) -> Result<String, String> {
     let mut seen: Vec<&[u8]> = Vec::new();
     let mut line = String::new();
-    for &token in archetypes {
-        let name = spelled(token).ok_or_else(|| format!("Lexical tokens do not spell equipment token {token}"))?;
-        let held = equipment.get(&name).map(|at| &equipment.equipment[at]).ok_or_else(|| format!("{NO_RESOURCES}: equipment {name} is not defined in the recorded mod stack"))?;
+    for name in archetypes {
+        let held = equipment.get(name).map(|at| &equipment.equipment[at]).ok_or_else(|| format!("{NO_RESOURCES}: equipment {name} is not defined in the recorded mod stack"))?;
         for (resource, _) in &held.resources {
             if seen.contains(&resource.as_slice()) {
                 continue;
@@ -2044,7 +2096,7 @@ mod tests {
         }
 
         fn equipment_rank(&self, query: &dataset::definitions::EquipmentRankQuery<'_>) -> Result<Option<dataset::definitions::EquipmentRank>, String> {
-            Ok((query.equipment == "zq_rifle").then(|| dataset::definitions::EquipmentRank { depth: 1, modular: false, failures: Vec::new() }))
+            Ok((query.equipment == "zq_rifle").then(|| dataset::definitions::EquipmentRank { depth: 1, modular: false, plane: false, failures: Vec::new() }))
         }
 
         fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> {
@@ -2243,7 +2295,7 @@ mod tests {
         assert_eq!(stats.width, Ok("8".to_owned()));
         assert_eq!(stats.manpower, Err(CONTENT_MANPOWER.to_owned()), "a figure the recording cannot give an edited template stays not recorded, with the reason");
         assert_eq!(stats.command_power, Err(CONTENT_COMMAND_POWER.to_owned()), "so is an edited army headquarters' command power when the mod stack's deployment costs do not give the recorded one");
-        assert!(figures.is_some());
+        assert!(figures.is_ok());
         let shown = composed_entries(&open);
         assert_eq!(shown.len(), 2, "one entry per choice");
         for (views, tooltips) in shown {
@@ -2442,16 +2494,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let resource = |token: &str, icon_frame| Resource { token: token.to_owned(), icon_frame };
         let strategic = ResourceDatabase::new(vec![resource("oil", Some(1)), resource("steel", Some(3)), resource("tungsten", Some(4))]);
-        let names = |token: u32| Some(match token { 1 => "zq_rifle", 2 => "zq_gun", 3 => "zq_cart", _ => return None }.to_owned());
+        let names = |token: u32| Some(match token { 1 => "zq_rifle", 2 => "zq_gun", 3 => "zq_cart", 7 => "zq_infantry", 8 => "zq_artillery", 9 => "zq_own_infantry", _ => return None }.to_owned());
+        let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<String>>();
         assert_eq!(
-            resource_line(&[1, 2, 3], names, &equipment, &strategic),
+            resource_line(&owned(&["zq_rifle", "zq_gun", "zq_cart"]), &equipment, &strategic),
             Ok(format!("{ICON}resources_strip|3 {ICON}resources_strip|4 ")),
             "each archetype's resources in its own order, each resource once, as the game's text icon without an amount"
         );
-        assert_eq!(resource_line(&[3], names, &equipment, &strategic), Ok(String::new()), "equipment needing no resource leaves the line empty, and the window hides it");
-        assert!(resource_line(&[9], names, &equipment, &strategic).is_err_and(|why| why.contains("9")), "an unspelled equipment token is named");
+        assert_eq!(resource_line(&owned(&["zq_cart"]), &equipment, &strategic), Ok(String::new()), "equipment needing no resource leaves the line empty, and the window hides it");
+        assert_eq!(resource_line(&[], &equipment, &strategic), Ok(String::new()), "a template with no sub-unit has no line either, as FillProductionResources leaves it empty and hides it");
         let unframed = ResourceDatabase::new(vec![resource("steel", None)]);
-        assert!(resource_line(&[1], names, &equipment, &unframed).is_err_and(|why| why.contains("steel")), "a resource without an icon frame is named, never dropped");
+        assert!(resource_line(&owned(&["zq_rifle"]), &equipment, &unframed).is_err_and(|why| why.contains("steel")), "a resource without an icon frame is named, never dropped");
+
+        const OWN: u32 = 100;
+        let row = |scope, token, needs: &[u32]| SubunitDesignRow {
+            scope,
+            token,
+            design: replay_data::rows::SubunitDesign { requirements: needs.iter().map(|&archetype_token| replay_data::rows::LocalSubunitRequirement { archetype_token, amount_raw: 100_000 }).collect(), ..Default::default() },
+            listing: Recorded::NotRecorded,
+            cost_modifier: Recorded::NotRecorded,
+            adjusters: Recorded::NotRecorded,
+        };
+        let unit = |token, local| TemplateSubunit { token, local, count: 1 };
+        let recorded = [row(SubunitDesignRow::GLOBAL, 7, &[1, 3])];
+        let authored = |unit: &TemplateSubunit| match unit.token {
+            8 => Ok(owned(&["zq_gun", "ZQ_RIFLE"])),
+            token => Err(format!("no authored needs for {token}")),
+        };
+        let units = [unit(7, 0), unit(8, 0)];
+        assert_eq!(
+            needed_archetypes(&units, OWN, Some(&recorded[..]), names, authored),
+            Ok(owned(&["zq_rifle", "zq_cart", "zq_gun"])),
+            "a recorded stat block gives a sub-unit's needs; one the recording lacks takes the mod stack's, and each archetype counts once in the order the template first needs it"
+        );
+        assert_eq!(needed_archetypes(&units, OWN, None, names, authored), Err("no authored needs for 7".to_owned()), "a recording made before the stat blocks reads every sub-unit's needs from the mod stack");
+        let older = |unit: &TemplateSubunit| Ok(owned(if unit.token == 7 { &["zq_rifle"] } else { &["zq_gun"] }));
+        assert_eq!(needed_archetypes(&units, OWN, None, names, older), Ok(owned(&["zq_rifle", "zq_gun"])), "so the line still shows the game's icons");
+        assert_eq!(
+            needed_archetypes(&[unit(7, 1)], OWN, Some(&recorded[..]), names, |unit: &TemplateSubunit| Ok(owned(if unit.local != 0 { &["zq_gun"] } else { &["zq_rifle"] }))),
+            Ok(owned(&["zq_gun"])),
+            "the country's own clone without a stat block takes its own needs, never the global row's"
+        );
+        let unspelled = [row(SubunitDesignRow::GLOBAL, 7, &[99])];
+        assert!(needed_archetypes(&[unit(7, 0)], OWN, Some(&unspelled[..]), names, older).is_err_and(|why| why.contains("99")), "an unspelled equipment token is named");
+    }
+
+    #[test]
+    fn the_production_line_shows_the_designer_s_two_cost_estimates_as_one_value_a_range_or_nothing() {
+        use replay_data::rows::{ArchetypeWeight, AvailableEquipmentVariantRow, CountryLinkRow, LocalSubunitRequirement, SimulationFeatureRow, SubunitDesign, SubunitDesignRow, VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantStatsRow, VariantUpgradeRow};
+        const OWN: u32 = 100;
+        const KIT: u32 = 30;
+        let designs = [SubunitDesignRow {
+            scope: OWN,
+            token: 7,
+            design: SubunitDesign {
+                stats: vec![0; VariantStatsRow::BASE_STAT_COUNT],
+                combat_width: 200_000,
+                group: 20,
+                requirements: vec![LocalSubunitRequirement { archetype_token: KIT, amount_raw: 10_000_000 }],
+                fill_weights: vec![ArchetypeWeight { archetype_token: KIT, weight_raw: 100_000 }],
+                ..SubunitDesign::default()
+            },
+            listing: Recorded::NotRecorded,
+            cost_modifier: Recorded::NotRecorded,
+            adjusters: Recorded::NotRecorded,
+        }];
+        let (older, newer) = ((1_u64 << 32) | 7, (2_u64 << 32) | 7);
+        let state = || Recorded::Value(VariantDesignState { stat_cache: vec![VariantStatEntry { index: 0x04, value: 0 }], ..VariantDesignState::default() });
+        let variant = |id| VariantDefinitionRow { id, equipment_token: 31, archetype_token: KIT, creator_link: OWN, design: state(), ..Default::default() };
+        let lane = |variant, cost| {
+            let mut values = [Some(0); 10];
+            values[VariantStatsRow::BUILD_COST_IC] = Some(cost);
+            VariantStatsRow { variant, values, ..Default::default() }
+        };
+        let variants = [variant(older), variant(newer)];
+        let lanes = [lane(older, 50_000), lane(newer, 75_000)];
+        let upgrades = [VariantUpgradeRow { variant: newer, source_ordinal: 0, definition_token: 1, level: 3 }];
+        let roster = |kind, ordinal, variant| AvailableEquipmentVariantRow { country: OWN, roster_kind: kind, ordinal, variant };
+        let features = [SimulationFeatureRow::default()];
+        let literal = |token, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
+        let lexical = [literal(7, "infantry"), literal(20, "infantry_group"), literal(KIT, "zq_kit"), literal(31, "zq_rifle")];
+        let links = [CountryLinkRow { id: OWN, canonical_slot: 0 }];
+        let subunits = [TemplateSubunit { token: 7, local: 1, count: 3 }];
+        let template = template_stats::Template { subunits: &subunits, scope: OWN, owner: OWN, excluded: &[], own: &[7] };
+        let estimate = |rosters: &[AvailableEquipmentVariantRow]| {
+            let rows = Rows { designs: &designs, variants: &variants, lanes: &lanes, upgrades: &upgrades, modules: &[], rosters, features: &features, lexical: &lexical, links: &links };
+            Framed::new(Arc::new(Definitions::with_source(Arc::new(Defs))), rows).figures(&template).expect("the template computes").production()
+        };
+        assert_eq!(
+            estimate(&[roster(0, 0, older), roster(0, 1, newer), roster(2, 0, newer)]),
+            Ok([15_000_000, 22_500_000]),
+            "the lower estimate prices the owner's design of fewest upgrades, the upper its best design: three battalions of 100 kits at 0.5 and at 0.75"
+        );
+        assert_eq!(estimate(&[roster(0, 0, newer), roster(2, 0, newer)]), Ok([22_500_000, 22_500_000]), "one design gives both estimates");
+        assert_eq!(estimate(&[roster(0, 0, older)]), Ok([15_000_000, 0]), "a type the best-design list lacks adds nothing to the upper estimate");
+        let localisation: Localisation = [("DIVISION_PRODUCTION_COST_SINGLE_VAL", "One: $VALUE|1$"), ("DIVISION_PRODUCTION_COST_VAL", "From $MINVALUE|1$ to $MAXVALUE|1$")].into_iter().map(|(key, text)| (key.to_owned(), text.to_owned())).collect();
+        let single = production_text(&localisation, [22_500_000, 22_500_000]).expect("a positive estimate is shown");
+        assert!(single.starts_with("One: ") && single.contains("225"), "equal estimates read the game's single value line: {single}");
+        let range = production_text(&localisation, [15_000_000, 22_500_000]).expect("a positive range is shown");
+        assert!(range.starts_with("From ") && range.contains("150") && range.contains("225"), "differing estimates read the game's range line: {range}");
+        assert_eq!((production_text(&localisation, [15_000_000, 0]), production_text(&localisation, [0, 0])), (None, None), "an estimate that is not positive hides the line, as the game hides it");
     }
 
     #[test]
