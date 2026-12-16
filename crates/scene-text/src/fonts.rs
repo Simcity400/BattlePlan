@@ -327,7 +327,7 @@ const WINDOWS_FALLBACK_FILES: &[&str] = &[
     "segoeui.ttf",
     "Nirmala.ttc",
     "msyh.ttc",
-    "YuGothR.ttc",
+    "YuGothM.ttc",
     "malgun.ttf",
     "leelawui.ttf",
     "msjh.ttc",
