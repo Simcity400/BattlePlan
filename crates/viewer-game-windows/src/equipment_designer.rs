@@ -1572,9 +1572,7 @@ fn made(
             add_sprite(&mut extra, "GFX_EMSI_empty");
             add_sprite(&mut extra, "GFX_EMI_unknown");
             add_sprite(&mut extra, "GFX_idea_unknown");
-            if data.compared.is_some() {
-                extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
-            }
+            extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
                 if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {

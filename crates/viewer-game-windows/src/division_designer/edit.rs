@@ -78,6 +78,10 @@ impl Edit {
     }
 
     pub fn layout_with(&self, recorded: &TemplateLayout, picked_line: impl Fn(&mut TemplateGrid)) -> TemplateLayout {
+        self.layout_settled(recorded, picked_line, |_| {})
+    }
+
+    pub fn layout_settled(&self, recorded: &TemplateLayout, picked_line: impl Fn(&mut TemplateGrid), settle: impl Fn(&mut TemplateLayout)) -> TemplateLayout {
         let mut layout = recorded.clone();
         for &((kind, column, row), unit) in &self.changes {
             let Some(grid) = grid_mut(&mut layout, kind) else { continue };
@@ -85,6 +89,7 @@ impl Edit {
             if kind == LINE && unit.is_some() {
                 picked_line(grid);
             }
+            settle(&mut layout);
         }
         layout
     }
@@ -344,6 +349,15 @@ mod tests {
         let mut unknown = removed;
         settle(&mut unknown, None, |_, _, _| true);
         assert_eq!(cell(&unknown.regimental_support, 0, 0).map(|cell| cell.token), Some(50), "without the define nothing is truncated");
+        let back = Edit::default().picked((LINE, 0, 2), None).picked((LINE, 0, 2), Some((8, 1)));
+        let replayed = back.layout_settled(&recorded_with_support(), |_| {}, |layout| settle(layout, Some(&[3][..]), |_, _, _| true));
+        assert_eq!(cell(&replayed.regimental_support, 0, 0), None, "a company dropped by one edit stays dropped when a later edit restores the battalions, as the game settles after each edit");
+    }
+
+    fn recorded_with_support() -> TemplateLayout {
+        let mut recorded = layout();
+        recorded.regimental_support = grid(5, 1, &[(0, 0, 50), (2, 0, 51)]);
+        recorded
     }
 
     #[test]

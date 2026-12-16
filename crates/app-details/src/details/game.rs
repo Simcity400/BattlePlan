@@ -200,6 +200,13 @@ pub fn covers(region: &GameWindowRegion, at: [f32; 2]) -> bool {
     decode_base64(&mask.bits_base64).get(index >> 3).is_some_and(|byte| byte >> (index & 7) & 1 == 1)
 }
 
+fn wanted_preview(regions: &[GameWindowRegion], pointed: Option<usize>, committing: bool) -> Option<String> {
+    if committing {
+        return None;
+    }
+    pointed.and_then(|at| regions.get(at)).and_then(|region| region.preview.clone())
+}
+
 fn hovered(regions: &[GameWindowRegion], at: Option<[f32; 2]>) -> Option<usize> {
     at.and_then(|at| region_at(regions, at, false)).filter(|index| regions.get(*index).is_some_and(|region| region.tooltip.is_some() || region.preview.is_some()))
 }
@@ -331,6 +338,7 @@ pub struct Held {
     timed: Option<usize>,
     screen: Option<Rect>,
     preview: Option<String>,
+    committing: bool,
     thumb: Option<Thumb>,
     widget: Option<WidgetId>,
     front: Option<WidgetId>,
@@ -370,6 +378,7 @@ impl Held {
             timed: None,
             screen: None,
             preview: None,
+            committing: false,
             thumb: None,
             widget: None,
             front: None,
@@ -477,6 +486,7 @@ impl Held {
         }
         self.view.sub_view = Some(view.to_owned());
         self.preview = None;
+        self.committing = true;
         self.changed();
         true
     }
@@ -490,7 +500,7 @@ impl Held {
             Some(Hit::Region(at)) if self.keys => Some(at),
             _ => None,
         };
-        let wanted = self.hover.or(focused).and_then(|at| self.regions().get(at)).and_then(|region| region.preview.clone());
+        let wanted = wanted_preview(self.regions(), self.hover.or(focused), self.committing);
         if wanted != self.preview {
             self.preview = wanted;
             self.changed();
@@ -692,7 +702,7 @@ impl Held {
             (Some(at), false) => (at + 1 < order.len()).then_some(at + 1),
             (Some(at), true) => at.checked_sub(1),
         };
-        self.focus = next.map(|at| order[at]);
+        self.focus = next.and_then(|at| order.get(at).copied());
         self.drawn = None;
         self.follow_preview();
         self.focus.is_some()
@@ -943,6 +953,7 @@ impl Games {
         if cancelled || reply.epoch != held.epoch || matches!(reply.result, Err(GameWindowError::Cancelled)) {
             return true;
         }
+        held.committing = false;
         held.drawn = None;
         held.failed = None;
         if naming {
@@ -1487,7 +1498,10 @@ mod tests {
         let mut entry = region("root.entry", [300.0, 0.0, 10.0, 10.0]);
         entry.view = Some("fitted".to_owned());
         entry.preview = Some("previewed".to_owned());
-        assert_eq!(hovered(&[entry], Some([305.0, 5.0])), Some(0), "a picker entry that previews its choice is hovered though it has no hover text");
+        let entries = [entry];
+        assert_eq!(hovered(&entries, Some([305.0, 5.0])), Some(0), "a picker entry that previews its choice is hovered though it has no hover text");
+        assert_eq!(wanted_preview(&entries, Some(0), false).as_deref(), Some("previewed"), "a hovered entry asks for its preview");
+        assert_eq!(wanted_preview(&entries, Some(0), true), None, "after a click, the picture still on screen belongs to the view before it, so its entries preview nothing until the new view arrives");
     }
 
     #[test]

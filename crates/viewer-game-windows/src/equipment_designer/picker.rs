@@ -193,6 +193,10 @@ impl Picking<'_> {
         ["GFX_SMI_", "GFX_EMI_"].iter().map(|prefix| format!("{prefix}{category}")).find(|name| has(name)).unwrap_or_else(|| "GFX_EMI_unknown".to_owned())
     }
 
+    fn experience_kind(&self) -> edit::Experience {
+        edit::Experience::of(self.data.category_mask)
+    }
+
     pub fn assets(&self, guis: &native::Guis, localisation: &Localisation, has: &dyn Fn(&str) -> bool, extra: &mut Assets) {
         let Some((_, listing)) = self.listing() else { return };
         for template in [MODULE_ENTRY, CATEGORY_ENTRY] {
@@ -201,6 +205,7 @@ impl Picking<'_> {
             }
         }
         add_sprite(extra, REMOVE_SPRITE);
+        extra.add_text(&format!("{}{} ", viewer_native_gui::native_text::ICON, self.experience_kind().icon()));
         for entry in &listing.entries {
             match entry {
                 Entry::Remove => {}
@@ -281,7 +286,7 @@ impl Picking<'_> {
             ship: self.data.kind == super::DesignerKind::Ship,
             blocked,
         });
-        let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, self.experience(slot, Some(module)), &self.resources(localisation, module), context.as_ref());
+        let tip = edit::module_tip(localisation, self.database, &self.data.tag, module, self.experience(slot, Some(module)).map(|cost| (cost, self.experience_kind())), &self.resources(localisation, module), context.as_ref());
         GameWindowTooltip { title: tip.title, body: (!tip.body.is_empty()).then(|| tip.body.join("\n")), detail: None, missing: Vec::new() }
     }
 
@@ -399,7 +404,7 @@ impl Picking<'_> {
                         set_sprite_by_name(instance, template, "equipment_icon", REMOVE_SPRITE);
                         set_text_by_name(instance, template, "name", super::loc_or(localisation, "DESIGNER_REMOVE"));
                         hide_by_name(instance, template, "stat_icons");
-                        match recorded.and_then(|_| self.experience(&slot, None)).and_then(|cost| edit::cost_text(localisation, true, cost)) {
+                        match recorded.and_then(|_| self.experience(&slot, None)).and_then(|cost| edit::cost_text(localisation, true, cost, self.experience_kind())) {
                             Some(cost) => set_text_by_name(instance, template, "cost", cost),
                             None => hide_by_name(instance, template, "cost"),
                         }
@@ -413,7 +418,7 @@ impl Picking<'_> {
                         set_text_by_name(instance, template, "name", edit::short_name(localisation, &self.data.tag, module));
                         let cost = match blocked {
                             Some(_) => Some(super::loc_or(localisation, "EQUIPMENT_MODULE_NOT_ALLOWED")),
-                            None => (recorded != Some(module.as_str())).then(|| self.experience(&slot, Some(module))).flatten().and_then(|cost| edit::cost_text(localisation, false, cost)),
+                            None => (recorded != Some(module.as_str())).then(|| self.experience(&slot, Some(module))).flatten().and_then(|cost| edit::cost_text(localisation, false, cost, self.experience_kind())),
                         };
                         match cost {
                             Some(cost) => set_text_by_name(instance, template, "cost", cost),

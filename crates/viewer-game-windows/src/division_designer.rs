@@ -550,11 +550,15 @@ impl Editing<'_> {
 
     fn layout(&self, edit: &Edit) -> TemplateLayout {
         let hq = self.limits.hq;
-        let mut layout = edit.layout_with(self.recorded, |grid| edit::normalize(grid, hq, |cell| self.group_of(cell.token, cell.local)));
-        edit::settle(&mut layout, self.limits.regimental.as_deref(), |layout, cell: &TemplateCell, column| {
-            self.framed.literal(cell.token).ok().and_then(|key| self.rules(&key)).is_none_or(|rules| picker::fits_column(&rules, layout, column, self))
-        });
-        layout
+        edit.layout_settled(
+            self.recorded,
+            |grid| edit::normalize(grid, hq, |cell| self.group_of(cell.token, cell.local)),
+            |layout| {
+                edit::settle(layout, self.limits.regimental.as_deref(), |layout, cell: &TemplateCell, column| {
+                    self.framed.literal(cell.token).ok().and_then(|key| self.rules(&key)).is_none_or(|rules| picker::fits_column(&rules, layout, column, self))
+                })
+            },
+        )
     }
 }
 
@@ -929,6 +933,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         |shared| {
             let mut assets = Assets::default();
             collect_template_assets(shared.guis.as_ref(), shared.localisation.as_ref(), &[REGIMENT_ENTRY, SUPPORT_ENTRY, STAT_ENTRY, CATEGORY_ENTRY, SUBUNIT_ENTRY, ADJUSTER_ENTRY], &mut assets);
+            assets.add_text(&format!("{ICON}increase_reversed_texticon {ICON}decrease_reversed_texticon "));
             for need in panels.needs.iter().flatten() {
                 assets.add_text(&need_value(need));
             }

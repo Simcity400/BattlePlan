@@ -719,7 +719,7 @@ pub fn description(localisation: &Localisation, tag: &str, module: &str) -> Opti
     [format!("{}_{module}_desc", tag.to_ascii_uppercase()), format!("{module}_desc")].iter().find_map(|key| text(localisation, key, &[]))
 }
 
-pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<i64>, resources: &[(String, String)], context: Option<&TipContext<'_>>) -> Tip {
+pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, module: &str, experience: Option<(i64, Experience)>, resources: &[(String, String)], context: Option<&TipContext<'_>>) -> Tip {
     let mut game = coloured('H', &full_name(localisation, tag, module));
     let design = database.module_design(module);
     match (context, design) {
@@ -770,7 +770,7 @@ pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, m
         }
         for (missions, group) in &design.mission_terms {
             blank(&mut body);
-            let names: Vec<String> = missions.iter().map(|mission| coloured('Y', &text(localisation, &String::from_utf8_lossy(mission), &[]).unwrap_or_else(|| String::from_utf8_lossy(mission).into_owned()))).collect();
+            let names: Vec<String> = missions.iter().map(|mission| coloured('Y', &mission_name(localisation, mission))).collect();
             if let Some(header) = text(localisation, "MODULE_MISSION_RESTRICTED_STATS_HEADER", &[("MISSIONS", Argument::Text(&names.join(", ")))]) {
                 body.push(header);
             }
@@ -783,8 +783,8 @@ pub fn module_tip(localisation: &Localisation, database: &Database, tag: &str, m
         }
         body.extend(resources.iter().map(|(name, amount)| format!("{name}: {amount}")));
     }
-    if let Some(cost) = experience.filter(|cost| *cost != 0)
-        && let Some(line) = text(localisation, "EQUIPMENT_DESIGNER_ARMY_XP_COST", &[("COST", Argument::Fixed5(cost))])
+    if let Some((cost, kind)) = experience.filter(|(cost, _)| *cost != 0)
+        && let Some(line) = text(localisation, kind.cost_key(), &[("COST", Argument::Fixed5(cost))])
     {
         body.push(line);
     }
@@ -803,8 +803,46 @@ pub fn design_rule(items: &[Item]) -> bool {
     })
 }
 
-pub fn cost_text(localisation: &Localisation, removing: bool, experience: i64) -> Option<String> {
-    let value = [("VALUE", Argument::Fixed5(experience.abs())), ("EXPERIENCE_TYPE", Argument::Text(""))];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Experience {
+    Army,
+    Navy,
+    Air,
+}
+
+impl Experience {
+    pub fn of(category: u64) -> Self {
+        use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
+        if category & TANK_MASK != 0 {
+            Self::Army
+        } else if category & SHIP_MASK != 0 {
+            Self::Navy
+        } else if category & PLANE_MASK != 0 {
+            Self::Air
+        } else {
+            Self::Army
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Army => "army_experience",
+            Self::Navy => "navy_experience",
+            Self::Air => "air_experience",
+        }
+    }
+
+    fn cost_key(self) -> &'static str {
+        match self {
+            Self::Army => "EQUIPMENT_DESIGNER_ARMY_XP_COST",
+            Self::Navy => "EQUIPMENT_DESIGNER_NAVY_XP_COST",
+            Self::Air => "EQUIPMENT_DESIGNER_AIR_XP_COST",
+        }
+    }
+}
+
+pub fn cost_text(localisation: &Localisation, removing: bool, experience: i64, kind: Experience) -> Option<String> {
+    let value = [("VALUE", Argument::Fixed5(experience.abs())), ("EXPERIENCE_TYPE", Argument::Text(kind.icon()))];
     match (removing, experience.signum()) {
         (false, 0) => text(localisation, "DESIGNER_NO_COST", &[]),
         (true, 0) => text(localisation, "DESIGNER_REMOVE_NO_COST", &[]),
@@ -1058,7 +1096,8 @@ mod tests {
         .0;
         let localisation: Localisation = [
             ("gun_pod", "Gun Pod"),
-            ("cas", "Close Air Support"),
+            ("cas", "Close air support planes"),
+            ("AIRWING_MISSION_TYPE_CAS", "Close Air Support"),
             ("DESIGNER_MANPOWER", "Manpower:"),
             ("MODULE_MISSION_RESTRICTED_STATS_HEADER", "On $MISSIONS$:"),
         ]
@@ -1067,11 +1106,30 @@ mod tests {
         .collect();
         let tip = module_tip(&localisation, &database, "AAA", "gun_pod", None, &[], None);
         let manpower = tip.body.iter().position(|line| line == "Manpower:\u{11}H50\u{11}!").unwrap_or_else(|| panic!("the module's manpower in the game's H colour: {:?}", tip.body));
-        let header = tip.body.iter().position(|line| line == "On \u{11}YClose Air Support\u{11}!:").unwrap_or_else(|| panic!("each mission named in the game's Y colour: {:?}", tip.body));
+        let header = tip.body.iter().position(|line| line == "On \u{11}YClose Air Support\u{11}!:").unwrap_or_else(|| panic!("each mission named by its AIRWING_MISSION_TYPE_ key, as the game names missions, in the game's Y colour: {:?}", tip.body));
         assert!(manpower < header, "manpower comes before the missions, as the game writes them: {:?}", tip.body);
         assert_eq!(tip.body[header - 1], "", "a blank line sets the missions apart");
         let stat = &tip.body[header + 1];
         assert!(stat.starts_with(MISSION_STAT_INDENT) && !stat[MISSION_STAT_INDENT.len()..].starts_with(' '), "a mission's stats sit under it at the game's indent: {stat:?}");
+    }
+
+    #[test]
+    fn a_design_cost_is_paid_in_the_experience_of_the_designs_branch_as_the_game_picks_it() {
+        use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
+        assert_eq!([Experience::of(TANK_MASK), Experience::of(SHIP_MASK), Experience::of(PLANE_MASK), Experience::of(0)], [Experience::Army, Experience::Navy, Experience::Air, Experience::Army], "the game picks the experience by the design's category mask, army when none matches");
+        let localisation: Localisation = [
+            ("EQUIPMENT_DESIGNER_REPLACE_DESC", "Costs \u{a3}$EXPERIENCE_TYPE$ $VALUE|H0$ to replace"),
+            ("EQUIPMENT_DESIGNER_ARMY_XP_COST", "army $COST|Y0$"),
+            ("EQUIPMENT_DESIGNER_AIR_XP_COST", "air $COST|Y0$"),
+        ]
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+        let cost = cost_text(&localisation, false, 200_000, Experience::Air).unwrap();
+        assert!(cost.contains("air_experience") && !cost.contains("army_experience"), "the picker's cost shows the plane's air experience icon: {cost:?}");
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[("common/units/equipment/modules/m.txt", "equipment_modules = { bomb_lock = { category = bomb_locks } }")]);
+        let tip = module_tip(&localisation, &database, "AAA", "bomb_lock", Some((200_000, Experience::Air)), &[], None);
+        assert!(tip.body.iter().any(|line| line.starts_with("air ")) && !tip.body.iter().any(|line| line.starts_with("army ")), "a plane module's design cost is the air one: {:?}", tip.body);
     }
 
     #[test]

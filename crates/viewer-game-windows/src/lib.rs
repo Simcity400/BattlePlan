@@ -3141,9 +3141,11 @@ impl Service {
         let part_paths: Vec<&str> = layout.parts.iter().map(|part| part.path.as_str()).collect();
         let covers: Vec<(usize, [f32; 4])> = plan.covers.iter().map(|&(above, [x, y, w, h])| (above, [x - extent_origin[0], y - extent_origin[1], w, h])).collect();
         let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups, &covers);
-        for region in regions.iter_mut().filter(|region| region.view.is_some()) {
+        for region in &mut regions {
             region.preview = plan.previews.get(&region.path).cloned();
-            region.modified_views = plan.modified_views.get(&region.path).cloned().unwrap_or_default();
+            if region.view.is_some() {
+                region.modified_views = plan.modified_views.get(&region.path).cloned().unwrap_or_default();
+            }
         }
         for mut region in std::mem::take(&mut plan.extra_regions) {
             shift_region(&mut region, extent_origin);
