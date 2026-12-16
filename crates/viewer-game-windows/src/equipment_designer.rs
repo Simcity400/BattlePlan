@@ -1512,7 +1512,7 @@ fn made(
         ));
     }
 
-    let xp_rules = defines::for_layers(layers).ok().and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines).ok());
+    let xp_rules = defines::for_layers(layers).and_then(|defines| content_reader_key_names::equipment::ModuleXpRules::load(&defines)).map_err(|error| format!("the mod stack's module experience defines ({error})"));
     let role_icons = data.editing.edit.pick.is_some().then(|| {
         let defines = defines::for_layers(layers).map_err(|error| error.to_string());
         let mut shown = |name: &str| match defines.as_ref().map_err(Clone::clone).and_then(|defines| defines.int32("NInterface", name).map_err(|error| error.to_string())) {
@@ -1540,7 +1540,7 @@ fn made(
             .and_then(|links| link_slot(links, definition.creator_link).ok_or_else(|| format!("The design's country (link {}) is not in CountryLinks at this hour", definition.creator_link))),
     });
     let factors = ModuleFactors { frame: &frame, lexical, country: definition.creator_link };
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref(), factors: Some(factors), role_icons, admission };
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: Some(xp_rules.as_ref().map_err(Clone::clone)), factors: Some(factors), role_icons, admission };
     let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
     let base_chassis = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok()).unwrap_or(&archetype_key);
     let dropdown = roles::Dropdown {

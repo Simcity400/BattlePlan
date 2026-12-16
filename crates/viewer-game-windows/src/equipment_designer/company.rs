@@ -23,26 +23,26 @@ impl Company<'_> {
         let mut traits = Bonuses::new();
         for definition in &self.unlocked {
             if trait_admits(database, groups, definition, at)? {
-                add(&mut traits, equipment_bonuses(definition));
+                add(&mut traits, equipment_bonuses(&definition.bonuses));
             }
         }
         let mut sum = if traits.is_empty() || open()? { traits } else { Bonuses::new() };
         if let Some(initial) = self.initial
             && trait_admits(database, groups, initial, at)?
         {
-            add(&mut sum, equipment_bonuses(initial));
+            add(&mut sum, equipment_bonuses(&initial.bonuses));
         }
         for (name, bonuses) in self.policy {
             if policy_admits(database, groups, self.equipment_types, name, at)? {
-                add(&mut sum, bonuses);
+                add(&mut sum, equipment_bonuses(bonuses));
             }
         }
         Ok(sum)
     }
 }
 
-fn equipment_bonuses(definition: &TraitName) -> impl Iterator<Item = &Bonus> {
-    definition.bonuses.iter().filter(|bonus| stat_index(bonus.name.as_bytes()).is_some())
+fn equipment_bonuses(bonuses: &[Bonus]) -> impl Iterator<Item = &Bonus> {
+    bonuses.iter().filter(|bonus| stat_index(bonus.name.as_bytes()).is_some())
 }
 
 fn add<'b>(sum: &mut Bonuses, bonuses: impl IntoIterator<Item = &'b Bonus>) {
@@ -128,12 +128,12 @@ mod tests {
         let company = Company { equipment_types: &types, initial: Some(&initial), unlocked: vec![&armour, &planes, &any], policy: &policy };
         assert_eq!(
             company.bonuses(&database, &groups, tank, || Ok(true)),
-            Ok(bonuses(&[("reliability", 6_500), ("soft_attack", 3_000), ("production_cost_factor", -2_000)])),
-            "matching traits add their equipment bonuses, a policy every bonus of each block naming the type"
+            Ok(bonuses(&[("reliability", 6_500), ("soft_attack", 3_000)])),
+            "matching traits and each policy block naming the type add their equipment bonuses, never a production bonus"
         );
         assert_eq!(
             company.bonuses(&database, &groups, tank, || Ok(false)),
-            Ok(bonuses(&[("reliability", 500), ("soft_attack", 3_000), ("production_cost_factor", -2_000)])),
+            Ok(bonuses(&[("reliability", 500), ("soft_attack", 3_000)])),
             "a company that is not visible or not available gives no trait's bonus, but its initial trait and policy still apply"
         );
         assert!(company.bonuses(&database, &groups, tank, || Err("a trigger".to_owned())).is_err(), "an undecided trigger is named");
