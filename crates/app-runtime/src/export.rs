@@ -247,7 +247,7 @@ pub fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> 
 }
 
 fn stack_least(inputs: &Inputs) -> f32 {
-    Tokens::resolve(&inputs.theme, Scale::ONE).styles().chrome.stack_least_height
+    widget_core::natural::stack_least(&Tokens::resolve(&inputs.theme, Scale::ONE).styles())
 }
 
 fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {

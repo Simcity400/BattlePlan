@@ -4848,7 +4848,7 @@ impl Shell {
         let mut panes = Vec::new();
         for placement in self.app.pages().placements().iter().filter(|placement| placement.stack.len() > 1) {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
-            let Some(laid) = app_base::stack::lay(&placement.stack, rect, self.styles.chrome.stack_least_height) else { continue };
+            let Some(laid) = app_base::stack::lay(&placement.stack, rect, widget_core::natural::stack_least(&self.styles)) else { continue };
             for (at, part) in laid.parts.iter().enumerate().skip(1) {
                 let id = crate::dashboard::stacked(placement.id, at);
                 let view = app_state::layout::ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() };

@@ -240,6 +240,10 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     docked().or_else(column).unwrap_or(Plate::Whole)
 }
 
+pub fn stack_least(styles: &scene_style::FamilyStyles) -> f32 {
+    styles.chrome.stack_least_height
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
