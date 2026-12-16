@@ -4365,7 +4365,7 @@ impl ResolvedLayers {
         let lower = path.to_ascii_lowercase();
         let shadowed = self.layers[layer + 1..].iter().any(|above| {
             !self.hides(above, &lower)
-                && (above.listed_keys().any(|listed| listed.eq_ignore_ascii_case(path))
+                && (above.listed_keys().any(|listed| if above.exact_names() { listed == path } else { listed.eq_ignore_ascii_case(path) })
                     || above.replace_paths.iter().any(|root| replaced_by(&lower, &root.to_ascii_lowercase())))
         });
         (!shadowed).then(|| (layer, why.to_owned()))

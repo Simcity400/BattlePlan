@@ -122,12 +122,15 @@ impl Loaded {
             if order.is_empty() {
                 continue;
             }
-            for (at, id) in ids.iter().enumerate() {
-                let held = |list: &[String], id: &str| list.iter().any(|held| if dlc { held == id } else { same_mod_id(held, id) });
+            let observed = if dlc { &theirs.order.dlc } else { &theirs.order.mods };
+            let reference = if observed.is_empty() { ids } else { observed.as_slice() };
+            let held = |list: &[String], id: &str| list.iter().any(|held| if dlc { held == id } else { same_mod_id(held, id) });
+            for id in ids {
                 if held(absent, id) || held(order, id) {
                     continue;
                 }
-                let after = ids[..at].iter().rev().find_map(|before| order.iter().position(|held| if dlc { held == before } else { same_mod_id(held, before) }));
+                let at = reference.iter().position(|seen| if dlc { seen == id } else { same_mod_id(seen, id) }).unwrap_or(reference.len());
+                let after = reference[..at].iter().rev().find_map(|before| order.iter().position(|held| if dlc { held == before } else { same_mod_id(held, before) }));
                 order.insert(after.map_or(0, |after| after + 1), id.clone());
             }
         }

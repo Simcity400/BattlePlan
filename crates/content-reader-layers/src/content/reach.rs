@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use content_reader_parser::parser::{self, Item};
 
-use super::{LayerPath, ResolvedLayers, below, display, replaced_by};
+use super::{LayerPath, ResolvedLayers, below, display, fact_class, replaced_by};
 
 struct Reached {
     path: LayerPath,
@@ -16,6 +16,7 @@ pub struct Reach {
     files: Vec<Reached>,
     replaced: Vec<(LayerPath, usize)>,
     hidden: Vec<(LayerPath, usize)>,
+    uncarried: Vec<(LayerPath, usize)>,
     carried: BTreeMap<LayerPath, usize>,
     reasons: BTreeMap<usize, String>,
 }
@@ -121,13 +122,21 @@ impl Reach {
             reach.reasons.insert(index, format!("{name} could change it, and {why}"));
             for replaced in &layer.replace_paths {
                 let root = replaced.to_ascii_lowercase();
+                let mut listed = false;
                 for lower in &layers.layers[..index] {
                     for path in lower.listed_keys() {
                         let path = path.to_ascii_lowercase();
-                        if script(&path) && replaced_by(&path, &root) {
-                            reach.hidden.push((path, index));
+                        if replaced_by(&path, &root) {
+                            listed = true;
+                            if script(&path) {
+                                reach.hidden.push((path, index));
+                            }
                         }
                     }
+                }
+                let records_definitions = SCRIPT.iter().any(|suffix| fact_class(&[root.as_slice(), b"/definitions", suffix.as_bytes()].concat()));
+                if !listed && records_definitions {
+                    reach.uncarried.push((root.clone(), index));
                 }
                 reach.replaced.push((root, index));
             }
@@ -169,6 +178,10 @@ impl Reach {
             return catalogue;
         }
         let under = |path: &[u8]| folders.iter().any(|folder| below(path, folder.trim_end_matches('/').as_bytes()));
+        if let Some((root, layer)) = self.uncarried.iter().find(|(root, _)| under(root)) {
+            catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces {}, whose earlier files the recording does not carry, and {}", display(root), self.reasons[layer]));
+            return catalogue;
+        }
         if let Some((path, layer)) = self.hidden.iter().find(|(path, _)| under(path)) {
             catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces the folder holding {}, and {}", display(path), self.reasons[layer]));
             return catalogue;
@@ -235,6 +248,9 @@ mod tests {
         let screens = stack("gfx/loadingscreens");
         assert!(screens.unproven_reach().catalogue(&sprites).is_clear(), "replacing loading screens hides no sprite definition");
         assert!(screens.unproven_reach().answer(b"gfx/loadingscreens/load_1.dds").is_some(), "the art it replaces is still withheld");
+        let ideas = stack("common/ideas");
+        let unknown = ideas.unproven_reach().catalogue(&["common/ideas"]).key("base_idea").unwrap_err();
+        assert!(unknown.contains("does not carry") && unknown.contains("utility could change it"), "a replaced folder whose earlier files a pack left out withholds its catalogue: {unknown}");
         let interface = stack("interface");
         let whole = interface.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
         assert!(whole.contains("interface/base.gfx") && whole.contains("utility could change it"), "{whole}");

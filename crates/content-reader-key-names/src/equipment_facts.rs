@@ -4,6 +4,12 @@ use crate::{equipment::Database, unit_leader::needs::SubUnitNeeds};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{self, Input, put_bytes, put_u32};
 
+pub const AWAITING_VERDICT: &str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived";
+
+pub fn gather_awaiting_verdict(_: &ResolvedLayers) -> Result<Vec<u8>, String> {
+    Err(AWAITING_VERDICT.to_owned())
+}
+
 pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
     let database = Database::load_complete(layers)
         .map_err(|error| format!("the equipment database cannot be read: {error}"))?;
@@ -40,8 +46,14 @@ pub fn sub_unit_needs(pack: &facts::Pack, layers: &ResolvedLayers) -> Result<Sub
     if let Some(why) = unproven_unit_definitions(layers) {
         return Err(why);
     }
-    decode_needs(&pack.equipment_section()?)
-        .map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
+    let section = match pack.equipment_section() {
+        Err(why) if why == AWAITING_VERDICT => {
+            let tables = pack.tables()?;
+            engine_executable::executable_tables::scope(Some(tables), || gather(layers))?
+        }
+        section => section?,
+    };
+    decode_needs(&section).map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
 }
 
 pub fn encode_needs(needs: &SubUnitNeeds) -> Result<Vec<u8>, String> {
@@ -320,7 +332,15 @@ mod tests {
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
         let absent = replay_identity::Loaded { absent: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() };
         let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: absent.clone() };
-        let left_out = Arc::new(opened(write(&source, &identity, Ok(executable), &cache, &|| false, gather).unwrap().0));
+        let left_out = Arc::new(opened(write(&source, &identity, Ok(executable.clone()), &cache, &|| false, gather).unwrap().0));
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
+        let unheard = Arc::new(opened(write(&source, &identity, Ok(executable), &cache, &|| false, gather_awaiting_verdict).unwrap().0));
+        assert_eq!(unheard.equipment_section().unwrap_err(), AWAITING_VERDICT);
+        assert_eq!(
+            sub_unit_needs(&unheard, &layers).unwrap().get("infantry").unwrap(),
+            [("infantry_equipment".to_owned(), 100_000)],
+            "needs packed before the collector's verdict are read when the recording opens, under its own verdict"
+        );
         identity.verification = replay_identity::Verification::Partial {
             reason: "mod utility was not loaded by the game".into(),
             launcher: identity.roster(),

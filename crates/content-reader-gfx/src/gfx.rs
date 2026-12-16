@@ -1513,7 +1513,7 @@ impl SpriteSet {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &SpriteType)> {
-        self.sprites.iter()
+        self.sprites.iter().filter(|(name, _)| !self.refused_names.contains_key(name.as_str()) && !self.refused_names.contains_key(&name.to_ascii_lowercase()))
     }
 }
 
@@ -1975,6 +1975,7 @@ mod withheld_tests {
         let refused = sprites.refusal("GFX_shared").expect("a sprite the mod could override is withheld, never the base sprite");
         assert!(refused.contains("Utility"), "{refused}");
         assert!(sprites.lookup("GFX_shared").is_err_and(|why| why.contains("Utility")), "a lookup never hands out the base sprite the mod could override");
+        assert_eq!(sprites.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["GFX_base"], "drawable iteration, as atlases and portraits build from, leaves the withheld sprite out");
         assert_eq!(sprites.refusal("GFX_base"), None, "a sprite the mod cannot define stays");
         assert!(sprites.lookup("GFX_base").is_ok());
         let recording = layers

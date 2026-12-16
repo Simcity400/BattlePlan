@@ -122,6 +122,19 @@ mod tests {
         let resumed = reordered.with_sessions_loaded([&reordered, &first]);
         resumed.validate().expect("a mod a later session loaded rejoins the game's order, so the recording still opens");
         assert!(resumed.verification.unproven().is_some_and(|roster| roster.mods.contains(&ids[0])));
+        let mut swapped = first.clone();
+        swapped.verification = Verification::Partial {
+            reason: "the game mounted the mods in its own order".into(),
+            launcher: swapped.roster(),
+            memory: swapped.roster(),
+            loaded: Loaded { order: Roster { dlc: Vec::new(), mods: ids.iter().rev().cloned().collect() }, ..Loaded::default() },
+        };
+        let mut left_out = reordered;
+        let Verification::Partial { loaded, .. } = &mut left_out.verification else { unreachable!() };
+        loaded.order.mods = vec![ids[1].clone()];
+        let merged = left_out.with_sessions_loaded([&left_out, &swapped, &swapped]);
+        merged.validate().unwrap();
+        assert_eq!(merged.verification.unproven().map(|roster| roster.mods.clone()), Some(vec![ids[0].clone()]), "a returning mod takes the place the session that mounted it gave it, so identical later sessions agree");
         let mut unread = first.clone();
         unread.mods[1].hash = WITHHELD_LAYER_HASH;
         unread.verification = Verification::Partial {

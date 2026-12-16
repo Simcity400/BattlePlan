@@ -55,7 +55,7 @@ impl GameFacts {
                     return Ok("kept as the session packed them".to_owned());
                 }
                 let withheld = withheld?;
-                let loaded = loaded_by_the_game(&verdict, &identity, &stopping, &ending);
+                let loaded = loaded_by_the_game(&verdict, &stopping, &ending);
                 pack(&layers, withheld, loaded, &identity, &cache, &file, &stopping)
             })
             .ok();
@@ -179,13 +179,11 @@ fn facts_cache_path(
     cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
 }
 
-fn loaded_by_the_game(session: &Path, identity: &Identity, cancelled: &AtomicBool, ending: &AtomicBool) -> replay_data::identity::Loaded {
+fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBool) -> Option<replay_data::identity::Loaded> {
     loop {
         match super::content_loaded(session) {
-            Some(loaded) => return loaded.unwrap_or_default(),
-            None if cancelled.load(Ordering::Acquire) || ending.load(Ordering::Acquire) => {
-                return replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() };
-            }
+            Some(loaded) => return Some(loaded.unwrap_or_default()),
+            None if cancelled.load(Ordering::Acquire) || ending.load(Ordering::Acquire) => return None,
             None => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
     }
@@ -194,7 +192,7 @@ fn loaded_by_the_game(session: &Path, identity: &Identity, cancelled: &AtomicBoo
 fn pack(
     layers: &content_reader_layers::ResolvedLayers,
     withheld: BTreeMap<usize, String>,
-    loaded: replay_data::identity::Loaded,
+    loaded: Option<replay_data::identity::Loaded>,
     identity: &Identity,
     cache: &Path,
     file: &PathBuf,
@@ -214,6 +212,13 @@ fn pack(
         Ok(kept)
     };
     let publish = || std::fs::rename(&staged, file);
+    let heard = loaded.is_some();
+    let loaded = loaded.unwrap_or_else(|| replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() });
+    let gather_needs: fn(&content_reader_layers::ResolvedLayers) -> Result<Vec<u8>, String> = if heard {
+        content_reader_key_names::equipment_facts::gather
+    } else {
+        content_reader_key_names::equipment_facts::gather_awaiting_verdict
+    };
     let as_expected = loaded == replay_data::identity::Loaded::default();
     if withheld.is_empty()
         && as_expected
@@ -240,7 +245,7 @@ fn pack(
         let executable = executable.take().unwrap_or_else(|| Err("the executable's tables were already packed".to_owned()));
         written = Some(facts::write_to(&source, identity, executable, cache, &|| {
             cancelled.load(Ordering::Acquire)
-        }, content_reader_key_names::equipment_facts::gather, out)?);
+        }, gather_needs, out)?);
         Ok(true)
     })
     .and_then(|_| publish())

@@ -212,6 +212,9 @@ impl Renderer<'_, '_, '_> {
                     "equipment-type block operand is unsupported by the direct token reader",
                 )?);
             if !content_reader_parser::tokens::Token::c_str(value).is_rejected() {
+                if !value.starts_with(b"var:") {
+                    self.withheld("equipment", value)?;
+                }
                 cached = database.get(value);
             }
             if cached.is_none() {
@@ -233,6 +236,7 @@ impl Renderer<'_, '_, '_> {
                 .token(token)
                 .map_err(|why| why.to_string())?
                 .ok_or_else(|| format!("lexical tokens lacks equipment variable token {token}"))?;
+            self.withheld("equipment", &literal)?;
             cached = database.get(literal);
         }
         if let Some(index) = cached {
