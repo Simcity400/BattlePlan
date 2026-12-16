@@ -157,7 +157,7 @@ impl Reach {
                 let lower = path.to_ascii_lowercase();
                 let keys = if script(&lower) && layer.unproven_fact(&path).is_some() {
                     let replaced = listed_at.get(&lower).into_iter().flatten().filter(|(below, _)| *below < index);
-                    std::iter::once((index, path.clone())).chain(replaced.cloned()).try_fold(BTreeSet::new(), |mut keys, (at, path)| {
+                    std::iter::once((index, path)).chain(replaced.cloned()).try_fold(BTreeSet::new(), |mut keys, (at, path)| {
                         let bytes = ResolvedLayers::read_in(&layers.layers[at], &path).map_err(|error| format!("{} cannot be read: {error}", display(&path)))?;
                         keys.extend(keys_of(&path, &bytes)?);
                         Ok::<_, String>(keys)
