@@ -480,6 +480,7 @@ impl LayerRole {
 struct Facts {
     pack: Arc<facts::Pack>,
     layer: usize,
+    unproven: Option<Arc<str>>,
 }
 
 impl Facts {
@@ -2012,10 +2013,15 @@ impl ResolvedLayer {
         if !self.coverage.covered_path_lower(lower) {
             return Err(unproven(path, self.coverage));
         }
-        Ok(facts
-            .layer()
-            .find(path)?
-            .map(|(real, file)| (real.to_vec(), file)))
+        let found = facts.layer().find(path)?;
+        if let (Some(_), Some(reason)) = (&found, &facts.unproven) {
+            return Err(self.unproven_refusal(path, reason));
+        }
+        Ok(found.map(|(real, file)| (real.to_vec(), file)))
+    }
+
+    fn unproven_refusal(&self, path: &[u8], reason: &str) -> io::Error {
+        invalid(format!("game facts of {} at {} are withheld: {reason}", self.id, display(path)))
     }
 
     fn fact_listing_refusal(&self, prefix: &[u8], suffixes: &[String]) -> Option<io::Error> {
@@ -3000,6 +3006,20 @@ impl ResolvedLayers {
         self.generation.is_loading()
     }
 
+    pub fn unproven_layer(&self, index: usize) -> Option<&str> {
+        self.layers.get(index)?.facts.as_ref()?.unproven.as_deref()
+    }
+
+    pub fn read_unproven(&self, index: usize, relative: &[u8]) -> io::Result<Vec<u8>> {
+        let facts = self
+            .layers
+            .get(index)
+            .and_then(|layer| layer.facts.as_ref().filter(|facts| facts.unproven.is_some()))
+            .ok_or_else(|| invalid("not a layer the game did not prove"))?;
+        let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
+        facts.pack.read_payload(file).map(|(bytes, _)| bytes)
+    }
+
     pub fn release_caches(&self) {
         self.derived
             .lock()
@@ -3513,6 +3533,10 @@ impl ResolvedLayers {
                 hash.update(&recorded.hash);
                 hash.update(&[u8::from(recorded.archive), u8::from(recorded.withheld().is_some())]);
                 if let Some(reason) = recorded.withheld() {
+                    field(&mut hash, reason.as_bytes());
+                }
+                if let Some(reason) = &facts.unproven {
+                    hash.update(b"unproven");
                     field(&mut hash, reason.as_bytes());
                 }
                 if let Some(dlc_name) = &recorded.dlc_name {
@@ -5364,6 +5388,9 @@ impl ResolvedLayers {
                     .iter()
                     .any(|path| replaced_by_lower(lower, path))
                 {
+                    if let Some(reason) = layer.facts.as_ref().and_then(|facts| facts.unproven.as_deref()) {
+                        return Err(layer.unproven_refusal(relative, reason));
+                    }
                     break;
                 }
                 continue;
@@ -6351,7 +6378,7 @@ fn withhold(layer: &mut ResolvedLayer, reason: &str) {
         },
         reason,
     );
-    layer.facts = Some(Facts { pack: Arc::new(pack), layer: 0 });
+    layer.facts = Some(Facts { pack: Arc::new(pack), layer: 0, unproven: None });
 }
 
 fn named_error(kind: &str, id: &str, error: io::Error) -> io::Error {
@@ -6669,6 +6696,7 @@ pub fn playback(
             facts: Some(Facts {
                 pack: Arc::clone(&pack),
                 layer: index,
+                unproven: (recorded.withheld().is_none() && unproven(recorded)).then(|| Arc::from(UNPROVEN_LAYER)),
             }),
             id: recorded.id.clone(),
             source: LayerSource::Folder(missing.clone()),
@@ -6683,9 +6711,6 @@ pub fn playback(
             display_name: Some(layer_display_name(recorded, identity)),
             art_unmounted: None,
         };
-        if recorded.withheld().is_none() && unproven(recorded) {
-            withhold(&mut layer, UNPROVEN_LAYER);
-        }
         let mut local_unshown = None;
         match installed {
             Ok((source, descriptor)) => {
@@ -6722,9 +6747,15 @@ pub fn playback(
         if let Some(why) = local_unshown {
             unshown.push(why);
         }
-        if let Some(reason) = layer.facts.as_ref().and_then(|facts| facts.layer().withheld()) {
+        if let Some(reason) = recorded.withheld() {
             notes.push(format!(
                 "Game facts of {} are withheld: {reason}",
+                layer_name(recorded, identity)
+            ));
+        }
+        if let Some(reason) = layer.facts.as_ref().and_then(|facts| facts.unproven.as_deref()) {
+            notes.push(format!(
+                "Game facts that {} carries are withheld: {reason}",
                 layer_name(recorded, identity)
             ));
         }
@@ -7372,8 +7403,9 @@ fn gather_selected(
                 }
             };
             let Ok(descriptor) = normalize_relative(&descriptor) else {
+                let name = descriptor.rsplit(['/', '\\']).next().unwrap_or_default();
                 order_notes.push(OrderNote::naming_none(format!(
-                    "enabled mod descriptor {descriptor:?} is not a path in mod/, where the game lists mods, so the game does not mount it"
+                    "enabled mod descriptor {name:?} is not a path in mod/, where the game lists mods, so the game does not mount it"
                 )));
                 continue;
             };

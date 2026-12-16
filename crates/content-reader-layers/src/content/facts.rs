@@ -1363,17 +1363,22 @@ fn stream(
     let mut streamed = Streamed::default();
     let mut pending: Vec<u8> = Vec::new();
     let mut offset = 0u64;
-    let mut flush = |pending: &mut Vec<u8>, last: bool, streamed: &mut Streamed| -> io::Result<()> {
+    let mut emit = |raws: &[&[u8]], streamed: &mut Streamed| -> io::Result<()> {
+        for (raw, (bytes, cached)) in raws.iter().zip(compress_chunks(raws, cache, cancelled)?) {
+            spool.append(&bytes)?;
+            streamed.chunks.push((raw.len(), bytes.len()));
+            streamed.cached_chunks += usize::from(cached);
+        }
+        Ok(())
+    };
+    let batch = held.max(CHUNK_BYTES) / CHUNK_BYTES * CHUNK_BYTES;
+    let flush = |emit: &mut dyn FnMut(&[&[u8]], &mut Streamed) -> io::Result<()>, pending: &mut Vec<u8>, last: bool, streamed: &mut Streamed| -> io::Result<()> {
         let whole = if last { pending.len() } else { pending.len() / CHUNK_BYTES * CHUNK_BYTES };
         if whole == 0 {
             return Ok(());
         }
         let raws: Vec<&[u8]> = pending[..whole].chunks(CHUNK_BYTES).collect();
-        for (raw, (bytes, cached)) in raws.iter().zip(compress_chunks(&raws, cache, cancelled)?) {
-            spool.append(&bytes)?;
-            streamed.chunks.push((raw.len(), bytes.len()));
-            streamed.cached_chunks += usize::from(cached);
-        }
+        emit(&raws, streamed)?;
         pending.drain(..whole);
         Ok(())
     };
@@ -1381,9 +1386,13 @@ fn stream(
     while at < order.len() {
         let mut end = at;
         let mut planned_bytes = 0usize;
-        while end < order.len() && (end == at || planned_bytes < held) {
+        while end < order.len() {
             let (position, path, _) = &order[end];
-            planned_bytes = planned_bytes.saturating_add(planned[*position].sizes.get(path).copied().unwrap_or(0) as usize);
+            let size = planned[*position].sizes.get(path).copied().unwrap_or(0) as usize;
+            if end > at && planned_bytes.saturating_add(size) > held {
+                break;
+            }
+            planned_bytes = planned_bytes.saturating_add(size);
             end += 1;
         }
         let group = &order[at..end];
@@ -1393,32 +1402,45 @@ fn stream(
             }
             read_verified(planned[*position].layer, path, digest)
         });
-        let mut group_bytes = 0u64;
+        let mut remaining = 0u64;
         let mut contents = Vec::with_capacity(group.len());
         for ((position, _, _), bytes) in group.iter().zip(read) {
             match bytes {
                 Ok(bytes) => {
-                    group_bytes += bytes.len() as u64;
+                    remaining += bytes.len() as u64;
                     contents.push(bytes);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error.into()),
                 Err(error) => return Err(Interrupted::Layer(planned[*position].index, error.to_string())),
             }
         }
-        streamed.held_bytes = streamed.held_bytes.max(pending.len() as u64 + group_bytes);
         for ((_, _, digest), bytes) in group.iter().zip(contents) {
             streamed.files.push(FileEntry { digest: *digest, offset, length: bytes.len() as u64 });
             offset += bytes.len() as u64;
-            pending.extend_from_slice(&bytes);
+            let mut rest = bytes.as_slice();
+            if rest.len() >= CHUNK_BYTES {
+                let fill = (CHUNK_BYTES - pending.len() % CHUNK_BYTES) % CHUNK_BYTES;
+                pending.extend_from_slice(&rest[..fill]);
+                rest = &rest[fill..];
+                streamed.held_bytes = streamed.held_bytes.max(pending.len() as u64 + remaining);
+                flush(&mut emit, &mut pending, false, &mut streamed)?;
+                let whole = rest.len() / CHUNK_BYTES * CHUNK_BYTES;
+                for piece in rest[..whole].chunks(batch) {
+                    emit(&piece.chunks(CHUNK_BYTES).collect::<Vec<_>>(), &mut streamed)?;
+                }
+                rest = &rest[whole..];
+            }
+            pending.extend_from_slice(rest);
+            streamed.held_bytes = streamed.held_bytes.max(pending.len() as u64 + remaining);
+            remaining -= bytes.len() as u64;
             drop(bytes);
-            if pending.len() >= held.max(CHUNK_BYTES) {
-                flush(&mut pending, false, &mut streamed)?;
+            if pending.len() >= batch {
+                flush(&mut emit, &mut pending, false, &mut streamed)?;
             }
         }
-        flush(&mut pending, false, &mut streamed)?;
         at = end;
     }
-    flush(&mut pending, true, &mut streamed)?;
+    flush(&mut emit, &mut pending, true, &mut streamed)?;
     Ok(streamed)
 }
 
@@ -2363,7 +2385,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_the_game_did_not_prove_is_withheld_and_the_layers_above_it_still_read() {
+    fn a_layer_the_game_did_not_prove_withholds_only_the_files_it_carries() {
         let root = std::env::temp_dir().join(format!("hoi4_facts_unproven_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = root.join("cache");
@@ -2409,8 +2431,10 @@ mod tests {
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = super::super::playback(&identity, Ok(opened), &options).unwrap();
         assert_eq!(played.layers.read("common/overhaul.txt").unwrap(), b"overhaul");
-        let refused = played.layers.read("common/kept.txt").unwrap_err().to_string();
+        assert_eq!(played.layers.read("common/kept.txt").unwrap(), b"vanilla kept", "a file the layer does not carry reads through it");
+        let refused = played.layers.read("common/utility.txt").unwrap_err().to_string();
         assert!(refused.contains("utility") && refused.contains("did not prove"), "{refused}");
+        assert!(played.layers.effective_paths().is_ok(), "a listing keeps the proven layers");
         assert!(
             played.notes.iter().any(|note| note.contains("mod Utility") && note.contains("withheld")),
             "{:?}",

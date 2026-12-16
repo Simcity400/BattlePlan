@@ -94,7 +94,7 @@ impl Identity {
             let mods = unproven.mods.iter().filter(|id| self.mods.iter().any(|layer| same_mod_id(&layer.id, id)));
             match &mut merged.verification {
                 Verification::Partial { reason: held, unproven: held_unproven, .. } => {
-                    if !held.split("; ").any(|part| part == reason) {
+                    if !held.contains(reason.as_str()) {
                         held.push_str("; ");
                         held.push_str(reason);
                     }

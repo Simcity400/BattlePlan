@@ -2366,8 +2366,7 @@ pub(crate) fn capture(
             let [ready_name, detach_name, done_name, idle_name] = &names;
             let cancel_file = bin.join("collector.cancel");
             let expected_mounts = &content.expected_mounts;
-            let scripted_maps = scripted_map_demand::read(&content.layers, &content.language)
-                .map_err(|error| format!("scripted map capture demand: {error}"))?;
+            let scripted_maps = scripted_map_capture(&content)?;
             create_failure_witness(&directory, session.id, session.process_start_time)?;
             let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_notes":order_notes(&content),"expected_mounts":expected_mounts,"mount_layers":mount_layers(&content),"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
             let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
@@ -4233,6 +4232,17 @@ impl<'a> FinalizationProgress<'a> {
                 path.display()
             );
         }
+    }
+}
+
+fn scripted_map_capture(content: &GatheredContent) -> Result<Value, String> {
+    match scripted_map_demand::read(&content.layers, &content.language) {
+        Ok(demand) => Ok(demand),
+        Err(error) if !content.withheld.is_empty() => {
+            println!("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: {error}");
+            Ok(json!({"victory_point": true, "sharing_roster": true, "all_controllers": true, "controller_states": []}))
+        }
+        Err(error) => Err(format!("scripted map capture demand: {error}")),
     }
 }
 

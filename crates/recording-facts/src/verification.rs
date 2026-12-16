@@ -87,6 +87,9 @@ mod tests {
         let notice = partly_withheld(&first, [&first, &second]).unwrap();
         assert!(notice.contains(&format!("mod {}", second.mods[0].display_name)), "{notice}");
         assert!(notice.contains("out of its expected priority order"), "{notice}");
+        let merged = second.with_sessions_unproven([&first, &second, &second]);
+        let Verification::Partial { reason, .. } = &merged.verification else { unreachable!() };
+        assert_eq!(reason, "the mod was mounted out of its expected priority order", "a session's reason is kept once");
         let merged = first.with_sessions_unproven([&first, &second]);
         assert_eq!(merged.verification.unproven().map(|roster| roster.mods.clone()), Some(vec![second.mods[0].id.clone()]));
         merged.validate().unwrap();

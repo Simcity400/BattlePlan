@@ -341,6 +341,9 @@ mod tests {
         fs::write(options.user_dir.join("mod/split.mod"), r#"name="Split" path="split" archive="split.zip""#).unwrap();
         fs::create_dir_all(options.user_dir.join("split/common")).unwrap();
         fs::write(options.user_dir.join("split/common/split.txt"), "split").unwrap();
+        let content = gather(&options).unwrap();
+        let demand = super::super::scripted_map_capture(&content).expect("a withheld mod does not stop the capture");
+        assert_eq!(demand["all_controllers"], true, "{demand}");
         let (pack, _) = new_session(&options, "unprovable");
         let length = pack.len() as u64;
         let pack = facts::Pack::open(Arc::new(pack), 0, length).unwrap();

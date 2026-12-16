@@ -1487,8 +1487,11 @@ fn localisation_files(
 pub fn observe_files(layers: &ResolvedLayers, language: &str) -> io::Result<()> {
     let language = carried(layers, language);
     let files = localisation_files(layers, language)?;
-    let read = content_reader_layers::parallel::map(&files, |(_, _, path)| {
+    let read = content_reader_layers::parallel::map(&files, |(_, layer, path)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if layers.unproven_layer(*layer).is_some() {
+                return io::Result::Ok(());
+            }
             let bytes = layers.read_path(&normalize_path(path)?)?;
             content_reader_layers::content::Generation::release_source(&bytes);
             io::Result::Ok(())
@@ -1517,10 +1520,15 @@ fn read_map(
         ..Localisation::default()
     };
     let mut map: BTreeMap<Box<str>, (Option<u32>, Box<str>)> = BTreeMap::new();
+    let mut unproven: BTreeMap<usize, BTreeSet<Box<str>>> = BTreeMap::new();
     for (chunk_idx, chunk) in files.chunks(16).enumerate() {
         let base_idx = chunk_idx * 16;
-        let read = content_reader_layers::parallel::map(chunk, |(_, _, path)| {
+        let read = content_reader_layers::parallel::map(chunk, |(_, layer, path)| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if layers.unproven_layer(*layer).is_some() {
+                    let bytes = layers.read_unproven(*layer, &normalize_path(path)?)?;
+                    return io::Result::Ok(parse(&bytes));
+                }
                 let bytes = layers.read_path(&normalize_path(path)?)?;
                 let parsed = parse(&bytes);
                 content_reader_layers::content::Generation::release_source(&bytes);
@@ -1533,10 +1541,14 @@ fn read_map(
                 ))
             })
         });
-        for (offset, ((replace, _, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
+        for (offset, ((replace, layer, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
             let file_idx = (base_idx + offset) as u32;
             let parsed = parsed_res?;
             let current = String::from_utf8_lossy(path);
+            if layers.unproven_layer(*layer).is_some() {
+                unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
+                continue;
+            }
             for (key, value) in parsed.entries {
                 let key = key.into_boxed_str();
                 let value = value.into_boxed_str();
@@ -1580,6 +1592,17 @@ fn read_map(
                 );
             }
         }
+    }
+    for (layer, keys) in unproven {
+        for key in &keys {
+            map.remove(key);
+        }
+        localisation.refused.push(format!(
+            "{} texts that {} defines are withheld: {}",
+            keys.len(),
+            layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id)),
+            layers.unproven_layer(layer).unwrap_or_default()
+        ));
     }
     Ok((localisation, map))
 }
@@ -1823,6 +1846,67 @@ fn decode_memo(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_layer_the_game_did_not_prove_withholds_only_its_own_texts() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, ResolvedLayers, facts, fixtures::folder_of, playback};
+        use replay_identity::{Identity, Mod, Roster, Verification};
+        let root = std::env::temp_dir().join(format!("hoi4_localisation_unproven_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let layer = |id: &str, role, files: &[(&str, &[u8])]| {
+            let mut layer = folder_of(id, &root.join(id), files);
+            layer.role = role;
+            layer
+        };
+        let vanilla = layer("vanilla", LayerRole::Vanilla, &[
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n BASE:0 \"Base\"\n SHARED:0 \"Vanilla shared\"\n".as_bytes()),
+            ("common/defines/base.txt", b"base"),
+        ]);
+        let utility = layer("utility", LayerRole::Mod, &[
+            ("localisation/english/utility_l_english.yml", "\u{feff}l_english:\n UTILITY:0 \"Utility\"\n SHARED:0 \"Utility shared\"\n".as_bytes()),
+        ]);
+        let overhaul = layer("overhaul", LayerRole::Mod, &[
+            ("localisation/english/overhaul_l_english.yml", "\u{feff}l_english:\n OVERHAUL:0 \"Overhaul\"\n".as_bytes()),
+        ]);
+        let recorded = |id: &str, hash| Mod { id: id.into(), display_name: id.into(), declared_version: String::new(), hash };
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [5; 32],
+            exe_size: 1,
+            vanilla_hash: [6; 32],
+            dlc: Vec::new(),
+            mods: vec![recorded("utility", [7; 32]), recorded("overhaul", [8; 32])],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility, overhaul]).unwrap();
+        let source = facts::Source { layers: &layers, withheld: Default::default() };
+        let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        identity.verification = Verification::Partial {
+            reason: "mod utility was not mounted".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+        };
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
+        let played = playback(&identity, Ok(pack), &options).unwrap();
+        let localisation = super::read_packed(&played.layers, "english").unwrap();
+        assert_eq!(localisation.get("BASE"), Some("Base"), "a proven layer below keeps its names");
+        assert_eq!(localisation.get("OVERHAUL"), Some("Overhaul"), "a proven layer above keeps its names");
+        assert_eq!(localisation.get("UTILITY"), None, "the unproven layer's own text is withheld");
+        assert_eq!(localisation.get("SHARED"), None, "a text the unproven layer could change is withheld");
+        assert!(localisation.refused.iter().any(|note| note.contains("2 texts that utility defines are withheld")), "{:?}", localisation.refused);
+        assert_eq!(played.layers.read("common/defines/base.txt").unwrap(), b"base", "a file the unproven layer does not carry reads through it");
+        let refused = played.layers.read("localisation/english/utility_l_english.yml").unwrap_err().to_string();
+        assert!(refused.contains("utility") && refused.contains("withheld"), "{refused}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn an_expression_the_recording_cannot_evaluate_is_a_token_naming_what_is_missing_never_the_ellipsis_of_a_cut() {
         assert_eq!(super::elide_scripted("Eliminate [ROOT.GetAdjective] Guerrillas").as_deref(), Some("Eliminate \u{2039}adjective\u{203a} Guerrillas"));
