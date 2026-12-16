@@ -20,8 +20,14 @@ pub enum Looked {
     Failed(String),
 }
 
+pub const WITHHELD_LABEL: &str = "\u{2039}withheld\u{203a}";
+
 pub trait NameSource: Send + Sync {
     fn lookup(&self, key: &str) -> Result<Option<String>, String>;
+
+    fn withheld(&self, _key: &str) -> Option<String> {
+        None
+    }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
         if args.is_empty() {
@@ -342,10 +348,25 @@ impl Names {
         entries.insert(key.into(), value.into());
     }
 
+    fn withheld(&self, key: &str) -> Option<String> {
+        match &self.held().backing {
+            Backing::Source(source) => source.withheld(key),
+            _ => None,
+        }
+    }
+
+    fn withheld_text(&self, key: &str) -> Option<TextValue> {
+        let why = self.withheld(key)?;
+        Some(TextValue::NotRecorded(Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("withheld").expect("fixed reason"))))
+    }
+
     pub fn get(&self, key: &str) -> Result<Option<String>, String> {
         match &self.held().backing {
             Backing::Map(entries) => Ok(entries.get(key).map(|value| value.to_string())),
-            Backing::Source(source) => source.lookup(key),
+            Backing::Source(source) => match source.withheld(key) {
+                Some(why) => Err(why),
+                None => source.lookup(key),
+            },
             Backing::Unavailable(reason) => Err(reason.to_string()),
             Backing::Later(_) => Err(NOT_MADE.to_owned()),
         }
@@ -356,7 +377,10 @@ impl Names {
         match &held.backing {
             Backing::Map(_) if !args.is_empty() => Err(format!("{NO_FORMATTER} {key} with its arguments")),
             Backing::Map(_) | Backing::Unavailable(_) | Backing::Later(_) => held.get(key),
-            Backing::Source(source) => source.format(key, args),
+            Backing::Source(source) => match source.withheld(key) {
+                Some(why) => Err(why),
+                None => source.format(key, args),
+            },
         }
     }
 
@@ -373,6 +397,9 @@ impl Names {
     }
 
     pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
+        if let Some(withheld) = self.withheld_text(key) {
+            return withheld;
+        }
         let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
         match self.format(key, args) {
             Ok(Some(name)) => Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known),
@@ -394,6 +421,9 @@ impl Names {
     }
 
     pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+        if let Some(withheld) = self.withheld_text(key) {
+            return withheld;
+        }
         let Backing::Source(source) = &self.held().backing else { return self.text_with(key, args) };
         match source.look_with(key, args) {
             Looked::Plain(Some(name)) => {
@@ -411,6 +441,9 @@ impl Names {
     }
 
     pub fn text_in_occurrence(&self, key: &str, scripted: &Scripted, hour: i32, occurrence: impl FnOnce() -> Option<Occurrence>) -> TextValue {
+        if let Some(withheld) = self.withheld_text(key) {
+            return withheld;
+        }
         let Backing::Source(source) = &self.held().backing else { return self.text(key) };
         match source.look_with(key, &[]) {
             Looked::Plain(Some(name)) => {
@@ -453,6 +486,9 @@ impl Names {
     }
 
     pub fn label(&self, key: &str) -> String {
+        if self.withheld(key).is_some() {
+            return WITHHELD_LABEL.to_owned();
+        }
         match self.format(key, &[]) {
             Ok(Some(text)) if !text.trim().is_empty() => text,
             Ok(_) => key.to_owned(),
@@ -521,6 +557,27 @@ mod tests {
         names.insert("zz_carbine", "Zed Carbine Mk II");
         assert_ne!(before, digest_of(&names));
         assert_ne!(digest_of(&Names::default()), digest_of(&unavailable));
+    }
+
+    #[test]
+    fn a_withheld_name_is_a_named_state_and_never_its_raw_key() {
+        struct Withheld;
+        impl NameSource for Withheld {
+            fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+                Ok((key == "ENG").then(|| "England".to_owned()))
+            }
+            fn withheld(&self, key: &str) -> Option<String> {
+                (key == "GER").then(|| "the name GER is withheld: mod Utility defines it, and the game did not prove it loaded that mod as recorded".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        let names = Names::with_source(Arc::new(Withheld));
+        let TextValue::NotRecorded(reason) = names.text("GER") else { panic!("{:?}", names.text("GER")) };
+        assert!(format!("{reason:?}").contains("Utility"), "{reason:?}");
+        assert!(matches!(names.text_with_in("GER", &[], &Scripted::default(), Scope::Country(1), 0), TextValue::NotRecorded(_)));
+        assert!(names.get("GER").unwrap_err().contains("Utility"));
+        assert_eq!(names.label("GER"), WITHHELD_LABEL);
+        assert!(matches!(names.text("ENG"), TextValue::Known(_)));
     }
 
     #[test]

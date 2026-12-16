@@ -480,7 +480,6 @@ impl LayerRole {
 struct Facts {
     pack: Arc<facts::Pack>,
     layer: usize,
-    unproven: Option<Arc<str>>,
 }
 
 impl Facts {
@@ -705,6 +704,7 @@ pub struct ResolvedLayer {
     overlay: Option<Overlay>,
     pub display_name: Option<String>,
     pub art_unmounted: Option<String>,
+    unproven: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1127,7 +1127,7 @@ pub enum MountLayer {
     Mod(String),
 }
 
-const UNPROVEN_LAYER: &str = "the game did not prove it loaded this layer as the recording expected";
+pub const UNPROVEN_LAYER: &str = "the game did not prove it loaded this layer as the recording expected";
 
 impl GatheredContent {
     pub fn order_note(&self) -> Option<String> {
@@ -1532,7 +1532,7 @@ fn descriptor_layer(
     let descriptor_hash = descriptor_bytes.digest();
     let folder = scalar(&document, b"path")?;
     let archive = scalar(&document, b"archive")?;
-    let remote = scalar(&document, b"remote_file_id")?.filter(|id| !id.is_empty());
+    let remote = scalar(&document, b"remote_file_id").ok().flatten().filter(|id| !id.is_empty());
     let remote = remote.as_deref();
     let source = match (folder, archive) {
         (Some(folder), None) => LayerSource::Folder(source_path(
@@ -1593,6 +1593,7 @@ fn descriptor_layer(
             overlay: None,
             display_name: scalar(&document, b"name").ok().flatten().filter(|name| !name.is_empty()),
             art_unmounted: None,
+            unproven: None,
         },
         document,
     ))
@@ -2014,10 +2015,14 @@ impl ResolvedLayer {
             return Err(unproven(path, self.coverage));
         }
         let found = facts.layer().find(path)?;
-        if let (Some(_), Some(reason)) = (&found, &facts.unproven) {
+        if let (Some(_), Some(reason)) = (&found, &self.unproven) {
             return Err(self.unproven_refusal(path, reason));
         }
         Ok(found.map(|(real, file)| (real.to_vec(), file)))
+    }
+
+    fn unproven_fact(&self, path: &[u8]) -> Option<&str> {
+        self.unproven.as_deref().filter(|_| fact_class(path) && !facts::is_art(path))
     }
 
     fn unproven_refusal(&self, path: &[u8], reason: &str) -> io::Error {
@@ -2108,7 +2113,6 @@ impl ResolvedLayer {
         let facts = self
             .facts
             .as_ref()
-            .filter(|facts| facts.unproven.is_none())
             .and_then(|facts| facts.layer().paths().ok())
             .into_iter()
             .flatten();
@@ -3008,29 +3012,48 @@ impl ResolvedLayers {
     }
 
     pub fn unproven_layer(&self, index: usize) -> Option<&str> {
-        self.layers.get(index)?.facts.as_ref()?.unproven.as_deref()
+        self.layers.get(index)?.unproven.as_deref()
     }
 
     pub fn unproven_paths(&self) -> Vec<(LayerPath, usize)> {
-        self.layers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, layer)| {
-                let facts = layer.facts.as_ref().filter(|facts| facts.unproven.is_some())?;
-                Some(facts.layer().paths().ok()?.map(move |path| (path.to_vec(), index)))
-            })
-            .flatten()
-            .collect()
+        let mut paths = Vec::new();
+        for (index, layer) in self.layers.iter().enumerate() {
+            if layer.unproven.is_some() {
+                paths.extend(layer.listed_keys().filter(|path| layer.unproven_fact(path).is_some()).map(|path| (path.to_vec(), index)));
+            }
+        }
+        paths
     }
 
     pub fn read_unproven(&self, index: usize, relative: &[u8]) -> io::Result<Vec<u8>> {
-        let facts = self
+        let layer = self
             .layers
             .get(index)
-            .and_then(|layer| layer.facts.as_ref().filter(|facts| facts.unproven.is_some()))
+            .filter(|layer| layer.unproven.is_some())
             .ok_or_else(|| invalid("not a layer the game did not prove"))?;
-        let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
-        facts.pack.read_payload(file).map(|(bytes, _)| bytes)
+        match &layer.facts {
+            Some(facts) => {
+                let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
+                facts.pack.read_payload(file).map(|(bytes, _)| bytes)
+            }
+            None => facts::read_layer_file(layer, relative),
+        }
+    }
+
+    pub fn with_unproven(&self, unproven: &replay_identity::Roster, reason: &str) -> io::Result<Self> {
+        let mut marked = self.clone();
+        for layer in &mut marked.layers {
+            let named = match layer.role {
+                LayerRole::Dlc => unproven.dlc.contains(&layer.id),
+                LayerRole::Mod => unproven.mods.iter().any(|id| same_mod_id(id, &layer.id)),
+                _ => false,
+            };
+            if named && layer.facts.as_ref().is_none_or(|facts| facts.layer().withheld().is_none()) {
+                layer.unproven = Some(Arc::from(reason));
+            }
+        }
+        marked.finish()?;
+        Ok(marked)
     }
 
     pub fn release_caches(&self) {
@@ -3548,13 +3571,14 @@ impl ResolvedLayers {
                 if let Some(reason) = recorded.withheld() {
                     field(&mut hash, reason.as_bytes());
                 }
-                if let Some(reason) = &facts.unproven {
-                    hash.update(b"unproven");
-                    field(&mut hash, reason.as_bytes());
-                }
+
                 if let Some(dlc_name) = &recorded.dlc_name {
                     field(&mut hash, dlc_name.as_bytes());
                 }
+            }
+            if let Some(reason) = &layer.unproven {
+                hash.update(b"unproven");
+                field(&mut hash, reason.as_bytes());
             }
             if let Some(reason) = &layer.art_unmounted {
                 hash.update(&[1]);
@@ -3632,6 +3656,7 @@ impl ResolvedLayers {
                 },
             )?;
         }
+        effective.retain(|path, file| self.layers[file.layer].unproven_fact(path).is_none());
         self.effective = Arc::new(EffectiveList::from_map(effective));
         Ok(())
     }
@@ -3675,6 +3700,7 @@ impl ResolvedLayers {
                 overlay: None,
                 display_name: None,
                 art_unmounted: None,
+                unproven: None,
             };
             let directory = root.join("common");
             if directory.try_exists()? {
@@ -3730,6 +3756,7 @@ impl ResolvedLayers {
                 overlay: None,
                 display_name: None,
                 art_unmounted: None,
+                unproven: None,
             };
             layer.inventory()?;
             layer.hash(&mut cache, &mut stats)?;
@@ -3818,6 +3845,7 @@ impl ResolvedLayers {
         let prefix = prefix.to_ascii_lowercase();
         let mut listed = BTreeSet::new();
         let mut hidden: Vec<(LayerPath, bool)> = Vec::new();
+        let mut masked: BTreeSet<LayerPath> = BTreeSet::new();
         for layer in self.layers.iter().rev() {
             for path in layer.listed_keys_with_prefix(&prefix) {
                 if !suffix.is_empty()
@@ -3827,7 +3855,12 @@ impl ResolvedLayers {
                     continue;
                 }
                 let lower = path.to_ascii_lowercase();
-                if !self.hides(layer, &lower)
+                if layer.unproven_fact(path).is_some() {
+                    masked.insert(lower);
+                    continue;
+                }
+                if !masked.contains(&lower)
+                    && !self.hides(layer, &lower)
                     && !hidden.iter().any(|(root, overlay)| {
                         replaced_by(&lower, root) && (!overlay || self.overlay_sees(&lower))
                     })
@@ -3973,6 +4006,7 @@ impl ResolvedLayers {
                     .map(|path| (path.to_ascii_lowercase(), layer.overlay.is_some())),
             );
         }
+        files.retain(|(answering, path)| self.layers[*answering].unproven_fact(path).is_none());
         files.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         Ok(files
             .into_iter()
@@ -5201,7 +5235,7 @@ impl ResolvedLayers {
             hasher.update(&(layer.id.len() as u64).to_le_bytes());
             hasher.update(layer.id.as_bytes());
             hasher.update(&facts.pack.fingerprint());
-            match &facts.unproven {
+            match &layer.unproven {
                 Some(reason) => {
                     hasher.update(&[1]);
                     hasher.update(&(reason.len() as u64).to_le_bytes());
@@ -5411,7 +5445,7 @@ impl ResolvedLayers {
                     .iter()
                     .any(|path| replaced_by_lower(lower, path))
                 {
-                    if let Some(reason) = layer.facts.as_ref().and_then(|facts| facts.unproven.as_deref()) {
+                    if let Some(reason) = layer.unproven_fact(relative) {
                         return Err(layer.unproven_refusal(relative, reason));
                     }
                     break;
@@ -5445,6 +5479,9 @@ impl ResolvedLayers {
                     }),
             };
             if let Some(hit) = hit {
+                if let Some(reason) = layer.unproven_fact(relative) {
+                    return Err(layer.unproven_refusal(relative, reason));
+                }
                 return Ok(Some(hit));
             }
             if layer
@@ -5820,7 +5857,7 @@ fn listed_files(
     if let Some(refusal) = layer.fact_listing_refusal(prefix, extensions) {
         return Err(refusal);
     }
-    if let Some(facts) = layer.facts.as_ref().filter(|facts| facts.unproven.is_none())
+    if let Some(facts) = &layer.facts
         && let Ok(carried) = facts.layer().paths()
     {
         for path in carried {
@@ -6332,6 +6369,25 @@ pub(super) fn native_mod_order<T>(mut selected: Vec<Ordered<T>>, shared_names: &
     weighted.into_iter().map(|(_, entry)| entry).collect()
 }
 
+fn descriptor_mounts(document: Option<&Document>, user_dir: &Path, workshop: Option<&Path>) -> String {
+    let Some(document) = document else {
+        return String::new();
+    };
+    let remote = scalar(document, b"remote_file_id").ok().flatten().filter(|id| !id.is_empty());
+    let mut found = Vec::new();
+    if let Ok(Some(folder)) = scalar(document, b"path")
+        && let Ok(path) = source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop, remote.as_deref(), Location::Folder)
+    {
+        found.push(path);
+    }
+    if let Ok(Some(archive)) = scalar(document, b"archive")
+        && let Ok(path) = source_path(user_dir, &archive, true, workshop, remote.as_deref(), Location::Archive)
+    {
+        found.push(path);
+    }
+    found.iter().filter_map(|path| path.to_str()).collect::<Vec<_>>().join("\n")
+}
+
 fn portable_reason(reason: &str, roots: &[(&Path, &str)]) -> String {
     let mut portable = reason.replace(r"\\?\", "");
     for (root, name) in roots {
@@ -6383,6 +6439,7 @@ fn withheld_layer(
         overlay: None,
         display_name: Some(display_name),
         art_unmounted: Some(reason.to_owned()),
+        unproven: None,
     };
     withhold(&mut layer, reason);
     layer
@@ -6402,7 +6459,7 @@ fn withhold(layer: &mut ResolvedLayer, reason: &str) {
         },
         reason,
     );
-    layer.facts = Some(Facts { pack: Arc::new(pack), layer: 0, unproven: None });
+    layer.facts = Some(Facts { pack: Arc::new(pack), layer: 0 });
 }
 
 fn named_error(kind: &str, id: &str, error: io::Error) -> io::Error {
@@ -6511,14 +6568,25 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
                         format!("Mod {}: recorded layer is missing", layer.id),
                     ));
                 }
-                several => match several.iter().filter(|(_, workshop)| *workshop).collect::<Vec<_>>().as_slice() {
+                several => match several
+                    .iter()
+                    .filter(|(path, _)| {
+                        let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                        !recorded.iter().any(|other| other.id != layer.id && other.id == file)
+                    })
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
                     [(path, _)] => path.clone(),
-                    _ => {
-                        return Ok(Err(format!(
-                            "Mod {}: multiple installed descriptors match the recorded id",
-                            layer.id
-                        )));
-                    }
+                    unclaimed => match unclaimed.iter().filter(|(_, workshop)| *workshop).collect::<Vec<_>>().as_slice() {
+                        [(path, _)] => path.clone(),
+                        _ => {
+                            return Ok(Err(format!(
+                                "Mod {}: multiple installed descriptors match the recorded id",
+                                layer.id
+                            )));
+                        }
+                    },
                 },
             };
             normalize_relative(text_path(
@@ -6583,6 +6651,7 @@ fn builtin_layer(
         overlay: None,
         display_name: None,
         art_unmounted: None,
+        unproven: None,
     })
 }
 
@@ -6723,7 +6792,6 @@ pub fn playback(
             facts: Some(Facts {
                 pack: Arc::clone(&pack),
                 layer: index,
-                unproven: (recorded.withheld().is_none() && unproven(recorded)).then(|| Arc::from(UNPROVEN_LAYER)),
             }),
             id: recorded.id.clone(),
             source: LayerSource::Folder(missing.clone()),
@@ -6737,7 +6805,11 @@ pub fn playback(
             overlay: None,
             display_name: Some(layer_display_name(recorded, identity)),
             art_unmounted: None,
+            unproven: None,
         };
+        if recorded.withheld().is_none() && unproven(recorded) {
+            layer.unproven = Some(Arc::from(UNPROVEN_LAYER));
+        }
         let mut local_unshown = None;
         match installed {
             Ok((source, descriptor)) => {
@@ -6780,7 +6852,7 @@ pub fn playback(
                 layer_name(recorded, identity)
             ));
         }
-        if let Some(reason) = layer.facts.as_ref().and_then(|facts| facts.unproven.as_deref()) {
+        if let Some(reason) = layer.unproven.as_deref() {
             notes.push(format!(
                 "Game facts that {} carries are withheld: {reason}",
                 layer_name(recorded, identity)
@@ -7119,9 +7191,20 @@ impl Descriptors {
                     || candidate.workshop_item.as_deref().is_some_and(|item| same_mod_id(item, id))
             })
             .collect();
+        let by_file = || {
+            let named: Vec<&visual::Candidate> = self
+                .mods
+                .iter()
+                .filter(|candidate| candidate.descriptor.file_name().is_some_and(|name| name.to_string_lossy() == id))
+                .collect();
+            match named.as_slice() {
+                [candidate] => Self::installed_candidate(candidate),
+                _ => Err("not installed".to_owned()),
+            }
+        };
         match matched.as_slice() {
             [candidate] => Self::installed_candidate(candidate),
-            [] => Err("not installed".to_owned()),
+            [] => by_file(),
             several => match several
                 .iter()
                 .filter(|candidate| candidate.workshop_item.as_deref().is_some_and(|item| same_mod_id(item, id)))
@@ -7265,6 +7348,7 @@ fn gather_selected(
             overlay: None,
             display_name: Some("base game".to_owned()),
             art_unmounted: None,
+            unproven: None,
         };
         vanilla.inventory()?;
         vanilla.hash(&mut cache, &mut stats)?;
@@ -7479,6 +7563,23 @@ fn gather_selected(
         let mut unmounted = BTreeMap::new();
         let missing = options.cache_dir.join("art-not-installed");
         let mut ids_of = BTreeMap::new();
+        let mut keepers: BTreeMap<String, Vec<(usize, bool)>> = BTreeMap::new();
+        if recorded.is_none() {
+            for (index, enabled) in selected.iter().enumerate() {
+                if let Some(document) = &enabled.document
+                    && let Ok(id) = mod_id(document, Path::new(&enabled.descriptor))
+                {
+                    keepers.entry(mod_id_key(&id).to_owned()).or_default().push((index, names_workshop_item(document, &id)));
+                }
+            }
+        }
+        let keeper = |id: &str| {
+            let claims = keepers.get(mod_id_key(id))?;
+            match claims.iter().filter(|(_, workshop)| *workshop).collect::<Vec<_>>().as_slice() {
+                [(index, _)] => Some(*index),
+                _ => claims.first().map(|(index, _)| *index),
+            }
+        };
         for (index, enabled) in selected.into_iter().enumerate() {
             let Ordered { descriptor, document, value: layer, withheld: mut reason } = enabled;
             let file = Path::new(&descriptor)
@@ -7505,7 +7606,7 @@ fn gather_selected(
                 }),
                 (None, None) => file.clone(),
             };
-            let id = if mod_ids.insert(mod_id_key(&id).to_owned()) {
+            let id = if keeper(&id).is_none_or(|keeper| keeper == index) && mod_ids.insert(mod_id_key(&id).to_owned()) {
                 id
             } else {
                 reason.get_or_insert_with(|| format!("another enabled mod already has its id {id}"));
@@ -7585,7 +7686,7 @@ fn gather_selected(
                             let (LayerSource::Folder(path) | LayerSource::Archive(path)) = &layer.source;
                             (path.to_str().unwrap_or_default().to_owned(), layer.replace_paths.clone())
                         }
-                        None => (String::new(), Vec::new()),
+                        None => (descriptor_mounts(document.as_ref(), &user_dir, workshop.as_deref()), Vec::new()),
                     };
                     unmounted.insert(layers.layers.len(), mount);
                     withheld_causes.insert(layers.layers.len(), cause);
@@ -7680,9 +7781,12 @@ fn gather_selected(
                     _ => false,
                 };
                 if named && !withheld.contains_key(&index) {
-                    let reason = UNPROVEN_LAYER.to_owned();
-                    withhold(layer, &reason);
-                    withheld.insert(index, reason);
+                    layer.unproven = Some(Arc::from(UNPROVEN_LAYER));
+                    notes.push(format!(
+                        "Game facts that {} {} carries are withheld: {UNPROVEN_LAYER}",
+                        if layer.role == LayerRole::Dlc { "DLC" } else { "mod" },
+                        layer.display_name().unwrap_or(&layer.id)
+                    ));
                 }
             }
         }

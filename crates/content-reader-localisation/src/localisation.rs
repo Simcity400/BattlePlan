@@ -34,6 +34,8 @@ fn store(text: &str) -> String {
     out
 }
 
+pub const WITHHELD_TEXT: &str = "\u{2039}withheld\u{203a}";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Localisation {
     pub language: String,
@@ -41,6 +43,7 @@ pub struct Localisation {
     pub logged: Vec<String>,
     pub refused: Vec<String>,
     pub duplicates: Vec<String>,
+    withheld: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -172,7 +175,21 @@ impl Localisation {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.entries.get(key)
+        self.entries.get(key).or_else(|| self.withheld(key).map(|_| WITHHELD_TEXT))
+    }
+
+    pub fn withholding(mut self, key: &str, reason: &str) -> Self {
+        self.withheld.retain(|(held, _)| held != key);
+        self.withheld.push((key.to_owned(), reason.to_owned()));
+        self.withheld.sort();
+        self
+    }
+
+    pub fn withheld(&self, key: &str) -> Option<&str> {
+        self.withheld
+            .binary_search_by(|(held, _)| held.as_str().cmp(key))
+            .ok()
+            .map(|at| self.withheld[at].1.as_str())
     }
 
     pub fn len(&self) -> usize {
@@ -197,6 +214,7 @@ impl Localisation {
         put_texts(out, &self.logged);
         put_texts(out, &self.refused);
         put_texts(out, &self.duplicates);
+        put_withheld(out, &self.withheld);
         match &self.entries {
             Entries::Compressed(table) => table.write(out),
             _ => {
@@ -219,6 +237,7 @@ impl Localisation {
         let logged = input.texts()?;
         let refused = input.texts()?;
         let duplicates = input.texts()?;
+        let withheld = take_withheld(&mut input)?;
         let (table, end) = content_reader_layers::kept::CompressedTable::read(&shared, input.at())?;
         Ok((
             Self {
@@ -227,6 +246,7 @@ impl Localisation {
                 logged,
                 refused,
                 duplicates,
+                withheld,
             },
             at + end,
         ))
@@ -238,6 +258,7 @@ impl Localisation {
         put_texts(out, &self.logged);
         put_texts(out, &self.refused);
         put_texts(out, &self.duplicates);
+        put_withheld(out, &self.withheld);
         let entries: Vec<(&str, &str)> = self.iter().collect();
         Table::write(
             out,
@@ -253,6 +274,7 @@ impl Localisation {
         let logged = input.texts()?;
         let refused = input.texts()?;
         let duplicates = input.texts()?;
+        let withheld = take_withheld(&mut input)?;
         let (table, end) = content_reader_layers::kept::Table::read(bytes, input.at())?;
         Ok((
             Self {
@@ -261,6 +283,7 @@ impl Localisation {
                 logged,
                 refused,
                 duplicates,
+                withheld,
             },
             end,
         ))
@@ -418,7 +441,7 @@ impl Localisation {
     ) {
         let Some(text) = std::str::from_utf8(key)
             .ok()
-            .and_then(|key| self.entries.get(key))
+            .and_then(|key| self.get(key))
         else {
             if let Some(fallbacks) = &mut out.fallbacks {
                 fallbacks.insert(format!(
@@ -1355,6 +1378,22 @@ fn merge_file(
     );
 }
 
+fn put_withheld(out: &mut Vec<u8>, withheld: &[(String, String)]) {
+    use content_reader_layers::kept::put_texts;
+    let (keys, reasons): (Vec<String>, Vec<String>) = withheld.iter().cloned().unzip();
+    put_texts(out, &keys);
+    put_texts(out, &reasons);
+}
+
+fn take_withheld(input: &mut content_reader_layers::kept::Input<'_>) -> io::Result<Vec<(String, String)>> {
+    let keys = input.texts()?;
+    let reasons = input.texts()?;
+    if keys.len() != reasons.len() {
+        return Err(invalid("kept localisation withholds texts without their reasons"));
+    }
+    Ok(keys.into_iter().zip(reasons).collect())
+}
+
 pub fn read(layers: &ResolvedLayers, language: &str) -> io::Result<Localisation> {
     let language = carried(layers, language);
     read_with(layers, language, &|bytes| parse_file(bytes, language))
@@ -1595,17 +1634,17 @@ fn read_map(
             }
         }
     }
+    let mut withheld = BTreeMap::new();
     for (layer, keys) in unproven {
+        let name = layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id));
+        let why = layers.unproven_layer(layer).unwrap_or_default();
         for key in &keys {
             map.remove(key);
+            withheld.entry(key.to_string()).or_insert_with(|| format!("the text {key} is withheld: {name} defines it, and {why}"));
         }
-        localisation.refused.push(format!(
-            "{} texts that {} defines are withheld: {}",
-            keys.len(),
-            layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id)),
-            layers.unproven_layer(layer).unwrap_or_default()
-        ));
+        localisation.refused.push(format!("{} texts that {name} defines are withheld: {why}", keys.len()));
     }
+    localisation.withheld = withheld.into_iter().collect();
     Ok((localisation, map))
 }
 
@@ -1625,7 +1664,7 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
-const PACKED_LOC_VERSION: u32 = 2;
+const PACKED_LOC_VERSION: u32 = 3;
 
 fn packed_cache_key(
     context: &[u8; 32],
@@ -1900,8 +1939,15 @@ mod tests {
         let localisation = super::read_packed(&played.layers, "english").unwrap();
         assert_eq!(localisation.get("BASE"), Some("Base"), "a proven layer below keeps its names");
         assert_eq!(localisation.get("OVERHAUL"), Some("Overhaul"), "a proven layer above keeps its names");
-        assert_eq!(localisation.get("UTILITY"), None, "the unproven layer's own text is withheld");
-        assert_eq!(localisation.get("SHARED"), None, "a text the unproven layer could change is withheld");
+        assert_eq!(localisation.get("UTILITY"), Some(super::WITHHELD_TEXT), "the unproven layer's own text is withheld by name");
+        assert_eq!(localisation.get("SHARED"), Some(super::WITHHELD_TEXT), "a text the unproven layer could change is withheld by name");
+        let why = localisation.withheld("SHARED").expect("a withheld text says why");
+        assert!(why.contains("utility") && why.contains("did not prove"), "{why}");
+        assert_eq!(localisation.withheld("BASE"), None);
+        let mut kept = Vec::new();
+        localisation.keep(&mut kept);
+        let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();
+        assert_eq!(back.withheld("UTILITY"), localisation.withheld("UTILITY"), "a kept table keeps what it withholds");
         assert!(localisation.refused.iter().any(|note| note.contains("2 texts that utility defines are withheld")), "{:?}", localisation.refused);
         assert_eq!(played.layers.read("common/defines/base.txt").unwrap(), b"base", "a file the unproven layer does not carry reads through it");
         let refused = played.layers.read("localisation/english/utility_l_english.yml").unwrap_err().to_string();

@@ -133,6 +133,7 @@ pub fn candidate(
                                 overlay: None,
                                 display_name: Some(recorded.display_name.clone()),
                                 art_unmounted: None,
+                                unproven: None,
                             };
                             (layer, document)
                         };
@@ -306,6 +307,7 @@ pub fn assemble(
         overlay: None,
         display_name: None,
         art_unmounted: None,
+        unproven: None,
     };
     let game = candidates
         .iter()

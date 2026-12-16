@@ -366,6 +366,31 @@ mod tests {
     }
 
     #[test]
+    fn recorder_oracle_names_no_text_from_a_mod_the_game_did_not_prove() {
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-unproven-naming");
+        let options = mod_stack(&root);
+        fs::create_dir_all(options.user_dir.join("changed/localisation/english")).unwrap();
+        fs::write(
+            options.user_dir.join("changed/localisation/english/changed_l_english.yml"),
+            "\u{feff}l_english:\n GER:0 \"Changed Germany\"\n",
+        )
+        .unwrap();
+        let content = gather(&options).unwrap();
+        let session = root.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let named = |state: serde_json::Value| {
+            fs::write(session.join("content.json"), serde_json::json!({ "verification": state }).to_string()).unwrap();
+            let layers = super::super::naming_layers(&content.layers, &session, || false);
+            content_reader_localisation::localisation::read(&layers, "english").unwrap()
+        };
+        assert_eq!(named(serde_json::json!({ "state": "verified" })).get("GER"), Some("Changed Germany"));
+        let partial = named(serde_json::json!({ "state": "partial", "reason": "mod changed.mod was not mounted", "unproven_dlc": [], "unproven_mods": ["changed.mod"] }));
+        assert_eq!(partial.get("GER"), Some(content_reader_localisation::localisation::WITHHELD_TEXT), "a recording is never named from a mod the game did not prove it loaded");
+        assert!(partial.refused.iter().any(|note| note.contains("Changed")), "{:?}", partial.refused);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_take_over_withholds_a_changed_mod_and_keeps_facts_already_packed() {
         let root = crate::test_support::allocation_test_directory("take-over-changed-mod-facts");
         let options = mod_stack(&root);

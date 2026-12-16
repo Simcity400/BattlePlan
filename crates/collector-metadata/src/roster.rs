@@ -506,7 +506,12 @@ fn differing_mounts<'a>(
     let mut taken = allocation::filled(expected.len(), false)?;
     let mut matched: Vec<Option<usize>> = allocation::filled(observed.len(), None)?;
     for (position, mount) in observed.iter().enumerate() {
-        let wanted = |at: usize| !taken[at] && !expected[at].is_empty() && same_mount_path(mount.as_bytes(), &expected[at]);
+        let wanted = |at: usize| {
+            !taken[at]
+                && expected[at]
+                    .split('\n')
+                    .any(|alternative| !alternative.is_empty() && same_mount_path(mount.as_bytes(), alternative))
+        };
         let found = if position < expected.len() && wanted(position) {
             Some(position)
         } else {
@@ -517,24 +522,12 @@ fn differing_mounts<'a>(
             matched[position] = Some(at);
         }
     }
-    let mut placeholders = (0..expected.len()).filter(|&at| expected[at].is_empty());
-    for (position, slot) in matched.iter_mut().enumerate() {
-        if slot.is_some() {
-            continue;
-        }
-        match placeholders.next() {
-            Some(at) => {
-                taken[at] = true;
-                *slot = Some(at);
-            }
-            None => {
-                differing.whole = whole(format_args!("{}", Unlike(MountDifference::Extra {
-                    position,
-                    observed: observed[position].as_bytes(),
-                })))?;
-                return Ok(differing);
-            }
-        }
+    if let Some(position) = matched.iter().position(Option::is_none) {
+        differing.whole = whole(format_args!("{}", Unlike(MountDifference::Extra {
+            position,
+            observed: observed[position].as_bytes(),
+        })))?;
+        return Ok(differing);
     }
     let mut out_of_order = allocation::filled(expected.len(), false)?;
     let mut highest = None::<usize>;
@@ -1346,11 +1339,18 @@ mod tests {
         assert!(reason.contains("share a display name"), "{reason}");
         assert_eq!(unproven.mods, ["top"]);
 
-        let (roster, mut value) = modded(&["C:/mods/top", "D:/unnamed/middle", "C:/mods/base", "F:/game"]);
-        let mut unnamed = expected.clone();
-        unnamed[1].clear();
-        roster.verify(&mut value, &unnamed, &layers, &files, &[]).unwrap();
+        let (roster, mut value) = modded(&["C:/mods/top", "D:/unnamed/middle.zip", "C:/mods/base", "F:/game"]);
+        let mut either = expected.clone();
+        either[1] = "D:/unnamed/middle\nD:/unnamed/middle.zip".into();
+        roster.verify(&mut value, &either, &layers, &files, &[]).unwrap();
         assert!(matches!(value.verification, Verification::Verified { .. }), "{:?}", value.verification);
+
+        let (roster, mut value) = modded(&["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"]);
+        let mut unknown = expected.clone();
+        unknown[1].clear();
+        roster.verify(&mut value, &unknown, &layers, &files, &[]).unwrap_err();
+        let Verification::Unverified { reason, .. } = &value.verification else { panic!() };
+        assert!(reason.contains("was not expected"), "a mount nothing names is never taken for a mod whose folder is unknown: {reason}");
 
         let (roster, mut value) = modded(&["C:/mods/top", "C:/mods/extra", "C:/mods/middle", "C:/mods/base", "F:/game"]);
         let reason = roster.verify(&mut value, &expected, &layers, &files, &[]).map(|()| String::new()).unwrap_or_else(|_| {

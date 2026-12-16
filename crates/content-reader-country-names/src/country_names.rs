@@ -494,6 +494,9 @@ impl<'a> CountryNames<'a> {
     }
 
     fn localised(&self, key: &str) -> Result<String, String> {
+        if let Some(why) = self.localisation.withheld(key) {
+            return Err(why.to_owned());
+        }
         self.localisation
             .localise(key.as_bytes())
             .map_err(|why| why.to_string())
@@ -1033,6 +1036,16 @@ mod tests {
             tag: tag.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_country_name_the_recording_withholds_is_refused_by_reason() {
+        let withheld = localisation(&[("ENG", "England")]).withholding("GER", "the text GER is withheld: mod Utility defines it");
+        let operands = BTreeMap::from([(1, Ok(input("GER"))), (2, Ok(input("ENG")))]);
+        let names = CountryNames::of_operands(&withheld, operands);
+        let refused = names.name(1).unwrap_err();
+        assert!(refused.contains("Utility"), "a withheld name is never a country's name: {refused}");
+        assert_eq!(names.name(2).unwrap(), "England");
     }
 
     #[test]

@@ -28,13 +28,17 @@ fn is_plain_localisation(raw: &str) -> bool {
 
 impl Recorded {
     fn unlocalised_script<'k>(&self, key: &'k str) -> Option<&'k str> {
-        (self.0.get(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
+        (self.0.get(key).is_none() && self.0.withheld(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
     }
 }
 
 impl NameSource for Recorded {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
         self.format(key, &[])
+    }
+
+    fn withheld(&self, key: &str) -> Option<String> {
+        self.0.withheld(key).map(str::to_owned)
     }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {

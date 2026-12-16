@@ -1691,7 +1691,7 @@ fn layer_identity_hash(layer: &ResolvedLayer, identity: &Identity) -> io::Result
     })
 }
 
-fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
     match &layer.source {
         LayerSource::Folder(root) => {
             let (mut file, _) = super::folder_file(root, super::folder_text(path)?)?;
@@ -2445,6 +2445,56 @@ mod tests {
             "{:?}",
             played.notes
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unproven_archive_over_a_folder_lists_no_file_a_read_refuses() {
+        let root = std::env::temp_dir().join(format!("hoi4_facts_unproven_archive_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = super::super::fixtures::folder_of(
+            "vanilla",
+            &root.join("vanilla"),
+            &[("common/foo.txt", b"vanilla foo"), ("common/kept.txt", b"vanilla kept")],
+        );
+        vanilla.role = LayerRole::Vanilla;
+        let zip_path = root.join("utility.zip");
+        std::fs::write(&zip_path, super::super::fixtures::raw_zip(&[(b"common/foo.txt", 0, b"utility foo")])).unwrap();
+        let mut utility = super::super::fixtures::archive_layer("utility", &zip_path, &[]);
+        utility.role = LayerRole::Mod;
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [9; 32],
+            exe_size: 1,
+            vanilla_hash: [10; 32],
+            dlc: Vec::new(),
+            mods: vec![replay_identity::Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [11; 32] }],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "mod utility was not mounted".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+        };
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
+        let played = super::super::playback(&identity, Ok(opened), &options).unwrap();
+        let described = played.layers.descriptor_paths("common", &[".txt"]).unwrap();
+        let effective: Vec<Vec<u8>> = played.layers.effective_paths().unwrap().map(|(path, _)| path.to_vec()).collect();
+        for path in described.iter().map(|path| path.as_bytes().to_vec()).chain(effective) {
+            played.layers.read_path(&path).unwrap_or_else(|error| panic!("{} is listed but refused: {error}", String::from_utf8_lossy(&path)));
+        }
+        assert_eq!(described.len(), 1, "only the proven file the unproven archive does not override is listed: {described:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

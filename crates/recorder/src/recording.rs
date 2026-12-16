@@ -472,6 +472,7 @@ impl FinalizingAhead {
             stop.clone(),
         );
         let layers = content.layers.clone();
+        let naming_session = session.to_owned();
         let language = localisation_language(&content.language).to_owned();
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
@@ -507,6 +508,7 @@ impl FinalizingAhead {
                         while facts_for_loc.load(Ordering::Acquire) && !stop_for_loc.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(50));
                         }
+                        let layers = naming_layers(&layers, &naming_session, || !stop_for_loc.load(Ordering::Acquire));
                         let scratch = engine_allocation::Arena::new();
                         let raw_loc = {
                             let _g = scratch.enter();
@@ -3356,6 +3358,34 @@ fn session_discarded(directory: &Path) -> bool {
     read_status(&directory.join("completed.json")).is_some_and(|value| value["discarded"] == true)
 }
 
+fn content_unproven(session: &Path) -> Option<Option<replay_data::identity::Roster>> {
+    let content = read_status(&session.join("content.json"))?;
+    let verification = &content["verification"];
+    let ids = |key: &str| -> Vec<String> {
+        verification[key].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect()
+    };
+    match verification["state"].as_str()? {
+        "partial" => Some(Some(replay_data::identity::Roster { dlc: ids("unproven_dlc"), mods: ids("unproven_mods") })),
+        "unchecked" => None,
+        _ => Some(None),
+    }
+}
+
+fn naming_layers(layers: &content_reader_layers::ResolvedLayers, session: &Path, waiting: impl Fn() -> bool) -> content_reader_layers::ResolvedLayers {
+    loop {
+        match content_unproven(session) {
+            Some(Some(unproven)) => {
+                return layers
+                    .with_unproven(&unproven, content_reader_layers::content::UNPROVEN_LAYER)
+                    .unwrap_or_else(|_| layers.clone());
+            }
+            Some(None) => return layers.clone(),
+            None if !waiting() => return layers.clone(),
+            None => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
 fn read_status(path: &Path) -> Option<Value> {
     let value = history_requests::open_shared(path)
         .and_then(std::io::read_to_string)
@@ -5561,19 +5591,29 @@ impl WaitingNames {
         if self.installed {
             self.content = cached_installed_content();
         }
-        let identity = crate::controller::session_identity(session).map_err(|error| {
+        let mut identity = crate::controller::session_identity(session).map_err(|error| {
             format!(
                 "{}: its content stack could not be read: {error}",
                 session.display()
             )
         })?;
+        if let Some(Some(unproven)) = content_unproven(session) {
+            identity.verification = replay_data::identity::Verification::Partial {
+                reason: content_reader_layers::content::UNPROVEN_LAYER.to_owned(),
+                launcher: identity.roster(),
+                memory: identity.roster(),
+                unproven,
+            };
+        }
         let installation = self
             .content
             .as_ref()
             .map(|content| (content.game_dir.clone(), content.user_dir.clone()))
             .map_err(String::clone);
         let at = match self.stacks.iter().position(|known| {
-            known.identity.same_content(&identity) && known.installation == installation
+            known.identity.same_content(&identity)
+                && known.identity.verification.unproven() == identity.verification.unproven()
+                && known.installation == installation
         }) {
             Some(at) => at,
             None => {

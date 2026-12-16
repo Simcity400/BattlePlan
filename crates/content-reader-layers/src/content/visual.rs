@@ -716,6 +716,7 @@ fn mount(
                     overlay: overlay(false),
                     display_name: Some(candidate.item.name.clone()),
                     art_unmounted: None,
+                    unproven: None,
                 };
                 if let Err(error) = layer.inventory() {
                     plan.warnings.push(not_shown(
