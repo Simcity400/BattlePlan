@@ -127,25 +127,38 @@ fn the_slope_follows_the_four_corner_heights() {
 
 #[test]
 fn instances_are_bucketed_by_palette_and_tile_and_stay_contiguous() {
-    let heights = flat();
-    let field = field(
-        &bitmap(&[(0, 0, 5), (1, 0, 5), (2, 0, 6), (3, 0, 6)]),
-        &heights,
-    );
-    assert_eq!(field.instances.len(), 4);
-    let mut covered = 0;
-    for bucket in &field.buckets {
-        assert_eq!(bucket.range.start, covered);
-        covered = bucket.range.end;
-        for index in bucket.range.clone() {
-            let instance = field.instances[index as usize];
-            assert_eq!((instance.position[0] / TILE) as u32, bucket.tile[0]);
-            assert_eq!((instance.position[2] / TILE) as u32, bucket.tile[1]);
+    let indices = bitmap(&[(0, 0, 5), (1, 0, 5), (2, 0, 6), (3, 0, 6), (10, 2, 5)]);
+    for [width, height] in [[5632, 2048], [5120, 2560], [5632, 2304]] {
+        let heights = vec![100; width as usize * height as usize];
+        let field = generate(
+            &TreeImage {
+                width: 11,
+                height: 4,
+                indices: &indices,
+            },
+            &HeightField {
+                width,
+                height,
+                values: &heights,
+            },
+        )
+        .unwrap();
+        assert_eq!(field.instances.len(), 5);
+        let mut covered = 0;
+        for bucket in &field.buckets {
+            assert_eq!(bucket.range.start, covered);
+            assert_eq!(bucket.pitch, [256, 256]);
+            covered = bucket.range.end;
+            for index in bucket.range.clone() {
+                let instance = field.instances[index as usize];
+                assert_eq!((instance.position[0] / TILE) as u32, bucket.tile[0]);
+                assert_eq!((instance.position[2] / TILE) as u32, bucket.tile[1]);
+            }
         }
+        assert_eq!(covered, field.instances.len() as u32);
+        assert!(field.buckets.iter().any(|bucket| bucket.palette == 5));
+        assert!(field.buckets.iter().any(|bucket| bucket.palette == 6));
     }
-    assert_eq!(covered, field.instances.len() as u32);
-    assert!(field.buckets.iter().any(|bucket| bucket.palette == 5));
-    assert!(field.buckets.iter().any(|bucket| bucket.palette == 6));
 }
 
 #[test]
@@ -251,6 +264,25 @@ fn nonmultiple_map_dimensions_use_integer_partitions_and_independent_bitmap_pitc
     for slope in field.instances[0].slope {
         assert!((slope - 0.1).abs() < 1e-6);
     }
+    let mut indices = vec![0; 385 * 104];
+    indices[384] = 3;
+    indices[102 * 385 + 384] = 3;
+    let field = generate(
+        &TreeImage {
+            width: 385,
+            height: 104,
+            indices: &indices,
+        },
+        &HeightField {
+            width: 770,
+            height: 520,
+            values: &values,
+        },
+    )
+    .unwrap();
+    assert_eq!(field.instances.len(), 2);
+    let tiles: Vec<_> = field.buckets.iter().map(|bucket| bucket.tile).collect();
+    assert_eq!(tiles, [[0, 1], [0, 2]]);
 }
 
 #[test]

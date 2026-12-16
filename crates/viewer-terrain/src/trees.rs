@@ -170,12 +170,6 @@ pub fn generate(image: &TreeImage<'_>, heights: &HeightField<'_>) -> io::Result<
             let tile_x = (x / pitch[0] as f32) as u32;
             let tile_z = (z / pitch[1] as f32) as u32;
             let linear = tile_z * tiles[0] + tile_x;
-            if linear >= tiles[0] * tiles[1] {
-                return Err(invalid(format!(
-                    "tree palette {palette} pixel ({tx}, {k}) addresses partition {linear} outside the {} x {} native visibility grid",
-                    tiles[0], tiles[1]
-                )));
-            }
             if k % 2 == 1 {
                 x += half[0];
             }

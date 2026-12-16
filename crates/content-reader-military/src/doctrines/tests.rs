@@ -107,6 +107,10 @@ fn doctrine_presentation_follows_layer_overrides_replacements_and_reused_objects
             "common/doctrines/subdoctrines/z.txt",
             "MIXED_SUB={name=LAST_SUB}",
         ),
+        (
+            "common/doctrines/subdoctrines/médic/a.txt",
+            "Accent_Sub={name=ACCENT}",
+        ),
     ] {
         stack.write(&addon, path, text);
     }
@@ -142,6 +146,7 @@ fn doctrine_presentation_follows_layer_overrides_replacements_and_reused_objects
     assert_eq!(grand[1].icon, b"GFX_Second");
     assert!(database.name(0, b"Hidden").unwrap().is_none());
     assert!(database.presentation(1, b"Hidden_Sub").unwrap().is_none());
+    assert!(database.name(1, b"Accent_Sub").unwrap().is_none());
     let sub = database.presentation(1, b"MIXED_SUB").unwrap().unwrap();
     assert_eq!(sub.token, b"Mixed_Sub");
     assert_eq!(sub.icon, b"GFX_Mod_Sub");

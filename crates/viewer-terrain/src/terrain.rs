@@ -421,13 +421,33 @@ mod tests {
 
     #[test]
     fn steps_for_viewport_preserves_full_terrain_detail_at_every_viewport_size() {
-        let blocks = [88, 32];
-        let eye = [2816.0, 3000.0, 1024.0];
         let copies = [0.0];
-        let map = [5632, 2048];
-        let full = steps(blocks, eye, &copies);
-        assert_eq!(steps_for_viewport(blocks, eye, &copies, [1920, 1080], map), full);
-        assert_eq!(steps_for_viewport(blocks, eye, &copies, [1280, 720], map), full);
-        assert_eq!(steps_for_viewport(blocks, eye, &copies, [415, 214], map), full);
+        for map in [[5632, 2048], [5120, 2560], [5632, 2304]] {
+            let blocks = map.map(|side| (side / SIDE) as usize);
+            let eye = [map[0] as f32 * 0.5, 3000.0, map[1] as f32 * 0.5];
+            let full = steps(blocks, eye, &copies);
+            assert_eq!(full.len(), blocks[0] * blocks[1]);
+            assert_eq!(steps_for_viewport(blocks, eye, &copies, [1920, 1080], map), full);
+            assert_eq!(steps_for_viewport(blocks, eye, &copies, [1280, 720], map), full);
+            assert_eq!(steps_for_viewport(blocks, eye, &copies, [415, 214], map), full);
+            let mut camera = map_camera([eye[0], eye[2]], 3000.0);
+            camera.map = MapSize { width: map[0], height: map[1] };
+            let Cover::Blocks(drawn) = cover_for(camera, [2560, 1440]) else {
+                panic!("{map:?} is tiled by whole blocks");
+            };
+            let mut cells = vec![0u8; blocks[0] * blocks[1]];
+            for block in drawn.iter().filter(|block| block.offset == 0.0) {
+                assert!(block.origin.iter().all(|origin| origin.is_multiple_of(SIDE * block.step)), "{block:?}");
+                let [column, row] = block.origin.map(|origin| (origin / SIDE) as usize);
+                let span = block.step as usize;
+                for row in row..(row + span).min(blocks[1]) {
+                    for column in column..(column + span).min(blocks[0]) {
+                        cells[row * blocks[0] + column] += 1;
+                    }
+                }
+            }
+            assert!(cells.iter().all(|&count| count <= 1), "{map:?}: no block drawn twice");
+            assert_eq!(cells[blocks[1] / 2 * blocks[0] + blocks[0] / 2], 1, "{map:?}: the middle is drawn");
+        }
     }
 }

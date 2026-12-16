@@ -14,7 +14,7 @@ Music entries keep the station in effect when their song is read, with a missing
 
 ## Sample decoding
 
-Match the SDL sample formats and conversion rules. WAVE accepts mono or stereo PCM, 32-bit float, G.711 and ADPCM. Unsigned 8-bit input scales by `1 / 128`, 16-bit input by `1 / 32768`, and widened 24- and 32-bit input drops the low byte and uses `1 / 8388607`. A mono frame feeds both sides. G.711 and ADPCM produce 16-bit samples. Symphonia reads IMA and Microsoft ADPCM and also decodes Ogg Vorbis music as floats.
+Match the SDL sample formats and conversion rules. WAVE accepts mono or stereo PCM, 32-bit float, G.711 and ADPCM. Float at any other width, 64-bit included, is refused by name: the game's loader refuses it too and plays nothing. Unsigned 8-bit input scales by `1 / 128`, 16-bit input by `1 / 32768`, and widened 24- and 32-bit input drops the low byte and uses `1 / 8388607`. A mono frame feeds both sides. G.711 and ADPCM produce 16-bit samples. Symphonia reads IMA and Microsoft ADPCM and also decodes Ogg Vorbis music as floats.
 
 RIFF scanning keeps the first format and data chunks and stops once it has both. A first format after data is refused. A data chunk that claims more than is present keeps the available bytes. An all-ones size denotes unknown length. Extensible WAVE must contain its full extension and a known subtype GUID. PCM and float blocks must divide a frame and G.711 blocks have one byte per channel. Before invoking the ADPCM reader, remove subsequent format chunks and adjust the RIFF length when known so the reader sees the format SDL keeps.
 
