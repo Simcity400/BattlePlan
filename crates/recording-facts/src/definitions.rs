@@ -324,7 +324,7 @@ pub struct Decoded {
     occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
-    guis: RwLock<HashMap<String, Result<Arc<Guis>, String>>>,
+    guis: RwLock<HashMap<String, Arc<OnceLock<Result<Arc<Guis>, String>>>>>,
     gui_icon_sprites: RwLock<HashMap<(String, String), Result<Option<String>, String>>>,
     medals: Loaded<Medals>,
     ace_events: Loaded<AceEvents>,
@@ -1140,20 +1140,27 @@ impl Decoded {
     }
 
     fn gui_window(&self, from: &dyn Holder, window: &str) -> Result<Arc<Guis>, String> {
-        if let Some(found) = self.guis.read().unwrap_or_else(PoisonError::into_inner).get(window) {
-            return found.clone();
+        let cell = {
+            let guard = self.guis.read().unwrap_or_else(PoisonError::into_inner);
+            guard.get(window).cloned()
         }
-        let _loading = from.loading_guard();
-        let built = (|| {
-            let layers = from.layers()?;
-            scripted(from, || content_reader_gui::gui::native::read_window_layers(&layers, window))?
-                .map(Arc::new)
-                .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
-        })();
-        drop(_loading);
-        from.release_if_unheld();
-        let mut slot = self.guis.write().unwrap_or_else(PoisonError::into_inner);
-        slot.entry(window.to_owned()).or_insert(built).clone()
+        .unwrap_or_else(|| {
+            let mut guard = self.guis.write().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(guard.entry(window.to_owned()).or_default())
+        });
+        cell.get_or_init(|| {
+            let _loading = from.loading_guard();
+            let built = (|| {
+                let layers = from.layers()?;
+                scripted(from, || content_reader_gui::gui::native::read_window_layers(&layers, window))?
+                    .map(Arc::new)
+                    .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
+            })();
+            drop(_loading);
+            from.release_if_unheld();
+            built
+        })
+        .clone()
     }
 
     fn medals(&self, from: &dyn Holder) -> Result<&Medals, String> {
@@ -1541,7 +1548,7 @@ impl Decoded {
             hasher.update_str(icon);
             let key = hasher.finish();
             let entry_name = format!("icon_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
-            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde("gui", &entry_name, 1, key, |_| {
+            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde_lazy("gui", &entry_name, 1, key, |_| {
                 let mut warnings = Vec::new();
                 let res = self
                     .gui_window(from, window)

@@ -61,14 +61,30 @@ impl Clock {
     }
 }
 
-static SCRIPTS_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
+static RAIDS_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
+static MUSIC_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
 
-fn scripts_learned() -> Vec<Need> {
-    SCRIPTS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+fn raids_learned() -> Vec<Need> {
+    RAIDS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
-fn remember_scripts_learned(missed: &[(TableId, u64)]) {
-    let mut held = SCRIPTS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+fn music_learned() -> Vec<Need> {
+    MUSIC_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+fn remember_raids_learned(missed: &[(TableId, u64)]) {
+    if missed.is_empty() {
+        return;
+    }
+    let mut held = RAIDS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined(&mut held, missed.iter().copied());
+}
+
+fn remember_music_learned(missed: &[(TableId, u64)]) {
+    if missed.is_empty() {
+        return;
+    }
+    let mut held = MUSIC_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     joined(&mut held, missed.iter().copied());
 }
 
@@ -167,7 +183,8 @@ enum Work {
 
 struct Done {
     product: Option<Product>,
-    missed: Missed,
+    missed_raids: Missed,
+    missed_music: Missed,
     ns: u64,
     request: Request,
     independent: bool,
@@ -213,7 +230,7 @@ impl Open {
                             .flatten()
                         else {
                             let stale = Request { revision: 0, seek: 0, schema: 0, shown: wait.shown };
-                            if send.send(Done { product: None, missed: Missed::new(), ns: 0, request: stale, independent: wait.independent }).is_err() {
+                            if send.send(Done { product: None, missed_raids: Missed::new(), missed_music: Missed::new(), ns: 0, request: stale, independent: wait.independent }).is_err() {
                                 return;
                             }
                             progress();
@@ -239,19 +256,26 @@ impl Open {
                 };
                 let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
                 let started = Instant::now();
-                let mut missed = Missed::new();
+                let mut missed_raids = Missed::new();
+                let mut missed_music = Missed::new();
                 if job.campaign {
                     views.require_script_variables(Arc::make_mut(&mut job.frame));
                 }
                 let prof_t1 = prof_t0.map(|_| Instant::now());
                 let tables = job.content.tables;
                 let product = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine_executable::executable_tables::scope(tables, || evaluating.evaluate(&job, &mut missed))
+                    engine_executable::executable_tables::scope(tables, || {
+                        evaluating.evaluate(&job, &mut missed_raids, &mut missed_music)
+                    })
                 }));
                 if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     if ms >= 5.0 {
-                        let missed_names: Vec<TableId> = missed.iter().map(|&(t, _)| t).collect();
+                        let missed_names: Vec<TableId> = missed_raids
+                            .iter()
+                            .chain(missed_music.iter())
+                            .map(|&(t, _)| t)
+                            .collect();
                         eprintln!(
                             "[PROF scripts] {:.1}ms (req_vars={:.1} eval={:.1}) h={} raids={} music={} whole={} missed={} ({:?})",
                             ms,
@@ -261,14 +285,15 @@ impl Open {
                             job.raids,
                             job.music,
                             job.whole,
-                            missed.len(),
+                            missed_raids.len() + missed_music.len(),
                             missed_names,
                         );
                     }
                 }
                 let product = product.unwrap_or_else(|_| {
                     evaluating.failed(&job);
-                    missed.clear();
+                    missed_raids.clear();
+                    missed_music.clear();
                     Some(Product {
                         raids: Some(Arc::new(RaidIcons { report: RaidReport { worker_failed: true, ..Default::default() }, ..Default::default() })),
                         notes: None,
@@ -282,7 +307,7 @@ impl Open {
                 });
                 let (request, independent, ns) = (job.request, job.independent, started.elapsed().as_nanos() as u64);
                 drop(job);
-                if send.send(Done { product, missed, ns, request, independent }).is_err() {
+                if send.send(Done { product, missed_raids, missed_music, ns, request, independent }).is_err() {
                     return;
                 }
                 progress();
@@ -347,22 +372,22 @@ impl Evaluating {
         self.failed = Some(job.request.seek);
     }
 
-    fn evaluate(&mut self, job: &Job, missed: &mut Missed) -> Option<Product> {
+    fn evaluate(&mut self, job: &Job, missed_raids: &mut Missed, missed_music: &mut Missed) -> Option<Product> {
         let frame: &DecodedFrame = &job.frame;
         let ours = if job.viewer == Some(None) {
             Err("the map's vision did not resolve a viewing country".to_owned())
         } else {
-            learning(missed, || ours(frame, &job.choice)).map_err(|error| error.to_string())
+            learning(missed_raids, || ours(frame, &job.choice)).map_err(|error| error.to_string())
         };
         let viewer = ours.as_ref().ok().copied().or(job.viewer.flatten());
-        let music = if job.music { self.music(job, ours.clone(), missed) } else { None };
+        let music = if job.music { self.music(job, ours.clone(), missed_music) } else { None };
         let (raids, notes, complete) = if job.raids {
-            self.raids(job, ours, missed)
+            self.raids(job, ours, missed_raids)
         } else {
             self.chain = None;
             (None, None, true)
         };
-        if !missed.is_empty() {
+        if !missed_raids.is_empty() || !missed_music.is_empty() {
             return None;
         }
         Some(Product { raids, notes, music, hour: frame.hour, complete, request: job.request, viewer, music_evaluated: job.music })
@@ -543,7 +568,9 @@ pub struct Scripts {
     views: Option<Views>,
     shown: (bool, bool),
     choice: perspective::Choice,
+    base_needs: Vec<Need>,
     needs: Vec<Need>,
+    use_learned: bool,
     open: Option<Open>,
     product: Option<Landed<Product>>,
     policy: OrdersPolicy,
@@ -666,8 +693,9 @@ impl Scripts {
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
         ]);
-        joined(&mut needs, scripts_learned().into_iter().map(|need| (need.table, need.columns)));
-        Self::with(held, needs)
+        let mut scripts = Self::with(held, needs);
+        scripts.use_learned = true;
+        scripts
     }
 
     pub fn with(content: Held, mut needs: Vec<Need>) -> Self {
@@ -678,7 +706,9 @@ impl Scripts {
             views: None,
             shown: (false, false),
             choice: perspective::Choice::default(),
+            base_needs: needs.clone(),
             needs,
+            use_learned: false,
             open: None,
             product: None,
             policy: OrdersPolicy::Bounded,
@@ -791,15 +821,33 @@ impl Scripts {
         }
     }
 
+    fn sync_needs_for_shown(&mut self) {
+        if !self.use_learned {
+            return;
+        }
+        let mut next = self.base_needs.clone();
+        if self.shown.0 {
+            joined(&mut next, raids_learned().into_iter().map(|need| (need.table, need.columns)));
+        }
+        if self.shown.1 {
+            joined(&mut next, music_learned().into_iter().map(|need| (need.table, need.columns)));
+        }
+        self.needs = next;
+    }
+
     fn open_worker(&mut self) -> io::Result<()> {
         if self.open.is_some() || self.shown == (false, false) {
             return Ok(());
         }
-        let Some(views) = &self.views else { return Ok(()) };
         #[cfg(any(test, feature = "test-support"))]
         if self.fail_worker_start {
             return Err(io::Error::other("fixture refused the Scripts worker"));
         }
+        if self.views.is_none() {
+            return Ok(());
+        }
+        self.sync_needs_for_shown();
+        let views = self.views.as_ref().expect("checked");
         self.open = Some(Open::new(views, &self.needs)?);
         self.stats.opened += 1;
         Ok(())
@@ -835,8 +883,10 @@ impl Scripts {
         let done = done.into_inner();
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
-        remember_scripts_learned(&done.missed);
-        joined(&mut self.needs, done.missed);
+        remember_raids_learned(&done.missed_raids);
+        remember_music_learned(&done.missed_music);
+        joined(&mut self.needs, done.missed_raids);
+        joined(&mut self.needs, done.missed_music);
         let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);
         open.see(None);
@@ -1010,6 +1060,14 @@ impl Layer for Scripts {
         if shown != self.shown {
             self.shown = shown;
             self.show(None);
+            if self.use_learned {
+                self.sync_needs_for_shown();
+                if let Some(open) = &mut self.open {
+                    open.reader.declare_only_needs(&self.needs);
+                    open.see(None);
+                    (open.handed, open.handed_whole) = (false, false);
+                }
+            }
         }
         if shown == (false, false) {
             drop(self.close());

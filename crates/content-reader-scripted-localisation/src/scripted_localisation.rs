@@ -711,9 +711,7 @@ impl OnDemand {
                 }
             })
         };
-        if release_after && !self.layers.is_loading() {
-            self.layers.release_caches();
-        }
+        let _ = release_after;
         let built = Arc::new(match indexed {
             IndexedFile::Lazy { spans } => {
                 if let Some(cache_path) = self.layers.cache_entry_path("scripted_loc", &cache_name) {
@@ -913,9 +911,6 @@ impl OnDemand {
                 let _ = content_reader_layers::parallel::map(&to_index, |(i, pre)| {
                     let _ = self.index_at_with_prefetched(*i, pre.clone(), false);
                 });
-                if !self.layers.is_loading() {
-                    self.layers.release_caches();
-                }
             }
             if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
                 let total = t0.elapsed().as_secs_f64() * 1000.0;
@@ -982,9 +977,6 @@ impl OnDemand {
                     }
                 });
                 drop(bytes);
-                if !self.layers.is_loading() {
-                    self.layers.release_caches();
-                }
                 parsed
                     .entries
                     .into_iter()
@@ -1058,7 +1050,7 @@ impl LazyNames {
         }
         let &(file_idx, start, end) = self.spans.get(name)?;
         let source = self.sources.get(file_idx)?.as_ref()?;
-        let (bytes, release_layers) = match source {
+        let (bytes, _release_layers) = match source {
             LazySource::Bytes(bytes) => (bytes.clone(), false),
             LazySource::Path(path) => {
                 let layers = self.layers.as_ref()?;
@@ -1079,12 +1071,6 @@ impl LazyNames {
             }
         });
         drop(bytes);
-        if release_layers
-            && let Some(layers) = self.layers.as_ref()
-            && !layers.is_loading()
-        {
-            layers.release_caches();
-        }
         let entry = parsed
             .entries
             .into_iter()

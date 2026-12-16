@@ -259,7 +259,7 @@ impl Content {
     }
 
     fn release_if_unheld(&self, layers: &ResolvedLayers) {
-        if !self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner).hold {
+        if !layers.is_loading() && !self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner).hold {
             layers.release_caches();
             self.pack.release();
         }

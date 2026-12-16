@@ -71,6 +71,109 @@ pub fn sync_research_technologies(
     use replay_data::rows::ResearchTechnologyRow;
     const MAX_BUCKETS: usize = 8192;
     let col0 = mirror.resolve(0);
+    let live_count = mirror.live_count();
+    if live_count >= 16_384 {
+        let words = mirror.live_words();
+        if !words.is_empty() {
+            let chunk_words = words.len().div_ceil(8).max(64);
+            let ranges: Vec<(usize, usize)> = (0..words.len())
+                .step_by(chunk_words)
+                .map(|s| (s, (s + chunk_words).min(words.len())))
+                .collect();
+            let parts: Vec<Option<(Vec<Vec<(i32, u32)>>, usize)>> =
+                viewer_runtime::parallel::map(&ranges, |&(w_start, w_end)| {
+                    let mut buckets: Vec<Vec<(i32, u32)>> = Vec::with_capacity(128);
+                    let mut count = 0usize;
+                    for wi in w_start..w_end {
+                        let mut word = words[wi];
+                        let base = (wi as u32) * 64;
+                        while word != 0 {
+                            let bit = word.trailing_zeros();
+                            word &= word - 1;
+                            let slot = base + bit;
+                            let key = mirror.key(slot)?;
+                            let country = (key >> 32) as usize;
+                            if country >= MAX_BUCKETS {
+                                return None;
+                            }
+                            if country >= buckets.len() {
+                                buckets.resize_with(country + 1, Vec::new);
+                            }
+                            let cls = match col0.bits(slot) {
+                                Cell::Value(bits) => bits as u32,
+                                _ => 0,
+                            };
+                            buckets[country].push((key as u32 as i32, cls));
+                            count += 1;
+                        }
+                    }
+                    Some((buckets, count))
+                });
+            if parts.iter().all(Option::is_some) {
+                let parts: Vec<(Vec<Vec<(i32, u32)>>, usize)> =
+                    parts.into_iter().map(Option::unwrap).collect();
+                let num_buckets = parts.iter().map(|(b, _)| b.len()).max().unwrap_or(0);
+                let mut total = 0usize;
+                let mut offsets = vec![0usize; num_buckets + 1];
+                for c in 0..num_buckets {
+                    offsets[c] = total;
+                    for (b, _) in &parts {
+                        if let Some(v) = b.get(c) {
+                            total += v.len();
+                        }
+                    }
+                }
+                offsets[num_buckets] = total;
+                previous.clear();
+                previous.resize(total, ResearchTechnologyRow::default());
+                let mut slices: Vec<(usize, &mut [ResearchTechnologyRow])> = Vec::with_capacity(num_buckets);
+                let mut rest = previous.as_mut_slice();
+                for c in 0..num_buckets {
+                    let len = offsets[c + 1] - offsets[c];
+                    let (head, tail) = rest.split_at_mut(len);
+                    rest = tail;
+                    if len > 0 {
+                        slices.push((c, head));
+                    }
+                }
+                let parts_ref = &parts;
+                let slice_cells: Vec<std::cell::UnsafeCell<Option<(usize, &mut [ResearchTechnologyRow])>>> =
+                    slices.into_iter().map(|s| std::cell::UnsafeCell::new(Some(s))).collect();
+                struct SyncSlices<'a>(&'a [std::cell::UnsafeCell<Option<(usize, &'a mut [ResearchTechnologyRow])>>]);
+                // SAFETY: each index is claimed at most once via atomic index in parallel::map.
+                unsafe impl Sync for SyncSlices<'_> {}
+                impl<'a> SyncSlices<'a> {
+                    #[expect(clippy::mut_from_ref, reason = "each index is claimed at most once by parallel::map")]
+                    unsafe fn take(&self, idx: usize) -> (usize, &'a mut [ResearchTechnologyRow]) {
+                        unsafe { (*self.0[idx].get()).take().unwrap() }
+                    }
+                }
+                let sync_slices = SyncSlices(&slice_cells);
+                let indices: Vec<usize> = (0..slice_cells.len()).collect();
+                viewer_runtime::parallel::map(&indices, |&i| {
+                    let (c, dst) = unsafe { sync_slices.take(i) };
+                    let country_u32 = c as u32;
+                    let mut pos = 0usize;
+                    for (b, _) in parts_ref {
+                        if let Some(v) = b.get(c) {
+                            for &(db_idx, cls) in v {
+                                let out = &mut dst[pos];
+                                out.country = country_u32;
+                                out.database_index = db_idx;
+                                out.classifier = cls;
+                                pos += 1;
+                            }
+                        }
+                    }
+                    if dst.len() > 1 && !dst.is_sorted_by_key(|r| r.database_index as u32) {
+                        dst.sort_unstable_by_key(|r| r.database_index as u32);
+                    }
+                });
+                made.rows = total;
+                return Ok(true);
+            }
+        }
+    }
     let mut index = 0usize;
     let mut prev_key: Option<u128> = None;
     let mut in_order = true;

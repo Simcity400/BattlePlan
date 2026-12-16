@@ -368,9 +368,6 @@ fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, script
                 ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())
             });
             drop(_loading);
-            if !scripting.content.layers.is_loading() {
-                scripting.content.layers.release_caches();
-            }
             if let Some(t0) = prof_t0 {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 if ms >= 5.0 {
