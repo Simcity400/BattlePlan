@@ -581,7 +581,7 @@ fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let lines = cx.ty(st.lead_font).line_height + cx.ty(st.sub_font).line_height;
-    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + st.lead_bar_height + st.lead_pad_bottom).ceil()
+    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + draw::lead_bar(geo, cx) + st.lead_pad_bottom).ceil()
 }
 
 struct Prior<'a> {

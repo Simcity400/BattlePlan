@@ -695,6 +695,14 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let between = draw(&kit, &idle, 340.0, running.layout.extent - 1.0);
     assert_eq!(placed(&running.layout, "completed").slot.top, placed(&between.layout, "completed").slot.top, "choosing a focus never moves the completion history");
     assert_eq!(shown_as(&idle, &between.layout, "current", "sub"), Some(Shown::Exact));
+    let every = CardState { every: true, ..CardState::default() };
+    let open = draw_with(&kit, &kit.cx(), &active, None, &every, Rect::new(0.0, 0.0, 340.0, 400.0));
+    let open_idle = draw_with(&kit, &kit.cx(), &idle, None, &every, Rect::new(0.0, 0.0, 340.0, 400.0));
+    let track = |d: &Drawn| placed(&d.layout, "current").marks.iter().find_map(|mk| if let crate::Mark::Meter(row) = mk { row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { Some(rect.height()) } else { None }) } else { None });
+    assert_eq!((track(&running), track(&open)), (Some(kit.styles.meter.track_height), Some(kit.styles.meter.track_open_height)), "a running focus's progress opens with the card");
+    let lead = placed(&open.layout, "current").slot;
+    assert!(placed(&open.layout, "current").marks.iter().all(|mk| if let crate::Mark::Meter(row) = mk { row.marks.iter().all(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { rect.y1 <= lead.height + 0.5 } else { true }) } else { true }), "inside the lead row's reserved band");
+    assert_eq!(placed(&open.layout, "completed").slot.top, placed(&open_idle.layout, "completed").slot.top, "and expanded, choosing a focus still never moves the completion history");
 }
 
 #[test]

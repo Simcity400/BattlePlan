@@ -499,6 +499,11 @@ fn bar_only(row: &mut MeterRow) {
     row.marks.retain(|m| matches!(m, MeterMark::Track { .. } | MeterMark::Fill { .. } | MeterMark::Line { .. } | MeterMark::Shown { field: MeterField::Fill | MeterField::Tick(_), .. }));
 }
 
+pub fn lead_bar(geo: &Geo, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    if geo.notes { st.lead_bar_height.max(cx.styles.meter.track_open_height) } else { st.lead_bar_height }
+}
+
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named, open: false }
 }
@@ -551,7 +556,8 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
-    let bar = if i.meter.is_some() { st.lead_bar_gap + st.lead_bar_height } else { 0.0 };
+    let band = lead_bar(geo, cx);
+    let bar = if i.meter.is_some() { st.lead_bar_gap + band } else { 0.0 };
     let block_h = slot.height - st.lead_pad_top - st.lead_pad_bottom - bar;
     let mid = st.lead_pad_top + f32::midpoint(block_h, 0.0);
     let mut x = slot.x0;
@@ -575,9 +581,9 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         }
         pen.shows(Field::Figure, p.shown);
         printed.clone_from(&p.drawn);
-        let top = slot.height - st.lead_pad_bottom - st.lead_bar_height;
+        let top = slot.height - st.lead_pad_bottom - band;
         let span = (slot.x0, slot.x1);
-        let mut row = place(m, later, span, &{ let centre = top + f32::midpoint(st.lead_bar_height, 0.0); Columns { height: centre + centre, ..columns(0.0, 0.0, 0.0) } }, meter_spec, cx);
+        let mut row = place(m, later, span, &{ let centre = top + f32::midpoint(band, 0.0); Columns { height: centre + centre, open: geo.notes, ..columns(0.0, 0.0, 0.0) } }, meter_spec, cx);
         bar_only(&mut row);
         row.said = widget_core::tooltip::Seen::new();
         pen.marks.push(Mark::Meter(row));
@@ -688,7 +694,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     }
     let title_x1 = if let Some(m) = i.meter.as_mut() {
         if stacked {
-            let bar_y = height - st.lead_pad_bottom;
+            let bar_y = height - st.lead_pad_bottom - f32::midpoint(lead_bar(geo, cx) - cx.styles.meter.track_height.min(lead_bar(geo, cx)), 0.0);
             let mut row = place(m, later, (x, right), &Columns { open: geo.notes, ..columns(0.0, geo.item_meter_figure, bar_y + bar_y) }, meter_spec, cx);
             item_meter(&mut row);
             pen.said.extend(&row.said);
