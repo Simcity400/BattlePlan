@@ -289,6 +289,10 @@ pub trait EpochSink {
         Ok(())
     }
 
+    fn snapshot_bytes_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)]) -> Result<(), Refused> {
+        self.snapshot_bytes(&states, indices, &heap, spans)
+    }
+
     fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
         ordinals.iter().zip(states).zip(values).try_for_each(|((&ordinal, &state), &value)| self.change(hour, ordinal, number_cell(state, value)))
     }
@@ -404,6 +408,18 @@ impl Prior {
         match self.kind {
             ColumnKind::Number => sink.snapshot_numbers(&self.states[..keys], &self.numbers[..keys]),
             ColumnKind::Bytes => sink.snapshot_bytes(&self.states[..keys], &self.numbers[..keys], &self.heap, &self.spans),
+        }
+    }
+
+    fn emit_snapshot_owned<S: EpochSink + ?Sized>(&mut self, keys: usize, sink: &mut S) -> Result<(), Refused> {
+        match self.kind {
+            ColumnKind::Number => sink.snapshot_numbers(&self.states[..keys], &self.numbers[..keys]),
+            ColumnKind::Bytes => {
+                self.states.truncate(keys);
+                let states = std::mem::take(&mut self.states);
+                let heap = std::mem::take(&mut self.heap);
+                sink.snapshot_bytes_owned(states, &self.numbers[..keys], heap, &self.spans)
+            }
         }
     }
 
@@ -768,9 +784,11 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         let mut snapshot = Bytes::new(&raw[self.snapshot.clone()]);
         prior.decode_snapshot_chunks(&mut snapshot, keys, self.chunks.as_ref())?;
         snapshot.finish("an epoch's snapshot")?;
-        prior.emit_snapshot(keys, sink)?;
         if sink.provides_prior() {
+            prior.emit_snapshot_owned(keys, sink)?;
             *prior = Prior { kind: prior.kind, ..Prior::new() };
+        } else {
+            prior.emit_snapshot(keys, sink)?;
         }
         self.part = 0;
         self.through = self.first;

@@ -520,6 +520,34 @@ impl Plane {
         }
     }
 
+    pub fn extend_bytes_bulk_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)], missing: impl Fn(u8, i64) -> Option<u32>) {
+        if !self.states.is_empty() || !self.heap.is_empty() {
+            self.extend_bytes_bulk(&states, indices, &heap, spans, missing);
+            return;
+        }
+        self.heap = heap;
+        self.states = states;
+        if let Words::Var(dst) = &mut self.words {
+            let n = self.states.len();
+            dst.reserve(n);
+            let mut missing_reasons: Vec<(u32, u32)> = Vec::new();
+            for (at, (&state, &idx)) in self.states.iter().zip(indices).enumerate() {
+                if state == VALUE {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    dst.push(Span { at: u64::from(off), len });
+                } else {
+                    dst.push(Span { at: 0, len: 0 });
+                    if let Some(reason) = missing(state, idx) {
+                        missing_reasons.push((at as u32, reason));
+                    }
+                }
+            }
+            for (ord, reason) in missing_reasons {
+                self.set_reason(ord, reason);
+            }
+        }
+    }
+
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         let span = Span { at: self.heap.len() as u64, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) };
         self.heap.extend_from_slice(bytes);

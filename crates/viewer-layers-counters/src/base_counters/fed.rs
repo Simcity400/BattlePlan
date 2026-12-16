@@ -13,7 +13,7 @@ use viewer_counters_naval::bases::BaseValues;
 use viewer_foundation::perspective::{Choice, Vision};
 
 enum Job {
-    Reset { epoch: u64, model: Box<BaseCounters>, mirrors: Box<Mirrors> },
+    Seed { epoch: u64, work: Work },
     Frame { epoch: u64, stamp: Option<Hour>, steps: Vec<Arc<Step>>, given: Option<(Choice, Arc<Vision>)> },
 }
 
@@ -63,10 +63,10 @@ fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>) {
             },
         };
         let product = match job {
-            Job::Reset { epoch: of, mut model, mirrors } => {
+            Job::Seed { epoch: of, work: seeded } => {
                 epoch = of;
-                let _ = model.compose(&mirrors);
-                work.insert(Work { model, mirrors }).made(epoch, None, 1)
+                work = Some(seeded);
+                continue;
             }
             Job::Frame { epoch: of, .. } if of != epoch => continue,
             Job::Frame { stamp, steps, given, .. } => {
@@ -80,8 +80,8 @@ fn run(jobs: mpsc::Receiver<Job>, made: viewer_runtime::landed::Sender<Made>) {
                             (stamp, answers) = (at, answers + 1);
                         }
                         Job::Frame { .. } => {}
-                        reset @ Job::Reset { .. } => {
-                            next = Some(reset);
+                        seed @ Job::Seed { .. } => {
+                            next = Some(seed);
                             break;
                         }
                     }
@@ -241,13 +241,23 @@ impl Layer for BaseCountersFed {
             }
         }
         self.spec.vision_new.store(false, Ordering::Release);
-        let model = Box::new(self.fresh());
+        let mut model = Box::new(self.fresh());
         self.epoch += 1;
         self.owed = 0;
         self.products.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.waiting.clear();
-        self.send(Job::Reset { epoch: self.epoch, model, mirrors: copies });
-        self.exchange(true);
+        let _ = model.compose(&copies);
+        let work = Work { model, mirrors: copies };
+        let made = work.made(self.epoch, None, 0);
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Seed { epoch: self.epoch, work });
+        }
+        let (tx, rx) = viewer_runtime::landed::channel();
+        let _ = tx.send(made);
+        if let Ok(landed) = rx.try_recv() {
+            self.products.receive(landed.stamp, landed);
+        }
+        self.exchange(false);
         Ok(())
     }
 

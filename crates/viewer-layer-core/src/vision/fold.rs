@@ -633,9 +633,6 @@ impl Fold {
     }
 
     fn start_over(&mut self, reads: &Reads<'_>, _frame: u64) {
-        for t in &mut self.terms {
-            t.clear();
-        }
         self.bytes.fill(0);
         self.present.clear();
         self.held.fill(false);
@@ -673,11 +670,49 @@ impl Fold {
         self.since = None;
         self.touch_all();
         if !reads.global.fog || reads.global.failed.is_some() {
+            for t in &mut self.terms {
+                t.clear();
+            }
             return;
         }
         let mirrors = reads.mirrors;
         let keys = |table: TableId| -> Vec<u128> { mirrors.get(table).map_or_else(Vec::new, |rows| rows.rows().filter_map(|slot| rows.key(slot)).collect()) };
-        if let Some(rows) = reads.provinces {
+        if let Some(present_flags) = reads.prov_present.as_deref() {
+            let cap = present_flags.len();
+            self.present.reserve(cap);
+            for (id, &flag) in present_flags.iter().enumerate() {
+                if flag {
+                    self.present.push(id as u32);
+                }
+            }
+            let cap = self.present.last().map_or(0, |&id| id as usize + 1);
+            if self.held.len() < cap {
+                self.held.resize(cap, false);
+            } else {
+                self.held.truncate(cap);
+            }
+            self.held[..cap].copy_from_slice(&present_flags[..cap]);
+            if self.terms.len() < cap {
+                self.terms.resize_with(cap, Vec::new);
+            } else {
+                self.terms.truncate(cap);
+            }
+            if self.bytes.len() < cap {
+                self.bytes.resize(cap, 0);
+            } else {
+                self.bytes.truncate(cap);
+            }
+            if self.controller_of.len() < cap {
+                self.controller_of.resize(cap, None);
+            } else {
+                self.controller_of.truncate(cap);
+            }
+            if self.state_of.len() < cap {
+                self.state_of.resize(cap, 0);
+            } else {
+                self.state_of.truncate(cap);
+            }
+        } else if let Some(rows) = reads.provinces {
             self.present.extend(rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32));
             self.present.sort_unstable();
             self.present.dedup();
@@ -713,7 +748,6 @@ impl Fold {
         }
         let present_len = self.present.len();
         self.source_dirty.reserve(4096);
-        self.source_marked.reserve(4096);
         self.sources.reserve(4096);
         let global = reads.global;
         let content = reads.content;
@@ -745,7 +779,7 @@ impl Fold {
             }
             let allied = slot.is_some_and(&mut is_allied);
             if allied {
-                self.mark_source(Source::Controlled(id));
+                self.source_dirty.push(Source::Controlled(id));
             } else {
                 let bad_topo = row.is_some() && content.neighbors(id).is_none();
                 if bad_topo || owned.is_err() {
@@ -771,11 +805,11 @@ impl Fold {
                             Ok(Some(c)) if !is_allied(c) => {}
                             Ok(None) => {}
                             _ => {
-                                self.mark_source(Source::Occupied(key as u32));
+                                self.source_dirty.push(Source::Occupied(key as u32));
                             }
                         }
                     } else if reads.slot(owner).is_err() || reads.owned(owner).is_err() {
-                        self.mark_source(Source::Occupied(key as u32));
+                        self.source_dirty.push(Source::Occupied(key as u32));
                     }
                 }
             }
@@ -796,12 +830,12 @@ impl Fold {
                             Ok(Some(c)) if is_allied(c) => {
                                 let skip = divisions.number(cols.reveal_skip, slot).value().unwrap_or(0);
                                 if skip == 0 && prov != 0 {
-                                    self.mark_source(Source::Division(div));
+                                    self.source_dirty.push(Source::Division(div));
                                 }
                             }
                             Ok(_) => {}
                             Err(_) => {
-                                self.mark_source(Source::Division(div));
+                                self.source_dirty.push(Source::Division(div));
                             }
                         }
                     }
@@ -809,10 +843,10 @@ impl Fold {
             }
         }
         for key in keys(TableId::Fleets) {
-            self.mark_source(Source::Fleet(key as u64));
+            self.source_dirty.push(Source::Fleet(key as u64));
         }
         for key in keys(TableId::TaskForces) {
-            self.mark_source(Source::Task(key as u64));
+            self.source_dirty.push(Source::Task(key as u64));
         }
         if let Some(radars) = complete(mirrors, TableId::RadarCoverage) {
             for slot in radars.rows() {
@@ -820,18 +854,18 @@ impl Fold {
                     let raw = (key >> 32) as u32;
                     match reads.owned(raw) {
                         Ok(Some(c)) if is_allied(c) => {
-                            self.mark_source(Source::Radar(key));
+                            self.source_dirty.push(Source::Radar(key));
                         }
                         Ok(_) => {}
                         Err(_) => {
-                            self.mark_source(Source::Radar(key));
+                            self.source_dirty.push(Source::Radar(key));
                         }
                     }
                 }
             }
         }
         for source in [Source::Areas, Source::Hosts, Source::Stationed] {
-            self.mark_source(source);
+            self.source_dirty.push(source);
         }
         self.cutoffs_stale = true;
         self.tables_errors(reads);
@@ -1622,7 +1656,9 @@ impl Fold {
         }
         let mut terms_buf = Vec::with_capacity(16);
         let mut errors_buf = Vec::new();
-        if bulk && self.source_dirty.len() >= 256 {
+        let mut did_sharded_bulk = false;
+        if bulk && self.source_dirty.len() >= 256 && !self.terms.is_empty() {
+            did_sharded_bulk = true;
             let dirty = std::mem::take(&mut self.source_dirty);
             let mut par_sources = Vec::with_capacity(dirty.len());
             let mut seq_sources = Vec::new();
@@ -1634,48 +1670,96 @@ impl Fold {
                     _ => seq_sources.push(source),
                 }
             }
+            const SHARDS: usize = 12;
+            let cap = self.terms.len();
+            let stride = cap.div_ceil(SHARDS).max(1);
+            let shard_count = cap.div_ceil(stride);
             let chunk_len = par_sources.len().div_ceil(12).max(128);
             let chunks: Vec<&[Source]> = par_sources.chunks(chunk_len).collect();
             let this_ref = &*self;
             let reads_ref = &reads;
             let parts = viewer_runtime::parallel::map(&chunks, |slice| {
                 let mut src_ranges: Vec<(Source, u32, u32)> = Vec::with_capacity(slice.len());
-                let mut chunk_terms: Vec<(u32, Order, Action)> = Vec::with_capacity(slice.len() * 6);
+                let mut chunk_arena: Vec<(u32, Order)> = Vec::with_capacity(slice.len() * 6);
+                let mut buckets: Vec<Vec<(u32, Order, Action)>> = (0..shard_count)
+                    .map(|_| Vec::with_capacity((slice.len() * 6).div_ceil(shard_count)))
+                    .collect();
+                let mut overflow: Vec<(u32, Order, Action)> = Vec::new();
                 let mut chunk_errors: Vec<(Source, Vec<(ErrorKey, &'static str)>)> = Vec::new();
+                let mut local_terms: Vec<(u32, Order, Action)> = Vec::with_capacity(16);
                 let mut local_errors: Vec<(ErrorKey, &'static str)> = Vec::new();
                 for &source in *slice {
-                    let start = chunk_terms.len() as u32;
+                    local_terms.clear();
                     local_errors.clear();
-                    this_ref.generate_bulk_readonly(source, reads_ref, &mut chunk_terms, &mut local_errors);
-                    let len = chunk_terms.len() as u32 - start;
-                    if len > 0 {
-                        src_ranges.push((source, start, len));
+                    this_ref.generate_bulk_readonly(source, reads_ref, &mut local_terms, &mut local_errors);
+                    if !local_terms.is_empty() {
+                        let start = chunk_arena.len() as u32;
+                        for &(province, order, action) in &local_terms {
+                            chunk_arena.push((province, order));
+                            let at = province as usize;
+                            if at < cap {
+                                buckets[at / stride].push((province, order, action));
+                            } else {
+                                overflow.push((province, order, action));
+                            }
+                        }
+                        src_ranges.push((source, start, local_terms.len() as u32));
                     }
                     if !local_errors.is_empty() {
                         chunk_errors.push((source, std::mem::take(&mut local_errors)));
                     }
                 }
-                (src_ranges, chunk_terms, chunk_errors)
+                (src_ranges, chunk_arena, buckets, overflow, chunk_errors)
             });
-            let total_terms: usize = parts.iter().map(|(_, t, _)| t.len()).sum();
-            self.source_arena.reserve(total_terms);
-            for (src_ranges, chunk_terms, chunk_errors) in parts {
+            let dirty_per_shard = viewer_runtime::parallel::map_slice_mut(
+                &mut self.terms[..cap],
+                stride,
+                |start, terms_slice| {
+                    let shard = start / stride;
+                    for terms in terms_slice.iter_mut() {
+                        terms.clear();
+                    }
+                    for (_, _, buckets, _, _) in &parts {
+                        for &(province, order, action) in &buckets[shard] {
+                            let local = province as usize - start;
+                            terms_slice[local].push(Term { order, action });
+                        }
+                    }
+                    let mut dirty_provs = Vec::new();
+                    for (local, terms) in terms_slice.iter_mut().enumerate() {
+                        if !terms.is_empty() {
+                            if terms.len() > 1 {
+                                terms.sort_unstable_by_key(|term| term.order);
+                            }
+                            dirty_provs.push((start + local) as u32);
+                        }
+                    }
+                    dirty_provs
+                },
+            );
+            for dirty_provs in dirty_per_shard {
+                for province in dirty_provs {
+                    self.mark_province(province, frame);
+                }
+            }
+            let total_arena: usize = parts.iter().map(|(_, a, ..)| a.len()).sum();
+            self.source_arena.reserve(total_arena);
+            for (src_ranges, chunk_arena, _buckets, overflow, chunk_errors) in parts {
                 let base_arena = self.source_arena.len() as u32;
-                for &(province, order, action) in &chunk_terms {
+                self.source_arena.extend_from_slice(&chunk_arena);
+                for (source, start, len) in src_ranges {
+                    self.sources.insert(source, (base_arena + start, len));
+                }
+                for (province, order, action) in overflow {
                     let at = province as usize;
                     if at >= self.terms.len() {
                         self.terms.resize_with(at + 1, Vec::new);
                         self.bytes.resize(at + 1, 0);
                     }
                     let held = &mut self.terms[at];
-                    held.push(Term { order, action });
-                    if held.len() == 1 {
-                        self.mark_province(province, frame);
-                    }
-                    self.source_arena.push((province, order));
-                }
-                for (source, start, len) in src_ranges {
-                    self.sources.insert(source, (base_arena + start, len));
+                    let pos = held.partition_point(|term| term.order < order);
+                    held.insert(pos, Term { order, action });
+                    self.mark_province(province, frame);
                 }
                 for (source, errs) in chunk_errors {
                     self.set_errors(Owner::Source(source), errs);
@@ -1686,10 +1770,15 @@ impl Fold {
             while done < self.source_dirty.len() {
                 let source = self.source_dirty[done];
                 done += 1;
-                self.regenerate(source, &reads, frame, bulk, &mut terms_buf, &mut errors_buf);
+                self.regenerate(source, &reads, frame, false, &mut terms_buf, &mut errors_buf);
             }
             self.source_dirty.drain(..done);
         } else {
+            if bulk {
+                for t in &mut self.terms {
+                    t.clear();
+                }
+            }
             let mut done = 0;
             while done < self.source_dirty.len() {
                 let source = self.source_dirty[done];
@@ -1712,7 +1801,7 @@ impl Fold {
             self.source_arena = next;
             self.source_dead = 0;
         }
-        if bulk {
+        if bulk && !did_sharded_bulk {
             let chunk_len = self.terms.len().div_ceil(12).max(1024);
             viewer_runtime::parallel::map_slice_mut(&mut self.terms, chunk_len, |_, slice| {
                 for terms in slice {

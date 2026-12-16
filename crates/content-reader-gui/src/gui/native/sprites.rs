@@ -476,7 +476,7 @@ pub fn gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
     );
     let mut order = Vec::new();
     for path in BOOTSTRAP {
-        if content_reader_layers::content::open_request(layers, path.as_bytes())?.is_some() {
+        if layers.has_path(path.as_bytes())? {
             order.push(path.as_bytes().to_vec());
         }
     }

@@ -221,31 +221,76 @@ impl<T> PartialCollection<'_, T> {
 }
 #[derive(Debug)]
 pub struct ReferencedRows<T> {
-    rows: BTreeMap<u32, T>,
+    rows: Vec<(u32, T)>,
     table: replay_data::rows::TableId,
     unavailable: Option<Failure>,
 }
 
 impl<T> ReferencedRows<T> {
+    fn from_pairs(
+        mut rows: Vec<(u32, T)>,
+        table: replay_data::rows::TableId,
+        unavailable: Option<Failure>,
+    ) -> Self {
+        let strictly_sorted = rows.windows(2).all(|w| w[0].0 < w[1].0);
+        if !strictly_sorted {
+            rows.sort_by_key(|(k, _)| *k);
+            // Match BTreeMap::from_iter semantics: for duplicate keys, keep the last value.
+            let mut out: Vec<(u32, T)> = Vec::with_capacity(rows.len());
+            for (k, v) in rows {
+                if let Some(last) = out.last_mut()
+                    && last.0 == k
+                {
+                    last.1 = v;
+                } else {
+                    out.push((k, v));
+                }
+            }
+            rows = out;
+        }
+        Self { rows, table, unavailable }
+    }
+
     fn enumerate(&self) {
         if let Some(failure) = &self.unavailable {
             failure.resolution_failed();
         }
     }
 
-    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, u32, T> {
-        self.enumerate();
-        self.rows.iter()
+    #[inline]
+    fn get_raw(&self, id: u32) -> Option<&T> {
+        if id > 0 {
+            let guess = (id - 1) as usize;
+            if let Some((k, v)) = self.rows.get(guess)
+                && *k == id
+            {
+                return Some(v);
+            }
+        }
+        self.rows
+            .binary_search_by_key(&id, |(k, _)| *k)
+            .ok()
+            .map(|at| &self.rows[at].1)
     }
 
-    pub fn values(&self) -> std::collections::btree_map::Values<'_, u32, T> {
-        self.enumerate();
-        self.rows.values()
+    #[inline]
+    fn has_raw(&self, id: &u32) -> bool {
+        self.get_raw(*id).is_some()
     }
 
-    pub fn keys(&self) -> std::collections::btree_map::Keys<'_, u32, T> {
+    pub fn iter(&self) -> impl Iterator<Item = (&u32, &T)> {
         self.enumerate();
-        self.rows.keys()
+        self.rows.iter().map(|(k, v)| (k, v))
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.enumerate();
+        self.rows.iter().map(|(_, v)| v)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &u32> {
+        self.enumerate();
+        self.rows.iter().map(|(k, _)| k)
     }
 
     pub fn len(&self) -> usize {
@@ -259,7 +304,7 @@ impl<T> ReferencedRows<T> {
     }
 
     pub fn get(&self, id: &u32) -> Option<&T> {
-        super::refusal::reference(self.rows.get(id), *id != 0, || {
+        super::refusal::reference(self.get_raw(*id), *id != 0, || {
             self.unavailable.clone().unwrap_or_else(|| {
                 super::refusal::missing_reference(
                     self.table,
@@ -274,19 +319,12 @@ impl<T> ReferencedRows<T> {
     }
 }
 
-impl<T> std::ops::Deref for ReferencedRows<T> {
-    type Target = BTreeMap<u32, T>;
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-
 impl<'m, T> IntoIterator for &'m ReferencedRows<T> {
     type Item = (&'m u32, &'m T);
-    type IntoIter = std::collections::btree_map::Iter<'m, u32, T>;
+    type IntoIter = std::iter::Map<std::slice::Iter<'m, (u32, T)>, fn(&'m (u32, T)) -> (&'m u32, &'m T)>;
     fn into_iter(self) -> Self::IntoIter {
         self.enumerate();
-        self.rows.iter()
+        self.rows.iter().map(|(k, v)| (k, v))
     }
 }
 
@@ -1425,17 +1463,17 @@ impl<'a> World<'a> {
                             )
                         })
                     })
-                    .collect::<Result<BTreeMap<_, _>, Failure>>()
+                    .collect::<Result<Vec<_>, Failure>>()
             });
             let (rows, failed) = match rows {
                 Ok(rows) => (rows, None),
-                Err(why) => (BTreeMap::new(), Some(why)),
+                Err(why) => (Vec::new(), Some(why)),
             };
-            ReferencedRows {
+            ReferencedRows::from_pairs(
                 rows,
-                table: tables::States::ID,
-                unavailable: self.core_unavailable("States").or(failed),
-            }
+                tables::States::ID,
+                self.core_unavailable("States").or(failed),
+            )
         })
     }
 
@@ -1445,17 +1483,17 @@ impl<'a> World<'a> {
             let rows = super::refusal::deferred(|| {
                 each::<tables::Provinces>(self.province_rows)
                     .map(|row| row.map(|row| (row.id, Province::from(&*row))))
-                    .collect::<Result<BTreeMap<_, _>, Failure>>()
+                    .collect::<Result<Vec<_>, Failure>>()
             });
             let (rows, failed) = match rows {
                 Ok(rows) => (rows, None),
-                Err(why) => (BTreeMap::new(), Some(why)),
+                Err(why) => (Vec::new(), Some(why)),
             };
-            ReferencedRows {
+            ReferencedRows::from_pairs(
                 rows,
-                table: tables::Provinces::ID,
-                unavailable: self.core_unavailable("Provinces").or(failed),
-            }
+                tables::Provinces::ID,
+                self.core_unavailable("Provinces").or(failed),
+            )
         })
     }
 
@@ -3791,7 +3829,7 @@ impl<'a> World<'a> {
             fixed_round(raw)
         };
         match u32::try_from(id) {
-            Ok(id) if id > 0 && self.state_map().rows.contains_key(&id) => Ok(id),
+            Ok(id) if id > 0 && self.state_map().has_raw(&id) => Ok(id),
             Ok(id) if id > 0 && self.state_provinces.contains_key(&id) => {
                 Err(format!("state {id} is in the content but not recorded").into())
             }

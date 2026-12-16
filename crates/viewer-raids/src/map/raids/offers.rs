@@ -591,26 +591,49 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let discovery = replay_frame::frame::Discovery::current();
         let mut asked = hour.asked();
         let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts)).collect();
-        let shown: Vec<OnceLock<(Vec<Shown>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
+        let shown: Vec<OnceLock<(Vec<Shown>, _, [u64; 4])>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
+            let mut counts = [0u64; 4]; // [bld, prov, state, leader]
             let (items, found) = discovery.run(|| {
                 let mut memo = FastMap::default();
                 chunks[part]
                     .iter()
-                    .map(|&at| self.shown(status, at, &mut memo))
+                    .map(|&at| {
+                        let s = &self.targets[at].scope;
+                        if s.building_type != 0 {
+                            counts[0] += 1;
+                        } else if s.province != 0 {
+                            counts[1] += 1;
+                        } else if s.state != 0 {
+                            counts[2] += 1;
+                        } else {
+                            counts[3] += 1;
+                        }
+                        self.shown(status, at, &mut memo)
+                    })
                     .collect()
             });
-            let _ = shown[part].set((items, found));
+            let _ = shown[part].set((items, found, counts));
         });
+        let mut tot_counts = [0u64; 4];
         let shown: Vec<Vec<Shown>> = shown
             .into_iter()
             .map(|part| {
-                let (items, found) = part.into_inner().expect("every part ran");
+                let (items, found, counts) = part.into_inner().expect("every part ran");
+                for i in 0..4 {
+                    tot_counts[i] += counts[i];
+                }
                 replay_frame::frame::Discovery::credit(found);
                 items
             })
             .collect();
         let t1 = prof.then(std::time::Instant::now);
+        if let (Some(t0), Some(t1)) = (t0, t1) {
+            let ms = t1.duration_since(t0).as_secs_f64() * 1000.0;
+            if ms >= 2.0 {
+                eprintln!("[PROF raids-shown] {:.1}ms counts(bld/prov/state/ldr)={:?}", ms, tot_counts);
+            }
+        }
         let kinds: BTreeSet<usize> = shown
             .iter()
             .flatten()

@@ -1212,6 +1212,14 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         Ok(())
     }
 
+    fn snapshot_bytes_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        if matches!(self.plane.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
+            self.plane.extend_bytes_bulk_owned(states, indices, heap, spans, plain_missing);
+            return Ok(());
+        }
+        self.snapshot_bytes(&states, indices, &heap, spans)
+    }
+
     fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         match groups {
             [(hour, _), ..] if self.convert.bulk(&self.plane.words) && !self.plane.recording_events() && self.undo.is_none() => self.numbers(*hour, ordinals, states, values),

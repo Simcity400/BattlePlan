@@ -4273,6 +4273,18 @@ impl ResolvedLayers {
         self.shared_read(relative, false)
     }
 
+    pub fn has_path(&self, relative: &[u8]) -> io::Result<bool> {
+        let Some(path) = sanitize(relative) else {
+            return Ok(false);
+        };
+        let resolved = self.resolved_file(&path, false)?;
+        let Some(file) = resolved.as_ref() else {
+            return Ok(false);
+        };
+        let _release = ReleaseHandles(file);
+        Ok(true)
+    }
+
     pub fn read_pieces(&self, relative: &str, piece: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
         let path = sanitize(relative.as_bytes()).ok_or_else(|| not_found(relative.as_bytes()))?;
         if self.covered_path(&path)
@@ -4385,7 +4397,7 @@ impl ResolvedLayers {
                 Ok(ResolvedItem::Fallback(out_idx))
             }
         };
-        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 256 {
+        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 32 {
             let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
             crate::parallel::map(&indexed, |&(out_idx, raw_path)| {
                 resolve_one(out_idx, raw_path.as_ref())
