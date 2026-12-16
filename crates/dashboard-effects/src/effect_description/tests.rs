@@ -1955,7 +1955,10 @@ fn an_effect_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withhe
         ("common/opinion_modifiers/base.txt", b"base_trust = { value = 10 }"),
     ]);
     vanilla.role = LayerRole::Vanilla;
-    let mut utility = folder_of("utility", &root.join("utility"), &[("common/scripted_effects/utility.txt", b"utility_effect = { }\nshared_effect = { }")]);
+    let mut utility = folder_of("utility", &root.join("utility"), &[
+        ("common/scripted_effects/utility.txt", b"utility_effect = { }\nshared_effect = { }"),
+        ("common/units/equipment/utility.txt", b"equipments = { utility_gear = { alias = taken_alias } }"),
+    ]);
     utility.role = LayerRole::Mod;
     let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
     assert!(Withheld::read(&layers).is_none(), "content the game proved withholds nothing");
@@ -1971,5 +1974,6 @@ fn an_effect_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withhe
     }
     assert_eq!(withheld.key("scripted effects", b"base_effect"), Ok(()), "an effect the mod does not define stays described");
     assert_eq!(withheld.key("opinion modifiers", b"base_trust"), Ok(()), "a catalogue the mod does not touch stays described");
+    assert!(withheld.key("equipment", b"taken_alias").is_err(), "an alias the mod registers in its own files is withheld");
     let _ = std::fs::remove_dir_all(&root);
 }

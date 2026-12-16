@@ -217,12 +217,12 @@ impl Renderer<'_, '_, '_> {
                 selected = value;
             }
             if cached.is_none() {
-                if queued && !value.starts_with(b"var:") {
-                    self.withheld("equipment", value)?;
-                }
                 input = value;
                 queued |= input.starts_with(b"var:");
             }
+        }
+        if queued && !input.starts_with(b"var:") {
+            self.withheld("equipment", input)?;
         }
         if queued {
             cached = database.get(input);

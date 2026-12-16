@@ -502,6 +502,7 @@ fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_na
         ("common/ideas/utility.txt", b"ideas = { country = { utility_idea = { } } }"),
         ("common/continuous_focus/utility.txt", b"continuous_focus_palette = { focus = { id = utility_focus } }"),
         ("interface/utility.gfx", b"spriteTypes = { spriteType = { name = \"GFX_utility\" } }"),
+        ("common/units/equipment/convoy.txt", b"equipments = { convoy = { is_archetype = yes } }"),
     ]);
     utility.role = LayerRole::Mod;
     let mut identity = Identity {
@@ -537,6 +538,11 @@ fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_na
     assert!(base.as_ref().err().is_none_or(|why| !why.contains("Utility")), "an entry the mod cannot define stays: {base:?}");
     let refused = facts.definitions.focus_details("utility_focus", true, None).unwrap_err();
     assert!(refused.contains("Utility"), "a continuous focus the mod defines is withheld from its own catalogue: {refused}");
+    assert_eq!(
+        facts.definitions.equipment_archetypes_in_category("convoy"),
+        Ok(None),
+        "a category list the mod could change is not offered whole, so each token is classified, and checked, on its own"
+    );
     let folders = facts.definitions.research_folders();
     assert!(folders.as_ref().err().is_none_or(|why| !why.contains("Utility")), "interface sprites never withhold research folders: {folders:?}");
     let _ = std::fs::remove_dir_all(&root);

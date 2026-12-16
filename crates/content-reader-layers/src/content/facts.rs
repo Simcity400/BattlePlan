@@ -235,16 +235,14 @@ impl CarriedFiles {
     }
 
     fn paths_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let matches = move |path: &&[u8]| path.len() >= lower_prefix.len() && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix);
+        let archive = self.folded.is_empty();
         let start = self
             .folded
             .partition_point(|&idx| cmp_ascii_lower(self.path(self.entries[idx as usize]), lower_prefix) == std::cmp::Ordering::Less);
-        self.folded[start..]
-            .iter()
-            .map(|&idx| self.path(self.entries[idx as usize]))
-            .take_while(move |path| {
-                path.len() >= lower_prefix.len()
-                    && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
-            })
+        let folded = self.folded[start..].iter().map(|&idx| self.path(self.entries[idx as usize])).take_while(matches);
+        let exact = self.entries.iter().take(if archive { self.entries.len() } else { 0 }).map(|&entry| self.path(entry)).filter(matches);
+        folded.chain(exact)
     }
 
     fn file_ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -2605,7 +2603,7 @@ mod tests {
         );
         vanilla.role = LayerRole::Vanilla;
         let zip_path = root.join("utility.zip");
-        std::fs::write(&zip_path, super::super::fixtures::raw_zip(&[(b"common/foo.txt", 0, b"utility foo")])).unwrap();
+        std::fs::write(&zip_path, super::super::fixtures::raw_zip(&[(b"common/foo.txt", 0, b"utility foo"), (b"common/Only.txt", 0, b"utility only")])).unwrap();
         let mut utility = super::super::fixtures::archive_layer("utility", &zip_path, &[]);
         utility.role = LayerRole::Mod;
         let mut identity = Identity {
@@ -2625,14 +2623,25 @@ mod tests {
         let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
+        identity.verification = replay_identity::Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
+        let proven = super::super::playback(&identity, Ok(Arc::clone(&opened)), &options).unwrap();
+        for listed in [proven.layers.listed_layer_paths(b"common").unwrap(), proven.layers.listed_layer_paths_with_suffix(b"common", b".txt").unwrap()] {
+            assert!(listed.contains(b"common/Only.txt".as_slice()), "a recorded archive's files are listed by prefix, in their exact spelling: {listed:?}");
+        }
         identity.verification = replay_identity::Verification::Partial {
             reason: "mod utility was not mounted".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
             loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
-        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = super::super::playback(&identity, Ok(opened), &options).unwrap();
+        for listed in [played.layers.listed_layer_paths(b"common").unwrap(), played.layers.listed_layer_paths_with_suffix(b"common", b".txt").unwrap()] {
+            assert_eq!(listed, BTreeSet::from([b"common/kept.txt".to_vec()]), "the unproven archive's own file and the proven copy it overrides stay unlisted");
+            for path in &listed {
+                played.layers.read_path(path).unwrap();
+            }
+        }
         let described = played.layers.descriptor_paths("common", &[".txt"]).unwrap();
         let effective: Vec<Vec<u8>> = played.layers.effective_paths().unwrap().map(|(path, _)| path.to_vec()).collect();
         for path in described.iter().map(|path| path.as_bytes().to_vec()).chain(effective) {

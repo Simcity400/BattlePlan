@@ -75,10 +75,11 @@ fn keys_of(path: &[u8], bytes: &[u8]) -> Result<BTreeSet<String>, String> {
         for item in items {
             if let Some(key) = item.key.as_deref() {
                 keys.insert(String::from_utf8_lossy(key).to_ascii_lowercase());
-                if matches!(key.to_ascii_lowercase().as_slice(), b"name" | b"id" | b"token")
-                    && let Some(value) = item.value.scalar()
-                {
-                    keys.insert(String::from_utf8_lossy(parser::read_string(value)).to_ascii_lowercase());
+                if matches!(key.to_ascii_lowercase().as_slice(), b"name" | b"id" | b"token" | b"alias") {
+                    let listed = item.value.items().into_iter().flatten().filter(|entry| entry.key.is_none()).filter_map(|entry| entry.value.scalar());
+                    for value in item.value.scalar().into_iter().chain(listed) {
+                        keys.insert(String::from_utf8_lossy(parser::read_string(value)).to_ascii_lowercase());
+                    }
                 }
             }
             if depth < 4
@@ -121,6 +122,9 @@ fn script(path: &[u8]) -> bool {
 impl Reach {
     fn build(layers: &ResolvedLayers) -> Self {
         let mut reach = Reach::default();
+        if (0..layers.layers.len()).all(|index| layers.unproven_layer(index).is_none()) {
+            return reach;
+        }
         let mut listed_at: BTreeMap<LayerPath, Vec<(usize, LayerPath)>> = BTreeMap::new();
         for (index, layer) in layers.layers.iter().enumerate() {
             if layers.unproven_layer(index).is_none() {
@@ -234,6 +238,8 @@ mod tests {
     fn script_keys_lua_defines_and_unreadable_files_are_told_apart() {
         let keys = keys_of(b"common/scripted_effects/a.txt", b"my_effect = { add_stability = 0.1 } other = { name = \"GFX_x\" }").unwrap();
         assert!(keys.contains("my_effect") && keys.contains("other") && keys.contains("gfx_x"), "{keys:?}");
+        let aliases = keys_of(b"common/units/equipment/a.txt", b"equipments = { other = { alias = one_alias } more = { alias = { two_alias three_alias } } }").unwrap();
+        assert!(["one_alias", "two_alias", "three_alias"].iter().all(|alias| aliases.contains(*alias)), "an alias a definition registers is a key it defines: {aliases:?}");
         let mut defines = BTreeSet::new();
         lua_keys(b"NDefines.NMilitary.MAX_ARMY_EXPERIENCE = 600\nif a == b then end", &mut defines);
         assert!(defines.contains("max_army_experience") && !defines.contains("a"), "{defines:?}");

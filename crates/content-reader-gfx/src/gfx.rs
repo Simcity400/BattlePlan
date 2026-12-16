@@ -1465,6 +1465,9 @@ impl SpriteSet {
     }
 
     pub fn declared(&self, name: &str) -> Result<bool, String> {
+        if let Some(why) = self.withheld(name) {
+            return Err(why);
+        }
         if let Declared::Lazy(lazy) = &self.sprites {
             return lazy.0.declared(name);
         }
@@ -1472,9 +1475,16 @@ impl SpriteSet {
     }
 
     pub fn refusal(&self, name: &str) -> Option<String> {
+        if let Some(why) = self.withheld(name) {
+            return Some(why);
+        }
         if let Declared::Lazy(lazy) = &self.sprites {
             return lazy.0.refusal(name);
         }
+        None
+    }
+
+    fn withheld(&self, name: &str) -> Option<String> {
         self.refused_names
             .get(name)
             .or_else(|| self.refused_names.get(&name.to_ascii_lowercase()))
@@ -1971,6 +1981,10 @@ mod withheld_tests {
         };
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = playback(&identity, Ok(pack), &options).unwrap();
+        let lazy = super::read_lazy(&played.layers).unwrap();
+        assert!(lazy.refusal("GFX_shared").is_some_and(|why| why.contains("Utility")), "the lazy set the recorded path reads refuses the withheld sprite");
+        assert!(lazy.declared("GFX_shared").is_err_and(|why| why.contains("Utility")), "and never answers that the base sprite is declared");
+        assert_eq!(lazy.declared("GFX_base"), Ok(true));
         let sprites = super::read(&played.layers).unwrap();
         let refused = sprites.refusal("GFX_shared").expect("a sprite the mod could override is withheld, never the base sprite");
         assert!(refused.contains("Utility"), "{refused}");

@@ -2177,6 +2177,9 @@ mod source {
         }
 
         fn equipment_archetypes_in_category(&self, category: &str) -> Result<Option<Vec<String>>, String> {
+            if self.catalogue(super::EQUIPMENT)?.is_some_and(|catalogue| !catalogue.is_clear()) {
+                return Ok(None);
+            }
             let decoded = self.decoded();
             let Some(mask) = decoded.unit_category_mask(&*self.content, category)? else {
                 return Ok(Some(Vec::new()));
