@@ -367,14 +367,38 @@ impl PreparedLand {
         }
         let _span = viewer_runtime::profiling::span("land_visible_columns");
         let mut ordinal = 0;
-        let navy_size = inputs.navy_size();
-        let mut placed_columns = Vec::with_capacity(self.order.len());
-        let roots = [LAND_WINDOW, GUN_WINDOW, NAVY_WINDOW]
-            .map(|name| window(&inputs.windows.guis, name).map_err(|why| why.to_string()));
+        let land_size = inputs
+            .assets
+            .layouts
+            .land
+            .as_ref()
+            .map(|land| land.size)
+            .map_err(Clone::clone);
+        let gun_size = inputs
+            .assets
+            .layouts
+            .gun
+            .as_ref()
+            .map(|gun| gun.size)
+            .map_err(Clone::clone);
+        let navy_size = inputs
+            .navy_size()
+            .map_err(|why| format!("{NAVY_WINDOW}: {why}"));
+        let mut placed_columns = Vec::new();
+        let positioner = native_gui::GridPositioner::new(grid, holder.content, holder.position)
+            .map_err(|refusal| refused_cause(STACK_WINDOW, &refusal));
+        let root_offsets = [LAND_WINDOW, GUN_WINDOW, NAVY_WINDOW].map(|name| {
+            window(&inputs.windows.guis, name)
+                .map_err(|why| why.to_string())
+                .and_then(|root| {
+                    native_gui::GridPositioner::item_offset(root, viewport)
+                        .map_err(|refusal| refused_cause(STACK_WINDOW, &refusal))
+                })
+        });
         let styles = [false, true].map(|gun| PlateStyle::read(inputs, gun));
         let mut plates = Vec::new();
         let mut sizes = Vec::new();
-        let mut items = Vec::new();
+        let mut locals = Vec::new();
         for position in 0..self.order.len() {
             let (index, screen, _) = self.order[position];
             let world = self.groups[index].anchor;
@@ -396,13 +420,16 @@ impl PreparedLand {
                 .map(|anchor| anchor.moving(moving));
             plates.clear();
             sizes.clear();
-            items.clear();
+            locals.clear();
+            let mut has_naval = false;
             let collected = self.items[index].iter().try_for_each(|plate| {
                 let size = match plate {
-                    Plate::Land(member) => plate_size(inputs, &self.stacks[*member]),
-                    Plate::Naval(_) => navy_size
-                        .clone()
-                        .map_err(|why| format!("{NAVY_WINDOW}: {why}")),
+                    Plate::Land(member) if self.stacks[*member].gun.is_some() => gun_size.clone(),
+                    Plate::Land(_) => land_size.clone(),
+                    Plate::Naval(_) => {
+                        has_naval = true;
+                        navy_size.clone()
+                    }
                 }?;
                 plates.push((*plate, size));
                 sizes.push(size);
@@ -419,30 +446,20 @@ impl PreparedLand {
             }
             let mut below = 0i32;
             let collected = plates.iter().try_for_each(|(plate, size)| {
-                let root = match plate {
-                    Plate::Land(member) if self.stacks[*member].gun.is_some() => &roots[1],
-                    Plate::Land(_) => &roots[0],
-                    Plate::Naval(_) => &roots[2],
+                let offset = match plate {
+                    Plate::Land(member) if self.stacks[*member].gun.is_some() => &root_offsets[1],
+                    Plate::Land(_) => &root_offsets[0],
+                    Plate::Naval(_) => &root_offsets[2],
                 }
                 .as_ref()
                 .copied()
                 .map_err(Clone::clone)?;
                 below = below.wrapping_add(size[1] as i32);
-                items.push((root, [0, below]));
+                locals.push(([0, below], offset));
                 Ok::<_, String>(())
             });
-            let layout = collected.and_then(|()| {
-                native_gui::finalize_grid_positions(
-                    grid,
-                    holder.content,
-                    viewport,
-                    items.iter().copied(),
-                    holder.position,
-                )
-                .map_err(|refusal| refused_cause(STACK_WINDOW, &refusal))
-            });
-            let layout = match layout {
-                Ok(layout) => layout,
+            let positioner = match collected.and_then(|()| positioner.as_ref().map_err(Clone::clone)) {
+                Ok(positioner) => positioner,
                 Err(why) => {
                     refuse_column(
                         self.items[index].iter().copied(),
@@ -456,33 +473,39 @@ impl PreparedLand {
             let Some(screen) = column_origin(anchor, &sizes) else {
                 continue;
             };
-            let representative = self.groups[index].members[0];
-            let source = &self.icons[representative];
-            let column = Arc::new(ColumnPlacement {
-                hovered: self.hovered[index],
-                priority,
-                anchor: icon,
-                identity: (
-                    level,
-                    source.kind,
-                    source.owner,
-                    source.province,
-                    self.source_kinds[representative],
-                ),
-                count: plates.len(),
-                screen,
-                holder: holder.clone(),
-                grid: layout.origin,
+            let column_hovered = self.hovered[index];
+            let grid_origin = positioner.origin();
+            let naval_column = has_naval.then(|| {
+                let representative = self.groups[index].members[0];
+                let source = &self.icons[representative];
+                let column = Arc::new(ColumnPlacement {
+                    hovered: column_hovered,
+                    priority,
+                    anchor: icon,
+                    identity: (
+                        level,
+                        source.kind,
+                        source.owner,
+                        source.province,
+                        self.source_kinds[representative],
+                    ),
+                    count: plates.len(),
+                    screen,
+                    holder: holder.clone(),
+                    grid: grid_origin,
+                });
+                placed_columns.push(Arc::clone(&column));
+                column
             });
-            placed_columns.push(Arc::clone(&column));
-            for (plate_index, local) in layout.items.into_iter().enumerate() {
+            for (plate_index, &(slot, offset)) in locals.iter().enumerate() {
+                let local = positioner.place_slot(slot, offset);
                 let (plate, size) = plates[plate_index];
                 let place = [
-                    column.grid[0].wrapping_add(local[0]),
-                    column.grid[1].wrapping_add(local[1]),
+                    grid_origin[0].wrapping_add(local[0]),
+                    grid_origin[1].wrapping_add(local[1]),
                 ];
                 let origin = [0, 1].map(|axis| {
-                    screen[axis] as f32 + column.holder.origin[axis] + place[axis] as f32
+                    screen[axis] as f32 + holder.origin[axis] + place[axis] as f32
                 });
                 let hit_start = report.unit_hits.len();
                 let shown = match plate {
@@ -513,7 +536,7 @@ impl PreparedLand {
                         at_sea.push(AtSeaPlate {
                             member,
                             ordinal,
-                            column: Arc::clone(&column),
+                            column: Arc::clone(naval_column.as_ref().expect("naval column built")),
                             local,
                         });
                         ordinal += 1;
@@ -523,7 +546,7 @@ impl PreparedLand {
                 let Some(sprite) = drawn else {
                     continue;
                 };
-                let base = hovered_layer(priority, column.hovered, ordinal, 0);
+                let base = hovered_layer(priority, column_hovered, ordinal, 0);
                 for hit in &mut report.unit_hits[hit_start..] {
                     hit.layer = base;
                 }
@@ -571,7 +594,7 @@ impl PreparedLand {
         origin: [f32; 2],
         size: [f32; 2],
         priority: i8,
-        styles: &[PlateStyle<'_>; 2],
+        styles: &[PlateStyle; 2],
     ) -> io::Result<Option<&hovers::Sprite>> {
         let stack = &self.stacks[member];
         if !admitted(origin, size, inputs.extent()) && !abilities_on_screen(inputs, stack, origin)
@@ -649,34 +672,17 @@ impl PreparedLand {
             members: Arc::clone(&stack.divisions),
             timing: Arc::clone(&stack.timing),
         };
-        let plate_rect = style.child.filter(|_| style.takes_pointer).and_then(|child| {
-            let hq = stack.hq && stack.gun.is_none() && !stack.coarse;
-            let sprite = if hq {
-                "GFX_onmap_unit_counter_empty"
-            } else {
-                child.sprite.as_str()
-            };
-            let plain = inputs
-                .assets
-                .gui
-                .registry()
-                .sprite(sprite.as_bytes())
-                .and_then(|facts| facts.kind.plain());
-            if plain.is_some_and(|plain| plain.always_transparent) {
-                return None;
+        let plate_rect = style.takes_pointer.then(|| {
+            let hq = usize::from(stack.hq && stack.gun.is_none() && !stack.coarse);
+            match style.plate_hits[hq] {
+                PlateHit::None => None,
+                PlateHit::Alpha => {
+                    *report.land_counter_gaps.entry("count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn".into()).or_default() += 1;
+                    None
+                }
+                PlateHit::Rect([dx, dy, w, h]) => Some([origin[0] + dx, origin[1] + dy, w, h]),
             }
-            if plain.is_some_and(|plain| plain.transparence_check) {
-                *report.land_counter_gaps.entry("count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn".into()).or_default() += 1;
-                return None;
-            }
-            let size = inputs.assets.sheet(sprite)?.frame_size();
-            Some([
-                origin[0] + child.at[0],
-                origin[1] + child.at[1],
-                size[0] * child.scale,
-                size[1] * child.scale,
-            ])
-        });
+        }).flatten();
         let click = viewer_native_gui::counter_hovers::unit_hits::Hit {
             ours,
             port: false,
@@ -822,29 +828,72 @@ impl PreparedLand {
     }
 }
 
-pub struct PlateStyle<'a> {
-    authored: Option<viewer_native_gui::counter_hovers::gui_authored::Authored>,
-    takes_pointer: bool,
-    child: Option<&'a Child>,
+#[derive(Clone, Copy)]
+enum PlateHit {
+    None,
+    Alpha,
+    Rect([f32; 4]),
 }
 
-impl<'a> PlateStyle<'a> {
-    pub fn read(inputs: &CounterInputs<'a>, gun: bool) -> Self {
+pub struct PlateStyle {
+    authored: Option<viewer_native_gui::counter_hovers::gui_authored::Authored>,
+    takes_pointer: bool,
+    plate_hits: [PlateHit; 2],
+}
+
+impl PlateStyle {
+    pub fn read(inputs: &CounterInputs<'_>, gun: bool) -> Self {
         let name = if gun { GUN_WINDOW } else { LAND_WINDOW };
         let root = inputs.windows.guis.template(name);
+        let takes_pointer = root
+            .and_then(|root| root.find(content_reader_gui::gui::native::Kind::Button, "count_bg"))
+            .and_then(content_reader_gui::gui::native::Element::button)
+            .is_some_and(|button| !button.always_transparent && button.enabled);
+        let child = if gun {
+            inputs.assets.layouts.gun.as_ref().ok().map(|gun| &gun.plate)
+        } else {
+            inputs.assets.layouts.land.as_ref().ok().map(|land| &land.plate)
+        };
+        let resolve = |hq: bool| -> PlateHit {
+            if !takes_pointer {
+                return PlateHit::None;
+            }
+            let Some(child) = child else {
+                return PlateHit::None;
+            };
+            let sprite = if hq {
+                "GFX_onmap_unit_counter_empty"
+            } else {
+                child.sprite.as_str()
+            };
+            let plain = inputs
+                .assets
+                .gui
+                .registry()
+                .sprite(sprite.as_bytes())
+                .and_then(|facts| facts.kind.plain());
+            if plain.is_some_and(|plain| plain.always_transparent) {
+                return PlateHit::None;
+            }
+            if plain.is_some_and(|plain| plain.transparence_check) {
+                return PlateHit::Alpha;
+            }
+            let Some(size) = inputs.assets.sheet(sprite).map(SpriteSheet::frame_size) else {
+                return PlateHit::None;
+            };
+            PlateHit::Rect([
+                child.at[0],
+                child.at[1],
+                size[0] * child.scale,
+                size[1] * child.scale,
+            ])
+        };
         Self {
             authored: root.and_then(|root| {
                 viewer_native_gui::counter_hovers::gui_authored::Authored::read(root, false)
             }),
-            takes_pointer: root
-                .and_then(|root| root.find(content_reader_gui::gui::native::Kind::Button, "count_bg"))
-                .and_then(content_reader_gui::gui::native::Element::button)
-                .is_some_and(|button| !button.always_transparent && button.enabled),
-            child: if gun {
-                inputs.assets.layouts.gun.as_ref().ok().map(|gun| &gun.plate)
-            } else {
-                inputs.assets.layouts.land.as_ref().ok().map(|land| &land.plate)
-            },
+            takes_pointer,
+            plate_hits: [resolve(false), resolve(true)],
         }
     }
 }
@@ -2866,26 +2915,6 @@ fn abilities_on_screen(inputs: &CounterInputs<'_>, stack: &Stack, origin: [f32; 
                 admitted([rect[0], rect[1]], [rect[2], rect[3]], inputs.extent())
             })
     })
-}
-
-fn plate_size(inputs: &CounterInputs<'_>, stack: &Stack) -> Result<[f32; 2], String> {
-    if stack.gun.is_some() {
-        inputs
-            .assets
-            .layouts
-            .gun
-            .as_ref()
-            .map(|gun| gun.size)
-            .map_err(Clone::clone)
-    } else {
-        inputs
-            .assets
-            .layouts
-            .land
-            .as_ref()
-            .map(|land| land.size)
-            .map_err(Clone::clone)
-    }
 }
 
 pub fn column_origin(anchor: [f32; 2], sizes: &[[f32; 2]]) -> Option<[i32; 2]> {

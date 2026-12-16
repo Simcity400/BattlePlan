@@ -77,7 +77,8 @@ pub struct OrderUpload {
 pub struct OrderPass {
     types: BTreeMap<(String, usize), TypeResources>,
     native_vertices: Option<wgpu::Buffer>,
-    native_bytes: Arc<[u8]>,
+    native_bytes: Vec<u8>,
+    native_bytes_arc: std::sync::OnceLock<Arc<[u8]>>,
     draws: Vec<OrderDraw>,
     native_plans: BTreeMap<Mode, Vec<native::View>>,
     parts: [Part; ORDER_PARTS],
@@ -186,6 +187,7 @@ impl OrderPass {
             types: BTreeMap::new(),
             native_vertices: None,
             native_bytes: Default::default(),
+            native_bytes_arc: std::sync::OnceLock::new(),
             draws: Vec::new(),
             native_plans: BTreeMap::new(),
             parts: Default::default(),
@@ -300,20 +302,39 @@ impl OrderPass {
         let mut done = OrderUpload::default();
         if size == 0 {
             done.draws = !self.draws.is_empty();
-            (self.native_vertices, self.native_bytes, self.draws, self.parts) = (None, Default::default(), Vec::new(), placed);
+            self.native_vertices = None;
+            self.native_bytes.clear();
+            self.native_bytes_arc = std::sync::OnceLock::new();
+            self.draws.clear();
+            self.parts = placed;
             return Ok(done);
         }
         let runs = changed_runs(&parts, &placed, &self.native_bytes);
         let fits = self.native_vertices.as_ref().is_some_and(|held| held.size() >= size as u64);
         if !runs.is_empty() || size != self.native_bytes.len() || !fits {
-            let bytes = laid_out(&parts, size);
+            self.native_bytes_arc = std::sync::OnceLock::new();
             if fits {
+                self.native_bytes.resize(size, 0);
+                for &part in &LAYOUT {
+                    let Some(field) = parts[part] else { continue };
+                    let bytes: &[u8] = bytemuck::cast_slice(&field.native_vertices);
+                    let base = placed[part].start as usize * stride;
+                    let part_end = base + bytes.len();
+                    for run in &runs {
+                        let lo = run.start.max(base);
+                        let hi = run.end.min(part_end);
+                        if lo < hi {
+                            self.native_bytes[lo..hi].copy_from_slice(&bytes[lo - base..hi - base]);
+                        }
+                    }
+                }
                 let held = self.native_vertices.as_ref().expect("fits");
                 for run in &runs {
-                    shader_pipeline::gpu::stats::write_buffer(queue, held, run.start as u64, &bytes[run.clone()]);
+                    shader_pipeline::gpu::stats::write_buffer(queue, held, run.start as u64, &self.native_bytes[run.clone()]);
                     (done.bytes, done.writes) = (done.bytes + run.len(), done.writes + 1);
                 }
             } else {
+                let bytes = laid_out(&parts, size);
                 let grown = (size as u64).max(self.native_vertices.as_ref().map_or(0, |held| held.size() * 2));
                 let alloc_size = grown
                     .max(wgpu::COPY_BUFFER_ALIGNMENT)
@@ -332,9 +353,9 @@ impl OrderPass {
                 });
                 shader_pipeline::gpu::stats::write_buffer(queue, &buf, 0, &bytes);
                 self.native_vertices = Some(buf);
+                self.native_bytes = bytes;
                 (done.bytes, done.writes) = (size, 1);
             }
-            self.native_bytes = bytes.into();
         }
         let moved = placed.iter().zip(&self.parts).zip(&parts).any(|((now, was), field)| now.start != was.start || now.len != was.len || field.map_or(&[][..], |field| &field.draws[..]) != &was.draws[..]);
         if moved || self.draws.is_empty() {
@@ -403,7 +424,10 @@ impl OrderPass {
                             bytemuck::bytes_of(&constants),
                             &textures,
                         );
-                        retained.bind_vertex(0, 32, self.native_bytes.clone());
+                        let bytes = self
+                            .native_bytes_arc
+                            .get_or_init(|| Arc::from(self.native_bytes.as_slice()));
+                        retained.bind_vertex(0, 32, Arc::clone(bytes));
                     }
                     draws.push(NativeDraw {
                         draw,
@@ -743,6 +767,59 @@ mod tests {
         assert_eq!(&bytes[104..108], &0.2_f32.to_le_bytes());
         assert_eq!(&bytes[108..112], &73_f32.to_le_bytes());
         assert_eq!(&bytes[112..116], &19_f32.to_le_bytes());
+    }
+
+    #[test]
+    fn order_pass_upload_parts_refreshes_lazy_native_bytes_arc_on_mutation() {
+        let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
+        let mut pass = OrderPass {
+            types: BTreeMap::new(),
+            native_vertices: None,
+            native_bytes: Vec::new(),
+            native_bytes_arc: std::sync::OnceLock::new(),
+            draws: Vec::new(),
+            native_plans: BTreeMap::new(),
+            parts: Default::default(),
+        };
+        let vertex = |x: f32| viewer_gpu::ribbon_content::Vertex {
+            position: [x, 1.0, 2.0],
+            padding: 0,
+            uv: [0.0, 0.0, 1.0, 0.0],
+        };
+        let mut field = OrderField::default();
+        field.native_vertices = vec![vertex(1.0), vertex(2.0), vertex(3.0)];
+        let first = pass
+            .upload_parts(&device, &queue, [Some(&field), None, None, None])
+            .unwrap();
+        assert_eq!(first.writes, 1);
+        let arc0 = Arc::clone(
+            pass.native_bytes_arc
+                .get_or_init(|| Arc::from(pass.native_bytes.as_slice())),
+        );
+        let arc0_again = Arc::clone(
+            pass.native_bytes_arc
+                .get_or_init(|| Arc::from(pass.native_bytes.as_slice())),
+        );
+        assert!(Arc::ptr_eq(&arc0, &arc0_again));
+        assert_eq!(
+            arc0.as_ref(),
+            bytemuck::cast_slice::<_, u8>(&field.native_vertices)
+        );
+
+        field.native_vertices[1] = vertex(9.0);
+        let second = pass
+            .upload_parts(&device, &queue, [Some(&field), None, None, None])
+            .unwrap();
+        assert_eq!(second.writes, 1);
+        let arc1 = Arc::clone(
+            pass.native_bytes_arc
+                .get_or_init(|| Arc::from(pass.native_bytes.as_slice())),
+        );
+        assert!(!Arc::ptr_eq(&arc0, &arc1));
+        assert_eq!(
+            arc1.as_ref(),
+            bytemuck::cast_slice::<_, u8>(&field.native_vertices)
+        );
     }
 
 }

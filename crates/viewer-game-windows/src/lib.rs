@@ -1573,6 +1573,7 @@ pub fn merge_composed_layout(main_layout: &Layout, sub_windows: &[ComposedSubWin
         hovered: None,
         target: None,
         boxes: Vec::new(),
+        read_flags: main_layout.read_flags,
     }
 }
 

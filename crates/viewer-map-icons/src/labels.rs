@@ -507,6 +507,7 @@ impl PreparedLabels {
     fn uncrowded_names(
         &self,
         context: &Context<'_, impl native_gui::Resources + native_gui::Sheets>,
+        dirty: &[bool],
         pointed: Option<u32>,
         view: &LabelView,
     ) -> Vec<Option<Arc<str>>> {
@@ -527,38 +528,93 @@ impl PreparedLabels {
             let (size, ..) = geometry[usize::from(label.capital)].as_ref()?;
             Some(viewer_native_gui::icon_windows::point(label.screen, *size, LABEL_ALIGNMENT).map(|value| value as f32))
         };
-        let dots: Vec<Option<[f32; 4]>> = self
+        let mut max_span = [0.0f32; 2];
+        for item in geometry.iter().flatten() {
+            let (size, text, font, mark) = item;
+            let glyph_h = font
+                .glyphs
+                .glyphs
+                .values()
+                .map(|g| g.yoffset.abs() + g.height.max(0))
+                .max()
+                .unwrap_or(0) as f32;
+            let mut w = size[0].max(0) as f32 + text.position[0].abs() as f32 + text.max_width.max(0) as f32;
+            let mut h = size[1].max(0) as f32
+                + text.position[1].abs() as f32
+                + (text.max_height.max(0) as f32).max(glyph_h);
+            if let Some(m) = mark {
+                w = w.max(size[0].max(0) as f32 + m[0].abs().max(m[2].abs()));
+                h = h.max(size[1].max(0) as f32 + m[1].abs().max(m[3].abs()));
+            }
+            max_span[0] = max_span[0].max(w);
+            max_span[1] = max_span[1].max(h);
+        }
+        let margin = [
+            viewer_native_gui::anchored::PAD + 2.0 * max_span[0] + CROWDING_GAP,
+            viewer_native_gui::anchored::PAD + 2.0 * max_span[1] + CROWDING_GAP,
+        ];
+        let extent = context.viewport.map(|v| v as f32);
+        let active: Vec<usize> = self
             .placed
             .iter()
-            .map(|label| {
+            .enumerate()
+            .filter(|&(at, label)| {
+                dirty[at]
+                    || (label.screen[0] >= -margin[0]
+                        && label.screen[0] <= extent[0] + margin[0]
+                        && label.screen[1] >= -margin[1]
+                        && label.screen[1] <= extent[1] + margin[1])
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let dots: Vec<Option<[f32; 4]>> = active
+            .iter()
+            .map(|&at| {
+                let label = &self.placed[at];
                 let [x, y] = placed(label)?;
                 let [x0, y0, x1, y1] = geometry[usize::from(label.capital)].as_ref()?.3?;
                 Some([x + x0, y + y0, x + x1, y + y1])
             })
             .collect();
-        let boxes: Vec<Option<[f32; 4]>> = self
-            .placed
+        let boxes: Vec<Option<[f32; 4]>> = active
             .iter()
-            .map(|label| {
+            .map(|&at| {
+                let label = &self.placed[at];
                 let name = label.text.as_deref()?;
                 let (_, text, font, _) = geometry[usize::from(label.capital)].as_ref()?;
-                let glyphs: Vec<_> = name.chars().filter_map(|ch| font.glyphs.glyphs.get(&u32::from(ch))).collect();
-                let advance: i32 = glyphs.iter().map(|glyph| glyph.xadvance).sum();
-                let inked = glyphs.iter().filter(|glyph| glyph.height > 0);
-                let top = inked.clone().map(|glyph| glyph.yoffset).min()?;
-                let bottom = inked.map(|glyph| glyph.yoffset + glyph.height).max()?;
+                let mut advance = 0i32;
+                let mut top: Option<i32> = None;
+                let mut bottom: Option<i32> = None;
+                for ch in name.chars() {
+                    let Some(glyph) = font.glyphs.glyphs.get(&u32::from(ch)) else {
+                        continue;
+                    };
+                    advance += glyph.xadvance;
+                    if glyph.height > 0 {
+                        top = Some(top.map_or(glyph.yoffset, |best| best.min(glyph.yoffset)));
+                        let low = glyph.yoffset + glyph.height;
+                        bottom = Some(bottom.map_or(low, |best| best.max(low)));
+                    }
+                }
+                let (top, bottom) = (top?, bottom?);
                 let [x, y] = placed(label)?;
                 let [left, down] = [x + text.position[0] as f32, y + text.position[1] as f32];
                 Some([left, down + top as f32, left + (advance as f32).min(text.max_width as f32), down + bottom as f32])
             })
             .collect();
-        let mut order: Vec<usize> = (0..self.placed.len()).collect();
-        order.sort_by_key(|&at| {
-            let label = &self.placed[at];
+        let mut order: Vec<usize> = (0..active.len()).collect();
+        order.sort_by_key(|&local| {
+            let label = &self.placed[active[local]];
             (Some(label.province) != pointed, std::cmp::Reverse(label.priority), (label.frame - 1).div_euclid(FRAMES_PER_SHAPE as i32), label.province)
         });
-        let shown = uncrowded(&boxes, &dots, &order, &|at| view.named.contains(&self.placed[at].province));
-        self.placed.iter().zip(shown).map(|(label, shown)| label.text.clone().filter(|_| shown)).collect()
+        let shown = uncrowded(&boxes, &dots, &order, &|local| view.named.contains(&self.placed[active[local]].province));
+        let mut out = vec![None; self.placed.len()];
+        for (&at, shown) in active.iter().zip(shown) {
+            if shown {
+                out[at] = self.placed[at].text.clone();
+            }
+        }
+        out
     }
 
     pub fn cleaning(&self, schedule: &Schedule) -> bool {
@@ -591,9 +647,16 @@ impl PreparedLabels {
             }
             return;
         }
-        let names = self.uncrowded_names(context, pointed, view);
+        let names = self.uncrowded_names(context, dirty, pointed, view);
         view.pointed = pointed;
-        view.named = self.placed.iter().zip(&names).filter(|(_, name)| name.is_some()).map(|(label, _)| label.province).collect();
+        view.named.clear();
+        view.named.extend(
+            self.placed
+                .iter()
+                .zip(&names)
+                .filter(|(_, name)| name.is_some())
+                .map(|(label, _)| label.province),
+        );
         view.drawn.clear();
         let mut report = self.report.clone();
         view.labels.clear();

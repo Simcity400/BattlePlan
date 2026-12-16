@@ -465,8 +465,9 @@ struct Laid {
     revision: u64,
     root: usize,
     stamp: u64,
+    flag_stamp: Option<u64>,
     regions: bool,
-    layout: Result<Option<Layout>, Refusals>,
+    layout: Result<Option<std::sync::Arc<Layout>>, Refusals>,
 }
 
 fn nested(element: &Element) -> impl DoubleEndedIterator<Item = (&Element, bool)> {
@@ -3133,6 +3134,15 @@ impl Instance {
     }
 
     pub fn bindings(&self, root: &Element, resources: &dyn Resources) -> Result<Bindings, String> {
+        self.bindings_for(root, resources, false)
+    }
+
+    fn bindings_for(
+        &self,
+        root: &Element,
+        resources: &dyn Resources,
+        skip_hidden_children: bool,
+    ) -> Result<Bindings, String> {
         let empty = Bindings {
             viewport: Some(self.viewport),
             size_cornered_buttons: self.size_cornered_buttons,
@@ -3149,6 +3159,20 @@ impl Instance {
         for (index, object) in objects.iter().enumerate() {
             let node = &self.nodes[index];
             let element = object.element;
+            let via = object
+                .built
+                .map(|(owner, role)| (std::ptr::from_ref::<Element>(objects[owner].element), role));
+            if skip_hidden_children
+                && index > 0
+                && !node.shown.visible
+                && object.built.is_none()
+                && !matches!(element.fields, Fields::Scrollbar(_))
+            {
+                let mut bound = Bound::default();
+                bound.shown = Some(node.shown);
+                *bindings.bind_at(Site::new(element, via)) = bound;
+                continue;
+            }
             let kept = if index < self.count {
                 self.retained(index, element, resources)
             } else {
@@ -3246,9 +3270,6 @@ impl Instance {
             {
                 bound.triggers = Some(runtime.triggers.iter().map(|(start, _)| *start).collect());
             }
-            let via = object
-                .built
-                .map(|(owner, role)| (std::ptr::from_ref::<Element>(objects[owner].element), role));
             *bindings.bind_at(Site::new(element, via)) = bound;
         }
         Ok(bindings)
@@ -3272,7 +3293,7 @@ impl Instance {
     ) -> Result<Option<Layout>, Refusals> {
         let _profile = viewer_runtime::profiling::span("dc_layout");
         let mut bindings = self
-            .bindings(root, resources)
+            .bindings_for(root, resources, root.kind != Kind::Window)
             .map_err(|why| vec![Refusal::new(&root.path, RefusalKind::MissingInput, why)])?;
         bindings.pointer = pointer;
         bindings.regions = regions;
@@ -3296,18 +3317,51 @@ impl Instance {
         regions: bool,
         stamp: u64,
     ) -> Result<Option<Layout>, Refusals> {
+        self.layout_kept_arc(root, resources, regions, stamp)
+            .map(|layout| layout.map(|layout| (*layout).clone()))
+    }
+
+    pub fn layout_kept_arc(
+        &self,
+        root: &Element,
+        resources: &dyn Resources,
+        regions: bool,
+        stamp: u64,
+    ) -> Result<Option<std::sync::Arc<Layout>>, Refusals> {
+        self.layout_kept_arc_flagged(root, resources, regions, stamp, None)
+    }
+
+    pub fn layout_kept_arc_flagged(
+        &self,
+        root: &Element,
+        resources: &dyn Resources,
+        regions: bool,
+        stamp: u64,
+        flag_stamp: Option<u64>,
+    ) -> Result<Option<std::sync::Arc<Layout>>, Refusals> {
         let mut laid = self.laid.borrow_mut();
         if let Some(laid) = laid.as_ref()
             && laid.revision == self.revision
             && laid.root == std::ptr::from_ref(root) as usize
             && laid.stamp == stamp
             && laid.regions == regions
+            && (laid.flag_stamp == flag_stamp
+                || matches!(&laid.layout, Ok(Some(layout)) if !layout.read_flags))
         {
             return laid.layout.clone();
         }
-        let layout = self.layout_with_regions(root, resources, None, regions);
+        let layout = self
+            .layout_with_regions(root, resources, None, regions)
+            .map(|layout| layout.map(std::sync::Arc::new));
         let root = std::ptr::from_ref(root) as usize;
-        *laid = Some(Laid { revision: self.revision, root, stamp, regions, layout: layout.clone() });
+        *laid = Some(Laid {
+            revision: self.revision,
+            root,
+            stamp,
+            flag_stamp,
+            regions,
+            layout: layout.clone(),
+        });
         layout
     }
 

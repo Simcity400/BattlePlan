@@ -367,6 +367,7 @@ impl Walk<'_> {
                         uv,
                     )),
                     Piece::Flag { tag, at, resolved } => {
+                        self.read_flags.set(true);
                         let cell = if resolved {
                             resources.resolved_text_flag(tag.as_bytes())
                         } else {

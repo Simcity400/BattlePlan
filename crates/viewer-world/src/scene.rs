@@ -1691,6 +1691,12 @@ impl Scene {
         (samples, effect): (u32, &Arc<shader_pipeline::library::Effect>),
         assets: &OrderAssets,
     ) {
+        if passes
+            .iter()
+            .all(|(pass, refusal)| pass.is_some() || refusal.is_some())
+        {
+            return;
+        }
         let pages = [
             (&assets.radar, "Radar symbols"),
             (&assets.air_range, "Air ranges"),
@@ -3689,7 +3695,13 @@ impl Scene {
             if drawn {
                 self.detail_laps.lap("poses_before_residency");
                 let streams_materials = matches!(
-                    residency_lap, "poses_buildings" | "poses_cities" | "poses_bridges" | "poses_units",
+                    residency_lap,
+                    "poses_buildings"
+                        | "poses_cities"
+                        | "poses_bridges"
+                        | "poses_units"
+                        | "poses_trains"
+                        | "poses_aircraft",
                 );
                 if !self.settled_builds && streams_materials {
                     if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {

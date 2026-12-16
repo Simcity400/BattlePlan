@@ -194,12 +194,13 @@ impl PreparedCombats {
             let mut hasher = std::hash::DefaultHasher::new();
             (
                 std::ptr::from_ref(inputs.assets) as usize,
-                std::ptr::from_ref(inputs.windows) as usize,
+                inputs.windows.identity(),
                 std::ptr::from_ref(inputs.localisation) as usize,
-                countries.map(|countries| std::ptr::from_ref(countries) as usize),
+                countries.map(Countries::flags_fingerprint),
                 inputs.viewport,
                 inputs.ui_scale.to_bits(),
-                inputs.art,
+                inputs.assets.flags.own_version(),
+                inputs.assets.large_flags.own_version(),
             )
                 .hash(&mut hasher);
             hasher.finish()

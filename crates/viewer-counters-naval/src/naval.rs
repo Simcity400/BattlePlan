@@ -820,13 +820,29 @@ fn sort_port_units(
         .map_err(|_| "port sort inputs unavailable")
 }
 
-#[derive(Clone, Default)]
+static NEXT_PORT_TABLES_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone)]
 pub struct PortTables {
+    id: u64,
     anchors: Vec<(u32, [f32; 3])>,
     unanchored: usize,
     rosters: BTreeMap<u32, Vec<(u64, u32)>>,
     undecided: BTreeMap<u32, Cow<'static, str>>,
     refused: BTreeMap<&'static str, BTreeSet<u64>>,
+}
+
+impl Default for PortTables {
+    fn default() -> Self {
+        Self {
+            id: NEXT_PORT_TABLES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            anchors: Vec::new(),
+            unanchored: 0,
+            rosters: BTreeMap::new(),
+            undecided: BTreeMap::new(),
+            refused: BTreeMap::new(),
+        }
+    }
 }
 
 impl PortTables {
@@ -991,7 +1007,7 @@ pub fn port_counters_with(
             if inputs.camera.free().is_some() {
                 let at: BTreeMap<u32, [f32; 3]> = anchors.iter().copied().collect();
                 let defines = &inputs.content.defines;
-                items.retain(|province, _| {
+                Arc::make_mut(&mut items).retain(|province, _| {
                     at.get(province).is_none_or(|anchor| {
                         !port_grouping(defines, inputs.visibility, inputs.icon_height(*anchor))
                             .cleared
@@ -1069,18 +1085,35 @@ fn unrecorded_port_forces(
         .collect()
 }
 
+struct WholePortCache {
+    tables_id: u64,
+    grouping: PortGrouping,
+    call_stamp: u64,
+    ports: Arc<naval_windows::PortItems>,
+    no_intel: usize,
+    unavailable_flags: usize,
+    gaps: BTreeMap<Cow<'static, str>, usize>,
+    ordered_groups: u64,
+}
+
 #[derive(Default)]
-pub struct PortPlans(BTreeMap<u32, PortPlan>);
+pub struct PortPlans {
+    by_province: BTreeMap<u32, PortPlan>,
+    whole: Option<WholePortCache>,
+}
 
 struct PortPlan {
     grouping: PortGrouping,
     roster: Vec<(u64, u32)>,
     flotillas: Vec<Flotilla>,
+    call_stamp: Option<u64>,
+    updates: Arc<[viewer_counter_kit::gui_windows::Update]>,
+    gaps: BTreeMap<Cow<'static, str>, usize>,
 }
 
 impl PortPlans {
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.by_province.len()
     }
 }
 
@@ -1094,12 +1127,61 @@ fn port_items(
     cached: &PortTables,
     mut retained: Option<&mut PortPlans>,
     out: &mut CounterFrame<impl Sized, base_windows::PreparedBases, impl Sized, naval_windows::Plan>,
-) -> io::Result<naval_windows::PortItems> {
+) -> io::Result<Arc<naval_windows::PortItems>> {
     for (&reason, forces) in &cached.refused {
         out.report
             .refuse_task_forces(reason, forces.iter().copied());
     }
     let navy = inputs.windows.navy();
+    let base_call_stamp = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (
+            std::ptr::from_ref(navy) as usize,
+            std::ptr::from_ref(inputs.assets) as usize,
+            inputs.windows.identity(),
+            std::ptr::from_ref(inputs.localisation) as usize,
+            tables.countries.wings_fingerprint(),
+            crate::naval_windows::flag_art(inputs),
+            inputs.settings.color_mode as u8,
+            inputs.settings.nato,
+            inputs.viewport,
+            inputs.ui_scale.to_bits(),
+        )
+            .hash(&mut hasher);
+        hasher.finish()
+    };
+    let map_grouping = inputs
+        .camera
+        .free()
+        .is_none()
+        .then(|| port_grouping(&inputs.content.defines, inputs.visibility, inputs.camera.height));
+    let air_census = (inputs.visibility.priorities == PriorityTable::StrategicAir)
+        .then(|| air_grid::Census::new(frame));
+    if cached.id != 0
+        && let (Some(grouping), None, true, Some(memo)) = (
+        map_grouping,
+        &air_census,
+        inputs.selected.is_empty(),
+        retained.as_deref(),
+    ) && let Some(whole) = &memo.whole
+        && whole.tables_id == cached.id
+        && whole.grouping == grouping
+        && whole.call_stamp == base_call_stamp
+    {
+        viewer_counter_kit::plan_probe::record(|counts| {
+            counts.ordered_groups += whole.ordered_groups;
+            counts.ordered_group_members_equal += whole.ordered_groups;
+            counts.semantic_plans += whole.ordered_groups;
+            counts.semantic_plan_hits += whole.ordered_groups;
+        });
+        out.report.no_intel_counters += whole.no_intel;
+        out.report.unavailable_naval_flags += whole.unavailable_flags;
+        for (why, &count) in &whole.gaps {
+            *out.report.navy_counter_gaps.entry(why.clone()).or_default() += count;
+        }
+        return Ok(Arc::clone(&whole.ports));
+    }
     let art = gui_windows::CounterArt {
         assets: inputs.assets,
         countries: tables.countries,
@@ -1112,29 +1194,39 @@ fn port_items(
         art: &art,
         gui: &resources,
     };
-    let air_census = (inputs.visibility.priorities == PriorityTable::StrategicAir)
-        .then(|| air_grid::Census::new(frame));
-    let by_handle: BTreeMap<u64, &replay_data::rows::TaskForceRow> =
-        context.forces.iter().map(|force| (force.id, force)).collect();
+    let mut by_handle: Option<std::collections::HashMap<u64, &replay_data::rows::TaskForceRow>> =
+        None;
+    let mut lookup: Option<gui_windows::ElementLookup<'_>> = None;
     let mut ports: naval_windows::PortItems = cached
         .undecided
         .iter()
         .map(|(&province, why)| (province, Err(why.clone())))
         .collect();
+    let mut whole_ok = cached.id != 0
+        && map_grouping.is_some()
+        && air_census.is_none()
+        && inputs.selected.is_empty();
+    let mut whole_no_intel = 0usize;
+    let mut whole_unavailable_flags = 0usize;
+    let mut whole_gaps: BTreeMap<Cow<'static, str>, usize> = BTreeMap::new();
+    let mut whole_groups = 0u64;
     for (&province, roster) in &cached.rosters {
         if ports.contains_key(&province) {
             continue;
         }
-        let height = inputs
-            .content
-            .port(province)
-            .map_or(inputs.camera.height, |anchor| inputs.icon_height(anchor));
-        let grouping = port_grouping(&inputs.content.defines, inputs.visibility, height);
-        let before = retained.as_ref().and_then(|memo| memo.0.get(&province));
+        let grouping = map_grouping.unwrap_or_else(|| {
+            let height = inputs
+                .content
+                .port(province)
+                .map_or(inputs.camera.height, |anchor| inputs.icon_height(anchor));
+            port_grouping(&inputs.content.defines, inputs.visibility, height)
+        });
+        let before = retained.as_ref().and_then(|memo| memo.by_province.get(&province));
         let members_equal = before.is_some_and(|before| before.roster == *roster);
         let hit = inputs.camera.free().is_none()
             && members_equal
             && before.is_some_and(|before| before.grouping == grouping);
+        whole_groups += 1;
         viewer_counter_kit::plan_probe::record(|counts| {
             if retained.is_some() {
                 counts.ordered_groups += 1;
@@ -1143,13 +1235,51 @@ fn port_items(
                 counts.semantic_plan_hits += u64::from(hit);
             }
         });
+        let call_stamp = if inputs.selected.is_empty() {
+            base_call_stamp
+        } else {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            base_call_stamp.hash(&mut hasher);
+            for &(force, _) in roster {
+                inputs
+                    .selected
+                    .contains(&viewer_runtime::unit_handle::Unit::TaskForce(force))
+                    .hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        if hit
+            && air_census.is_none()
+            && let Some(before) = before
+            && before.call_stamp == Some(call_stamp)
+        {
+            for flotilla in &before.flotillas {
+                if flotilla.hidden {
+                    out.report.no_intel_counters += 1;
+                    whole_no_intel += 1;
+                }
+                let missing_flag = usize::from(flotilla.flag_owner.is_none());
+                out.report.unavailable_naval_flags += missing_flag;
+                whole_unavailable_flags += missing_flag;
+            }
+            for (why, &count) in &before.gaps {
+                *out.report.navy_counter_gaps.entry(why.clone()).or_default() += count;
+                *whole_gaps.entry(why.clone()).or_default() += count;
+            }
+            ports.insert(province, Ok(Arc::clone(&before.updates)));
+            continue;
+        }
         let flotillas = if hit {
             before.unwrap().flotillas.clone()
         } else {
+            let map = by_handle.get_or_insert_with(|| {
+                context.forces.iter().map(|force| (force.id, force)).collect()
+            });
             let mut units = Vec::with_capacity(roster.len());
             let mut gone = None;
             for &(force, ordinal) in roster {
-                match by_handle.get(&force) {
+                match map.get(&force) {
                     Some(row) => units.extend(context.unit(row, owner, ordinal, None)),
                     None => {
                         gone = Some(force);
@@ -1158,10 +1288,11 @@ fn port_items(
                 }
             }
             if let Some(force) = gone {
+                whole_ok = false;
                 out.report.refuse_task_forces(PORT_FORCE_GONE, [force]);
                 ports.insert(province, Err(port_undecided(PORT_FORCE_GONE)));
                 if let Some(memo) = retained.as_deref_mut() {
-                    memo.0.remove(&province);
+                    memo.by_province.remove(&province);
                 }
                 continue;
             }
@@ -1173,39 +1304,34 @@ fn port_items(
             ) {
                 Ok(keys) => keys,
                 Err(reason) => {
+                    whole_ok = false;
                     out.report
                         .refuse_task_forces(reason, units.iter().map(|unit| unit.force.id));
                     ports.insert(province, Err(port_undecided(reason)));
                     if let Some(memo) = retained.as_deref_mut() {
-                        memo.0.remove(&province);
+                        memo.by_province.remove(&province);
                     }
                     continue;
                 }
             };
-            let flotillas: Vec<_> = port_runs(grouping, &keys, |at| {
+            port_runs(grouping, &keys, |at| {
                 (units[at].slot, tables.countries.known_side(units[at].slot))
             })
             .into_iter()
             .map(|run| context.flotilla(&units[run].iter().collect::<Vec<_>>(), true, false))
-            .collect();
-            if let Some(memo) = retained.as_deref_mut() {
-                memo.0.insert(
-                    province,
-                    PortPlan {
-                        grouping,
-                        roster: roster.clone(),
-                        flotillas: flotillas.clone(),
-                    },
-                );
-            }
-            flotillas
+            .collect()
         };
-        let mut items = Vec::new();
+        let nav_lookup = lookup.get_or_insert_with(|| gui_windows::ElementLookup::new(navy));
+        let mut items = Vec::with_capacity(flotillas.len());
+        let mut gaps = BTreeMap::new();
         for flotilla in &flotillas {
             if flotilla.hidden {
                 out.report.no_intel_counters += 1;
+                whole_no_intel += 1;
             }
-            out.report.unavailable_naval_flags += usize::from(flotilla.flag_owner.is_none());
+            let missing_flag = usize::from(flotilla.flag_owner.is_none());
+            out.report.unavailable_naval_flags += missing_flag;
+            whole_unavailable_flags += missing_flag;
             if let Some(census) = &air_census {
                 let grid = match &flotilla.cells {
                     Some(cells) if cells.carrier.iter().all(Option::is_none) => Ok(Vec::new()),
@@ -1225,17 +1351,52 @@ fn port_items(
                     .carrier_ports
                     .insert((province, items.len()), grid);
             }
-            items.push(gui_windows::navy_calls(
+            items.push(gui_windows::navy_calls_with_lookup(
                 &ctx,
                 navy,
+                Some(nav_lookup),
                 &gui_windows::NavyState {
                     flotilla,
                     countries: tables.countries,
                 },
-                &mut out.report.navy_counter_gaps,
+                &mut gaps,
             ));
         }
+        for (why, &count) in &gaps {
+            *out.report.navy_counter_gaps.entry(why.clone()).or_default() += count;
+            *whole_gaps.entry(why.clone()).or_default() += count;
+        }
+        let items: Arc<[viewer_counter_kit::gui_windows::Update]> = items.into();
+        if let Some(memo) = retained.as_deref_mut() {
+            memo.by_province.insert(
+                province,
+                PortPlan {
+                    grouping,
+                    roster: roster.clone(),
+                    flotillas,
+                    call_stamp: Some(call_stamp),
+                    updates: Arc::clone(&items),
+                    gaps,
+                },
+            );
+        }
         ports.insert(province, Ok(items));
+    }
+    let ports = Arc::new(ports);
+    if let Some(memo) = retained {
+        memo.whole = match (whole_ok, map_grouping) {
+            (true, Some(grouping)) => Some(WholePortCache {
+                tables_id: cached.id,
+                grouping,
+                call_stamp: base_call_stamp,
+                ports: Arc::clone(&ports),
+                no_intel: whole_no_intel,
+                unavailable_flags: whole_unavailable_flags,
+                gaps: whole_gaps,
+                ordered_groups: whole_groups,
+            }),
+            _ => None,
+        };
     }
     Ok(ports)
 }

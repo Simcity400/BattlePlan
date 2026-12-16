@@ -6290,7 +6290,8 @@ impl Viewer {
             if !raids_drawable {
                 (layers.raids, layers.raids_hovered) = (false, false);
             }
-            if layers != self.overlay_layers {
+            let layers_changed = layers != self.overlay_layers;
+            if layers_changed {
                 self.overlay_layers = layers;
                 self.overlay_fraction = None;
             }
@@ -6372,7 +6373,20 @@ impl Viewer {
             } else if self.overlay_fraction != Some(document.hour_fraction)
                 && let Some(prepared) = self.prepared_overlay.as_mut()
             {
-                let pace_skip = pace_overlay && !placed_now;
+                let pace_moving = (self.dashboard_map || self.tile_map || self.speed >= 720.0)
+                    && self.shown_whole
+                    && self.playing
+                    && !saved
+                    && !self.scrubbing
+                    && moved_now
+                    && !placed_now
+                    && !layers_changed
+                    && !clock_lost
+                    && !clock_recovered
+                    && self.overlay.is_some()
+                    && self.overlay_drawn_fraction.is_some()
+                    && self.overlay_paced_skips < 3;
+                let pace_skip = (pace_overlay && !placed_now) || pace_moving;
                 let quiet = self.overlay_fraction.is_some_and(f32::is_nan)
                     && self.overlay_drawn_fraction == Some(document.hour_fraction);
                 if pace_skip {

@@ -26,6 +26,7 @@ impl Refused {
 #[derive(Debug, Default)]
 pub struct Shifts {
     applied: HashMap<[u32; 6], [i32; 2]>,
+    wanted: HashMap<[u32; 6], [i32; 2]>,
     by_icon: HashMap<(IconFamily, u64), [i32; 2]>,
     largest: f32,
     judged: Vec<[i32; 2]>,
@@ -144,7 +145,9 @@ impl Shifts {
         if judge {
             self.found.clear();
         }
-        let mut wanted: HashMap<[u32; 6], [i32; 2]> = HashMap::with_capacity(self.applied.len());
+        let mut wanted = std::mem::take(&mut self.wanted);
+        wanted.clear();
+        wanted.reserve(self.applied.len());
         let mut largest = 0.0f32;
         let mut moving = 0;
         let mut still = 0;
@@ -152,25 +155,29 @@ impl Shifts {
         let mut steps = [0u64; 4];
         let mut travel_milli = 0u64;
         let (mut tracked, mut before_samples, mut past_samples) = (0u64, 0u64, 0u64);
+        let mut last_seen_key: Option<[u32; 6]> = None;
         for quad in &batch.quads {
             let Some(anchor) = quad.anchor else {
                 continue;
             };
             let key = anchor.key();
-            if wanted.contains_key(&key) {
+            if last_seen_key == Some(key) || wanted.contains_key(&key) {
                 continue;
             }
+            last_seen_key = Some(key);
             if allow_zoom && is_free {
                 if free_near.is_some_and(|elevated| elevated && anchor.world[1] > FREE_ICON_MAX_Y)
                     || (placed.icon_distance(anchor.world) < anchor.cutoff)
                         != (camera.icon_distance(anchor.world) < anchor.cutoff)
                 {
+                    self.wanted = wanted;
                     return Err(Refused::PastThePad);
                 }
             } else if allow_zoom
                 && placed.height != camera.height
                 && (placed.height <= anchor.cutoff) != (camera.height <= anchor.cutoff)
             {
+                self.wanted = wanted;
                 return Err(Refused::PastThePad);
             }
             let (step, by_the_camera, whole) = match step(
@@ -188,10 +195,14 @@ impl Shifts {
                     wanted.insert(key, [-100_000, -100_000]);
                     continue;
                 }
-                Err(other) => return Err(other),
+                Err(other) => {
+                    self.wanted = wanted;
+                    return Err(other);
+                }
             };
             largest = largest.max(by_the_camera[0].hypot(by_the_camera[1]));
             if largest > pad {
+                self.wanted = wanted;
                 return Err(Refused::PastThePad);
             }
             if step != [0.0; 2] {
@@ -235,14 +246,23 @@ impl Shifts {
             self.judged.resize(batch.quads.len(), [0; 2]);
         }
         let mut quads_moved = 0;
+        let mut last_quad_key: Option<([u32; 6], [i32; 2], [i32; 2])> = None;
+        let mut last_icon_key: Option<(IconFamily, u64, [i32; 2])> = None;
         for (at, quad) in batch.quads.iter_mut().enumerate() {
             let Some(anchor) = quad.anchor else {
                 continue;
             };
             let key = anchor.key();
-            let to = wanted.get(&key).copied().unwrap_or([0; 2]);
-            let from = self.applied.get(&key).copied().unwrap_or([0; 2]);
-            let step = [to[0] - from[0], to[1] - from[1]];
+            let (to, step) = match last_quad_key {
+                Some((prev_key, prev_to, prev_step)) if prev_key == key => (prev_to, prev_step),
+                _ => {
+                    let to = wanted.get(&key).copied().unwrap_or([0; 2]);
+                    let from = self.applied.get(&key).copied().unwrap_or([0; 2]);
+                    let step = [to[0] - from[0], to[1] - from[1]];
+                    last_quad_key = Some((key, to, step));
+                    (to, step)
+                }
+            };
             if step != [0; 2] {
                 shift(quad, step);
                 quads_moved += 1;
@@ -256,10 +276,13 @@ impl Shifts {
                     ));
                 }
             }
-            self.by_icon
-                .insert((anchor.family, quad.layer / u64::from(CHILD_SLOTS)), to);
+            let icon_key = (anchor.family, quad.layer / u64::from(CHILD_SLOTS));
+            if last_icon_key != Some((icon_key.0, icon_key.1, to)) {
+                self.by_icon.insert(icon_key, to);
+                last_icon_key = Some((icon_key.0, icon_key.1, to));
+            }
         }
-        let mut stepped: Vec<[i32; 2]> = Vec::new();
+        let mut stepped: Vec<[i32; 2]> = Vec::with_capacity(batch.windows().size_hint().0);
         for window in batch.windows() {
             let key = batch.quads[window.quads()]
                 .iter()
@@ -291,7 +314,8 @@ impl Shifts {
             before_samples,
             past_samples,
         };
-        self.applied = wanted;
+        let old = std::mem::replace(&mut self.applied, wanted);
+        self.wanted = old;
         self.largest = largest;
         Ok(moved)
     }
