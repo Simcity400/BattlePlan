@@ -338,6 +338,42 @@ fn a_waiting_overlay_never_repaints_a_campaign_texture_for_another_request() {
     }
 }
 
+#[test]
+fn a_waiting_overlay_holds_the_shown_map_across_a_seek_instead_of_flashing_blank() {
+    use crate::playhead_host::OrdersPolicy;
+    use viewer_runtime::map_frame::Picture;
+
+    let units = record("held map across seek", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    let mut side = MapSide::with_orders_policy(entry, vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+    ], View::default(), OrdersPolicy::MayLag).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 2);
+    let generation = Some(9);
+    let texture = eframe::egui::TextureId::User(7);
+    viewer.scene_target.texture = Some(texture);
+    viewer.scene_target.bound = Some(9);
+    map(&mut viewer).anchor(2, true, 1.0, true);
+    shown(map(&mut viewer), 2);
+    viewer.remember_map_request();
+
+    viewer.shown_whole = false;
+    map(&mut viewer).anchor(4, true, 1.0, true);
+    viewer.scene_target.request = None;
+    assert_eq!(viewer.waiting_overlay_picture(generation), None);
+
+    viewer.shown_whole = true;
+    assert_eq!(viewer.kept_map_texture(generation), None);
+    assert_eq!(viewer.waiting_overlay_picture(generation), Some(Picture::Held(texture)));
+
+    viewer.playhead = Some(Playhead { branch: BRANCH + 1, ..at(4) });
+    viewer.follow_branch();
+    assert_eq!(viewer.waiting_overlay_picture(generation), None);
+}
+
 fn empty_buildings() -> viewer_layers_infrastructure::buildings::Buildings {
     use viewer_buildings::map_buildings::{CityTerrain, Defines, MapBuildingAssets};
     use viewer_layers_infrastructure::buildings::{Buildings, Catalogue};

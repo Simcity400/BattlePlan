@@ -746,3 +746,49 @@ fn an_open_popover_walks_tab_inside_closes_on_a_tab_from_outside_and_escape_hand
         assert!(!inside(&ctx, held) && !super::sheets(&ctx).iter().any(|sheet| sheet.id == popover), "{opened:?}: and it is gone: {held:?}");
     }
 }
+
+#[test]
+fn menu_smooth_scroll_reports_moving_and_settles_across_frames() {
+    let scale = Scale::new(1.0).expect("a unit scale");
+    let kit = Kit::new(&Tokens::resolve(Theme::built_in(Mode::Dark), scale), &FamilyStyles::at(scale), false).compact();
+    let ctx = ctx();
+    let id = Id::new("long scroll menu");
+    let scroll_id = id.with("menu scroll");
+    let mut time = 0.0;
+    let run_frame = |dt: f64, events: Vec<egui::Event>, time: &mut f64| -> Vec<Sheet> {
+        *time += dt;
+        let mut raw = input(*time, events);
+        raw.predicted_dt = dt as f32;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let opener = ui.interact(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)), Id::new("long opener"), egui::Sense::click());
+            let config = PopoverConfig::new(id, AnchorRect::of(opener.rect), "Long Menu").opener(Some(opener.id)).max_height(140.0);
+            let _ = popover(ui.ctx(), &kit, config, |m| {
+                for i in 0..40 {
+                    let _ = m.item_as(Id::new(("long item", i)), &MenuItem::new(&format!("Item {i}")));
+                }
+            });
+        });
+        out.textures_delta.clear();
+        sheets(&ctx)
+    };
+    let _ = run_frame(0.0, Vec::new(), &mut time);
+    let open = run_frame(0.0, Vec::new(), &mut time);
+    let sheet = open.iter().find(|s| s.id == id).expect("menu sheet is shown");
+    let center = egui::pos2((sheet.rect().x0 + sheet.rect().x1) * 0.5, (sheet.rect().y0 + sheet.rect().y1) * 0.5);
+    assert!(!super::host::any_scrolling(&ctx, &open));
+    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -3.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE };
+    let after_wheel = run_frame(0.0, vec![egui::Event::PointerMoved(center), wheel], &mut time);
+    assert!(super::host::any_scrolling(&ctx, &after_wheel), "zero-dt wheel frame must keep reporting menu scrolling");
+    let after_zero = run_frame(0.0, Vec::new(), &mut time);
+    assert!(super::host::any_scrolling(&ctx, &after_zero), "second zero-dt frame must preserve pending menu scroll target");
+    let mut latest = after_zero;
+    for _ in 0..60 {
+        latest = run_frame(1.0 / 60.0, Vec::new(), &mut time);
+        if !super::host::any_scrolling(&ctx, &latest) {
+            break;
+        }
+    }
+    assert!(!super::host::any_scrolling(&ctx, &latest), "menu smooth scroll settles under 60 Hz frames");
+    let offset = super::build::offset_of(&ctx, scroll_id);
+    assert!(offset > 0.0, "menu offset advanced after settling: {offset}");
+}

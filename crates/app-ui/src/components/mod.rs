@@ -900,22 +900,22 @@ pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id
     response
 }
 
-pub(crate) fn wheel_delta(input: &egui::InputState, line: f32, page: f32) -> egui::Vec2 {
-    let mut total = egui::Vec2::ZERO;
+pub(crate) fn wheel_split(input: &egui::InputState, line: f32, page: f32) -> (egui::Vec2, egui::Vec2) {
+    let mut smooth = egui::Vec2::ZERO;
+    let mut direct = egui::Vec2::ZERO;
     for event in &input.events {
-        let egui::Event::MouseWheel { unit, delta, modifiers, phase: egui::TouchPhase::Move } = event else { continue };
+        let egui::Event::MouseWheel { unit, delta, modifiers, phase: egui::TouchPhase::Start | egui::TouchPhase::Move } = event else { continue };
         if modifiers.ctrl || modifiers.command {
             continue;
         }
-        let size = match unit {
-            egui::MouseWheelUnit::Point => 1.0,
-            egui::MouseWheelUnit::Line => line,
-            egui::MouseWheelUnit::Page => page,
-        };
         let delta = if modifiers.shift { egui::vec2(delta.x + delta.y, 0.0) } else { *delta };
-        total += delta * size;
+        match unit {
+            egui::MouseWheelUnit::Point => direct += delta,
+            egui::MouseWheelUnit::Line => smooth += delta * line,
+            egui::MouseWheelUnit::Page => smooth += delta * page,
+        }
     }
-    total
+    (smooth, direct)
 }
 
 pub(crate) fn rail_offset(response: &Response, rail: &widget_core::list::Rail, origin: egui::Pos2) -> Option<f32> {
@@ -1262,7 +1262,7 @@ pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::R
         let left = p.x - c.tooltip_offset - size.x;
         let prefer_left = within.center().x > viewport.center().x;
         let x = if left >= viewport.left() + edge && (prefer_left || right + size.x > viewport.right() - edge) { left } else { right };
-        let room = within.intersect(viewport.shrink(edge));
+        let room = viewport.shrink(edge);
         let top = anchor.top().clamp(room.top(), (room.bottom() - size.y).max(room.top()));
         return egui::pos2(tip_left(c, x, size.x, viewport), top);
     }
@@ -1283,7 +1283,8 @@ pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::R
 
 fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     let edge = c.text_tooltip_edge;
-    let room = body.intersect(viewport.shrink(edge));
+    let view = viewport.shrink(edge);
+    let room = body.intersect(view);
     if size.y <= room.height() {
         let top = anchor.top().clamp(room.top(), room.bottom() - size.y);
         let after = anchor.right() + c.popover_gap;
@@ -1302,8 +1303,12 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
         below
     } else if above >= room.top() {
         above
+    } else if below + size.y <= view.bottom() {
+        below
+    } else if above >= view.top() {
+        above
     } else {
-        below.min(room.bottom() - size.y).max(room.top())
+        below.min(view.bottom() - size.y).max(view.top())
     };
     egui::pos2(x, y)
 }

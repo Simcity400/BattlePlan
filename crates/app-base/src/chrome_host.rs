@@ -235,6 +235,10 @@ pub trait ChromeHost: PreparedPass {
     fn catalogue_previews(&self) -> &[Preview];
     fn scroll_to(&mut self, points: f32);
     fn scroll_by(&mut self, points: f32);
+    fn scroll_by_direct(&mut self, points: f32);
+    fn scrolling(&self) -> bool;
+    fn chrome_scrolling(&self) -> bool;
+    fn scrolled_this_frame(&self) -> bool;
     fn expansion(&self) -> Option<crate::ui_types::Expansion>;
     fn focus_search(&mut self);
     fn dismiss_archive(&mut self);

@@ -201,6 +201,7 @@ impl Scene {
             }
             SceneInput::SetSprawl(sprawl) => {
                 self.set_sprawl(sprawl)?;
+                self.warm_added_sprawl(device)?;
             }
             SceneInput::SetMapFrame(assets) => {
                 self.set_map_frame(assets)?;

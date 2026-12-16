@@ -257,6 +257,10 @@ pub trait Hosted: Send {
 
     fn due(&self) -> Option<f32>;
 
+    fn scrolling(&self) -> bool {
+        false
+    }
+
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled;
 
     fn body(&self) -> &Body;

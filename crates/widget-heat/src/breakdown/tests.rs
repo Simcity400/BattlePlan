@@ -1559,3 +1559,43 @@ fn every_fill_a_family_writes_on_in_every_theme_dimmed_or_not_takes_a_label_ink_
         }
     }
 }
+
+#[test]
+fn hovering_a_ring_sector_keeps_its_unlifted_inner_band_hittable_so_hover_never_flickers() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::new(1, Form::Ring, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("a", Who::new(TextValue::Known(widget_core::Text::new("Decisions").unwrap()), Paint::Series(0)), known(60));
+    b.part("b", Who::new(TextValue::Known(widget_core::Text::new("Advisors").unwrap()), Paint::Series(1)), known(40));
+    let model = b.build().unwrap();
+    let mut p = panel(&kit, model, (480.0, 280.0));
+
+    let (centre, (r0, r1), (a0, a1)) = p
+        .layout()
+        .unwrap()
+        .picture
+        .iter()
+        .find_map(|m| match *m {
+            crate::breakdown::layout::Mark::Sector { centre, radii, angles, .. } => Some((centre, radii, angles)),
+            _ => None,
+        })
+        .expect("resting ring emits sectors");
+    let mid_angle = f32::midpoint(a0, a1);
+    let inner_edge_radius = r0 + cx.styles.breakdown.ring_lift * 0.25;
+    assert!(inner_edge_radius < r1, "test point lies inside the resting sector's inner lift band");
+    let pointer = scene_marks::Point::new(centre.x + inner_edge_radius * mid_angle.cos(), centre.y + inner_edge_radius * mid_angle.sin());
+
+    let _ = p.pointer_move(&cx, pointer);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(1.0));
+    let first = p.state().list.hover.clone();
+    assert!(first.is_some(), "pointer on inner edge band hovers the sector");
+
+    for _ in 0..4 {
+        let _ = p.pointer_move(&cx, pointer);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(1.0));
+        assert_eq!(p.state().list.hover, first, "lifting the sector must not pull the hit target out from under the pointer");
+    }
+}

@@ -1399,6 +1399,12 @@ fn unzoomed(event: egui::Event, zoom: f32) -> egui::Event {
     match event {
         egui::Event::PointerMoved(at) => egui::Event::PointerMoved((at.to_vec2() / zoom).to_pos2()),
         egui::Event::PointerButton { pos, button, pressed, modifiers } => egui::Event::PointerButton { pos: (pos.to_vec2() / zoom).to_pos2(), button, pressed, modifiers },
+        egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, modifiers } => egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: delta / zoom,
+            phase,
+            modifiers,
+        },
         other => other,
     }
 }

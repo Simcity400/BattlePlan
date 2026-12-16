@@ -183,10 +183,7 @@ impl Family for Breakdown {
 
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
-        let anchor = match (layout.form, layout.dial) {
-            (crate::breakdown::Form::Ring, Some(d)) if *target != Piece::Whole => d,
-            _ => posed.unwrap_or(tip.anchor),
-        };
+        let anchor = posed.unwrap_or(tip.anchor);
         Some(Tooltip { anchor, ..tip }.shown_at(model.hour))
     }
 
