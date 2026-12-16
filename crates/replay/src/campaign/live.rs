@@ -575,6 +575,7 @@ pub struct LiveWriter {
     saved: Option<Revision>,
     defined: bool,
     defined_with: Option<(recording_facts::FactSlice, Option<replay_data::identity::Roster>)>,
+    stale_forms: bool,
     pack: Option<recording_facts::FactSlice>,
     kept: Option<Revision>,
     cycles: Cycles,
@@ -729,6 +730,7 @@ impl LiveWriter {
             saved: None,
             defined: false,
             defined_with: None,
+            stale_forms: false,
             pack: None,
             kept: match kept {
                 Kept::Through(revision) => revision,
@@ -1371,8 +1373,20 @@ impl LiveWriter {
             self.writers.define_from(&Facts::held(Arc::new(held)), &session.identity);
             let facts = self.defined_with.take().map(|(facts, _)| facts).expect("a definition's facts");
             self.defined_with = Some((facts, unproven));
+            self.stale_forms = true;
         }
         self.begun = Some((identity, session));
+        self.renew_stale_forms()
+    }
+
+    fn renew_stale_forms(&mut self) -> io::Result<()> {
+        if !self.stale_forms || self.file.as_ref().is_none_or(|file| file.open_run().is_some()) {
+            return Ok(());
+        }
+        let facts = self.defined_with.as_ref().map(|(facts, _)| facts.clone());
+        let forms = self.make_forms(facts.as_ref(), self.session().ok().map(|session| &session.identity));
+        self.file.as_mut().expect("a file to renew").renew_forms(forms)?;
+        self.stale_forms = false;
         Ok(())
     }
 
@@ -1648,6 +1662,7 @@ impl LiveWriter {
     fn begin_file_run(&mut self, run: Run) -> io::Result<()> {
         let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("begin_file_run"), engine_allocation::labels::Kind::Operator);
         self.file()?;
+        self.renew_stale_forms()?;
         let start = self.known.branches.get(&run.branch).cloned().ok_or_else(|| invalid("A run's branch has no start among its capture's records"))?;
         let reason = match self.last_branch {
             None => StartReason::Start,

@@ -40,6 +40,14 @@ pub(super) struct Candidate {
     pub(super) workshop_item: Option<String>,
 }
 
+impl Candidate {
+    pub(super) fn launcher_descriptor(&self) -> bool {
+        self.descriptor
+            .file_name()
+            .is_some_and(|file| self.request.strip_prefix("mod/") == Some(&*file.to_string_lossy()))
+    }
+}
+
 fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(io::Error::new(

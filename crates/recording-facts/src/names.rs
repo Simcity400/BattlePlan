@@ -38,7 +38,16 @@ impl NameSource for Recorded {
     }
 
     fn withheld(&self, key: &str) -> Option<String> {
-        self.0.withheld(key).map(str::to_owned)
+        if let Some(why) = self.0.withheld(key) {
+            return Some(why.to_owned());
+        }
+        if !self.0.withholds_any() || self.0.get(key).is_none() {
+            return None;
+        }
+        match self.0.localise(key.as_bytes()) {
+            Err(localisation::Unlocalised { cause: localisation::Cause::Withheld(why), .. }) => Some(why),
+            _ => None,
+        }
     }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
@@ -123,12 +132,22 @@ mod tests {
     use dataset::Arg;
 
     #[test]
+    fn a_proven_text_naming_a_withheld_one_is_withheld_too() {
+        let localisation: Localisation = [("GER_infantry_equipment".to_owned(), "$UTILITY$ rifles".to_owned()), ("infantry_equipment".to_owned(), "Rifles".to_owned())].into_iter().collect();
+        let names = super::recorded(Arc::new(localisation.withholding("UTILITY", "the text UTILITY is withheld: mod Utility defines it")));
+        assert!(names.is_withheld("GER_infantry_equipment"), "a text whose expansion reaches a withheld one is withheld");
+        assert!(names.has("GER_infantry_equipment"), "and it is chosen over the generic name");
+        assert!(!names.is_withheld("infantry_equipment"));
+    }
+
+    #[test]
     fn a_table_whose_every_text_is_withheld_keeps_each_reason() {
         let localisation = Localisation::default().withholding("GER", "the text GER is withheld: mod Translation defines it");
         let names = super::recorded(Arc::new(localisation));
-        let refused = names.get("GER").unwrap_err();
-        assert!(refused.contains("Translation"), "{refused}");
+        assert_eq!(names.get("GER"), Ok(Some(dataset::WITHHELD_LABEL.to_owned())));
         assert_eq!(names.label("GER"), dataset::WITHHELD_LABEL);
+        let shown = format!("{:?}", names.text("GER"));
+        assert!(shown.contains("NotRecorded") && shown.contains("Translation"), "{shown}");
     }
 
     #[test]

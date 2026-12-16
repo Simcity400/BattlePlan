@@ -353,7 +353,7 @@ impl Names {
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.is_withheld(key) || matches!(self.get(key), Ok(Some(_)))
+        matches!(self.get(key), Ok(Some(_)))
     }
 
     fn withheld(&self, key: &str) -> Option<String> {
@@ -372,7 +372,7 @@ impl Names {
         match &self.held().backing {
             Backing::Map(entries) => Ok(entries.get(key).map(|value| value.to_string())),
             Backing::Source(source) => match source.withheld(key) {
-                Some(why) => Err(why),
+                Some(_) => Ok(Some(WITHHELD_LABEL.to_owned())),
                 None => source.lookup(key),
             },
             Backing::Unavailable(reason) => Err(reason.to_string()),
@@ -386,7 +386,7 @@ impl Names {
             Backing::Map(_) if !args.is_empty() => Err(format!("{NO_FORMATTER} {key} with its arguments")),
             Backing::Map(_) | Backing::Unavailable(_) | Backing::Later(_) => held.get(key),
             Backing::Source(source) => match source.withheld(key) {
-                Some(why) => Err(why),
+                Some(_) => Ok(Some(WITHHELD_LABEL.to_owned())),
                 None => source.format(key, args),
             },
         }
@@ -583,7 +583,8 @@ mod tests {
         let TextValue::NotRecorded(reason) = names.text("GER") else { panic!("{:?}", names.text("GER")) };
         assert!(format!("{reason:?}").contains("Utility"), "{reason:?}");
         assert!(matches!(names.text_with_in("GER", &[], &Scripted::default(), Scope::Country(1), 0), TextValue::NotRecorded(_)));
-        assert!(names.get("GER").unwrap_err().contains("Utility"));
+        assert_eq!(names.get("GER"), Ok(Some(WITHHELD_LABEL.to_owned())), "a direct read shows the withheld state, never the raw key or a fallback");
+        assert!(names.has("GER"), "a withheld key is chosen over a generic one");
         assert_eq!(names.label("GER"), WITHHELD_LABEL);
         assert!(matches!(names.text("ENG"), TextValue::Known(_)));
     }

@@ -1,6 +1,6 @@
 
 use engine_allocation as allocation;
-use engine_dlc::cdlc_manager::{self, Folders, MountDifference, mount_difference, same_mount_path};
+use engine_dlc::cdlc_manager::{self, Folders, MountDifference, mount_difference, mount_folder, mount_notation};
 use engine_native_memory::{Memory, capture_text::Owned, walk::Outcome};
 use replay_data::{identity::Identity, identity::Roster as IdentityRoster, identity::Verification};
 use serde::{
@@ -503,19 +503,53 @@ fn differing_mounts<'a>(
         differing.whole = whole(format_args!("{}", Unlike(MountDifference::NoneExpected)))?;
         return Ok(differing);
     }
-    let names = |at: usize, mount: &Owned| {
-        expected[at]
-            .split('\n')
-            .any(|alternative| !alternative.is_empty() && same_mount_path(mount.as_bytes(), alternative))
-    };
+    let mut notations: Vec<(String, usize)> = allocation::vec(expected.len())?;
+    for (at, entry) in expected.iter().enumerate() {
+        for alternative in entry.split('\n').filter(|alternative| !alternative.is_empty()) {
+            if let Some(notation) = mount_notation(alternative) {
+                allocation::reserve(&mut notations, 1)?;
+                notations.push((notation, at));
+            }
+        }
+    }
+    notations.sort_unstable();
+    let mut folders: Option<Vec<((u32, u64), usize)>> = None;
     let mut candidates: Vec<Vec<usize>> = allocation::vec(observed.len())?;
-    for (position, mount) in observed.iter().enumerate() {
-        let exact = position < expected.len() && !expected[position].contains('\n') && names(position, mount);
-        let found = if exact {
-            allocation::copy_vec(&[position])?
-        } else {
-            allocation::collect_vec((0..expected.len()).filter(|&at| names(at, mount)))?
-        };
+    for mount in observed {
+        let notation = std::str::from_utf8(mount.as_bytes()).ok().and_then(mount_notation);
+        let mut found: Vec<usize> = allocation::vec(1)?;
+        if let Some(notation) = &notation {
+            let start = notations.partition_point(|(held, _)| held < notation);
+            for (_, at) in notations[start..].iter().take_while(|(held, _)| held == notation) {
+                allocation::reserve(&mut found, 1)?;
+                found.push(*at);
+            }
+        }
+        if found.is_empty()
+            && notation.is_some()
+            && let Some(identity) = std::str::from_utf8(mount.as_bytes()).ok().and_then(mount_folder)
+        {
+            if folders.is_none() {
+                let mut opened: Vec<((u32, u64), usize)> = allocation::vec(notations.len())?;
+                for (at, entry) in expected.iter().enumerate() {
+                    for alternative in entry.split('\n').filter(|alternative| !alternative.is_empty() && mount_notation(alternative).is_some()) {
+                        if let Some(identity) = mount_folder(alternative) {
+                            allocation::reserve(&mut opened, 1)?;
+                            opened.push((identity, at));
+                        }
+                    }
+                }
+                opened.sort_unstable();
+                folders = Some(opened);
+            }
+            let opened = folders.as_deref().unwrap_or_default();
+            let start = opened.partition_point(|(held, _)| *held < identity);
+            for (_, at) in opened[start..].iter().take_while(|(held, _)| *held == identity) {
+                allocation::reserve(&mut found, 1)?;
+                found.push(*at);
+            }
+        }
+        found.dedup();
         candidates.push(found);
     }
     let mut owner: Vec<Option<usize>> = allocation::filled(expected.len(), None)?;

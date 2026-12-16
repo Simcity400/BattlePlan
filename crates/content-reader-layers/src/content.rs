@@ -7204,7 +7204,7 @@ impl Descriptors {
             .iter()
             .filter(|candidate| {
                 let file = candidate.descriptor.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                !(file != id && self.claimed.contains(&file))
+                !(candidate.launcher_descriptor() && file != id && self.claimed.contains(&file))
             })
             .filter(|candidate| {
                 same_mod_id(&candidate.item.recorded_id, id)

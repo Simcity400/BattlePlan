@@ -4144,6 +4144,9 @@ fn a_local_copy_of_a_workshop_mod_leaves_the_workshop_item_its_id_names() {
         Err(error) => assert!(error.to_string().contains("2777392649") && error.to_string().contains("missing"), "{error}"),
     }
     fs::rename(root.join("steamapps/workshop.away"), root.join("steamapps/workshop")).unwrap();
+    let workshop_only = Descriptors::installed(Some(&fs::canonicalize(&options.game_dir).unwrap()), Some(&fs::canonicalize(&options.user_dir).unwrap()), true)
+        .claiming(["descriptor.mod", "copy.mod", "2777392649"]);
+    assert!(workshop_only.find_mod("2777392649").is_ok(), "a local mod named descriptor.mod never claims a Workshop item's own descriptor");
     fs::rename(root.join("user/ugc_2777392649.mod.away"), root.join("user/mod/ugc_2777392649.mod")).unwrap();
     write("user/dlc_load.json", r#"{"enabled_mods":["mod/ugc_2777392649.mod"],"disabled_dlcs":[]}"#);
 

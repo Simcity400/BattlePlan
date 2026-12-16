@@ -1723,6 +1723,10 @@ mod definitions {
             Ok(8),
             "a session whose content the game proved differently derives with definitions bound to it"
         );
+        assert!(writer.stale_forms, "with no file open yet, its dashboard forms are renewed when its first run begins");
+        writer.file().unwrap();
+        writer.renew_stale_forms().unwrap();
+        assert!(!writer.stale_forms, "the forms its runs write are bound to the session's own verdict");
     }
 
     #[test]
