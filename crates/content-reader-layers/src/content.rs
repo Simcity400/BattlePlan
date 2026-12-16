@@ -1617,6 +1617,7 @@ fn update_value(hash: &mut Sha256, value: &parser::Value) -> io::Result<()> {
 }
 
 fn directory_entries(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    crate::stop::check()?;
     generation::listing(path)?;
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
@@ -2073,6 +2074,7 @@ impl ResolvedLayer {
 
     fn inventory_cached(&mut self, cache_dir: Option<&Path>, art_only: bool, slot: usize) -> io::Result<()> {
         let _collection = generation::Collect::enter(Arc::clone(&self.inventory_witnesses));
+        crate::stop::check()?;
         if let LayerSource::Folder(root) = &mut self.source {
             if let Some(graph) = generation::current() {
                 graph.watch_root(root, true);
@@ -2163,7 +2165,8 @@ impl ResolvedLayer {
                     files.retain(|path, _| pack.is_art(path));
                     paths.retain(|path| !(fact_class(path) && !pack.is_art(path)));
                 }
-                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
+                if !crate::stop::requested()
+                    && let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
                     && let Some(key) =
                         folder_inventory_key(root, self.coverage.0, listed_as_game, art_only)
                 {
@@ -4491,6 +4494,7 @@ impl ResolvedLayers {
                     let mut out = Vec::new();
                     let mut kept_local = Vec::new();
                     loop {
+                        crate::stop::check()?;
                         let idx = next_group.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(((layer_idx, chunk_idx), items)) = groups.get(idx) else {
                             break;
@@ -4543,6 +4547,7 @@ impl ResolvedLayers {
             let share_chunks = n_chunks <= 2;
             let raw_chunks: Vec<io::Result<Arc<Vec<u8>>>> =
                 crate::parallel::map(&groups, |((layer_idx, chunk_idx), _)| {
+                    crate::stop::check()?;
                     let facts = self.layers[*layer_idx]
                         .facts
                         .as_ref()
@@ -4684,6 +4689,7 @@ impl ResolvedLayers {
         explicit_uncovered: bool,
         file: Option<&ResolvedFile>,
     ) -> io::Result<Bytes> {
+        crate::stop::check()?;
         let path = sanitize(relative).ok_or_else(|| not_found(relative))?;
         let mut observed = self.observation();
         let result = (|| -> ObservedResult<ReadSuccess<Bytes>> {

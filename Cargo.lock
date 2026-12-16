@@ -636,6 +636,7 @@ dependencies = [
  "engine-native-land",
  "game-model",
  "getrandom 0.4.3",
+ "job-priority",
  "libc",
  "native-air",
  "native-land",

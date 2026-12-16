@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -2317,14 +2317,14 @@ const SERIES_COLUMNS: [Field; 3] = [Field::Alive, Field::Value(crate::streams::N
 
 struct Lines {
     run: RunId,
-    cells: BTreeMap<u64, [Cell<'static>; 2]>,
+    cells: HashMap<u64, [Cell<'static>; 2]>,
     inherited: Option<Inherited>,
 }
 
 struct Inherited {
     run: RunId,
-    lines: BTreeMap<u64, [Cell<'static>; 2]>,
-    gone: std::collections::BTreeSet<u64>,
+    lines: HashMap<u64, [Cell<'static>; 2]>,
+    gone: HashSet<u64>,
 }
 
 fn decoded(reader: &Reader, name: &str, run: RunId, cells: &[Cell<'static>; 2]) -> Result<Held, Refusal> {
@@ -2442,8 +2442,29 @@ impl Timeline {
     }
 
     pub fn whole(&mut self, hour: i32, now: BTreeMap<u64, Held>) {
-        let gone: Vec<(u64, Held)> = self.shown.keys().filter(|key| !now.contains_key(key)).map(|&key| (key, Held::Absent)).collect();
-        self.put(hour, gone.into_iter().chain(now).collect());
+        if self.shown.is_empty() {
+            let mut moved = Vec::with_capacity(now.len());
+            self.shown.reserve(now.len());
+            for (key, held) in now {
+                if held == Held::Absent {
+                    continue;
+                }
+                self.shown.insert(key, held.clone());
+                moved.push((key, held));
+            }
+            if !moved.is_empty() {
+                self.out.push((hour, moved));
+            }
+            return;
+        }
+        let mut combined: Vec<(u64, Held)> = self
+            .shown
+            .keys()
+            .filter(|key| !now.contains_key(key))
+            .map(|&key| (key, Held::Absent))
+            .collect();
+        combined.extend(now);
+        self.put_unique(hour, &mut combined);
     }
 
     fn snapshot(&self) -> Vec<(u64, Held)> {
@@ -2538,9 +2559,10 @@ pub fn series_timeline_with(
                     Moves::Whole(why) => return Err(damaged(name, format!("its dropped lines moved as a whole ({why:?}) inside hours of one standing"))),
                 }
             }
-            changes.sort_by_key(|&(hour, at, ..)| (hour, at));
+            changes.sort_unstable_by_key(|&(hour, at, ..)| (hour, at));
             let mut next = 0;
             let mut touched: Vec<u64> = Vec::new();
+            let mut moved: Vec<(u64, Held)> = Vec::new();
             let mut emitted_first = start_from == first;
             while next < changes.len() {
                 let hour = changes[next].0;
@@ -2550,36 +2572,41 @@ pub fn series_timeline_with(
                 }
                 touched.clear();
                 while next < changes.len() && changes[next].0 == hour {
-                    let (_, at, key, cell) = &changes[next];
-                    match (*at, cell) {
+                    let at = changes[next].1;
+                    let key = changes[next].2;
+                    let cell = std::mem::replace(&mut changes[next].3, Cell::Absent);
+                    match (at, cell) {
                         (at, cell) if at == SERIES_COLUMNS.len() => {
                             if let Some(inherited) = held_cursor.lines.inherited.as_mut() {
                                 match cell {
-                                    Cell::Absent => inherited.gone.remove(key),
-                                    _ => inherited.gone.insert(*key),
+                                    Cell::Absent => inherited.gone.remove(&key),
+                                    _ => inherited.gone.insert(key),
                                 };
                             }
                         }
                         (0, Cell::Absent) => {
-                            held_cursor.lines.cells.remove(key);
+                            held_cursor.lines.cells.remove(&key);
                         }
                         (0, _) => {
-                            held_cursor.lines.cells.entry(*key).or_insert([Cell::Absent, Cell::Absent]);
+                            held_cursor.lines.cells.entry(key).or_insert([Cell::Absent, Cell::Absent]);
                         }
                         (at, cell) => {
-                            if let Some(held) = held_cursor.lines.cells.get_mut(key) {
-                                held[at - 1] = cell.clone();
+                            if let Some(held) = held_cursor.lines.cells.get_mut(&key) {
+                                held[at - 1] = cell;
                             }
                         }
                     }
-                    touched.push(*key);
+                    touched.push(key);
                     next += 1;
                 }
                 touched.sort_unstable();
                 touched.dedup();
-                let moved = touched.iter().map(|&key| held_cursor.lines.held(reader, name, key).map(|held| (key, held))).collect::<Result<Vec<_>, _>>()?;
+                moved.clear();
+                for &key in &touched {
+                    moved.push((key, held_cursor.lines.held(reader, name, key)?));
+                }
                 if !emitted_first && hour == first {
-                    for (key, held) in moved {
+                    for (key, held) in moved.drain(..) {
                         if held == Held::Absent {
                             timeline.shown.remove(&key);
                         } else {
@@ -2589,7 +2616,7 @@ pub fn series_timeline_with(
                     timeline.out.push((first, timeline.snapshot()));
                     emitted_first = true;
                 } else {
-                    timeline.put(hour, moved);
+                    timeline.put_unique(hour, &mut moved);
                 }
             }
             if !emitted_first {
@@ -2603,7 +2630,15 @@ pub fn series_timeline_with(
         *slot_cursor = Some(held_cursor);
         return Ok(timeline.out);
     }
-    let gone = companion_of(reader, &format!("{name}{}", recording::GONE))?.map(TableId::Form);
+    let has_seeded_cut = standings.runs.iter().zip(&lights).any(|(run, dark)| {
+        dark.is_none()
+            && matches!(&run.stood, Stood::Held { run: held_by, .. } if seeded_cut(line, *held_by, run.first).is_some())
+    });
+    let gone = if has_seeded_cut {
+        companion_of(reader, &format!("{name}{}", recording::GONE))?.map(TableId::Form)
+    } else {
+        None
+    };
     let held_gone: Vec<bool> = match gone {
         Some(gone) => {
             let mut batch = reader.batch(generation);
@@ -2651,7 +2686,7 @@ pub fn series_timeline_with(
         let Stood::Held { run: held_by, .. } = &run.stood else { return Err(damaged(name, "a lit run is held by no session")) };
         let alive = answers.take(alive)?;
         let values = values.into_iter().map(|slot| answers.take(slot)).collect::<Result<Vec<_>, _>>()?;
-        let mut lines = Lines { run: *held_by, cells: BTreeMap::new(), inherited: None };
+        let mut lines = Lines { run: *held_by, cells: HashMap::new(), inherited: None };
         for (key, _) in alive.keys.iter() {
             lines.cells.insert(key as u64, [values[0].values.get(key).into_owned(), values[1].values.get(key).into_owned()]);
         }
@@ -2681,42 +2716,48 @@ pub fn series_timeline_with(
                 Moves::Whole(why) => return Err(damaged(name, format!("its lines moved as a whole ({why:?}) inside hours of one standing"))),
             }
         }
-        changes.sort_by_key(|&(hour, at, ..)| (hour, at));
+        changes.sort_unstable_by_key(|&(hour, at, ..)| (hour, at));
         let mut next = 0;
         let mut touched: Vec<u64> = Vec::new();
+        let mut moved: Vec<(u64, Held)> = Vec::new();
         while next < changes.len() {
             let hour = changes[next].0;
             touched.clear();
             while next < changes.len() && changes[next].0 == hour {
-                let (_, at, key, cell) = &changes[next];
-                match (*at, cell) {
+                let at = changes[next].1;
+                let key = changes[next].2;
+                let cell = std::mem::replace(&mut changes[next].3, Cell::Absent);
+                match (at, cell) {
                     (at, cell) if at == SERIES_COLUMNS.len() => {
                         if let Some(inherited) = lines.inherited.as_mut() {
                             match cell {
-                                Cell::Absent => inherited.gone.remove(key),
-                                _ => inherited.gone.insert(*key),
+                                Cell::Absent => inherited.gone.remove(&key),
+                                _ => inherited.gone.insert(key),
                             };
                         }
                     }
                     (0, Cell::Absent) => {
-                        lines.cells.remove(key);
+                        lines.cells.remove(&key);
                     }
                     (0, _) => {
-                        lines.cells.entry(*key).or_insert([Cell::Absent, Cell::Absent]);
+                        lines.cells.entry(key).or_insert([Cell::Absent, Cell::Absent]);
                     }
                     (at, cell) => {
-                        if let Some(held) = lines.cells.get_mut(key) {
-                            held[at - 1] = cell.clone();
+                        if let Some(held) = lines.cells.get_mut(&key) {
+                            held[at - 1] = cell;
                         }
                     }
                 }
-                touched.push(*key);
+                touched.push(key);
                 next += 1;
             }
             touched.sort_unstable();
             touched.dedup();
-            let moved = touched.iter().map(|&key| lines.held(reader, name, key).map(|held| (key, held))).collect::<Result<Vec<_>, _>>()?;
-            timeline.put(hour, moved);
+            moved.clear();
+            for &key in &touched {
+                moved.push((key, lines.held(reader, name, key)?));
+            }
+            timeline.put_unique(hour, &mut moved);
         }
         last_lines = Some((lines, seeded));
     }

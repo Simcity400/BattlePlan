@@ -1085,6 +1085,16 @@ impl Overlay {
         self.offered.as_ref().is_some_and(|offered| offered != &Offered::of(layers, branch))
     }
 
+    pub fn offered_tables_stale(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
+        self.offered.as_ref().is_some_and(|offered| {
+            let now = Offered::of(layers, branch);
+            offered.published != now.published
+                || offered.draws != now.draws
+                || offered.left != now.left
+                || offered.labels != now.labels
+        })
+    }
+
     pub fn tables(&self) -> Option<&Arc<OverlayTables>> {
         self.tables.as_ref()
     }
@@ -2063,6 +2073,10 @@ impl Overlaying<Products> for Overlay {
 
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
         Overlay::offered_stale(self, layers, branch)
+    }
+
+    fn offered_tables_stale(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
+        Overlay::offered_tables_stale(self, layers, branch)
     }
 
     fn exact_products_match(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {

@@ -153,6 +153,9 @@ fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payl
 }
 
 pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) {
+    if crate::stop::requested() {
+        return;
+    }
     send_write_job(WriteJob::Witnessed {
         path,
         version,
@@ -169,6 +172,9 @@ pub fn write_witnessed_lazy(
     witnesses: Witnesses,
     encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
 ) {
+    if crate::stop::requested() {
+        return;
+    }
     send_write_job(WriteJob::WitnessedLazy {
         path,
         version,
@@ -326,10 +332,16 @@ fn send_write_job(mut job: WriteJob) {
 }
 
 pub fn write_async(path: PathBuf, bytes: Vec<u8>) {
+    if crate::stop::requested() {
+        return;
+    }
     send_write_job(WriteJob::Write { path, header: None, payload: bytes });
 }
 
 fn write_payload(path: PathBuf, version: u32, key: Digest, payload: Vec<u8>) {
+    if crate::stop::requested() {
+        return;
+    }
     let header = frame_header(version, key, &payload);
     send_write_job(WriteJob::Write { path, header: Some(header), payload });
 }

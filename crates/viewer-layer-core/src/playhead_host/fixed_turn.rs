@@ -1237,12 +1237,14 @@ impl<P: PlaybackProducts> MapSide<P> {
         {
             preasked_tables = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
         }
-        match self.settle_makers() {
-            Err(error) => return failed(error),
-            Ok(false) => {
-                return Exported::Waiting(self.unready(ask.hour, read));
+        if !self.makers_home() || !self.exact_for_request(ask.hour) {
+            match self.settle_makers() {
+                Err(error) => return failed(error),
+                Ok(false) => {
+                    return Exported::Waiting(self.unready(ask.hour, read));
+                }
+                Ok(true) => {}
             }
-            Ok(true) => {}
         }
         if let Some(next) = ask.next
             && self.export.moved.is_none()
@@ -1254,7 +1256,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         if preasked_tables
-            && self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
+            && self.overlay.as_deref().is_some_and(|overlay| overlay.offered_tables_stale(self.layer_parts(), self.branch))
         {
             preasked_tables = false;
         }

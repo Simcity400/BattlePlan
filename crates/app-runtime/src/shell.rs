@@ -8378,7 +8378,11 @@ impl Shell {
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = io::refresh_analytics(&path, &reader, &joins, &control, on_waiting);
+            let result = job_priority::confined(|| {
+                job_priority::background_thread();
+                job_priority::lowest_thread();
+                io::refresh_analytics(&path, &reader, &joins, &control, on_waiting)
+            });
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });

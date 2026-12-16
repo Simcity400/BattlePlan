@@ -1015,6 +1015,9 @@ pub trait Overlaying<P: PlaybackProducts>: Send {
     fn refused(&self) -> bool;
     fn needs_reask(&self) -> bool;
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool;
+    fn offered_tables_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool {
+        self.offered_stale(layers, branch)
+    }
     fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>) -> bool { true }
     fn fixed_turn_step(&mut self, _step: OverlayStep<'_>, _build_allowance: u32, _install_allowance: u32) -> fixed_turn::OverlayTurnOutcome {
         fixed_turn::OverlayTurnOutcome::not_supported()
@@ -2871,9 +2874,20 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.post_makers();
             self.views.made();
             if let Some(mirrors) = self.mirrors.as_deref().filter(|_| !self.superseded) {
+                let applied = self.applied;
                 let mut joins = vec![false; self.layers.len()];
+                let mut ran = vec![false; self.layers.len()];
                 for at in 0..self.layers.len() {
                     if self.reads[at].is_ok() && self.ready[at] {
+                        let upstream_ran = self.upstream[at].iter().any(|&upper| ran[upper] || joins[upper]);
+                        let already_exact = !upstream_ran
+                            && applied.is_some_and(|hour| self.layers[at].made_at(hour))
+                            && self.layers[at].carried().entities == 0
+                            && self.layers[at].published() == crate::layers::Published::Current;
+                        if already_exact {
+                            continue;
+                        }
+                        ran[at] = true;
                         let (before, rest) = self.layers.split_at_mut(at);
                         let upstream = Upstream::new(before);
                         joins[at] = rest[0].ask_settling(mirrors, &upstream, Settling::Whole)? || self.upstream[at].iter().any(|&upper| joins[upper]);
@@ -2890,10 +2904,9 @@ impl<P: PlaybackProducts> MapSide<P> {
                         self.standing.settled_whole(at, rest[0].published());
                     }
                 }
-                let applied = self.applied;
                 hand_naval(&self.names, &mut self.layers, &self.reads, &self.ready);
                 for at in 0..self.layers.len() {
-                    if self.reads[at].is_ok() && self.ready[at] {
+                    if self.reads[at].is_ok() && self.ready[at] && ran[at] {
                         self.layers[at].stage()?;
                         if let (true, Some(hour)) = (self.layers[at].timed(), applied) {
                             let composed = self.composed.load(Ordering::Acquire);

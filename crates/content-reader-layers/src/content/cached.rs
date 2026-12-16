@@ -123,7 +123,9 @@ impl ResolvedLayers {
         }
         let (value, witnesses) = self.witnessed(build);
         let value = value?;
-        if let Some(payload) = encode(&value) {
+        if !crate::stop::requested()
+            && let Some(payload) = encode(&value)
+        {
             disk_cache::write_witnessed(path, version, key, &witnesses, &payload);
         }
         Ok(value)
@@ -152,7 +154,9 @@ impl ResolvedLayers {
         }
         let (value, witnesses) = self.witnessed(build);
         let value = value?;
-        if let Some(job) = encode(&value) {
+        if !crate::stop::requested()
+            && let Some(job) = encode(&value)
+        {
             disk_cache::write_witnessed_lazy(path, version, key, witnesses, job);
         }
         Ok(value)

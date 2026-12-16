@@ -688,6 +688,20 @@ impl HourTables {
                             && matches!(stood, Some(recording::Stood::Held { run, standing }) if declared[index].log_state.as_ref() == Some(&(*run, 0, standing.clone())));
                         if unchanged_empty {
                             Some(Answer { table: Answered::LogUnchanged, columns: Vec::new() })
+                        } else if end == 0
+                            && let Some(recording::Stood::Held { run, standing }) = stood
+                        {
+                            Some(Answer {
+                                table: Answered::Log(Ok(recording::LogAt {
+                                    at,
+                                    run: *run,
+                                    standing: standing.clone(),
+                                    columns: 0,
+                                    rows: Vec::new(),
+                                    cells: Vec::new(),
+                                })),
+                                columns: Vec::new(),
+                            })
                         } else {
                             pending_logs.push((index, end));
                             None
