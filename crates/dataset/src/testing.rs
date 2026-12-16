@@ -1223,13 +1223,22 @@ pub fn withholding_names(known: &[(&str, &str)], withheld: &[(&str, &str)]) -> c
     struct Withholding(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, String>);
     impl crate::NameSource for Withholding {
         fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-            Ok(self.0.get(key).cloned())
+            match self.0.get(key) {
+                Some(text) => match self.1.iter().find(|(withheld, _)| text.contains(&format!("${withheld}$"))) {
+                    Some((_, why)) => Err(why.clone()),
+                    None => Ok(Some(text.clone())),
+                },
+                None => Ok(None),
+            }
         }
         fn withheld(&self, key: &str) -> Option<String> {
             self.1.get(key).cloned()
         }
         fn present(&self, key: &str) -> Option<bool> {
             Some(self.0.contains_key(key) || self.1.contains_key(key))
+        }
+        fn requires_argument(&self, key: &str, name: &str) -> Option<bool> {
+            Some(self.0.get(key).is_some_and(|text| text.contains(&format!("${name}$"))))
         }
         fn digest(&self, hash: &mut blake3::Hasher) {
             hash.update(format!("{:?}{:?}", self.0, self.1).as_bytes());

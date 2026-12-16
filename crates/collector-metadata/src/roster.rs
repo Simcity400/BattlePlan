@@ -553,31 +553,31 @@ fn differing_mounts<'a>(
         candidates.push(found);
     }
     let mut owner: Vec<Option<usize>> = allocation::filled(expected.len(), None)?;
-    fn place(position: usize, after: Option<usize>, candidates: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+    fn place(position: usize, after: Option<usize>, candidates: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> Option<usize> {
         let free = |at: &&usize| owner[**at].is_none() && !seen[**at];
         let in_order = candidates[position].iter().filter(free).find(|&&at| after.is_none_or(|after| at > after));
         if let Some(&free) = in_order.or_else(|| candidates[position].iter().find(free)) {
             seen[free] = true;
             owner[free] = Some(position);
-            return true;
+            return Some(free);
         }
         for &at in &candidates[position] {
             if std::mem::replace(&mut seen[at], true) {
                 continue;
             }
-            if owner[at].is_none_or(|holder| place(holder, None, candidates, owner, seen)) {
+            if owner[at].is_none_or(|holder| place(holder, None, candidates, owner, seen).is_some()) {
                 owner[at] = Some(position);
-                return true;
+                return Some(at);
             }
         }
-        false
+        None
     }
     let mut seen = allocation::filled(expected.len(), false)?;
     let mut after = None;
     for position in 0..observed.len() {
         seen.iter_mut().for_each(|seen| *seen = false);
-        if place(position, after, &candidates, &mut owner, &mut seen) {
-            after = owner.iter().position(|holder| *holder == Some(position)).or(after);
+        if let Some(at) = place(position, after, &candidates, &mut owner, &mut seen) {
+            after = Some(at);
         }
     }
     let taken: Vec<bool> = allocation::collect_vec(owner.iter().map(Option::is_some))?;

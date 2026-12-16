@@ -37,6 +37,10 @@ pub trait NameSource: Send + Sync {
         None
     }
 
+    fn requires_argument(&self, _key: &str, _name: &str) -> Option<bool> {
+        None
+    }
+
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
         if args.is_empty() {
             return self.lookup(key);
@@ -354,6 +358,13 @@ impl Names {
             }
         };
         entries.insert(key.into(), value.into());
+    }
+
+    pub fn requires_argument(&self, key: &str, name: &str) -> bool {
+        match &self.held().backing {
+            Backing::Source(source) => source.requires_argument(key, name).unwrap_or(false),
+            _ => false,
+        }
     }
 
     pub fn is_present(&self, key: &str) -> bool {

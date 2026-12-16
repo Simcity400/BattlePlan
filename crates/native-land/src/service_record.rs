@@ -289,7 +289,7 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
             ("ORDERS", Arg::Int(orders)),
         ],
     );
-    let places = names.get(event_key).ok().flatten().is_some_and(|template| template.contains("$PROVINCE"));
+    let places = names.requires_argument(event_key, "PROVINCE");
     Some(match (title, place_uncertain) {
         (TextValue::Known(text), Some(reason)) if places => TextValue::Partial { text, reason, bound: widget_data::Bound::Partial },
         (title, _) => title,

@@ -101,14 +101,11 @@ pub(crate) fn channel_label(names: &Names, channel: usize, fallback: &str) -> St
     let Some(key) = localisation_key(pair, enemy) else {
         return fallback.to_owned();
     };
-    if names.is_withheld(&key) {
-        return dataset::WITHHELD_LABEL.to_owned();
-    }
-    let resolved = names
-        .format(&key, &[("VAL", Arg::Text(""))])
-        .ok()
-        .flatten()
-        .or_else(|| names.get(&key).ok().flatten());
+    let resolved = match names.format(&key, &[("VAL", Arg::Text(""))]) {
+        Ok(Some(text)) => Some(text),
+        _ if names.is_withheld(&key) => return dataset::WITHHELD_LABEL.to_owned(),
+        _ => names.get(&key).ok().flatten(),
+    };
     match resolved {
         Some(text) => {
             let cleaned = statistic_name(&text);

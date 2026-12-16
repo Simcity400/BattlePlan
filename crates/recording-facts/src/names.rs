@@ -45,6 +45,10 @@ impl NameSource for Recorded {
         Some(self.0.get(key).is_some())
     }
 
+    fn requires_argument(&self, key: &str, name: &str) -> Option<bool> {
+        Some(self.0.requires_arguments(key.as_bytes(), &[name]))
+    }
+
     fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
         if let Some(why) = self.0.withheld(key) {
             return Some(why.to_owned());
@@ -154,6 +158,8 @@ mod tests {
             "a supplied argument answers before a withheld key of the same name"
         );
         assert!(names.format("ACE_NAME", &[]).is_err());
+        assert!(names.requires_argument("ACE_NAME", "NAME"), "an argument the template takes is known before expansion");
+        assert!(!names.requires_argument("ACE_NAME", "PROVINCE"));
     }
 
     #[test]
