@@ -1354,7 +1354,6 @@ impl Curve {
         let band_next = band + 1.0 / levels as f32;
         mesh.samples += n_samples;
         let start_idx = mesh.native_vertices.len();
-        // Reserve 2 leading degenerate vertices, patched after first sample.
         mesh.native_vertices.push([0.0; 6]);
         mesh.native_vertices.push([0.0; 6]);
         let start_delta = sub(self.controls[0], self.start.position);

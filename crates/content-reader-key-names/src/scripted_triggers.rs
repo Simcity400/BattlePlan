@@ -68,9 +68,6 @@ fn read_all_names(triggers: &mut ScriptedTriggers, layers: &ResolvedLayers) -> i
     Ok(())
 }
 
-/// Exact fast scanner for top-level `key = { ... }` entries with their exact byte spans in `bytes`.
-/// Returns `None` on any `@` anywhere in the file or any unusual top-level syntax so the caller
-/// falls back to `native::read` with zero behavioural difference.
 fn fast_top_level_spans(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>, u32, u32)>> {
     if bytes.contains(&b'@') || u32::try_from(bytes.len()).is_err() {
         return None;
@@ -233,7 +230,6 @@ fn shared_lazy_index(
             let mut index: LazyTriggerIndex = HashMap::with_capacity(2048);
             for (file_idx, found) in per_file.into_iter().enumerate() {
                 for (kf, orig, span) in found {
-                    // Last definition wins for body & span, first original casing is preserved.
                     index
                         .entry(kf)
                         .and_modify(|(slot, _, sp)| {
@@ -253,7 +249,6 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     Ok(index.keys().cloned().collect())
 }
 
-/// Fast zero-allocation ASCII case-insensitive substring check (`lower_needle` must be lowercase ASCII).
 #[inline]
 fn contains_ascii_ci(haystack: &[u8], lower_needle: &[u8]) -> bool {
     let nlen = lower_needle.len();
@@ -280,9 +275,6 @@ fn contains_ascii_ci(haystack: &[u8], lower_needle: &[u8]) -> bool {
     false
 }
 
-/// On-demand scripted trigger loader: lists `common/scripted_triggers/*.txt` in load order
-/// without parsing any bodies upfront, then locates and parses only the winning file & requested
-/// trigger name via a cached fast name index (or a direct zero-alloc scan for the first few lookups).
 pub struct LazyScriptedTriggers {
     body_paths: Vec<content_reader_layers::script_files::ScriptPath>,
     name_index: OnceLock<Arc<LazyTriggerIndex>>,

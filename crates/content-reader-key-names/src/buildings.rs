@@ -876,10 +876,6 @@ pub fn read_factory_flags(layers: &ResolvedLayers) -> io::Result<Option<Vec<(Str
     Ok((*cached).clone())
 }
 
-/// Lightweight reader for `KeyNames::trigger_key_names`: extracts each building name and whether
-/// all of its declarations agree on `provincial()`, without parsing modifiers or triggers.
-/// Returns `Ok(None)` if any file uses scripted variables or has misreads, so the caller falls
-/// back to `buildings::read_with`.
 pub(crate) fn read_trigger_info(
     layers: &ResolvedLayers,
 ) -> io::Result<Option<BTreeMap<Vec<u8>, Option<bool>>>> {

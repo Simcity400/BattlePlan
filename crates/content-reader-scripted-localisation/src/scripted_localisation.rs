@@ -494,10 +494,6 @@ struct OnDemand {
     files: Mutex<Vec<Option<Arc<OnDemandFile>>>>,
 }
 
-/// Splits a large scripted-localisation file (containing no `@` file variables) into up to
-/// `max_chunks` balanced slices at depth-0 closing-brace boundaries, outside quotes and `#`
-/// comments. Each slice is a self-contained sequence of top-level blocks that can be indexed in
-/// parallel and merged with exact byte offsets.
 fn split_top_level_chunks(bytes: &[u8], max_chunks: usize) -> Option<Vec<(usize, usize)>> {
     if bytes.len() < 256 * 1024 || max_chunks <= 1 || bytes.contains(&b'@') {
         return None;
@@ -780,13 +776,7 @@ impl OnDemand {
         Some(built)
     }
 
-    /// Scans files from highest index downward until `name` is found (or index 0 is reached).
-    /// Returns `(defined_file_index, uncertain_messages_at_or_after_defined)`.
     fn locate(&self, name: &[u8]) -> (Option<usize>, Option<String>) {
-        // Check already-indexed files from the top first; if we hit an unindexed gap before
-        // finding `name`, locate the highest file whose raw bytes contain `name` and index
-        // all unindexed files from that candidate upward in parallel so huge files like
-        // `FR_SCRIPTING_FULL_AUTOMATED.txt` run concurrently with smaller files.
         let mut cursor = self.paths.len();
         let mut defined = None;
         let mut unknowns_rev: Vec<String> = Vec::new();
@@ -803,9 +793,6 @@ impl OnDemand {
                 cursor -= 1;
                 continue;
             }
-            // Find the highest unindexed file <= idx whose raw bytes contain `name`,
-            // scanning and indexing top-down in parallel batches in one pass (avoiding
-            // copying file bytes and running a second parallel pass + redundant disk stats).
             const SCAN_BATCH: usize = 16;
             enum ScannedEntry {
                 Indexed(IndexedFile, Option<content_reader_layers::disk_cache::Witnesses>),
@@ -1256,9 +1243,6 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
             }
             return Ok(names);
         }
-        // Carried recording pack with cold disk cache: index files lazily on demand from
-        // last to first so lookups only parse files at or after their defining file instead
-        // of parsing tens of megabytes of unrelated scripted localisation files upfront.
         let file_count = paths.len();
         let on_demand = Arc::new(OnDemand {
             paths,

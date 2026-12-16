@@ -564,7 +564,7 @@ impl BarsBuilder {
             split: false,
             facts: Vec::new(),
             part_index: HashMap::new(),
-            base_cols: [0, 1, 2],
+            base_cols: std::array::from_fn(|i| i),
         }
     }
 

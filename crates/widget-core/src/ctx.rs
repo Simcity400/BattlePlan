@@ -32,34 +32,6 @@ pub fn first_end(text: &str) -> Option<usize> {
     ends(text).first().copied()
 }
 
-#[derive(Default)]
-struct FnvHasher(u64);
-
-impl std::hash::Hasher for FnvHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
-        for &b in bytes {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x100000001b3);
-        }
-        self.0 = h;
-    }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct FnvBuild;
-
-impl std::hash::BuildHasher for FnvBuild {
-    type Hasher = FnvHasher;
-    fn build_hasher(&self) -> Self::Hasher {
-        FnvHasher::default()
-    }
-}
-
 fn push_word_ends(text: &str, out: &mut Vec<usize>) {
     out.clear();
     let mut prev = 0usize;
@@ -71,11 +43,8 @@ fn push_word_ends(text: &str, out: &mut Vec<usize>) {
             }
             if has_alpha {
                 let end = text[..i].trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '.' | '\u{2026}' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
-                if end > 0 && out.last().copied() != Some(end) {
-                    // Verify at least one word in text[..end] starts with alphabetic
-                    if text[..end].split(|ch: char| ch.is_whitespace() || ch == '-').any(|w| w.chars().find(|ch| ch.is_alphanumeric()).is_some_and(char::is_alphabetic)) {
-                        out.push(end);
-                    }
+                if end > 0 && out.last().copied() != Some(end) && text[..end].split(|ch: char| ch.is_whitespace() || ch == '-').any(|w| w.chars().find(|ch| ch.is_alphanumeric()).is_some_and(char::is_alphabetic)) {
+                    out.push(end);
                 }
             }
             prev = i + c.len_utf8();
@@ -84,11 +53,13 @@ fn push_word_ends(text: &str, out: &mut Vec<usize>) {
 }
 
 pub fn unique_ends<'t>(names: impl IntoIterator<Item = &'t str>) -> Vec<usize> {
+    use foldhash::HashMapExt;
     let names: Vec<&str> = names.into_iter().collect();
-    let mut held: std::collections::HashMap<&str, u32, FnvBuild> = std::collections::HashMap::with_capacity_and_hasher(names.len() * 2, FnvBuild);
-    let mut seen: std::collections::HashMap<&str, (usize, usize), FnvBuild> = std::collections::HashMap::with_capacity_and_hasher(names.len(), FnvBuild);
-    let mut all_cuts: Vec<usize> = Vec::with_capacity(names.len() * 2);
-    let mut scratch: Vec<usize> = Vec::with_capacity(8);
+    let doubled = names.len().saturating_add(names.len());
+    let mut held: foldhash::HashMap<&str, u32> = foldhash::HashMap::with_capacity(doubled);
+    let mut seen: foldhash::HashMap<&str, (usize, usize)> = foldhash::HashMap::with_capacity(names.len());
+    let mut all_cuts: Vec<usize> = Vec::with_capacity(doubled);
+    let mut scratch: Vec<usize> = Vec::new();
     for &name in &names {
         if seen.contains_key(name) {
             continue;

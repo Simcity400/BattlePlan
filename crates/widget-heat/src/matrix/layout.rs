@@ -358,13 +358,8 @@ fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
 }
 
 #[inline]
-fn decimal_digits(mut n: u128) -> u32 {
-    let mut digits = 1u32;
-    while n >= 10 {
-        n /= 10;
-        digits += 1;
-    }
-    digits
+fn decimal_digits(n: u128) -> u32 {
+    n.checked_ilog10().map_or(1, |d| d + 1)
 }
 
 pub fn figure(v: &Value, format: &widget_core::Format, compact: bool, cx: &Ctx<'_>) -> String {
@@ -621,7 +616,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let max_all_least = if all_flagged && cx.names {
         let refs: Vec<&str> = heads.iter().map(|(name, _)| name.as_str()).collect();
         let least = widget_core::ctx::unique_ends(refs.iter().copied());
-        let sample_limit = (cx.styles.frame.label_sample_count as usize).max(16);
+        let sample_limit = (cx.styles.frame.label_sample_count as usize).max(1);
         let mut candidates: Vec<(&str, usize)> = refs
             .iter()
             .zip(least)
@@ -1363,7 +1358,7 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
         let mut hi = start - 1;
         let mut found: Option<Squared> = None;
         while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
+            let mid = lo.midpoint(hi);
             let candidate = fit(mid)?;
             if whole_in(&candidate.geo) {
                 found = Some(candidate);

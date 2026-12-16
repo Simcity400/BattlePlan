@@ -207,7 +207,7 @@ fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx:
         return 0.0;
     }
     let ends = widget_core::ctx::unique_ends(named.iter().copied());
-    let sample_cap = (cx.styles.frame.label_sample_count as usize).max(32);
+    let sample_cap = (cx.styles.frame.label_sample_count as usize).max(1);
     let mut candidates: Vec<(usize, &str, usize)> = named
         .iter()
         .copied()
@@ -504,7 +504,7 @@ pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Measure {
     AtRest,
     Drawn,
@@ -719,12 +719,12 @@ pub type Held = std::collections::BTreeMap<std::sync::Arc<str>, Shared>;
 
 struct FitCache {
     kept: (Vec<usize>, Vec<usize>, Vec<usize>),
-    natural: std::collections::HashMap<(usize, bool, u8, u32), f32>,
+    natural: std::collections::HashMap<(usize, bool, Measure, u32), f32>,
     desired: std::collections::HashMap<usize, f32>,
     flag_names: std::collections::HashMap<(usize, bool), f32>,
     whole_names: std::collections::HashMap<(usize, bool, u32), f32>,
     least_names: std::collections::HashMap<usize, f32>,
-    compact: std::collections::HashMap<(usize, u8), f32>,
+    compact: std::collections::HashMap<(usize, Measure), f32>,
 }
 
 impl FitCache {
@@ -740,16 +740,8 @@ impl FitCache {
         }
     }
 
-    fn measure_tag(m: Measure) -> u8 {
-        match m {
-            Measure::AtRest => 0,
-            Measure::Drawn => 1,
-            Measure::Least => 2,
-        }
-    }
-
     fn natural_with(&mut self, model: &TableModel, c: usize, sorted: Option<usize>, named: bool, measure: Measure, lane: f32, cx: &Ctx<'_>) -> f32 {
-        let key = (c, named, Self::measure_tag(measure), lane.to_bits());
+        let key = (c, named, measure, lane.to_bits());
         *self.natural.entry(key).or_insert_with(|| natural_with(model, c, sorted, named, measure, lane, cx))
     }
 
@@ -771,7 +763,7 @@ impl FitCache {
     }
 
     fn compact_width(&mut self, model: &TableModel, c: usize, sorted: Option<usize>, placed: &[usize], measure: Measure, cx: &Ctx<'_>) -> f32 {
-        let key = (c, Self::measure_tag(measure));
+        let key = (c, measure);
         *self.compact.entry(key).or_insert_with(|| compact_width(model, c, sorted, placed, measure, cx))
     }
 }

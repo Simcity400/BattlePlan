@@ -2389,7 +2389,6 @@ fn reader_keyed_view(
         let (view, failure) = view::make_rows(table, status, capture, |_| reason_text.clone(), || table.rows_from_wire(&[], &mut |_, _| unreachable!()));
         return (SharedView::from(view), failure);
     }
-    // Group matched ordinals by chunk so each batch.cells call only reads touched chunks.
     let mut by_chunk: BTreeMap<u32, Vec<(usize, u32)>> = BTreeMap::new();
     for (idx, &(_, ord)) in matched.iter().enumerate() {
         by_chunk.entry(ord / recording::CHUNK).or_default().push((idx, ord));

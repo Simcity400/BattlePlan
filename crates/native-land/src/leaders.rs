@@ -547,7 +547,6 @@ impl Leaders {
         let chars_refused = (!chars_complete).then(|| TextValue::NotRecorded(reason(&characters.refused("The commander's name is"))));
         let traits_refused = (!traits_complete).then(|| Cell::Text(TextValue::NotRecorded(reason(&traits_in.refused("The commander's traits are")))));
 
-        // Pre-populate small caches for unique rank labels (3) and unique trait (name, art) (~50).
         let rank_fm = rank(&self.names, ARMY, 0);
         let rank_cc = rank(&self.names, ARMY, 1);
         let rank_navy = rank(&self.names, NAVY, 2);
@@ -564,7 +563,6 @@ impl Leaders {
             }
         }
 
-        // Partition leaders into shown (sorted by handle) vs withheld.
         self.withheld.clear();
         self.listed.clear();
         let mut shown_leaders: Vec<(u64, Leader, u32)> = Vec::with_capacity(self.leaders.len());
@@ -588,7 +586,6 @@ impl Leaders {
         }
         shown_leaders.sort_unstable_by_key(|&(handle, _, _)| handle);
 
-        // Pre-collect per-leader traits slice offsets for lock-free parallel building.
         let mut rows: Vec<((u8, u64, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(shown_leaders.len() * 3 + 4);
         for (at_idx, icon) in self.skill_icons.iter().enumerate() {
             if let Some(art) = icon {

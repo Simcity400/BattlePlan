@@ -474,9 +474,6 @@ impl Live {
         if asks.len() <= 1 {
             return asks.iter().map(eval).collect();
         }
-        // Group asks by instance so distinct instances ALWAYS run in parallel even when two
-        // widgets ask for the same instance (e.g. production.construction-log), and deduplicate
-        // identical (instance, at, scope) asks within each group.
         let mut groups: Vec<(Instance, Vec<usize>)> = Vec::new();
         for (idx, ask) in asks.iter().enumerate() {
             if let Some((_, indices)) = groups.iter_mut().find(|(inst, _)| *inst == ask.instance) {

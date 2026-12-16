@@ -732,10 +732,6 @@ impl Designs {
         let _ = self.reset_for_full_changed(at);
     }
 
-    /// Refreshes originals and icon facts for a full/fresh hour and clears per-instance memo.
-    /// Returns `None` if all country slots must be treated as invalidated (first load or error),
-    /// or `Some(dirty_slots)` containing only the canonical country slots whose originals or
-    /// icon facts actually changed since the previous hour.
     pub fn reset_for_full_changed(&mut self, at: &Hour<'_>) -> Option<HashSet<u32>> {
         let (lexical, appearance, links) = (self.input(at, LEXICAL), self.input(at, APPEARANCE), self.input(at, LINKS));
         let changed = |input: &In<'_>| input.whole || input.moved || !input.quiet();
@@ -1398,7 +1394,6 @@ impl Designs {
     }
 
     fn resolve_missing_slots(&mut self, at: &Hour<'_>, holders: &Holders, missing_slots: Vec<(u64, Option<u32>)>) {
-            // Snapshot links and lightweight designer/owner digests ONCE before spawning workers.
             let defs = self.input(at, DEFINITIONS);
             let lexical = self.input(at, LEXICAL);
             let links = self.input(at, LINKS);
@@ -1603,8 +1598,6 @@ impl Designs {
             let mut made_cats_vec: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
             let mut made_icons_vec: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
             if !all_missed.is_empty() {
-                // Deduplicate and compute unique NameQuery, equipment category, and VariantIconQuery
-                // in parallel lanes so dedup + resolution overlap completely.
                 let all_missed_ref = &all_missed;
                 let (
                     (name_refs, hit_names, made_names),
@@ -1776,8 +1769,6 @@ impl Designs {
                     let icons_res = if need_icons.is_empty() {
                         Vec::new()
                     } else {
-                        // Warm one icon on the caller thread outside design_pool so no pool worker
-                        // ever blocks on RecordedIcons::full() OnceLock, preserving original indices.
                         let first_idx = need_icons
                             .iter()
                             .position(|q| matches!(q.entry, RecordedIcon::Pool | RecordedIcon::Refused(_)))

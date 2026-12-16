@@ -686,8 +686,6 @@ impl Content {
         names: &Names,
         file: &str,
     ) -> Option<(Vec<(Bucket, Vec<(String, Vec<Pool>)>)>, usize)> {
-        // Fast direct streaming parser for ordinary graphic_db files with no `@` variables or `$`
-        // macros; falls back to `document()` + `read_document()` on any edge case.
         if input.contains(&b'@') || input.contains(&b'$') {
             return None;
         }
@@ -756,7 +754,6 @@ impl Content {
             skip_ws(bytes, pos);
             if *pos < bytes.len() && bytes[*pos] == b'=' {
                 *pos += 1;
-                // Reject `==` or `=?`
                 if *pos < bytes.len() && matches!(bytes[*pos], b'=' | b'?') {
                     return None;
                 }

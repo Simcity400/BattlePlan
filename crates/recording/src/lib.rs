@@ -825,10 +825,6 @@ impl CarriedView {
         }
     }
 
-    /// Parallel zero-copy unpack of packed chain rows (`width == 2`: rank u64 + packed bytes)
-    /// when the view is either `Planes` or a `Merged` view without field-level merge (`seeded`,
-    /// `Union`, `None`, or `Local`). Returns `Ok(None)` when the caller should fall back to
-    /// `for_each_row`.
     pub fn par_map_packed_rows<T: Send, E: Send>(
         &self,
         reader: &Reader,

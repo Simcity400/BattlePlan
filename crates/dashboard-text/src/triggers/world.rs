@@ -241,7 +241,6 @@ impl<T> ReferencedRows<T> {
         let strictly_sorted = rows.windows(2).all(|w| w[0].0 < w[1].0);
         if !strictly_sorted {
             rows.sort_by_key(|(k, _)| *k);
-            // Match BTreeMap::from_iter semantics: for duplicate keys, keep the last value.
             let mut out: Vec<(u32, T)> = Vec::with_capacity(rows.len());
             for (k, v) in rows {
                 if let Some(last) = out.last_mut()

@@ -1915,8 +1915,6 @@ impl FormedRead {
         let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
         let raw_shard = raw_cache_ds.map(|ds| facts.resolved.raw_shard(ds));
         let last_rows_resolved = ordered.len() as u64;
-        // Pre-warm design and MIO keys before touching `countries` so cold formed tables
-        // overlap unpacking and warming completely with `world.countries`.
         let sample_indices: Vec<usize> = if ordered.len() >= 64
             && let Some(shard) = &raw_shard
             && cache_mode != RawCacheMode::None

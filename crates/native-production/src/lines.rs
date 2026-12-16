@@ -173,8 +173,6 @@ pub fn warm_mio_keys(facts: &Facts, keys: &[NameKey], hour: i32) {
     if keys.is_empty() {
         return;
     }
-    // Warm only localisation/scripted names here so we never block on SpriteSet::read_lazy
-    // while RecordedIcons::full() is initializing in parallel.
     for key in keys {
         warm_org_name(&facts.names, (&facts.scripted, hour), key);
     }

@@ -51,15 +51,16 @@ struct HelperPool {
 
 impl HelperPool {
     fn global() -> &'static Self {
-        static POOL: std::sync::OnceLock<&'static HelperPool> = std::sync::OnceLock::new();
-        *POOL.get_or_init(|| {
-            let pool: &'static HelperPool = Box::leak(Box::new(HelperPool {
-                mu: std::sync::Mutex::new(HelperQueue {
-                    next_id: 1,
-                    jobs: std::collections::VecDeque::new(),
-                }),
-                cv: std::sync::Condvar::new(),
-            }));
+        static POOL: std::sync::OnceLock<HelperPool> = std::sync::OnceLock::new();
+        static BOOT: std::sync::Once = std::sync::Once::new();
+        let pool = POOL.get_or_init(|| HelperPool {
+            mu: std::sync::Mutex::new(HelperQueue {
+                next_id: 1,
+                jobs: std::collections::VecDeque::new(),
+            }),
+            cv: std::sync::Condvar::new(),
+        });
+        BOOT.call_once(|| {
             let helpers = job_priority::usable_processors().clamp(2, 16) - 1;
             let spawn_helper = move |pool_ref: &'static HelperPool, idx: usize| {
                 let _ = std::thread::Builder::new()
@@ -71,8 +72,7 @@ impl HelperPool {
                                 loop {
                                     if let Some(mut front) = q.jobs.pop_front() {
                                         let ptr = front.run;
-                                        // Increment `active` while holding `pool.mu` so `WaitGuard::drop`
-                                        // always observes every helper that claimed a ticket.
+                                        // SAFETY: `front.active` lives on the caller's stack until `WaitGuard::drop` removes this job under `pool.mu` and waits for `active == 0`.
                                         unsafe { (*front.active).fetch_add(1, Ordering::AcqRel) };
                                         front.tickets -= 1;
                                         if front.tickets > 0 {
@@ -88,18 +88,15 @@ impl HelperPool {
                         }
                     });
             };
-            // Spawn the rest of the helper pool asynchronously so the very first caller
-            // never blocks for 10+ ms on 15+ CreateThread calls inside OnceLock.
-            let pool_ref = pool;
             let _ = std::thread::Builder::new()
                 .name("content-helper-boot".to_owned())
                 .spawn(move || {
                     for idx in 0..helpers {
-                        spawn_helper(pool_ref, idx);
+                        spawn_helper(pool, idx);
                     }
                 });
-            pool
-        })
+        });
+        pool
     }
 
     fn run_scoped(&self, max_helpers: usize, work: &(dyn Fn() + Sync)) {
@@ -127,8 +124,7 @@ impl HelperPool {
             }
         };
         let helper_dyn: &(dyn Fn() + Sync) = &helper_fn;
-        // Erase lifetime for transport to helper threads; WaitGuard::drop below removes the job
-        // under `self.mu` and waits for `active == 0` before `helper_dyn` or `work` leave scope.
+        // SAFETY: WaitGuard::drop removes the job under `self.mu` and waits for `active == 0` before `helper_dyn` or `work` leave scope.
         let run_ptr: *const (dyn Fn() + Sync + 'static) = unsafe {
             std::mem::transmute::<*const (dyn Fn() + Sync + '_), *const (dyn Fn() + Sync + 'static)>(
                 helper_dyn,
@@ -239,7 +235,6 @@ pub fn par_sort_unstable_by<T: Send + Sync + Copy>(
         .into_iter()
         .map(std::cell::UnsafeCell::into_inner)
         .collect();
-    // Pairwise bottom-up merge into `slice` using a scratch buffer.
     while sorted_parts.len() > 2 {
         let pairs = sorted_parts.len() / 2;
         let mut next_level: Vec<Vec<T>> = Vec::with_capacity(pairs + (sorted_parts.len() & 1));

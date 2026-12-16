@@ -678,8 +678,6 @@ impl FramePool {
             self.frames.push(entry);
             return slot;
         }
-        // Reuse an uncontended slot on the same revision regardless of hour distance:
-        // HeldFrame::advance uses O(1) table_changes across any span on the branch.
         let nearest = self
             .frames
             .iter()
@@ -833,9 +831,6 @@ impl ScriptedSource for OnLine {
         if let Some(cached) = self.results.lock().unwrap_or_else(PoisonError::into_inner).get(revision, &result_key) {
             return cached;
         }
-        // Singleflight dedup: if another thread is already evaluating the exact same
-        // (revision, hour, scope, key, text), wait for its result instead of acquiring
-        // a second HeldFrame and reading the same tables twice.
         let flight_key = (revision, result_key.clone());
         let guard = {
             let mut flights = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);

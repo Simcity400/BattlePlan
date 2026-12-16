@@ -416,8 +416,6 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
     }
     if shown.naval_missions {
         tables.extend(NAVAL_LOOKUPS.iter().copied());
-        // Naval combat markers rendered from the naval markers layer and naval mission
-        // inputs always read these tables whenever naval missions are shown.
         tables.extend([
             TableId::NavalCombatDetails,
             TableId::NavalCombatShips,
@@ -436,8 +434,6 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
         ]);
     }
     if shown.bases {
-        // BaseIcons::read_profiled and BaseTables::rest run whenever shown.bases is true,
-        // even when left_out.has(Kinds::BASES).
         tables.extend(AIR_LOOKUPS.iter().copied());
         tables.extend(AIR_DEFERRED_BY_KEY.iter().copied());
         tables.extend([

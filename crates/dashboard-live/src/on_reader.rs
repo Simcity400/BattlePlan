@@ -1192,9 +1192,6 @@ impl OnReader {
             } else {
                 (Vec::new(), Vec::new())
             };
-            // Cold dependent forms (no cached entry in `kept.formed`/`weak_formed`) can unpack
-            // and warm designs/MIOs immediately in parallel with `world.countries`, only waiting
-            // for `countries_state` right before row resolution.
             let (cold_dep_forms, warm_dep_forms): (Vec<_>, Vec<_>) = if !dep_forms.is_empty() && countries_state.is_none() && countries_ready.is_some() {
                 let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
                 dep_forms.into_iter().partition(|(position, read)| {

@@ -5256,9 +5256,6 @@ impl Shell {
                 if !self.first_pictures_pending() {
                     break;
                 }
-                // If pass 0 settled widgets and only secondary/narrowed follow-up asks remain
-                // (e.g. a country-filtered side log), allow a brief pass-1 follow-up even if
-                // pass 0 ran slightly past `discrete_deadline`, avoiding an unnecessary Frame 2.
                 if !more_time && !(pass == 0 && discrete_settle) {
                     break;
                 }

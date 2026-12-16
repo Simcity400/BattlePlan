@@ -128,7 +128,6 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
         for (cid, mut chunk) in raw {
             if chunk.len() > 1 && !chunk.windows(2).all(|w| w[0].0 < w[1].0) {
                 chunk.sort_by_key(|(k, _)| *k);
-                // Keep the last value for duplicate keys (matching repeated insert semantics).
                 let mut write = 0usize;
                 for read in 0..chunk.len() {
                     if write > 0 && chunk[write - 1].0 == chunk[read].0 {

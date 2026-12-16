@@ -2381,7 +2381,6 @@ impl Timeline {
         if changes.is_empty() {
             return;
         }
-        // Preserve last entry per duplicate key (matching BTreeMap::from_iter) in sorted key order.
         if changes.len() > 1 {
             let mut indexed: Vec<(u64, usize, Held)> = changes
                 .into_iter()

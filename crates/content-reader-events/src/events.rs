@@ -729,12 +729,11 @@ impl LazyEvents {
                     if cancelled.load(Ordering::Acquire) {
                         return Ok(None);
                     }
+                    let _ = &file_reads;
                     #[cfg(feature = "test-support")]
                     if file_reads > 0 {
                         EVENT_FILE_READS.with(|reads| reads.set(reads.get() + file_reads));
                     }
-                    #[cfg(not(feature = "test-support"))]
-                    let _ = file_reads;
                     match pre {
                         HeaderRead::Headers(observed) => {
                             let read = observed.get().as_ref().map_err(Clone::clone)?;

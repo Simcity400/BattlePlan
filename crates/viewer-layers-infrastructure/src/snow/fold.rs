@@ -434,8 +434,6 @@ impl Fold {
             self.complete = complete;
             self.changed_rest = true;
         }
-        // Single linear pass over the new WeatherProvinces table, diffing directly
-        // against `self.provinces` without 13,000 `rows.slot()` hash lookups.
         let flipped = complete != self.complete;
         if rows.is_some() != self.usable || flipped {
             self.usable = rows.is_some();

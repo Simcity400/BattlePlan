@@ -75,9 +75,6 @@ pub fn sync_research_technologies(
     if live_count >= 16_384 {
         let words = mirror.live_words();
         if !words.is_empty() {
-            // Fast 1-pass dense path: fresh snapshots loaded from columnar storage hold live slots
-            // contiguously at 0..live_count in ascending key order. Write directly into uninitialized
-            // capacity in parallel (parallelizing OS page faults and avoiding 1,024 bucket Vec allocs).
             let full_words = live_count / 64;
             let rem_bits = live_count & 63;
             let dense = full_words <= words.len()
@@ -1307,7 +1304,7 @@ fn direct_fast_rows(
             made.untold += untold;
             Some(TableRows::ModifierDefinitions(rows))
         }
-        TableId::Provinces if declared & !0x1fff == 0 => {
+        TableId::Provinces if declared >> 13 == 0 => {
             let format = mirror.format();
             let c0 = mirror.resolve(0);
             let c1 = mirror.resolve(1);
@@ -1427,7 +1424,7 @@ fn direct_fast_rows(
             }
             Some(TableRows::ScriptVariables(rows))
         }
-        TableId::WeatherProvinces if declared & !0x3ff == 0 => {
+        TableId::WeatherProvinces if declared >> 10 == 0 => {
             let format = mirror.format();
             let decode_slice = |slice: &[(u128, u32)]| -> Option<Vec<WeatherProvinceRow>> {
                 let c0 = mirror.resolve(0);

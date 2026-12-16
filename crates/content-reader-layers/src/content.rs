@@ -4345,9 +4345,6 @@ impl ResolvedLayers {
         })
     }
 
-    /// Scans many paths in parallel without pinning their raw bytes in the generation cache or
-    /// thrashing the fact-pack chunk LRU. When backed by carried fact packs, files sharing a
-    /// compressed chunk are grouped so each chunk is decompressed once and scanned in place.
     pub fn scan_paths<P, T, F>(&self, paths: &[P], f: F) -> io::Result<Vec<T>>
     where
         P: AsRef<[u8]> + Sync,
@@ -4513,8 +4510,6 @@ impl ResolvedLayers {
         let mut kept_multi: std::collections::HashMap<(usize, usize), Arc<Vec<u8>>> =
             std::collections::HashMap::with_capacity(multi_chunks.len());
         if n_chunks >= 8 {
-            // LPT ordering + dynamic work-stealing across reusable per-worker scratch buffers
-            // so we avoid 30+ 2 MiB VirtualAlloc/VirtualFree zero-page faults and tail stragglers.
             groups.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
             let next_group = std::sync::atomic::AtomicUsize::new(0);
             let n_workers = n_chunks.min(12);

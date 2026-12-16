@@ -643,7 +643,6 @@ impl LazyInner {
                         .map_err(|e| e.to_string())
                 })?;
                 let source_file: Arc<str> = Arc::from(path.as_str());
-                // Deduplicate by sprite name (last definition wins, matching HashMap::insert).
                 let mut winners: HashMap<String, usize> = HashMap::with_capacity(file.sprites.len());
                 let mut validated: Vec<Option<(String, Result<(Option<String>, u32, sprites::SpriteFacts), String>)>> =
                     Vec::with_capacity(file.sprites.len());
@@ -1482,9 +1481,6 @@ pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     Ok((*cached).clone())
 }
 
-/// On-demand sprite lookup: builds a tiny `(name -> file_indices)` index via a fast parallel
-/// byte scan of `interface/*.gfx` (disk-cached), and only lexes/parses the specific `.gfx`
-/// file(s) defining each sprite that is actually requested.
 pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     if !layers.all_carried() {
         return read(layers);
@@ -1572,8 +1568,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 .then(a.4.cmp(&b.4))
         };
         if all.len() >= 1024 {
-            // Partition into lexicographically ordered disjoint buckets (< "GFX_", "GFX_" + next byte [256], > "GFX_")
-            // and sort non-empty buckets in parallel with zero merge passes.
             let mut buckets: Vec<Vec<(u64, u64, u32, u32, u16)>> = (0..258).map(|_| Vec::new()).collect();
             for item in all.drain(..) {
                 let top = item.0 & GFX_MASK;

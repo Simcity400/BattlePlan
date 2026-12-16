@@ -1270,7 +1270,6 @@ impl Mirror {
                                                 {
                                                     dst[at] = id;
                                                 } else if at < prev_len && guard.get(dst[at]) == Some(bytes) {
-                                                    // Previous slot already holds the exact interned id.
                                                 } else if let Some(&prev_id) = prev_w4.and_then(|p| p.get(at))
                                                     && guard.get(prev_id) == Some(bytes)
                                                 {

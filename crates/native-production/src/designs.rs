@@ -1101,8 +1101,6 @@ impl EquipmentDesigns {
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
         let rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = if ordered.len() >= 128 {
-            // Overlap equip_cache, unique_orgs (including scripted MIO names), and deferred
-            // CustomisableKeys with design_batch_held_with_slots!
             let variant_slots: Vec<(u64, u32)> = ordered.iter().map(|&(_, variant, slot_row)| (variant, slot_row)).collect();
             let names_ref = &self.names;
             let definitions_ref = &self.definitions;
@@ -1645,7 +1643,6 @@ mod tests {
             counts: [(variant, 1)].into_iter().collect(),
         };
         let mut dirty = BTreeSet::new();
-        // When a module row moves to a new physical slot, the same key appears in both deleted and touched.
         keys.apply_keys([key], [key], &mut dirty);
         assert!(keys.contains_variant(variant), "deleting before touching keeps the moved module key and Customisable = 1");
         assert!(keys.keys.contains(&key));

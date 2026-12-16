@@ -808,7 +808,6 @@ impl BaseIcons {
         if headquarters_enabled != Some(false)
             && (!icons.headquarters.is_empty() || !icons.refused_headquarters.is_empty())
         {
-            // Pre-resolve the 1-2 HQ building tokens once so we skip non-HQ provinces in O(1).
             let mut hq_tokens: Vec<u32> = Vec::with_capacity(icons.headquarters.len() + icons.refused_headquarters.len());
             for name in icons.refused_headquarters.keys() {
                 if let Some(&t) = tokens.get(name) {

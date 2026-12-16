@@ -662,9 +662,6 @@ impl<'r> Ctx<'r> {
                 need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
             }
         } else {
-            // Resolve every missing (run, table, column, hour) entry in parallel across all
-            // fallback years (year..=0) while sharing one read view of the cache, then
-            // batch-insert all newly decoded YearPages under ONE single write lock.
             let mut unique_queries: Vec<(RunId, TableId, ColumnId, Hour)> = Vec::with_capacity(missing_entries.len());
             for &at in &missing_entries {
                 let need = &needs[at];
@@ -672,9 +669,6 @@ impl<'r> Ctx<'r> {
             }
             unique_queries.sort_unstable();
             unique_queries.dedup();
-            // Pre-decode unique (run_id, column, year) pages ONCE in parallel before resolving
-            // per-hour entries so multi-hour queries in the same year never redundantly decode
-            // the same YearPage on multiple threads.
             let mut unique_pages: Vec<(RunId, ColumnId, u32)> = Vec::new();
             {
                 let view = self.inner.cache().read();
@@ -695,8 +689,6 @@ impl<'r> Ctx<'r> {
                 unique_pages.sort_unstable();
                 unique_pages.dedup();
             }
-            // Overlap decoding missing KeyMaps with decoding missing YearPages in a single
-            // parallel pool invocation so cold/cross-run seeks do not pay both serially.
             let mut pre_missing_keys: Vec<(RunId, TableId)> = needs
                 .iter()
                 .filter(|need| need.keys.is_none() && self.table(need.run, need.table).is_ok())
@@ -1002,7 +994,6 @@ impl<'r> Ctx<'r> {
         if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
             s.lanes.iter_mut().for_each(serve);
         } else {
-            // Schedule largest tables/lanes first so heavy columns do not tail-straggle.
             s.lanes.sort_unstable_by(|a, b| {
                 let est = |range: &Range<usize>| -> u64 {
                     order[range.clone()]

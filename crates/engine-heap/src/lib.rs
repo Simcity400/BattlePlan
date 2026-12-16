@@ -323,8 +323,6 @@ pub fn committed() -> Option<usize> {
     stats().map(HeapStats::total_committed)
 }
 
-/// Fast O(1) committed-bytes estimate without walking the Windows Segment Heap.
-/// Avoids locking the process heap during per-frame sampling.
 pub fn committed_fast() -> Option<usize> {
     let mut stats = [0u64; STATS_WORDS];
     stats[0] = (STATS_WORDS * 8) as u64;

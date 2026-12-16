@@ -695,7 +695,6 @@ fn compose_away(away: &mut Away) {
             dependents[upper].push(at);
         }
     }
-    // Transitive ancestors for each node so `Upstream` exposes all upstream layers (direct and transitive).
     let mut ancestors: Vec<Vec<usize>> = vec![Vec::new(); count];
     for at in 0..count {
         let mut seen = vec![false; count];
@@ -709,10 +708,6 @@ fn compose_away(away: &mut Away) {
         }
         ancestors[at].sort_unstable();
     }
-    // Critical-path priority: own cost + max dependent priority (computed in reverse topological order since upper < at).
-    // Async worker-kickoff layers (`scripts at the head`, `orders`) take microseconds locally to enqueue work
-    // onto their own background threads, so `away.cost` understates their true wall time (`join()`). Give them
-    // top priority so they launch at t = 0 and overlap with `compose_away`.
     let mut priority: Vec<u64> = vec![0; count];
     for at in (0..count).rev() {
         let own = if away.compose[at] { away.cost.get(at).copied().unwrap_or(0).max(1) } else { 0 };
@@ -3515,9 +3510,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             || self.answers_waiting()
     }
 
-    /// True while the side thread still has CPU-side settling work to finish for `head`
-    /// before handing the frame to the UI thread for GPU upload. Unlike `unsettled`, this
-    /// does not require `self.drawn == Some(head)` (which only updates after UI upload).
     pub fn cpu_unsettled(&self, view: &View, head: Hour) -> bool {
         if self.failure.is_some() || self.clock.error().is_some() {
             return false;

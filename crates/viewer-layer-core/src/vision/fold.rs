@@ -1801,9 +1801,6 @@ impl Fold {
                 }
                 (src_ranges, chunk_arena, buckets, overflow, chunk_errors)
             });
-            // Generate the small sequential sources (Areas, Hosts, Stationed) before the parallel
-            // shard pass so their terms merge and sort in parallel instead of doing O(N) Vec::insert
-            // into already-sorted province term lists.
             let mut seq_buckets: Vec<Vec<(u32, Order, Action)>> = (0..shard_count).map(|_| Vec::new()).collect();
             let mut seq_overflow: Vec<(u32, Order, Action)> = Vec::new();
             for source in seq_sources {

@@ -328,8 +328,6 @@ fn build_groups(entries: &[FeedEntry], enabled: &[&str]) -> (Vec<IndexGroup>, Ve
     let joined_enabled = (mask & kind_bit(JOINED).unwrap_or(0)) != 0;
     let war_started_enabled = (mask & kind_bit(WAR_STARTED).unwrap_or(0)) != 0;
 
-    // Sort only relevant entries by (hour, original_index).
-    // All grouping, window attachment, and war-start suppression rules are strictly local to one hour.
     let mut order: Vec<(i32, u32)> = Vec::with_capacity(entries.len());
     let mut sorted = true;
     let mut prev_hour = i32::MIN;
@@ -541,10 +539,6 @@ impl FeedIndex {
         rows
     }
 
-    /// Returns `(position, source, full_detail)` for the page slice.
-    /// For `News event` groups (which can have 100+ country viewers), only the displayed
-    /// recipient (or first viewer) and its matching event window need full scripted naming
-    /// and children; all other viewer rows stay shallow for viewer-flag attribution.
     pub fn page_plan(&self, offset: u64, limit: u32, is_recipient: impl Fn(i32, u64) -> bool) -> Vec<(u64, usize, bool)> {
         let end = self.total().saturating_sub(offset) as usize;
         let start = end.saturating_sub(limit as usize);

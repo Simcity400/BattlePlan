@@ -1208,7 +1208,6 @@ fn scan_character_tokens_fast(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
             continue;
         }
         if depth >= 2 {
-            // Inside a character body: fast-forward to next structural/comment/quote byte.
             i += 1;
             while i < len && !matches!(bytes[i], b'{' | b'}' | b'#' | b'"') {
                 i += 1;
@@ -1216,7 +1215,6 @@ fn scan_character_tokens_fast(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
             continue;
         }
         if b == b'@' && depth == 1 && in_characters {
-            // Fall back to full parser if scripted variables appear inside `characters = { ... }`.
             return None;
         }
         if b == b'=' {
