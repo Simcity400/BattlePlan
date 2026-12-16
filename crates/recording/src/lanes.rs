@@ -66,8 +66,8 @@ impl Buffer {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "epoch bounds, optional decoded epoch, target hour, event flag, the reader's work counters and cursor opener are one buffer move")]
-    fn move_to(&mut self, first: Hour, last: Hour, epoch: Option<&Arc<Epoch>>, hour: Hour, events: bool, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
+    #[expect(clippy::too_many_arguments, reason = "epoch bounds, optional decoded epoch, target hour, event and crossing flags, the reader's work counters and cursor opener are one buffer move")]
+    fn move_to(&mut self, first: Hour, last: Hour, epoch: Option<&Arc<Epoch>>, hour: Hour, events: bool, continued: bool, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let constant = self.constant(first, hour);
         let meets = !constant && self.meets(first) && self.hour <= hour;
         let forward = self.epoch == Some(first) && self.hour <= hour;
@@ -100,7 +100,11 @@ impl Buffer {
             let target = epoch.changes.through(hour);
             if meets {
                 plane.track_on(self.hour, hour);
-                plane.track_events(events.then_some((first, hour)));
+                if events && continued {
+                    plane.track_events_on(self.hour, hour);
+                } else {
+                    plane.track_events(events.then_some((first, hour)));
+                }
                 if keep_undo {
                     self.undo.clear();
                     plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
@@ -171,7 +175,11 @@ impl Buffer {
                 self.decoding = true;
                 self.decoder_valid = true;
                 plane.track_on(self.hour, hour);
-                plane.track_events(events.then_some((first, hour)));
+                if events && continued {
+                    plane.track_events_on(self.hour, hour);
+                } else {
+                    plane.track_events(events.then_some((first, hour)));
+                }
                 let undo = keep_undo.then_some(&mut self.undo);
                 self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
             })
@@ -283,6 +291,7 @@ pub struct Lane {
     buffers: Vec<Buffer>,
     moves: u64,
     kept_when_taken: bool,
+    taken_follow: Option<Follow>,
     followed: [u64; 2],
     bytes: u64,
     own: u64,
@@ -333,14 +342,14 @@ impl Lane {
         let buffer = &mut self.buffers[at];
         buffer.used = moves;
         buffer.followed = follow.or(buffer.followed);
-        let crossed = if let Some(via) = via.filter(|via| buffer.epoch == Some(via.first) && buffer.hour < first && via.last == first) {
-            buffer.move_to(via.first, via.last, Some(via), first, false, work, |_, _, _| Err(Refusal::Late))
+        let (crossed, continued) = if let Some(via) = via.filter(|via| buffer.epoch == Some(via.first) && buffer.hour < first && via.last == first) {
+            (buffer.move_to(via.first, via.last, Some(via), first, events, false, work, |_, _, _| Err(Refusal::Late)), true)
         } else if let Some(via_first) = via_cursor.filter(|&via_first| buffer.epoch == Some(via_first) && buffer.hour < first && buffer.decoding && (buffer.decoder_valid || buffer.finished)) {
-            buffer.move_to(via_first, first, None, first, false, work, |_, _, _| Err(Refusal::Late))
+            (buffer.move_to(via_first, first, None, first, events, false, work, |_, _, _| Err(Refusal::Late)), true)
         } else {
-            Ok(())
+            (Ok(()), false)
         };
-        let moved = crossed.and_then(|()| buffer.move_to(first, last, epoch, hour, events, work, open));
+        let moved = crossed.and_then(|()| buffer.move_to(first, last, epoch, hour, events, continued, work, open));
         self.direction = match self.last.map(|last| hour.cmp(&last)) {
             Some(std::cmp::Ordering::Greater) => 1,
             Some(std::cmp::Ordering::Less) => -1,
@@ -352,12 +361,20 @@ impl Lane {
 
     fn keep(&mut self, keep: fn(Option<Follow>) -> bool) {
         self.buffers.retain(|buffer| keep(buffer.followed));
-        self.settle();
+        self.recount_sizes();
     }
 
     fn settle(&mut self) {
         let moves = self.moves;
-        self.buffers.retain(|buffer| buffer.used + 1 >= moves || buffer.followed.is_some());
+        if let Some(follow) = self.taken_follow {
+            self.buffers.retain(|buffer| buffer.followed == Some(follow));
+        } else {
+            self.buffers.retain(|buffer| buffer.used + 1 >= moves || buffer.followed.is_some());
+        }
+        self.recount_sizes();
+    }
+
+    fn recount_sizes(&mut self) {
         let held = |own: bool| {
             self.buffers
                 .iter()
@@ -397,6 +414,7 @@ pub struct Lanes {
     bytes: u64,
     kept: u64,
     own: u64,
+    kept_own: u64,
     decoders: u64,
     kept_decoders: u64,
 }
@@ -430,23 +448,28 @@ impl Lanes {
     }
 
     fn recount(&mut self) {
-        let (mut bytes, mut kept, mut own, mut decoders, mut kept_decoders) = (0, 0, 0, 0, 0);
+        let (mut bytes, mut kept, mut own, mut kept_own, mut decoders, mut kept_decoders) = (0, 0, 0, 0, 0, 0);
         for (key, (lane, _)) in &self.held {
-            own += lane.own;
             if self.interest.kept(&key.1) {
                 kept += lane.bytes;
+                kept_own += lane.own;
                 kept_decoders += lane.decoders;
             } else {
                 bytes += lane.bytes;
+                own += lane.own;
                 decoders += lane.decoders;
             }
         }
-        (self.bytes, self.kept, self.own, self.decoders, self.kept_decoders) = (bytes, kept, own, decoders, kept_decoders);
+        (self.bytes, self.kept, self.own, self.kept_own, self.decoders, self.kept_decoders) = (bytes, kept, own, kept_own, decoders, kept_decoders);
     }
 
     fn count(&mut self, key: &LaneKey, [bytes, own, decoders]: [u64; 3], more: bool) {
-        let (held, held_decoders) = if self.interest.kept(&key.1) { (&mut self.kept, &mut self.kept_decoders) } else { (&mut self.bytes, &mut self.decoders) };
-        for (account, size) in [(held, bytes), (held_decoders, decoders), (&mut self.own, own)] {
+        let (held, held_own, held_decoders) = if self.interest.kept(&key.1) {
+            (&mut self.kept, &mut self.kept_own, &mut self.kept_decoders)
+        } else {
+            (&mut self.bytes, &mut self.own, &mut self.decoders)
+        };
+        for (account, size) in [(held, bytes), (held_own, own), (held_decoders, decoders)] {
             *account = if more { *account + size } else { account.saturating_sub(size) };
         }
     }
@@ -455,18 +478,55 @@ impl Lanes {
         self.interest.union()
     }
 
-    pub fn take(&mut self, key: LaneKey) -> Lane {
-        let mut lane = match self.held.get_mut(&key) {
-            Some((lane, _)) => {
-                let lane = std::mem::take(lane);
-                self.count(&key, lane.sizes(), false);
-                lane
-            }
-            None => Lane::default(),
+    pub fn take_for(&mut self, key: LaneKey, follow: Option<Follow>) -> Lane {
+        let kept_when_taken = self.interest.kept(&key.1);
+        let Some((slot, _)) = self.held.get_mut(&key) else {
+            return Lane { moves: 1, kept_when_taken, taken_follow: follow, ..Lane::default() };
         };
-        lane.moves += 1;
-        lane.kept_when_taken = self.interest.kept(&key.1);
-        lane
+        let before = slot.sizes();
+        let extracted = if slot.buffers.iter().all(|buffer| buffer.followed == follow) {
+            std::mem::take(&mut slot.buffers)
+        } else if slot.buffers.iter().all(|buffer| buffer.followed != follow) {
+            Vec::new()
+        } else {
+            let mut extracted = Vec::new();
+            let mut i = 0;
+            while i < slot.buffers.len() {
+                if slot.buffers[i].followed == follow {
+                    extracted.push(slot.buffers.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            extracted
+        };
+        let moves = match follow {
+            None => {
+                slot.moves += 1;
+                slot.moves
+            }
+            Some(_) => extracted.iter().map(|buffer| buffer.used).max().unwrap_or(0) + 1,
+        };
+        let (direction, last) = (slot.direction, slot.last);
+        let mut served = std::mem::take(&mut slot.served);
+        served.clear();
+        slot.recount_sizes();
+        let after = slot.sizes();
+        self.count(&key, before, false);
+        self.count(&key, after, true);
+        Lane {
+            served,
+            buffers: extracted,
+            moves,
+            kept_when_taken,
+            taken_follow: follow,
+            followed: [0; 2],
+            bytes: 0,
+            own: 0,
+            decoders: 0,
+            direction,
+            last,
+        }
     }
 
     pub fn put_back(&mut self, key: LaneKey, mut lane: Lane) {
@@ -474,14 +534,37 @@ impl Lanes {
             return;
         }
         let tick = self.tick;
+        let taken_follow = lane.taken_follow;
         lane.settle();
+        lane.taken_follow = None;
         let (before, now) = match self.held.get_mut(&key) {
             Some((slot, used)) => {
                 let before = slot.sizes();
-                if slot.is_empty() {
+                if slot.is_empty() && slot.moves == 0 {
                     *slot = lane;
                 } else {
-                    slot.buffers.append(&mut lane.buffers);
+                    if let Some(follow) = taken_follow {
+                        slot.buffers.retain(|buffer| buffer.followed != Some(follow));
+                    } else if lane.moves != slot.moves {
+                        for buffer in &mut lane.buffers {
+                            if buffer.followed.is_none() {
+                                buffer.used = slot.moves;
+                            }
+                        }
+                    }
+                    if slot.served.capacity() < lane.served.capacity() {
+                        slot.served = std::mem::take(&mut lane.served);
+                    }
+                    slot.served.clear();
+                    if slot.buffers.is_empty() {
+                        slot.buffers = std::mem::take(&mut lane.buffers);
+                    } else {
+                        slot.buffers.append(&mut lane.buffers);
+                    }
+                    slot.direction = lane.direction;
+                    if lane.last.is_some() {
+                        slot.last = lane.last;
+                    }
                     slot.settle();
                 }
                 *used = tick;
@@ -524,7 +607,7 @@ impl Lanes {
     }
 
     pub fn own(&self) -> u64 {
-        self.own
+        self.own + self.kept_own
     }
 
     pub fn decoders(&self) -> u64 {
@@ -602,6 +685,9 @@ impl Lanes {
                 if self.own <= own_cap {
                     break;
                 }
+                if self.interest.kept(&key.1) {
+                    continue;
+                }
                 let Some((lane, used)) = self.held.get_mut(&key) else { continue };
                 if *used == tick {
                     continue;
@@ -662,7 +748,7 @@ mod tests {
 
     fn read(lanes: &mut Lanes, work: &Work, epoch: &Arc<Epoch>, table: u16, hours: &[i32], follow: Option<Follow>) {
         lanes.begin();
-        let mut lane = lanes.take(key(table));
+        let mut lane = lanes.take_for(key(table), follow);
         let served: Vec<Arc<Plane>> = hours.iter().map(|&hour| lane.serve(Kind::I64, 0, epoch.last, Some(epoch), None, None, hour, false, follow, work, |_, _, _| unreachable!("an epoch is held")).expect("served")).collect();
         drop(served);
         lanes.put_back(key(table), lane);
@@ -694,9 +780,87 @@ mod tests {
         }
         lanes.withdraw(1);
         assert!(lanes.own() > 0, "the second map still reads this column");
-        let ahead = lanes.take(key(2));
+        let ahead = lanes.take_for(key(2), Some(Follow::Own));
         lanes.withdraw(2);
         lanes.put_back(key(2), ahead);
         assert_eq!(lanes.own(), 0, "a read in flight as both maps pause must not revive the advancing cursor");
+    }
+
+    #[test]
+    fn kept_own_and_concurrent_followers_do_not_evict_or_steal_each_others_planes() {
+        let (epoch, work) = (Arc::new(epoch()), Work::default());
+        let plane = epoch.snapshot.held() as u64;
+        let mut lanes = Lanes::default();
+        lanes.keep(1);
+        lanes.declare(1, [key(1).1, key(2).1]);
+        read(&mut lanes, &work, &epoch, 1, &[10], Some(Follow::Own));
+        read(&mut lanes, &work, &epoch, 2, &[10], Some(Follow::Own));
+        read(&mut lanes, &work, &epoch, 1, &[11], Some(Follow::Capped));
+        lanes.begin();
+        lanes.trim(plane / 2, u64::MAX);
+        assert!(lanes.own() >= 2 * plane, "kept Follow::Own planes survive trim past own_cap");
+
+        let before = work.load();
+        lanes.begin();
+        let mut capped = lanes.take_for(key(1), Some(Follow::Capped));
+        let mut own = lanes.take_for(key(1), Some(Follow::Own));
+        let _ = capped.serve(Kind::I64, 0, epoch.last, Some(&epoch), None, None, 12, false, Some(Follow::Capped), &work, |_, _, _| unreachable!("cached")).expect("capped");
+        let _ = own.serve(Kind::I64, 0, epoch.last, Some(&epoch), None, None, 11, false, Some(Follow::Own), &work, |_, _, _| unreachable!("cached")).expect("own");
+        lanes.put_back(key(1), capped);
+        lanes.put_back(key(1), own);
+        let after = work.load();
+        assert_eq!(after.rebuilt - before.rebuilt, 0, "concurrent followers never steal each other's planes or rebuild");
+
+        let mut prev_answers: Vec<Arc<Plane>> = Vec::new();
+        for step in 0..8 {
+            lanes.begin();
+            let mut own = lanes.take_for(key(1), Some(Follow::Own));
+            let hours: &[super::Hour] = if step % 2 == 0 { &[12, 13, 14] } else { &[15] };
+            let mut next_answers = Vec::new();
+            for &hour in hours {
+                let plane = own
+                    .serve(Kind::I64, 0, epoch.last, Some(&epoch), None, None, hour, false, Some(Follow::Own), &work, |_, _, _| unreachable!("cached"))
+                    .expect("own");
+                next_answers.push(plane);
+            }
+            lanes.put_back(key(1), own);
+            prev_answers = next_answers;
+        }
+        drop(prev_answers);
+        let lane_buffers = lanes.held.get(&key(1)).expect("key 1 held").0.buffers.len();
+        assert_eq!(lane_buffers, 2, "only one Own and one Capped buffer remain; demoted buffers never accumulate");
+        assert!(lanes.own() <= 3 * plane, "retained Follow::Own bytes plateau under overlapping and alternating-width reads");
+    }
+
+    #[test]
+    fn crossing_an_epoch_with_events_preserves_events_from_both_epochs() {
+        let mut snap0 = Plane::new(Kind::I64);
+        snap0.push_value(0);
+        let mut ch0 = Changes::new(Kind::I64);
+        ch0.push_value(8, 0, 10);
+        ch0.push_value(10, 0, 20);
+        let epoch0 = Arc::new(Epoch { first: 0, last: 10, snapshot: snap0, changes: ch0 });
+
+        let mut snap1 = Plane::new(Kind::I64);
+        snap1.push_value(20);
+        let mut ch1 = Changes::new(Kind::I64);
+        ch1.push_value(12, 0, 30);
+        let epoch1 = Arc::new(Epoch { first: 10, last: 20, snapshot: snap1, changes: ch1 });
+
+        let work = Work::default();
+        let mut lanes = Lanes::default();
+        lanes.begin();
+        let mut lane = lanes.take_for(key(1), Some(Follow::Own));
+        let p0 = lane.serve(Kind::I64, 0, 10, Some(&epoch0), None, None, 5, true, Some(Follow::Own), &work, |_, _, _| unreachable!()).unwrap();
+        drop(p0);
+        lanes.put_back(key(1), lane);
+
+        lanes.begin();
+        let mut lane = lanes.take_for(key(1), Some(Follow::Own));
+        let p1 = lane.serve(Kind::I64, 10, 20, Some(&epoch1), Some(&epoch0), None, 15, true, Some(Follow::Own), &work, |_, _, _| unreachable!()).unwrap();
+        let (changes, start) = p1.events_since(5).expect("events span both epochs across the boundary");
+        assert_eq!(&changes.hours[start..], &[8, 10, 12]);
+        drop(p1);
+        lanes.put_back(key(1), lane);
     }
 }

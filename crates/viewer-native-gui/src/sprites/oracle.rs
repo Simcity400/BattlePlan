@@ -98,7 +98,7 @@ pub fn render_images(
             pass.synced
         ));
         reference_arena.reset();
-        reference.upload_changed(device, queue, &reference_arena, frame_batch, [16, 16], 1.0, None);
+        reference.upload_changed(device, queue, &reference_arena, frame_batch, [16, 16], 1.0, None, false);
         reference_arena.flush(queue);
         queue.submit(reference.bake_buffers());
         let actual = viewer_gpu::test_support::gpu::render_with(device, queue, |render| {
