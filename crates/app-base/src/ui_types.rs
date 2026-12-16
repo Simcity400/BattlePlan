@@ -280,6 +280,7 @@ pub struct MapGearInputs<'a> {
     pub game: &'a crate::map_settings::GameSettings,
     pub countries: &'a [crate::header::Country],
     pub mods: &'a Mods,
+    pub visual_notes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

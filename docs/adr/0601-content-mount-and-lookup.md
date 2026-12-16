@@ -2,13 +2,17 @@
 
 How mod layers are discovered and mounted over the recorded stack, how archive members are found by byte name, and how script database files are found and ordered.
 
-## Mount visual mods over art without changing recorded facts
+## Mount visual mods over the recording's presentation, never its rules or map
 
 Discover locally installed mod descriptors and Workshop items in the game's Steam library. Deduplicate a Workshop item represented by a user descriptor and aliases pointing at the same source. The Workshop directory or its own archive supplies the content even when its descriptor names an old path. Discovery is read-only and reports each unreadable candidate so one bad entry cannot hide the rest.
 
 Mount chosen mods in native dependency and descriptor order, above the recorded layers and below built-in layers mounted above mods. A recorded mod chosen again retains its verification. The game mounts one mod per display name, so reject a colliding selection by name and keep mounting usable selections. Inventory and lookup can share the underlying layers, but changed selections need fresh memoization. A selection revision covers the visible paths with their spelling, metadata and mounting failures. If it changes during mounting, remount against the new revision before publishing the result.
 
-Filter replacements and files through the presentation roots. Geometry and simulation keep reading recorded content even through a presentation stack. The graphics-defines reader has a separate stack that exposes the mod scripts and lends only their graphics sections. Visual mods follow native file enumeration policy, while verified recorded layers refuse case variants and links their proof cannot settle.
+Filter replacements and files through the presentation roots (art, interface, localisation, map terrain and the world normal map). Within them a visual mod shows every file it carries, recorded facts included: its interface layouts, sprite definitions and text replace the recording's on the stack that draws, as the game would show them (user, 16 Dec: a visual mod's text is shown, not only its art). Outside them nothing a mod carries is seen, so geometry, rules and simulation keep reading recorded content even through a presentation stack. The graphics-defines reader has a separate stack that exposes the mod scripts and lends only their graphics sections. Visual mods follow native file enumeration policy, while verified recorded layers refuse case variants and links their proof cannot settle.
+
+A mod whose `map/provinces.bmp` differs from the recording's was made for another map: its terrain, normals and placements cannot fit the recorded geometry, so refuse the whole mod by name rather than mount its art over the wrong world. A mod carrying the recording's own province map, or none, is mounted. Each mod left out gets one note, `Visual mod NAME is not shown: REASON.`, which Settings → Visual Mods shows against that mod and every export and `battleplan-cli` reply repeats; the map itself shows none.
+
+A recorded layer drops its file table once its stack is built, but keeps the paths, so a stack rebuilt over it (a visual mod's presentation stack) still lists the recording's art. A stack holding visual mods carries the rule's version in its context, so products cached under an older rule are rebuilt.
 
 Folder overlays follow Windows directory junctions and keep the canonical directories on the active walk. When a junction returns to an ancestor, refuse the overlay and name the mod and cycle in the mount warning. The game bounds that traversal. The refusal leaves the recorded stack available while the reader lacks a proven matching bound.
 

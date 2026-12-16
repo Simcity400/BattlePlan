@@ -2823,6 +2823,10 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn visual_mod_notes(&self) -> Option<Vec<String>> {
+        Some(self.document.as_ref()?.content.visual_mod_notes())
+    }
+
     pub(crate) fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
         use content_reader_map::adjacencies::{IMPASSABLE, SEA_CROSSING};
         use video_export::follow::{Bounds, Link, Provinces};

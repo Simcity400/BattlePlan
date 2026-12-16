@@ -17,7 +17,7 @@ fn a_mixed_overhaul_shows_its_artwork_over_the_recorded_geometry() {
         "overhaul",
     );
     machine.write("overhaul/map/terrain/atlas0.dds", b"mod atlas");
-    machine.write("overhaul/map/provinces.bmp", b"mod provinces");
+    machine.write("overhaul/map/provinces.bmp", b"recorded provinces");
     machine.write("overhaul/common/countries/b.txt", b"mod country");
     machine.write("overhaul/interface/topbar.gui", b"mod gui");
     machine.write("overhaul/gfx/FX/pdxterrain.shader", b"mod shader");
@@ -92,6 +92,37 @@ fn a_mixed_overhaul_shows_its_artwork_over_the_recorded_geometry() {
             "Artwork from visual mods: 3 file(s) shown from mods that are not part of the recording, not its recorded artwork: Overhaul (3)."
         ]
     );
+}
+
+#[test]
+fn a_mod_made_for_another_map_is_refused_by_name_and_shows_nothing() {
+    let machine = Machine::new("another-map");
+    machine.write("base/map/provinces.bmp", b"recorded provinces");
+    machine.write("base/gfx/flags/GER.tga", b"recorded flag");
+    machine.local("conversion.mod", "name=\"Conversion\"", "conversion");
+    machine.write("conversion/MAP/Provinces.bmp", b"another world");
+    machine.write("conversion/gfx/flags/GER.tga", b"conversion flag");
+    machine.local("look.mod", "name=\"Look\"", "look");
+    machine.write("look/gfx/flags/ITA.tga", b"look flag");
+    let mut layers = machine.recorded(&["base"]);
+    let plan = apply(
+        &mut layers,
+        &machine.options,
+        &[pick("mod/conversion.mod", "Conversion"), pick("mod/look.mod", "Look")],
+        &[],
+        &never(),
+    )
+    .unwrap();
+    assert_eq!(plan.order, [pick("mod/look.mod", "Look")]);
+    assert_eq!(
+        plan.warnings,
+        ["Visual mod Conversion is not shown: it is made for a different map than this campaign."]
+    );
+    assert_eq!(not_shown_reason(&plan.warnings[0], "Conversion"), Some(ANOTHER_MAP));
+    assert_eq!(not_shown_reason(&plan.warnings[0], "Look"), None);
+    let presentation = layers.presentation();
+    assert_eq!(text(presentation, "gfx/flags/GER.tga"), "recorded flag");
+    assert_eq!(text(presentation, "gfx/flags/ITA.tga"), "look flag");
 }
 
 #[test]

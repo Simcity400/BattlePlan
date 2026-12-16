@@ -401,26 +401,20 @@ fn ordered(
             .iter()
             .position(|candidate| candidate.item.id == choice.id)
         else {
-            warnings.push(format!(
-                "Visual mod {} is not installed, so it is not shown.",
-                choice.name
-            ));
+            warnings.push(not_shown(&choice.name, "it is not installed"));
             continue;
         };
         let mut candidate = catalogue.swap_remove(index);
         if let Some(problem) = &candidate.item.problem {
-            warnings.push(format!(
-                "Visual mod {} is not shown: {problem}.",
-                candidate.item.name
-            ));
+            warnings.push(not_shown(&candidate.item.name, problem));
             continue;
         }
         if recorded.iter().any(|recorded| {
             recorded.name == candidate.item.name && !same_mod_id(&recorded.id, &candidate.item.recorded_id)
         }) {
-            warnings.push(format!(
-                "Visual mod {} is not shown: the recording's mod of that name is mounted instead, as the game mounts one mod of a name.",
-                candidate.item.name
+            warnings.push(not_shown(
+                &candidate.item.name,
+                "the recording's mod of that name is mounted instead, as the game mounts one mod of a name",
             ));
             continue;
         }
@@ -432,10 +426,7 @@ fn ordered(
             &mut Vec::new(),
         ) {
             Ok(_) => chosen.push((candidate.request.clone(), candidate, document)),
-            Err(error) => warnings.push(format!(
-                "Visual mod {} is not shown: {error}.",
-                candidate.item.name
-            )),
+            Err(error) => warnings.push(not_shown(&candidate.item.name, &error.to_string())),
         }
     }
     match native_mod_order(chosen, &mut Vec::new()) {
@@ -447,9 +438,12 @@ fn ordered(
                 .filter(|candidate| {
                     let first = names.insert(candidate.item.name.clone());
                     if !first {
-                        warnings.push(format!(
-                            "Visual mod {} ({}) is not shown: another selected mod has that name, and the game mounts one mod of a name.",
-                            candidate.item.name, candidate.item.id
+                        warnings.push(not_shown(
+                            &candidate.item.name,
+                            &format!(
+                                "another selected mod has that name ({} is this one), and the game mounts one mod of a name",
+                                candidate.item.id
+                            ),
                         ));
                     }
                     first
@@ -463,6 +457,19 @@ fn ordered(
             Vec::new()
         }
     }
+}
+
+pub const ANOTHER_MAP: &str = "it is made for a different map than this campaign";
+
+fn not_shown(name: &str, reason: &str) -> String {
+    format!("Visual mod {name} is not shown: {reason}.")
+}
+
+pub fn not_shown_reason<'a>(note: &'a str, name: &str) -> Option<&'a str> {
+    note.strip_prefix("Visual mod ")?
+        .strip_prefix(name)?
+        .strip_prefix(" is not shown: ")?
+        .strip_suffix('.')
 }
 
 fn choice(candidate: &Candidate) -> Choice {
@@ -695,6 +702,7 @@ fn mount(
                     content_digest: [0; 32],
                     inventory_witnesses: Default::default(),
                     inventory_paths: Default::default(),
+                    released_paths: Default::default(),
                     coverage: layers.coverage,
                     role: super::LayerRole::Visual,
                     facts: None,
@@ -712,11 +720,25 @@ fn mount(
                     art_unmounted: None,
                 };
                 if let Err(error) = layer.inventory() {
-                    plan.warnings.push(format!(
-                        "Visual mod {} is not shown: its files cannot be listed ({error}).",
-                        candidate.item.name
+                    plan.warnings.push(not_shown(
+                        &candidate.item.name,
+                        &format!("its files cannot be listed ({error})"),
                     ));
                     continue;
+                }
+                match layers.another_map(&layer) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        plan.warnings.push(not_shown(&candidate.item.name, ANOTHER_MAP));
+                        continue;
+                    }
+                    Err(error) => {
+                        plan.warnings.push(not_shown(
+                            &candidate.item.name,
+                            &format!("its map cannot be compared with this recording's ({error})"),
+                        ));
+                        continue;
+                    }
                 }
                 layer
             }
@@ -734,8 +756,9 @@ fn mount(
             .map(|overlay| overlay.name)
             .unwrap_or_default();
         plan.order.retain(|choice| choice.name != name);
-        plan.warnings.push(format!(
-            "Visual mod {name} is not shown: it cannot be mounted with the others ({error})."
+        plan.warnings.push(not_shown(
+            &name,
+            &format!("it cannot be mounted with the others ({error})"),
         ));
     }
     layers.presentation_defines = match presentation

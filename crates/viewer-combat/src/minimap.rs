@@ -14,7 +14,6 @@ pub const TEMPLATES: &[&[u8]] = &[b"mini_map_interface"];
 
 const WORLD: &str = "worldmap_bg";
 const BORDER: &str = "border_container";
-const WORLD_SPRITE: &[u8] = b"GFX_minimap_world";
 
 pub const PINGS_REFUSED: &str = "the recording holds no pings, so the pinged handle and the ping circle never show";
 
@@ -361,19 +360,26 @@ impl Minimap {
         );
         let mut out = MinimapDrawn::default();
         refused.insert(PINGS_REFUSED.to_owned(), 1);
-        if let Some(why) = resources
-            .sprite(WORLD_SPRITE)
-            .map_or(Some("is not declared".to_owned()), |info| info.missing)
+        let root = gui::template(&windows, WINDOW).map_err(super::invalid)?;
+        let world_sprite = root.path_named(WORLD).and_then(|world| {
+            world
+                .button()
+                .map(|button| button.sprite.clone())
+                .or_else(|| world.icon().map(|icon| icon.sprite.clone()))
+        });
+        if let Some(sprite) = world_sprite.filter(|sprite| !sprite.is_empty())
+            && let Some(why) = resources
+                .sprite(&sprite)
+                .map_or(Some("is not declared".to_owned()), |info| info.missing)
         {
             refused.insert(
                 format!(
-                    "the world picture GFX_minimap_world, art from the current \
-                     installation, {why}; the minimap shows its frame without it"
+                    "the world picture {}, art from the current installation, {why}; the minimap shows its frame without it",
+                    String::from_utf8_lossy(&sprite)
                 ),
                 1,
             );
         }
-        let root = gui::template(&windows, WINDOW).map_err(super::invalid)?;
         if self.controls.is_empty() {
             self.controls = gui::elements(root)
                 .into_iter()

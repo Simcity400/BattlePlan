@@ -662,6 +662,7 @@ pub struct ResolvedLayer {
     content_digest: [u8; 32],
     inventory_witnesses: Arc<generation::Witnesses>,
     inventory_paths: Option<Arc<PathList>>,
+    released_paths: Option<Arc<PathList>>,
     coverage: CoveragePolicy,
     pub role: LayerRole,
     facts: Option<Facts>,
@@ -1490,6 +1491,7 @@ fn descriptor_layer(
             content_digest: [0; 32],
             inventory_witnesses: Default::default(),
             inventory_paths: Default::default(),
+            released_paths: Default::default(),
             coverage,
             role: if is_mod {
                 LayerRole::Mod
@@ -1992,7 +1994,18 @@ impl ResolvedLayer {
             .and_then(|facts| facts.layer().paths().ok())
             .into_iter()
             .flatten();
-        facts.chain(self.files.keys().map(AsRef::as_ref))
+        facts
+            .chain(self.files.keys().map(AsRef::as_ref))
+            .chain(self.released_paths.iter().flat_map(|paths| paths.iter()))
+    }
+
+    fn release_files(&mut self) {
+        if self.facts.is_none() || self.files.is_empty() {
+            return;
+        }
+        let paths = self.files.keys().cloned().collect();
+        self.released_paths = Some(Arc::new(PathList::from_sorted_paths(paths)));
+        self.files = Default::default();
     }
 
     fn inventory(&mut self) -> io::Result<()> {
@@ -3346,6 +3359,9 @@ impl ResolvedLayers {
         if self.aircraft_catalogue_scope {
             context.update(b"installed-aircraft-catalogue");
         }
+        if self.layers.iter().any(|layer| layer.overlay.is_some()) {
+            context.update(b"visual-mods-show-presentation-files/v2");
+        }
         let digests = crate::parallel::map(&self.layers, |layer| {
             let mut hash = blake3::Hasher::new();
             hash.update(b"resolved-layer-content/v3");
@@ -3405,17 +3421,9 @@ impl ResolvedLayers {
         self.context = context;
         let defines_visible = self.defines_visible;
         let aircraft_catalogue_scope = self.aircraft_catalogue_scope;
-        let pack = self
-            .layers
-            .iter()
-            .find_map(|layer| layer.facts.as_ref())
-            .map(|facts| Arc::clone(&facts.pack));
         let sees = |lower: &[u8]| {
             (aircraft_catalogue_scope && aircraft_catalogue_path(lower))
-                || (overlay_sees(defines_visible, lower)
-                && pack
-                    .as_ref()
-                    .is_none_or(|pack| !fact_class(lower) || pack.is_art(lower)))
+                || overlay_sees(defines_visible, lower)
         };
         let all = |_: &[u8]| true;
         let est: usize = self
@@ -3471,6 +3479,7 @@ impl ResolvedLayers {
                 content_digest: [0; 32],
                 inventory_witnesses: Default::default(),
                 inventory_paths: Default::default(),
+                released_paths: Default::default(),
                 coverage: CoveragePolicy::default(),
                 role: LayerRole::Mod,
                 facts: None,
@@ -3517,6 +3526,7 @@ impl ResolvedLayers {
                 content_digest: [0; 32],
                 inventory_witnesses: Default::default(),
                 inventory_paths: Default::default(),
+                released_paths: Default::default(),
                 coverage: layers.coverage,
                 role: LayerRole::Mod,
                 facts: None,
@@ -3550,9 +3560,7 @@ impl ResolvedLayers {
         }
         layers.finish()?;
     for layer in &mut layers.layers {
-        if layer.facts.is_some() {
-            layer.files = Default::default();
-        }
+        layer.release_files();
     }
         Ok(layers)
     }
@@ -4703,7 +4711,7 @@ impl ResolvedLayers {
     fn overlay_sees(&self, lower: &[u8]) -> bool {
         (self.defines_visible && below(lower, DEFINES_ROOT.as_bytes()))
             || (self.aircraft_catalogue_scope && aircraft_catalogue_path(lower))
-            || (overlay_sees(self.defines_visible, lower) && !self.recorded_fact(lower))
+            || overlay_sees(self.defines_visible, lower)
     }
 
     fn recorded_fact(&self, path: &[u8]) -> bool {
@@ -4711,6 +4719,35 @@ impl ResolvedLayers {
             .iter()
             .find_map(|layer| layer.facts.as_ref())
             .is_some_and(|facts| fact_class(path) && !facts.pack.is_art(path))
+    }
+
+    fn another_map(&self, mod_layer: &ResolvedLayer) -> io::Result<bool> {
+        const LAYOUT: &str = "map/provinces.bmp";
+        if !mod_layer
+            .listed_keys()
+            .any(|path| path.eq_ignore_ascii_case(LAYOUT.as_bytes()))
+        {
+            return Ok(false);
+        }
+        let theirs = match &mod_layer.source {
+            LayerSource::Folder(_) => match mod_layer.folder_lookup(LAYOUT.as_bytes())? {
+                Some((_, mut file)) => {
+                    let mut bytes = Vec::new();
+                    io::Read::read_to_end(&mut file, &mut bytes)?;
+                    Some(bytes)
+                }
+                None => None,
+            },
+            LayerSource::Archive(_) => mod_layer
+                .archive_open_observed(LAYOUT.as_bytes(), &mut ReadObservation::default())
+                .map_err(|failure| failure.error)?
+                .map(ReadSuccess::into_value),
+        };
+        let Some(theirs) = theirs else {
+            return Ok(false);
+        };
+        let ours = self.read(LAYOUT)?;
+        Ok(theirs[..] != ours[..])
     }
 
     fn hides(&self, layer: &ResolvedLayer, lower: &[u8]) -> bool {
@@ -5792,6 +5829,7 @@ fn builtin_layer(
         content_digest: [0; 32],
         inventory_witnesses: Default::default(),
         inventory_paths: Default::default(),
+        released_paths: Default::default(),
         coverage,
         role,
         facts: None,
@@ -5934,6 +5972,7 @@ pub fn playback(
             content_digest: [0; 32],
             inventory_witnesses: Default::default(),
             inventory_paths: Default::default(),
+            released_paths: Default::default(),
             coverage,
             role: recorded.role,
             facts: Some(Facts {
@@ -6002,9 +6041,7 @@ pub fn playback(
     }
     layers.finish()?;
     for layer in &mut layers.layers {
-        if layer.facts.is_some() {
-            layer.files = Default::default();
-        }
+        layer.release_files();
     }
     notes.push(
         "Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own."
@@ -6447,6 +6484,7 @@ fn gather_selected(
             content_digest: [0; 32],
             inventory_witnesses: Default::default(),
             inventory_paths: Default::default(),
+            released_paths: Default::default(),
             coverage,
             role: LayerRole::Vanilla,
             facts: None,
@@ -6729,9 +6767,7 @@ fn gather_selected(
             .collect::<io::Result<Vec<_>>>()?;
         layers.finish()?;
     for layer in &mut layers.layers {
-        if layer.facts.is_some() {
-            layer.files = Default::default();
-        }
+        layer.release_files();
     }
         Ok(GatheredContent {
             vanilla_hash,

@@ -1328,7 +1328,7 @@ mod tests {
             time += 0.016;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
-                let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+                let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() };
                 let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
                 let mut acts = Vec::new();
                 if let Location::Settings(at) = app.location() {
@@ -1444,7 +1444,7 @@ mod tests {
         let refused = DraftRefused::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
-            let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+            let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() };
             let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
             let mut acts = Vec::new();
             if let Location::Settings(at) = app.location() {

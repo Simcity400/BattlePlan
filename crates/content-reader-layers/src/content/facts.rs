@@ -1657,6 +1657,91 @@ mod tests {
     }
 
     #[test]
+    fn a_visual_mod_over_a_played_recording_keeps_listing_the_recorded_art() {
+        let root = std::env::temp_dir().join(format!("hoi4_facts_visual_listing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join("base");
+        let user = root.join("user");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = super::super::fixtures::folder_of(
+            "vanilla",
+            &base,
+            &[
+                ("common/kept.txt", b"vanilla kept"),
+                ("gfx/flags/small/GER.tga", b"recorded flag"),
+                ("interface/mapicons.gui", b"recorded layout"),
+                ("localisation/english/names_l_english.yml", b"recorded names"),
+            ],
+        );
+        vanilla.role = LayerRole::Vanilla;
+        let vanilla_hash = super::super::layer_hash(&vanilla.hashes).unwrap();
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla]).unwrap();
+        let identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [1; 32],
+            exe_size: 1,
+            vanilla_hash,
+            dlc: Vec::new(),
+            mods: Vec::new(),
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        let look = root.join("look");
+        std::fs::create_dir_all(look.join("gfx/interface")).unwrap();
+        std::fs::write(look.join("gfx/interface/plate.dds"), b"mod plate").unwrap();
+        std::fs::create_dir_all(look.join("interface")).unwrap();
+        std::fs::write(look.join("interface/mapicons.gui"), b"mod layout").unwrap();
+        std::fs::create_dir_all(look.join("localisation/english")).unwrap();
+        std::fs::write(look.join("localisation/english/names_l_english.yml"), b"mod names").unwrap();
+        std::fs::create_dir_all(look.join("common")).unwrap();
+        std::fs::write(look.join("common/kept.txt"), b"mod rule").unwrap();
+        std::fs::create_dir_all(user.join("mod")).unwrap();
+        std::fs::write(
+            user.join("mod/look.mod"),
+            format!("name=\"Look\"\npath=\"{}\"\n", look.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let options = ResolveOptions { game_dir: base, user_dir: user, cache_dir: cache };
+        let mut played = super::super::playback(&identity, Ok(opened), &options).unwrap();
+        let recorded: BTreeSet<Vec<u8>> = played.layers.art_paths().map(<[u8]>::to_vec).collect();
+        assert!(recorded.contains(b"gfx/flags/small/GER.tga".as_slice()), "{recorded:?}");
+        let plan = super::super::visual::apply(
+            &mut played.layers,
+            &options,
+            &[super::super::visual::Choice { id: "mod/look.mod".into(), name: "Look".into() }],
+            &[],
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        let shown: BTreeSet<Vec<u8>> = played.layers.presentation().art_paths().map(<[u8]>::to_vec).collect();
+        assert!(shown.contains(b"gfx/interface/plate.dds".as_slice()), "{shown:?}");
+        assert!(
+            recorded.is_subset(&shown),
+            "a visual mod hides recorded art from listings: {:?}",
+            recorded.difference(&shown).collect::<Vec<_>>()
+        );
+        let presentation = played.layers.presentation();
+        assert_eq!(presentation.read("interface/mapicons.gui").unwrap(), b"mod layout", "a visual mod's interface layout is shown");
+        assert_eq!(
+            presentation.read("localisation/english/names_l_english.yml").unwrap(),
+            b"mod names",
+            "a visual mod's text is shown"
+        );
+        assert_eq!(presentation.read("common/kept.txt").unwrap(), b"vanilla kept", "a visual mod never changes a recorded rule");
+        assert_eq!(played.layers.read("interface/mapicons.gui").unwrap(), b"recorded layout");
+        assert_eq!(played.layers.read("localisation/english/names_l_english.yml").unwrap(), b"recorded names");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn archive_over_folder_keeps_lower_folder_file_for_case_folded_lookups() {
         let root = std::env::temp_dir().join(format!(
             "hoi4_facts_archive_case_{}",
