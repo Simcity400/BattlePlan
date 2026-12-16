@@ -2694,7 +2694,7 @@ pub fn format_resources_text(
 }
 
 fn format_production_cost(kind: DesignerKind, build_cost: Option<i64>, cap: Option<i64>, localisation: &Localisation) -> String {
-    let naval = matches!(kind, DesignerKind::Ship | DesignerKind::Upgrade(UpgradeDomain::Naval));
+    let naval = kind == DesignerKind::Ship;
     let Some(cost) = build_cost else {
         return loc_or(localisation, "STAT_COMMON_BUILD_COST_IC");
     };
@@ -2706,8 +2706,8 @@ fn format_production_cost(kind: DesignerKind, build_cost: Option<i64>, cap: Opti
             (format!("DIVISION_PRODUCTION_COST_{branch}{form}"), vec![("VALUE", Argument::Fixed5(cost)), ("MAX", Argument::Fixed5(cap))])
         }
     };
-    let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), &args);
-    text.ok().filter(|text| !text.is_empty()).unwrap_or_else(|| format!("{key} {}", format_fixed5(cost, if naval { 0 } else { 2 })))
+    let shown = localisation.get(&key).and_then(|_| localisation.localise_with_fallbacks(key.as_bytes(), &args).0.ok()).filter(|text| !text.is_empty());
+    shown.unwrap_or_else(|| format!("{key} {}", format_fixed5(cost, if naval { 0 } else { 2 })))
 }
 
 fn apply_equipment_icon(
