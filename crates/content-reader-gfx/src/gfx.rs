@@ -1722,28 +1722,30 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 .map(|(i, _)| i)
                 .collect();
             let raw_ref = &raw_text;
-            let sorted_non_empty: Vec<(usize, Vec<(u64, u64, u32, u32, u16)>)> = {
-                let taken: Vec<(usize, Vec<(u64, u64, u32, u32, u16)>)> = non_empty
-                    .into_iter()
-                    .map(|idx| (idx, std::mem::take(&mut buckets[idx])))
-                    .collect();
-                content_reader_layers::parallel::map(&taken, |(idx, items)| {
-                    let mut v = items.clone();
-                    v.sort_unstable_by(|a, b| {
-                        a.0.cmp(&b.0)
-                            .then_with(|| a.1.cmp(&b.1))
-                            .then_with(|| {
-                                let sa = &raw_ref[a.2 as usize..(a.2 + a.3) as usize];
-                                let sb = &raw_ref[b.2 as usize..(b.2 + b.3) as usize];
-                                sa.cmp(sb)
-                            })
-                            .then(a.4.cmp(&b.4))
-                    });
-                    (*idx, v)
-                })
-            };
-            for (idx, v) in sorted_non_empty {
-                buckets[idx] = v;
+            let mut non_empty_vecs: Vec<(usize, Vec<(u64, u64, u32, u32, u16)>)> = non_empty
+                .into_iter()
+                .map(|idx| (idx, std::mem::take(&mut buckets[idx])))
+                .collect();
+            let slots: Vec<std::sync::Mutex<Vec<(u64, u64, u32, u32, u16)>>> = non_empty_vecs
+                .iter_mut()
+                .map(|(_, v)| std::sync::Mutex::new(std::mem::take(v)))
+                .collect();
+            let slot_indices: Vec<usize> = (0..slots.len()).collect();
+            content_reader_layers::parallel::map(&slot_indices, |&i| {
+                let mut v = slots[i].lock().unwrap_or_else(|e| e.into_inner());
+                v.sort_unstable_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| {
+                            let sa = &raw_ref[a.2 as usize..(a.2 + a.3) as usize];
+                            let sb = &raw_ref[b.2 as usize..(b.2 + b.3) as usize];
+                            sa.cmp(sb)
+                        })
+                        .then(a.4.cmp(&b.4))
+                });
+            });
+            for ((idx, _), slot) in non_empty_vecs.into_iter().zip(slots) {
+                buckets[idx] = slot.into_inner().unwrap_or_else(|e| e.into_inner());
             }
             for b in buckets {
                 all.extend(b);

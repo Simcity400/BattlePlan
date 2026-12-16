@@ -4162,6 +4162,12 @@ pub struct OverlayTables {
     raid_arrows: Arc<OrderField>,
 }
 
+impl OverlayTables {
+    pub(crate) fn set_raids(&mut self, raids: Arc<raids::RaidIcons>) {
+        self.raids = raids;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct OverlayRows {
     rows: Option<Arc<DecodedFrame>>,

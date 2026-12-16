@@ -197,6 +197,8 @@ pub struct Made {
     present: Vec<u32>,
     bytes: Vec<u8>,
     values: Arc<viewer_foundation::perspective::values::Values<u32, u8>>,
+    controllers_raw: BTreeMap<u32, u32>,
+    controllers: viewer_foundation::perspective::values::Values<u32, u32>,
 }
 
 impl SeenCopy {
@@ -213,8 +215,9 @@ impl SeenCopy {
         use viewer_foundation::perspective::values::Values;
         #[cfg(any(test, feature = "test-support"))]
         MADE.with(|made| made.set(made.get() + 1));
-        let Self { bytes, parts } = self;
+        let Self { bytes, mut parts } = self;
         let Some((present, bytes)) = bytes else { return (Seen::from_parts(parts), None) };
+        let raw_controllers = std::mem::take(&mut parts.province_controllers);
         let values = match before {
             Some(before) => {
                 let held = |present: &[u32], len: usize| {
@@ -225,23 +228,103 @@ impl SeenCopy {
                     held
                 };
                 let (was, now) = (held(&before.present, before.bytes.len()), held(&present, bytes.len()));
-                let mut values = (*before.values).clone();
-                for id in 0..was.len().max(now.len()) {
+                let limit = was.len().max(now.len());
+                let mut diffs = Vec::new();
+                for id in 0..limit {
                     let old = was.get(id).copied().unwrap_or(false).then(|| before.bytes[id]);
                     let new = now.get(id).copied().unwrap_or(false).then(|| bytes[id]);
-                    match (old == new, new) {
-                        (true, _) => {}
-                        (false, Some(byte)) => values.insert(id as u32, byte),
-                        (false, None) => values.remove(&(id as u32)),
+                    if old != new {
+                        diffs.push((id as u32, new));
+                        if diffs.len() > 512 {
+                            break;
+                        }
                     }
                 }
-                values
+                if diffs.is_empty() {
+                    Arc::clone(&before.values)
+                } else if diffs.len() <= 512 {
+                    let mut values = (*before.values).clone();
+                    for (id, new) in diffs {
+                        match new {
+                            Some(byte) => values.insert(id, byte),
+                            None => values.remove(&id),
+                        }
+                    }
+                    Arc::new(values)
+                } else {
+                    Arc::new(Values::from_iter(present.iter().map(|&id| (id, bytes[id as usize]))))
+                }
             }
-            None => Values::from_iter(present.iter().map(|&id| (id, bytes[id as usize]))),
+            None => Arc::new(Values::from_iter(present.iter().map(|&id| (id, bytes[id as usize])))),
         };
-        let values = Arc::new(values);
-        let seen = Seen::from_parts(parts).with_visibility(Arc::clone(&values));
-        (seen, Some(Made { present, bytes, values }))
+        let controllers = match before {
+            Some(before) => {
+                let mut diffs: Vec<(u32, Option<u32>)> = Vec::new();
+                let mut a = before.controllers_raw.iter().peekable();
+                let mut b = raw_controllers.iter().peekable();
+                let mut too_many = false;
+                while let (Some(&(&ka, &va)), Some(&(&kb, &vb))) = (a.peek(), b.peek()) {
+                    match ka.cmp(&kb) {
+                        std::cmp::Ordering::Equal => {
+                            if va != vb {
+                                diffs.push((ka, Some(vb)));
+                            }
+                            a.next();
+                            b.next();
+                        }
+                        std::cmp::Ordering::Less => {
+                            diffs.push((ka, None));
+                            a.next();
+                        }
+                        std::cmp::Ordering::Greater => {
+                            diffs.push((kb, Some(vb)));
+                            b.next();
+                        }
+                    }
+                    if diffs.len() > 512 {
+                        too_many = true;
+                        break;
+                    }
+                }
+                if !too_many {
+                    for (&ka, _) in a {
+                        diffs.push((ka, None));
+                        if diffs.len() > 512 {
+                            too_many = true;
+                            break;
+                        }
+                    }
+                }
+                if !too_many {
+                    for (&kb, &vb) in b {
+                        diffs.push((kb, Some(vb)));
+                        if diffs.len() > 512 {
+                            too_many = true;
+                            break;
+                        }
+                    }
+                }
+                if too_many {
+                    Values::from_iter(raw_controllers.iter().map(|(&k, &v)| (k, v)))
+                } else if diffs.is_empty() {
+                    before.controllers.clone()
+                } else {
+                    let mut controllers = before.controllers.clone();
+                    for (id, new) in diffs {
+                        match new {
+                            Some(ctrl) => controllers.insert(id, ctrl),
+                            None => controllers.remove(&id),
+                        }
+                    }
+                    controllers
+                }
+            }
+            None => Values::from_iter(raw_controllers.iter().map(|(&k, &v)| (k, v))),
+        };
+        let seen = Seen::from_parts(parts)
+            .with_visibility(Arc::clone(&values))
+            .with_province_controllers(controllers.clone());
+        (seen, Some(Made { present, bytes, values, controllers_raw: raw_controllers, controllers }))
     }
 }
 

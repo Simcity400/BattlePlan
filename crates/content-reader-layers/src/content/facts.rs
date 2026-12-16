@@ -52,9 +52,11 @@ fn decompress_fact_into(compressed: &[u8], raw_len: usize, out: &mut Vec<u8>) ->
             Some(existing) => existing,
             None => guard.insert(engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?),
         };
-        out.resize(raw_len, 0);
-        let len = decompressor.decompress(out, compressed)?;
-        out.truncate(len);
+        out.clear();
+        if out.capacity() < raw_len {
+            out.reserve_exact(raw_len - out.capacity());
+        }
+        decompressor.decompress_append(compressed, out)?;
         Ok(())
     })
 }
@@ -940,8 +942,9 @@ impl Pack {
         }
         comp_buf.resize(chunk.compressed as usize, 0);
         self.source.read_at(chunk.at, comp_buf)?;
-        decompress_fact_into(comp_buf, chunk.raw as usize, raw_buf)?;
-        if raw_buf.len() != chunk.raw as usize {
+        let raw_len = chunk.raw as usize;
+        decompress_fact_into(comp_buf, raw_len, raw_buf)?;
+        if raw_buf.len() != raw_len {
             return Err(invalid("a fact pack chunk is damaged"));
         }
         f(raw_buf)

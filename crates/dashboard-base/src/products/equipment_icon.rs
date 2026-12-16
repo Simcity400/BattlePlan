@@ -2092,8 +2092,9 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
                 full: std::sync::OnceLock::new(),
             }))
         });
-        if let Some(recorded) = resolved {
-            recorded.warm_started.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(recorded) = resolved
+            && !recorded.warm_started.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             let _ = recorded.full();
         }
     };

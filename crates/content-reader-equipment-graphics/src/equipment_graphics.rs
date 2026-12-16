@@ -366,13 +366,20 @@ impl Names {
                     1,
                     hasher.finish(),
                     |layers| {
-                        let index = crate::country_tags::country_tag_index(layers)?;
+                        let (index_res, continent_res) = std::thread::scope(|scope| {
+                            use content_reader_layers::parallel::{join, spawn};
+                            let t_cont = spawn(scope, || {
+                                layers
+                                    .read(&continent_file)
+                                    .and_then(|bytes| context::continent_names(&bytes))
+                            });
+                            let idx = crate::country_tags::country_tag_index(layers);
+                            (idx, join(t_cont))
+                        });
+                        let index = index_res?;
                         let warning = index.warning();
                         let countries: BTreeSet<String> = index.files.into_keys().collect();
-                        let continents: BTreeSet<String> =
-                            context::continent_names(&layers.read(&continent_file)?)?
-                                .into_iter()
-                                .collect();
+                        let continents: BTreeSet<String> = continent_res?.into_iter().collect();
                         Ok((countries, continents, warning))
                     },
                     |(countries, continents, warning)| {
@@ -522,7 +529,7 @@ impl Content {
         let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let t_all = prof.then(std::time::Instant::now);
         let mut built_miss = false;
-        let (buckets, pool_count) = layers.cached_bytes(
+        let (buckets, pool_count) = layers.cached_bytes_lazy(
             "equipment_graphics",
             "pools_bin",
             1,
@@ -531,20 +538,26 @@ impl Content {
                 built_miss = true;
                 let t0 = prof.then(std::time::Instant::now);
                 let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
+                let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
                 let first: Vec<io::Result<Result<Self, content_reader_layers::content::Bytes>>> =
-                    content_reader_layers::parallel::map(&paths, |path| {
-                        let bytes = path.read_uncovered(layers)?;
-                        match document(&bytes, names, None) {
+                    layers.scan_paths_uncovered_indexed(&raw_paths, |idx, bytes| {
+                        let path = &paths[idx];
+                        let path_text = path.text();
+                        let mut local = Self::default();
+                        if local.try_read_fast(bytes, names, &path_text).is_some() {
+                            return Ok(Ok(local));
+                        }
+                        match document(bytes, names, None) {
                             Ok(items) => {
                                 let mut local = Self::default();
                                 local
-                                    .read_document(&items, names, &path.text())
+                                    .read_document(&items, names, &path_text)
                                     .map_err(|error| invalid(format!("{path}: {error}")))?;
                                 Ok(Ok(local))
                             }
-                            Err(_) => Ok(Err(bytes)),
+                            Err(_) => Ok(Err(content_reader_layers::content::Bytes::from(bytes.to_vec()))),
                         }
-                    });
+                    })?;
                 let t1 = prof.then(std::time::Instant::now);
                 let mut partials: Vec<Option<Self>> = Vec::with_capacity(paths.len());
                 let mut retries: Vec<(usize, content_reader_layers::content::Bytes)> = Vec::new();
@@ -601,10 +614,14 @@ impl Content {
                         pool_count,
                     );
                 }
-                Ok((merged, pool_count))
+                Ok((Arc::new(merged), pool_count))
             },
-            |(buckets, pool_count)| Some(encode_pools(buckets, *pool_count)),
-            decode_pools,
+            |(buckets, pool_count)| {
+                let buckets = Arc::clone(buckets);
+                let pool_count = *pool_count;
+                Some(move || Some(encode_pools(&buckets, pool_count)))
+            },
+            |bytes| decode_pools(bytes).map(|(b, n)| (Arc::new(b), n)),
         )?;
         if let Some(t_all) = t_all {
             let ms = t_all.elapsed().as_secs_f64() * 1000.0;
@@ -613,7 +630,7 @@ impl Content {
             }
         }
         Ok(Self {
-            buckets: Arc::new(buckets),
+            buckets,
             pool_count,
         })
     }
@@ -633,6 +650,308 @@ impl Content {
             content.read_document(&document(text, names, Some(&key_names))?, names, "fixture")?;
         }
         Ok(content)
+    }
+
+    fn try_read_fast(&mut self, input: &[u8], names: &Names, file: &str) -> Option<()> {
+        // Fast direct streaming parser for ordinary graphic_db files with no `@` variables or `$`
+        // macros; falls back to `document()` + `read_document()` on any edge case.
+        if input.contains(&b'@') || input.contains(&b'$') {
+            return None;
+        }
+        let bytes = input.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(input);
+        let len = bytes.len();
+        let mut pos = 0usize;
+
+        #[inline]
+        fn skip_ws(bytes: &[u8], pos: &mut usize) {
+            let len = bytes.len();
+            while *pos < len {
+                let b = bytes[*pos];
+                if b <= b' ' {
+                    *pos += 1;
+                } else if b == b'#' {
+                    *pos += 1;
+                    while *pos < len && bytes[*pos] != b'\n' {
+                        *pos += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        #[inline]
+        fn read_atom<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<(&'a [u8], bool)> {
+            skip_ws(bytes, pos);
+            if *pos >= bytes.len() {
+                return None;
+            }
+            let b = bytes[*pos];
+            if b == b'"' {
+                *pos += 1;
+                let start = *pos;
+                while *pos < bytes.len() {
+                    let c = bytes[*pos];
+                    if c == b'\\' {
+                        return None;
+                    }
+                    if c == b'"' {
+                        let slice = &bytes[start..*pos];
+                        *pos += 1;
+                        return Some((slice, true));
+                    }
+                    *pos += 1;
+                }
+                return None;
+            }
+            if matches!(b, b'{' | b'}' | b'=' | b'<' | b'>' | b'!') {
+                return None;
+            }
+            let start = *pos;
+            while *pos < bytes.len() {
+                let c = bytes[*pos];
+                if c <= b' ' || matches!(c, b'#' | b'{' | b'}' | b'=' | b'<' | b'>' | b'!' | b'"') {
+                    break;
+                }
+                *pos += 1;
+            }
+            (*pos > start).then_some((&bytes[start..*pos], false))
+        }
+
+        #[inline]
+        fn expect_eq(bytes: &[u8], pos: &mut usize) -> Option<()> {
+            skip_ws(bytes, pos);
+            if *pos < bytes.len() && bytes[*pos] == b'=' {
+                *pos += 1;
+                // Reject `==` or `=?`
+                if *pos < bytes.len() && matches!(bytes[*pos], b'=' | b'?') {
+                    return None;
+                }
+                Some(())
+            } else {
+                None
+            }
+        }
+
+        #[inline]
+        fn expect_byte(bytes: &[u8], pos: &mut usize, want: u8) -> Option<()> {
+            skip_ws(bytes, pos);
+            if *pos < bytes.len() && bytes[*pos] == want {
+                *pos += 1;
+                Some(())
+            } else {
+                None
+            }
+        }
+
+        fn skip_block_body(bytes: &[u8], pos: &mut usize) -> Option<()> {
+            let mut depth = 1usize;
+            while *pos < bytes.len() {
+                let b = bytes[*pos];
+                if b == b'#' {
+                    *pos += 1;
+                    while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                        *pos += 1;
+                    }
+                } else if b == b'"' {
+                    *pos += 1;
+                    while *pos < bytes.len() {
+                        let c = bytes[*pos];
+                        if c == b'\\' {
+                            return None;
+                        }
+                        *pos += 1;
+                        if c == b'"' {
+                            break;
+                        }
+                    }
+                } else if b == b'{' {
+                    depth += 1;
+                    *pos += 1;
+                } else if b == b'}' {
+                    depth -= 1;
+                    *pos += 1;
+                    if depth == 0 {
+                        return Some(());
+                    }
+                } else {
+                    *pos += 1;
+                }
+            }
+            None
+        }
+
+        fn skip_value(bytes: &[u8], pos: &mut usize) -> Option<()> {
+            skip_ws(bytes, pos);
+            if *pos >= bytes.len() {
+                return None;
+            }
+            if bytes[*pos] == b'{' {
+                *pos += 1;
+                skip_block_body(bytes, pos)
+            } else {
+                let _ = read_atom(bytes, pos)?;
+                Some(())
+            }
+        }
+
+        fn read_string_list(bytes: &[u8], pos: &mut usize, fold: bool, out: &mut impl Extend<String>) -> Option<()> {
+            expect_byte(bytes, pos, b'{')?;
+            loop {
+                skip_ws(bytes, pos);
+                if *pos >= bytes.len() {
+                    return None;
+                }
+                if bytes[*pos] == b'}' {
+                    *pos += 1;
+                    return Some(());
+                }
+                let (tok, _) = read_atom(bytes, pos)?;
+                let s = std::str::from_utf8(parser::c_string(tok)).ok()?;
+                if fold {
+                    out.extend(std::iter::once(s.to_ascii_lowercase()));
+                } else {
+                    out.extend(std::iter::once(s.to_owned()));
+                }
+            }
+        }
+
+        let buckets = Arc::make_mut(&mut self.buckets);
+        loop {
+            skip_ws(bytes, &mut pos);
+            if pos >= len {
+                return Some(());
+            }
+            let (bucket_tok, bucket_quoted) = read_atom(bytes, &mut pos)?;
+            expect_eq(bytes, &mut pos)?;
+            let Some(bucket) = names.bucket(
+                bucket_tok,
+                !bucket_quoted && bucket_tok.eq_ignore_ascii_case(b"default"),
+            ) else {
+                skip_value(bytes, &mut pos)?;
+                continue;
+            };
+            expect_byte(bytes, &mut pos, b'{')?;
+            let definitions = buckets.entry(bucket).or_default();
+            loop {
+                skip_ws(bytes, &mut pos);
+                if pos >= len {
+                    return None;
+                }
+                if bytes[pos] == b'}' {
+                    pos += 1;
+                    break;
+                }
+                let (eq_tok, _) = read_atom(bytes, &mut pos)?;
+                expect_eq(bytes, &mut pos)?;
+                skip_ws(bytes, &mut pos);
+                if pos >= len {
+                    return None;
+                }
+                if bytes[pos] != b'{' {
+                    let _ = read_atom(bytes, &mut pos)?;
+                    continue;
+                }
+                pos += 1;
+                let eq_key = std::str::from_utf8(parser::c_string(eq_tok)).ok()?.to_ascii_lowercase();
+                let pools = definitions.entry(eq_key).or_default();
+                loop {
+                    skip_ws(bytes, &mut pos);
+                    if pos >= len {
+                        return None;
+                    }
+                    if bytes[pos] == b'}' {
+                        pos += 1;
+                        break;
+                    }
+                    let (item_tok, item_quoted) = read_atom(bytes, &mut pos)?;
+                    expect_eq(bytes, &mut pos)?;
+                    if item_quoted || !item_tok.eq_ignore_ascii_case(b"pool") {
+                        skip_value(bytes, &mut pos)?;
+                        continue;
+                    }
+                    skip_ws(bytes, &mut pos);
+                    if pos >= len {
+                        return None;
+                    }
+                    if bytes[pos] != b'{' {
+                        let _ = read_atom(bytes, &mut pos)?;
+                        continue;
+                    }
+                    pos += 1;
+                    let mut pool = Pool {
+                        file: file.to_owned(),
+                        ..Pool::default()
+                    };
+                    loop {
+                        skip_ws(bytes, &mut pos);
+                        if pos >= len {
+                            return None;
+                        }
+                        if bytes[pos] == b'}' {
+                            pos += 1;
+                            break;
+                        }
+                        let (field_tok, field_quoted) = read_atom(bytes, &mut pos)?;
+                        expect_eq(bytes, &mut pos)?;
+                        if field_quoted {
+                            skip_value(bytes, &mut pos)?;
+                            continue;
+                        }
+                        if field_tok.eq_ignore_ascii_case(b"icons") {
+                            skip_ws(bytes, &mut pos);
+                            if pos < len && bytes[pos] == b'{' {
+                                read_string_list(bytes, &mut pos, false, &mut pool.icons)?;
+                            } else {
+                                skip_value(bytes, &mut pos)?;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"models") {
+                            skip_ws(bytes, &mut pos);
+                            if pos < len && bytes[pos] == b'{' {
+                                read_string_list(bytes, &mut pos, false, &mut pool.models)?;
+                            } else {
+                                skip_value(bytes, &mut pos)?;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"weight") {
+                            let (val, _) = read_atom(bytes, &mut pos)?;
+                            if let Some(v) = script_fixed5(val) {
+                                pool.weight = v;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"models_weight") {
+                            let (val, _) = read_atom(bytes, &mut pos)?;
+                            if let Some(v) = script_fixed5(val) {
+                                pool.models_weight = v;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"icons_weight") {
+                            let (val, _) = read_atom(bytes, &mut pos)?;
+                            if let Some(v) = script_fixed5(val) {
+                                pool.icons_weight = v;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"sub_units") {
+                            read_string_list(bytes, &mut pos, true, &mut pool.subunits)?;
+                        } else if field_tok.eq_ignore_ascii_case(b"ideologies") {
+                            read_string_list(bytes, &mut pos, true, &mut pool.ideologies)?;
+                        } else if field_tok.eq_ignore_ascii_case(b"cultures") {
+                            read_string_list(bytes, &mut pos, true, &mut pool.cultures)?;
+                        } else if field_tok.eq_ignore_ascii_case(b"limit") {
+                            expect_byte(bytes, &mut pos, b'{')?;
+                            let inner_start = pos;
+                            skip_block_body(bytes, &mut pos)?;
+                            let inner_end = pos - 1;
+                            let doc = parser::parse(&bytes[inner_start..inner_end]).ok()?;
+                            pool.limit.extend(doc.items);
+                        } else {
+                            skip_value(bytes, &mut pos)?;
+                        }
+                    }
+                    if !pool.models.is_empty() || !pool.icons.is_empty() {
+                        pool.id = self.pool_count;
+                        self.pool_count += 1;
+                        pools.push(pool);
+                    }
+                }
+            }
+        }
     }
 
     fn read_document(&mut self, items: &[Item], names: &Names, file: &str) -> io::Result<()> {

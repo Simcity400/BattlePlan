@@ -1265,6 +1265,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     composed: Arc<AtomicU64>,
     fixed_turn: fixed_turn::FixedTurnState,
     export: fixed_turn::Exporting,
+    export_overlay_preasked: bool,
     upload_cursor: usize,
 }
 
@@ -1514,6 +1515,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             composed: Arc::default(),
             fixed_turn: fixed_turn::FixedTurnState::default(),
             export: fixed_turn::Exporting::default(),
+            export_overlay_preasked: false,
             upload_cursor: 0,
         };
         Ok(side)
@@ -1894,6 +1896,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
+        self.export_overlay_preasked = false;
         self.allow_lag = allow_lag && self.orders_policy.may_lag();
         self.at_playing_end = self.allow_lag && settling.waits();
         self.frame += 1;
@@ -2287,6 +2290,17 @@ impl<P: PlaybackProducts> MapSide<P> {
                     frame.layers[at].settle_ns += started.elapsed().as_nanos() as u64;
                 }
             }
+            if overlay_at.is_none()
+                && matches!(&self.feed, Feed::Reader(reader) if reader.strict())
+                && !composing
+                && !self.superseded
+                && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
+                && self.vision_refused().is_none()
+            {
+                self.export_overlay_preasked =
+                    self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
+            }
+            let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             timeline::joining();
             watch.lap(&mut frame.stages, 3);
             for at in 0..self.layers.len() {
@@ -3583,6 +3597,30 @@ impl<P: PlaybackProducts> MapSide<P> {
             || !self.makers_home()
             || !self.on_screen().is_some_and(|on| on.layers_show_at(head, false))
             || self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
+            || self.answers_waiting()
+    }
+
+    /// True while the side thread still has CPU-side settling work to finish for `head`
+    /// before handing the frame to the UI thread for GPU upload. Unlike `unsettled`, this
+    /// does not require `self.drawn == Some(head)` (which only updates after UI upload).
+    pub fn cpu_unsettled(&self, view: &View, head: Hour) -> bool {
+        if self.failure.is_some() || self.clock.error().is_some() {
+            return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.settles_held.load(Ordering::Acquire) {
+            return true;
+        }
+        self.view != *view
+            || self.applied != Some(head)
+            || !self.makers_home()
+            || (self.vision_refused().is_none()
+                && self.overlay.as_deref().is_some_and(|overlay| {
+                    overlay.asked()
+                        && !overlay.refused()
+                        && (!overlay.stands_at(head)
+                            || overlay.offered_stale(self.layer_parts(), self.branch))
+                }))
             || self.answers_waiting()
     }
 

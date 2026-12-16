@@ -85,6 +85,35 @@ impl ResolvedLayers {
         Ok(value)
     }
 
+    pub fn cached_bytes_lazy<T, F>(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u32,
+        key: Digest,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+        encode: impl FnOnce(&T) -> Option<F>,
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> io::Result<T>
+    where
+        F: FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    {
+        let Some(path) = self.cache_entry_path_for(namespace, name, key) else {
+            return build(self);
+        };
+        if let Some(value) =
+            self.cached_entry_at(&path, version, key, |bytes, at| decode(&bytes[at..]))
+        {
+            return Ok(value);
+        }
+        let (value, witnesses) = self.witnessed(build);
+        let value = value?;
+        if let Some(job) = encode(&value) {
+            disk_cache::write_witnessed_lazy(path, version, key, witnesses, job);
+        }
+        Ok(value)
+    }
+
     pub fn cache_entry_path_for(&self, namespace: &str, name: &str, key: Digest) -> Option<PathBuf> {
         (self.context != [0; 32])
             .then(|| self.cache_dir())

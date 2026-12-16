@@ -4309,13 +4309,36 @@ impl ResolvedLayers {
         T: Send,
         F: Fn(&[u8]) -> T + Sync,
     {
+        self.scan_paths_inner(paths, false, |_, bytes| f(bytes))
+    }
+
+    pub fn scan_paths_uncovered_indexed<P, T, F>(&self, paths: &[P], f: F) -> io::Result<Vec<T>>
+    where
+        P: AsRef<[u8]> + Sync,
+        T: Send,
+        F: Fn(usize, &[u8]) -> T + Sync,
+    {
+        self.scan_paths_inner(paths, true, f)
+    }
+
+    fn scan_paths_inner<P, T, F>(&self, paths: &[P], uncovered: bool, f: F) -> io::Result<Vec<T>>
+    where
+        P: AsRef<[u8]> + Sync,
+        T: Send,
+        F: Fn(usize, &[u8]) -> T + Sync,
+    {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
         if !self.layers.iter().any(|layer| layer.facts.is_some()) {
-            let results: Vec<io::Result<T>> = crate::parallel::map(paths, |path| {
-                let bytes = self.read_path(path.as_ref())?;
-                Ok(f(&bytes))
+            let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
+            let results: Vec<io::Result<T>> = crate::parallel::map(&indexed, |&(out_idx, path)| {
+                let bytes = if uncovered {
+                    self.read_uncovered_path(path.as_ref())?
+                } else {
+                    self.read_path(path.as_ref())?
+                };
+                Ok(f(out_idx, &bytes))
             });
             return results.into_iter().collect();
         }
@@ -4481,7 +4504,7 @@ impl ResolvedLayers {
                                             },
                                         );
                                     }
-                                    out.push((item.out_idx, f(slice)));
+                                    out.push((item.out_idx, f(item.out_idx, slice)));
                                 }
                                 if need_keep {
                                     kept_local.push(((*layer_idx, *chunk_idx), Arc::new(raw.to_vec())));
@@ -4541,7 +4564,7 @@ impl ResolvedLayers {
                             },
                         );
                     }
-                    Ok((item.out_idx, f(slice)))
+                    Ok((item.out_idx, f(item.out_idx, slice)))
                 });
             for item in item_results {
                 let (out_idx, val) = item?;
@@ -4578,7 +4601,7 @@ impl ResolvedLayers {
                             },
                         );
                     }
-                    Ok((item.out_idx, f(&buf)))
+                    Ok((item.out_idx, f(item.out_idx, &buf)))
                 });
             for item in multi_results {
                 let (out_idx, val) = item?;
@@ -4589,8 +4612,12 @@ impl ResolvedLayers {
         let sp_t2 = prof_sp.then(std::time::Instant::now);
         let fallback_results: Vec<io::Result<(usize, T)>> =
             crate::parallel::map(&fallback, |&out_idx| {
-                let bytes = self.read_path(paths[out_idx].as_ref())?;
-                Ok((out_idx, f(&bytes)))
+                let bytes = if uncovered {
+                    self.read_uncovered_path(paths[out_idx].as_ref())?
+                } else {
+                    self.read_path(paths[out_idx].as_ref())?
+                };
+                Ok((out_idx, f(out_idx, &bytes)))
             });
         if let (Some(t0), Some(t1), Some(t2)) = (sp_t0, sp_t1, sp_t2) {
             let tot = t0.elapsed().as_secs_f64() * 1000.0;
@@ -5114,10 +5141,23 @@ impl ResolvedLayers {
         if let Some(fp) = self.carried_fingerprint() {
             return fp;
         }
-        if !self.shows_visual_mods()
-            && let Some(fp) = self.without_overlays().and_then(|recorded| recorded.carried_fingerprint())
-        {
-            return fp;
+        if !self.shows_visual_mods() {
+            let mut hasher = blake3::Hasher::new();
+            let mut count = 0usize;
+            let mut all_carried = true;
+            for layer in self.layers.iter().filter(|layer| layer.overlay.is_none()) {
+                count += 1;
+                let Some(facts) = layer.facts.as_ref() else {
+                    all_carried = false;
+                    break;
+                };
+                hasher.update(&(layer.id.len() as u64).to_le_bytes());
+                hasher.update(layer.id.as_bytes());
+                hasher.update(&facts.pack.fingerprint());
+            }
+            if count > 0 && all_carried {
+                return *hasher.finalize().as_bytes();
+            }
         }
         self.context
     }

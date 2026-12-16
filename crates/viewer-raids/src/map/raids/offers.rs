@@ -211,6 +211,7 @@ struct Status<'s, 'f> {
     leader_kinds: Vec<usize>,
     country_only_show: Vec<bool>,
     country_show: FastMap<(usize, Option<u32>), Eval>,
+    target_countries: Vec<Option<Result<Option<u32>, String>>>,
     launcher: super::launch::Launcher<'s, 'f>,
 }
 
@@ -405,12 +406,47 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 .collect()
         });
         let mut unique_countries: BTreeSet<Option<u32>> = BTreeSet::new();
-        for row in targets {
-            if row.valid != 0
-                && let Ok(country) = target_country(world, &row.scope)
-                && country != Some(ours)
+        let target_countries: Vec<Option<Result<Option<u32>, String>>> = if targets.len() >= 256 {
+            let parts = out.workers.threads().min(targets.len().div_ceil(128)).max(1);
+            if parts > 1 {
+                let discovery = replay_frame::frame::Discovery::current();
+                let chunks: Vec<&[RaidTargetStatusRow]> = targets.chunks(targets.len().div_ceil(parts)).collect();
+                let built: Vec<OnceLock<(Vec<Option<Result<Option<u32>, String>>>, _)>> =
+                    chunks.iter().map(|_| OnceLock::new()).collect();
+                out.workers.run(chunks.len(), &|part| {
+                    let (res, found) = discovery.run(|| {
+                        chunks[part]
+                            .iter()
+                            .map(|row| (row.valid != 0).then(|| target_country(world, &row.scope)))
+                            .collect()
+                    });
+                    let _ = built[part].set((res, found));
+                });
+                let mut flat = Vec::with_capacity(targets.len());
+                for part in built {
+                    if let Some((items, found)) = part.into_inner() {
+                        replay_frame::frame::Discovery::credit(found);
+                        flat.extend(items);
+                    }
+                }
+                flat
+            } else {
+                targets
+                    .iter()
+                    .map(|row| (row.valid != 0).then(|| target_country(world, &row.scope)))
+                    .collect()
+            }
+        } else {
+            targets
+                .iter()
+                .map(|row| (row.valid != 0).then(|| target_country(world, &row.scope)))
+                .collect()
+        };
+        for entry in &target_countries {
+            if let Some(Ok(country)) = entry
+                && *country != Some(ours)
             {
-                unique_countries.insert(country);
+                unique_countries.insert(*country);
             }
         }
         let pairs: Vec<(usize, Option<u32>)> = unlocked_types
@@ -471,6 +507,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             leader_kinds,
             country_only_show: country_only_show.clone(),
             country_show,
+            target_countries,
             launcher: super::launch::Launcher::new(assets, world, ours, paths),
         });
         out
@@ -516,9 +553,13 @@ impl<'s, 'f> Sweep<'s, 'f> {
         if row.valid == 0 {
             return Shown::Done((Ok(Vec::new()), Eval::False));
         }
+        let country = match status.target_countries.get(at).and_then(Option::as_ref) {
+            Some(cached) => cached.clone(),
+            None => target_country(self.world, &row.scope),
+        };
         let target = Target {
             row,
-            country: target_country(self.world, &row.scope),
+            country,
         };
         let candidates: &[usize] = if row.scope.building_type != 0 {
             status

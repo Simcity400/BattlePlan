@@ -1238,9 +1238,12 @@ impl<P: PlaybackProducts> MapSide<P> {
         if self.applied != Some(ask.hour) {
             return Exported::Waiting(vec![read]);
         }
-        let mut preasked_tables = false;
+        let mut preasked_tables = std::mem::take(&mut self.export_overlay_preasked);
         let prof_pre_a = prof_t0.map(|_| std::time::Instant::now());
-        if self.overlay.as_deref().is_some_and(|overlay| overlay.asked()) && self.vision_refused().is_none() {
+        if !preasked_tables
+            && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
+            && self.vision_refused().is_none()
+        {
             preasked_tables = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
         }
         let prof_pre_b = prof_t0.map(|_| std::time::Instant::now());

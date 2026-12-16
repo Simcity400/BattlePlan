@@ -191,13 +191,66 @@ pub enum RecordedIcon {
     Refused(String),
 }
 
+#[derive(Clone, Debug)]
+pub struct Shared<T> {
+    inner: Arc<T>,
+    hash: u64,
+}
+
+impl<T: std::hash::Hash> Shared<T> {
+    pub fn new(value: T) -> Self {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        let mut h = crate::state::FastHash.build_hasher();
+        value.hash(&mut h);
+        Self { inner: Arc::new(value), hash: h.finish() }
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> AsRef<T> for Shared<T> {
+    #[inline]
+    fn as_ref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) || (self.hash == other.hash && *self.inner == *other.inner)
+    }
+}
+
+impl<T: Eq> Eq for Shared<T> {}
+
+impl<T> std::hash::Hash for Shared<T> {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl<T: std::hash::Hash> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VariantIconQuery {
     pub equipment: String,
     pub entry: RecordedIcon,
     pub capital: bool,
-    pub designer: Result<Option<IconDesigner>, String>,
-    pub owner: Result<Option<IconOwner>, String>,
+    pub designer: Result<Option<Shared<IconDesigner>>, String>,
+    pub owner: Result<Option<Shared<IconOwner>>, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -855,6 +908,10 @@ impl Definitions {
         if let Some(warm) = &self.pictures_warm {
             warm();
         }
+    }
+
+    pub fn has_picture_caches(&self) -> bool {
+        self.pictures_has_caches.as_ref().is_some_and(|check| check())
     }
 
     pub(crate) fn design_cache(&self) -> &crate::designs::SharedDesignCache {

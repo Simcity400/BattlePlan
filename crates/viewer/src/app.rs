@@ -2639,7 +2639,7 @@ impl Viewer {
     }
 
     fn buildings_owed(&self) -> bool {
-        (!(self.playing || self.scrubbing) || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
+        (!(self.playing || self.scrubbing || self.zoom_moving) || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.has_lagging_buildings()
                 && !(side.buildings_view_matches(&self.layer_view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
@@ -4805,7 +4805,7 @@ impl Viewer {
                         | viewer_map_modes::map_mode::Stock::States
                 )
             )
-            .then(|| Arc::clone(&*document.counter_content.province_hover) as Arc<dyn hover_rows::Prepare>);
+            .then(|| Arc::new(document.counter_content.province_hover.clone()) as Arc<dyn hover_rows::Prepare>);
             self.hover_rows.prepare(hover_rows::Family::Province, &head, picker::mode_hover_tables(&mode), prepare);
             self.combat_rows.prepare(&head, &mode);
         }

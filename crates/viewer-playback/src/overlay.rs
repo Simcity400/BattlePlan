@@ -622,8 +622,6 @@ struct Tabled {
     left_out: Kinds,
     labels: bool,
     need: Need,
-    raids: Option<usize>,
-    raid_admission: RaidAdmission,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1256,6 +1254,7 @@ impl Overlay {
             declared_left_out: Kinds::default(),
             tables: None,
             tabled: None,
+            tabled_raids: None,
             tabled_count: 0,
             published_tables: None,
             laying: None,
@@ -1483,6 +1482,7 @@ struct Maker {
     declared_left_out: Kinds,
     tables: Option<OverlayTables>,
     tabled: Option<Tabled>,
+    tabled_raids: Option<(Option<usize>, RaidAdmission)>,
     tabled_count: u64,
     published_tables: Option<(u64, u64, Hour, Choice)>,
     laying: Option<(usize, Arc<Presentation>)>,
@@ -1517,7 +1517,7 @@ impl Maker {
 
     fn cycle(&mut self, mut want: Wanted) {
         if self.carried.take(&mut want) {
-            (self.tables, self.tabled, self.laid, self.published_tables) = (None, None, None, None);
+            (self.tables, self.tabled, self.tabled_raids, self.laid, self.published_tables) = (None, None, None, None, None);
         }
         let mut loading = Vec::new();
         let made = self.make(&want, &mut loading);
@@ -1568,13 +1568,24 @@ impl Maker {
             left_out: effective_left_out,
             labels: want.labels,
             need,
-            raids: want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
-            raid_admission: want.raid_admission,
         };
+        let raids_key = (
+            want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
+            want.raid_admission,
+        );
         let status = if self.tabled.as_ref() == Some(&tabled) {
+            if self.tabled_raids != Some(raids_key) {
+                if let Some(tables) = self.tables.as_mut() {
+                    let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
+                    let next = want.raid_admission.carry(raids, rows.branch, rows.hour, tables.ours());
+                    tables.set_raids(next);
+                    self.tabled_count += 1;
+                }
+                self.tabled_raids = Some(raids_key);
+            }
             TablesBuilt::Ready
         } else {
-            self.make_tables(want, &rows, &tabled, loading)
+            self.make_tables(want, &rows, &tabled, raids_key, loading)
         };
         match status {
             TablesBuilt::Ready if self.tables.is_some() => {}
@@ -1815,7 +1826,7 @@ impl Maker {
         held.stop || held.want.as_ref().is_some_and(|newer| newer.generation != want.generation || newer.stamp > want.stamp)
     }
 
-    fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, loading: &mut Vec<String>) -> TablesBuilt {
+    fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, raids_key: (Option<usize>, RaidAdmission), loading: &mut Vec<String>) -> TablesBuilt {
         let at = crate::document::Hour::new(&self.content, rows, 0.0).with_air_rosters(Some(Arc::clone(&want.ask.rosters)));
         let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
         let prof_spans = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
@@ -1836,6 +1847,7 @@ impl Maker {
             Ok(tables) => {
                 self.tables = Some(tables);
                 self.tabled = Some(tabled.clone());
+                self.tabled_raids = Some(raids_key);
                 self.tabled_count += 1;
                 viewer_runtime::view_record::add("overlay", "tables_built", 1);
                 TablesBuilt::Ready
@@ -1848,7 +1860,7 @@ impl Maker {
         let records = spans.into_records();
         if let Some(t) = t_mt {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 4.0 {
+            if ms >= 2.5 {
                 let mut top: Vec<(&'static str, f64)> = records.iter().filter(|r| r.ms >= 0.4).map(|r| (r.name, (r.ms * 10.0).round() / 10.0)).collect();
                 top.sort_by(|a, b| b.1.total_cmp(&a.1));
                 top.truncate(10);

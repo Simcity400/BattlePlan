@@ -60,7 +60,7 @@ impl HelperPool {
                 }),
                 cv: std::sync::Condvar::new(),
             }));
-            let helpers = job_priority::usable_processors().clamp(2, 12) - 1;
+            let helpers = job_priority::usable_processors().clamp(2, 24) - 1;
             for idx in 0..helpers {
                 let pool_ref = pool;
                 let _ = std::thread::Builder::new()
@@ -70,14 +70,14 @@ impl HelperPool {
                             let run_ptr = {
                                 let mut q = pool_ref.mu.lock().unwrap_or_else(|e| e.into_inner());
                                 loop {
-                                    if let Some(front) = q.jobs.front_mut() {
+                                    if let Some(mut front) = q.jobs.pop_front() {
                                         let ptr = front.run;
                                         // Increment `active` while holding `pool.mu` so `WaitGuard::drop`
                                         // always observes every helper that claimed a ticket.
                                         unsafe { (*front.active).fetch_add(1, Ordering::AcqRel) };
                                         front.tickets -= 1;
-                                        if front.tickets == 0 {
-                                            q.jobs.pop_front();
+                                        if front.tickets > 0 {
+                                            q.jobs.push_back(front);
                                         }
                                         break ptr;
                                     }

@@ -676,7 +676,6 @@ impl Fold {
             return;
         }
         let mirrors = reads.mirrors;
-        let keys = |table: TableId| -> Vec<u128> { mirrors.get(table).map_or_else(Vec::new, |rows| rows.rows().filter_map(|slot| rows.key(slot)).collect()) };
         if let Some(present_flags) = reads.prov_present.as_deref() {
             let cap = present_flags.len();
             self.present.reserve(cap);
@@ -842,11 +841,37 @@ impl Fold {
                 }
             }
         }
-        for key in keys(TableId::Fleets) {
-            self.source_dirty.push(Source::Fleet(key as u64));
+        let fleets_table = complete(mirrors, TableId::Fleets);
+        if let Some(fleets) = fleets_table {
+            let cols = reads.columns;
+            for slot in fleets.rows() {
+                if let Some(key) = fleets.key(slot)
+                    && let Err(reason) = reads.owned(fleets.number(cols.fleet_owner, slot).value().unwrap_or(0))
+                {
+                    let fleet = key as u64;
+                    self.set_errors(Owner::Source(Source::Fleet(fleet)), vec![((INPUTS, at(group::FLEETS, key)), reason)]);
+                }
+            }
         }
-        for key in keys(TableId::TaskForces) {
-            self.source_dirty.push(Source::Task(key as u64));
+        if let Some(tasks) = complete(mirrors, TableId::TaskForces) {
+            let cols = reads.columns;
+            for slot in tasks.rows() {
+                let Some(key) = tasks.key(slot) else { continue };
+                let task = key as u64;
+                let fleet = tasks.number(cols.task_fleet, slot).value().unwrap_or(0);
+                let province = tasks.number(cols.task_province, slot).value().unwrap_or(0);
+                self.task_fleet.insert(task, fleet);
+                self.fleet_tasks.entry(fleet).or_default().insert(task);
+                if province != 0
+                    && let Some(fleets) = fleets_table
+                    && let Some(fslot) = fleets.slot(u128::from(fleet))
+                    && let Some(raw) = fleets.number(cols.fleet_owner, fslot).value()
+                    && let Ok(Some(c)) = reads.owned(raw)
+                    && is_allied(c)
+                {
+                    self.source_dirty.push(Source::Task(task));
+                }
+            }
         }
         if let Some(radars) = complete(mirrors, TableId::RadarCoverage) {
             for slot in radars.rows() {
@@ -1007,6 +1032,28 @@ impl Fold {
                             }
                         }
                         Ok(None) => {}
+                    }
+                }
+            }
+            Source::Task(task) => {
+                if let Some(rows) = complete(mirrors, TableId::TaskForces)
+                    && let Some(slot) = rows.slot(u128::from(task))
+                {
+                    let fleet = rows.number(columns.task_fleet, slot).value().unwrap_or(0);
+                    let province = rows.number(columns.task_province, slot).value().unwrap_or(0);
+                    if province != 0 {
+                        let owner = complete(mirrors, TableId::Fleets)
+                            .and_then(|frows| frows.slot(u128::from(fleet)).and_then(|fslot| frows.number(columns.fleet_owner, fslot).value()));
+                        if let Some(Ok(Some(country))) = owner.map(|raw| reads.owned(raw)) {
+                            Self::for_each_walked(global, country, |order, _| {
+                                let order = Order { phase: PHASE_TASKS, a: fleet, b: task, ..order };
+                                if !reads.present(province) {
+                                    errors.push(((WALK, order), "visibility source province"));
+                                } else {
+                                    Self::neighbors(content, province, 250, order, terms);
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -1296,16 +1343,25 @@ impl Fold {
         if source == Source::Areas {
             let Some(viewer) = global.viewer.filter(|_| global.fog_relations.is_ok()) else { return };
             let Some(areas) = complete(mirrors, TableId::TheatreAreas) else { return };
+            let matching: Vec<u64> = rows
+                .iter()
+                .filter_map(|&(id, _, _, _, volunteers)| {
+                    (volunteers > 0 && owners.get(&id) == Some(&Some(global.ours))).then_some(id)
+                })
+                .collect();
+            if matching.is_empty() {
+                return;
+            }
             let mut by_theatre: BTreeMap<u64, Vec<(u32, u32)>> = BTreeMap::new();
             for slot in areas.rows() {
                 if let Some(key) = areas.key(slot) {
-                    by_theatre.entry((key >> 32) as u64).or_default().push((key as u32, slot));
+                    let tid = (key >> 32) as u64;
+                    if matching.binary_search(&tid).is_ok() {
+                        by_theatre.entry(tid).or_default().push((key as u32, slot));
+                    }
                 }
             }
-            for &(id, _, _, _, volunteers) in &rows {
-                if volunteers <= 0 || owners.get(&id) != Some(&Some(global.ours)) {
-                    continue;
-                }
+            for id in matching {
                 let mut held = by_theatre.remove(&id).unwrap_or_default();
                 held.sort_unstable();
                 for (ordinal, slot) in held {
@@ -1324,12 +1380,6 @@ impl Fold {
         self.stationed_units.clear();
         let Ok(relations) = &global.fog_relations else { return };
         let Some(stationed) = complete(mirrors, TableId::StationedUnits) else { return };
-        let mut by_theatre: BTreeMap<u64, Vec<(u32, u32)>> = BTreeMap::new();
-        for slot in stationed.rows() {
-            if let Some(key) = stationed.key(slot) {
-                by_theatre.entry((key >> 32) as u64).or_default().push((key as u32, slot));
-            }
-        }
         let mut chosen: BTreeMap<u32, (u32, u64)> = BTreeMap::new();
         for &(id, _, _, ordinal, volunteers) in &rows {
             let Some(Some(country)) = owners.get(&id) else { continue };
@@ -1341,10 +1391,23 @@ impl Fold {
                 *held = (ordinal, id);
             }
         }
-        for (country, (_, theatre)) in chosen {
-            if country == global.ours || relations.allied_for_fog(country, global.ours) {
-                continue;
+        chosen.retain(|&country, _| country != global.ours && !relations.allied_for_fog(country, global.ours));
+        if chosen.is_empty() {
+            return;
+        }
+        let mut wanted_theatres: Vec<u64> = chosen.values().map(|&(_, t)| t).collect();
+        wanted_theatres.sort_unstable();
+        wanted_theatres.dedup();
+        let mut by_theatre: BTreeMap<u64, Vec<(u32, u32)>> = BTreeMap::new();
+        for slot in stationed.rows() {
+            if let Some(key) = stationed.key(slot) {
+                let tid = (key >> 32) as u64;
+                if wanted_theatres.binary_search(&tid).is_ok() {
+                    by_theatre.entry(tid).or_default().push((key as u32, slot));
+                }
             }
+        }
+        for (country, (_, theatre)) in chosen {
             for &native in global.natives.get(&country).into_iter().flatten() {
                 let place = Order { foreign: true, slot: country, native, phase: PHASE_STATIONED, ..Order::default() };
                 let mut held = by_theatre.get(&theatre).cloned().unwrap_or_default();
@@ -1664,7 +1727,7 @@ impl Fold {
             let mut seq_sources = Vec::new();
             for source in dirty {
                 match source {
-                    Source::Controlled(_) | Source::Occupied(_) | Source::Division(_) | Source::Radar(_) => {
+                    Source::Controlled(_) | Source::Occupied(_) | Source::Division(_) | Source::Task(_) | Source::Radar(_) => {
                         par_sources.push(source);
                     }
                     _ => seq_sources.push(source),

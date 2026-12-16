@@ -8,7 +8,7 @@ use widget_data::{Art, Text, TextValue};
 
 use crate::art::{self, EquipmentIcon};
 use crate::categories::Category;
-use crate::definitions::{Continent, ContinentFact, Definitions, IconDesigner, IconOwner, IconPlace, Picture, RecordedIcon, VariantIconQuery};
+use crate::definitions::{Continent, ContinentFact, Definitions, IconDesigner, IconOwner, IconPlace, Picture, RecordedIcon, Shared, VariantIconQuery};
 use crate::fold::{self, Holder, Holders, Hour, In, Input};
 use crate::keyed::{NameKey, SharedKey};
 use crate::names::Names;
@@ -202,8 +202,8 @@ struct SharedFactsInner {
     facts_tick: u64,
     hour_facts: Option<Arc<Result<HourFacts, String>>>,
     facts_owner: Option<Weak<Result<HourFacts, String>>>,
-    designer_cache: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])>,
-    owner_cache: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])>,
+    designer_cache: FastMap<u32, (Result<Option<Shared<IconDesigner>>, String>, Option<NameKey>, [u8; 16])>,
+    owner_cache: FastMap<(u32, u32), (Result<Option<Shared<IconOwner>>, String>, Option<NameKey>, [u8; 16])>,
 }
 
 impl SharedFactsInner {
@@ -307,6 +307,22 @@ fn design_pool() -> &'static rayon::ThreadPool {
             .thread_name(|i| format!("design-resolve-{i}"))
             .build()
             .expect("design resolve thread pool")
+    })
+}
+
+pub fn par_map_paired_chunks<T: Sync, U: Sync, R: Send>(
+    a: &[T],
+    b: &[U],
+    chunk: usize,
+    work: impl Fn(&[T], &[U]) -> R + Sync,
+) -> Vec<R> {
+    use rayon::prelude::*;
+    let chunk = chunk.max(1);
+    design_pool().install(|| {
+        a.par_chunks(chunk)
+            .zip(b.par_chunks(chunk))
+            .map(|(sa, sb)| work(sa, sb))
+            .collect()
     })
 }
 
@@ -425,35 +441,33 @@ impl SharedDesignCache {
         if miss_creators.is_empty() && miss_pairs.is_empty() {
             return;
         }
-        let built_d: Vec<(u32, Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = miss_creators
+        let built_d: Vec<(u32, Result<Option<Shared<IconDesigner>>, String>, [u8; 16])> = miss_creators
             .into_iter()
             .map(|c| {
                 let d = variant_icons::designer(icon_facts, c);
-                let dk = designer_key(&d);
                 let dd = query_digest(&d);
-                (c, d, dk, dd)
+                (c, d, dd)
             })
             .collect();
-        let built_o: Vec<((u32, u32), Result<Option<IconOwner>, String>, NameKey, [u8; 16])> = miss_pairs
+        let built_o: Vec<((u32, u32), Result<Option<Shared<IconOwner>>, String>, [u8; 16])> = miss_pairs
             .into_iter()
             .map(|(c, o)| {
                 let ov = variant_icons::owner_of(icon_facts, c, o);
-                let ok = owner_key(&ov);
                 let od = query_digest(&ov);
-                ((c, o), ov, ok, od)
+                ((c, o), ov, od)
             })
             .collect();
         let mut guard = self.facts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_facts(facts);
-        for (c, d, dk, dd) in built_d {
-            guard.designer_cache.entry(c).or_insert((d, dk, dd));
+        for (c, d, dd) in built_d {
+            guard.designer_cache.entry(c).or_insert((d, None, dd));
         }
-        for (pair, ov, ok, od) in built_o {
-            guard.owner_cache.entry(pair).or_insert((ov, ok, od));
+        for (pair, ov, od) in built_o {
+            guard.owner_cache.entry(pair).or_insert((ov, None, od));
         }
     }
 
-    fn designer_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Result<Option<IconDesigner>, String> {
+    fn designer_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Result<Option<Shared<IconDesigner>>, String> {
         {
             let guard = self.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.matches_facts(facts)
@@ -464,19 +478,34 @@ impl SharedDesignCache {
         }
         let Ok(icon_facts) = facts.as_ref() else { return Ok(None) };
         let d = variant_icons::designer(icon_facts, creator);
-        let dk = designer_key(&d);
         let dd = query_digest(&d);
         let mut guard = self.facts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_facts(facts);
-        guard.designer_cache.entry(creator).or_insert_with(|| (d.clone(), dk, dd)).0.clone()
+        guard.designer_cache.entry(creator).or_insert_with(|| (d.clone(), None, dd)).0.clone()
     }
 
     fn designer_key_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Option<NameKey> {
-        let guard = self.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.matches_facts(facts).then(|| guard.designer_cache.get(&creator).map(|(_, k, _)| k.clone())).flatten()
+        {
+            let guard = self.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.matches_facts(facts) {
+                return None;
+            }
+            if let Some((_, Some(k), _)) = guard.designer_cache.get(&creator) {
+                return Some(k.clone());
+            }
+            if !guard.designer_cache.contains_key(&creator) {
+                return None;
+            }
+        }
+        let mut guard = self.facts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.matches_facts(facts) {
+            return None;
+        }
+        let (d, key_opt, _) = guard.designer_cache.get_mut(&creator)?;
+        Some(key_opt.get_or_insert_with(|| designer_key(d)).clone())
     }
 
-    fn owner_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32, origin: u32) -> Result<Option<IconOwner>, String> {
+    fn owner_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32, origin: u32) -> Result<Option<Shared<IconOwner>>, String> {
         let key = (creator, origin);
         {
             let guard = self.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -488,16 +517,31 @@ impl SharedDesignCache {
         }
         let Ok(icon_facts) = facts.as_ref() else { return Ok(None) };
         let o = variant_icons::owner_of(icon_facts, creator, origin);
-        let ok = owner_key(&o);
         let od = query_digest(&o);
         let mut guard = self.facts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.ensure_facts(facts);
-        guard.owner_cache.entry(key).or_insert_with(|| (o.clone(), ok, od)).0.clone()
+        guard.owner_cache.entry(key).or_insert_with(|| (o.clone(), None, od)).0.clone()
     }
 
     fn owner_key_for(&self, facts: &Arc<Result<HourFacts, String>>, key: (u32, u32)) -> Option<NameKey> {
-        let guard = self.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.matches_facts(facts).then(|| guard.owner_cache.get(&key).map(|(_, k, _)| k.clone())).flatten()
+        {
+            let guard = self.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.matches_facts(facts) {
+                return None;
+            }
+            if let Some((_, Some(k), _)) = guard.owner_cache.get(&key) {
+                return Some(k.clone());
+            }
+            if !guard.owner_cache.contains_key(&key) {
+                return None;
+            }
+        }
+        let mut guard = self.facts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.matches_facts(facts) {
+            return None;
+        }
+        let (o, key_opt, _) = guard.owner_cache.get_mut(&key)?;
+        Some(key_opt.get_or_insert_with(|| owner_key(o)).clone())
     }
 
     fn get_resolved(&self, names: &Arc<Names>, query: &DesignQuery) -> Option<Arc<ResolvedDesign>> {
@@ -1157,8 +1201,8 @@ impl Designs {
         variant: u64,
         slot: Option<u32>,
         links_map: Option<&FastMap<u32, u32>>,
-        designer_map: &FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])>,
-        owner_map: &FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])>,
+        designer_map: &FastMap<u32, Result<Option<Shared<IconDesigner>>, String>>,
+        owner_map: &FastMap<(u32, u32), Result<Option<Shared<IconOwner>>, String>>,
         token_local: &mut FastMap<u32, Result<String, String>>,
         naming_tag_local: &mut FastMap<(u32, u32), Result<Option<String>, String>>,
     ) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
@@ -1244,7 +1288,7 @@ impl Designs {
                     let (designer, designer_id) = if pool {
                         let d = designer_map
                             .get(&creator)
-                            .map(|(v, _, _)| v.clone())
+                            .cloned()
                             .unwrap_or_else(|| self.definitions.design_cache().designer_for(&self.facts, creator));
                         (d, Some(creator))
                     } else {
@@ -1253,7 +1297,7 @@ impl Designs {
                     let owner_key_id = (creator, origin);
                     let owner = owner_map
                         .get(&owner_key_id)
-                        .map(|(v, _, _)| v.clone())
+                        .cloned()
                         .unwrap_or_else(|| self.definitions.design_cache().owner_for(&self.facts, creator, origin));
                     let query = VariantIconQuery {
                         equipment,
@@ -1430,18 +1474,18 @@ impl Designs {
             let rm_t1 = prof_rm.then(std::time::Instant::now);
             let mut all_missed: Vec<MissedItem> = Vec::new();
             if !all_slow.is_empty() {
-                let mut designer_map: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
-                let mut owner_map: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
+                let mut designer_map: FastMap<u32, Result<Option<Shared<IconDesigner>>, String>> = HashMap::with_hasher(FastHash);
+                let mut owner_map: FastMap<(u32, u32), Result<Option<Shared<IconOwner>>, String>> = HashMap::with_hasher(FastHash);
                 if self.facts.is_ok() {
                     let guard = cache.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if guard.matches_facts(&self.facts) {
                         designer_map.reserve(guard.designer_cache.len());
-                        for (&creator, (d, k, digest)) in &guard.designer_cache {
-                            designer_map.insert(creator, (d.clone(), k.clone(), *digest));
+                        for (&creator, (d, _, _)) in &guard.designer_cache {
+                            designer_map.insert(creator, d.clone());
                         }
                         owner_map.reserve(guard.owner_cache.len());
-                        for (&pair, (o, k, digest)) in &guard.owner_cache {
-                            owner_map.insert(pair, (o.clone(), k.clone(), *digest));
+                        for (&pair, (o, _, _)) in &guard.owner_cache {
+                            owner_map.insert(pair, o.clone());
                         }
                     }
                 }
@@ -1492,7 +1536,7 @@ impl Designs {
                                     .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner))
                                     .collect();
                                 for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in queries {
-                                    let guard = &guards[query_shard(&query)];
+                                    let guard = &guards[(digest[0] as usize) & (RESOLVED_SHARDS - 1)];
                                     if guard.matches_names(&this.names)
                                         && let Some(hit) = guard.resolved.get(&query)
                                     {
@@ -1516,145 +1560,152 @@ impl Designs {
             let mut made_cats_vec: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
             let mut made_icons_vec: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
             if !all_missed.is_empty() {
-                // Globally deduplicate unique NameQuery, equipment category, and VariantIconQuery
-                // into flat Vec indices so built_missed indexes in O(1) without extra HashMap passes.
-                let mut hit_names: Vec<TextValue> = Vec::new();
-                let mut hit_cats: Vec<Result<Option<Category>, String>> = Vec::new();
-                let mut hit_icons: Vec<Result<Option<Picture>, String>> = Vec::new();
-                let mut need_names: Vec<NameQuery> = Vec::new();
-                let mut seen_names: FastMap<&NameQuery, (bool, u32)> = HashMap::with_capacity_and_hasher(all_missed.len(), FastHash);
-                let mut need_cats: Vec<String> = Vec::new();
-                let mut seen_cats: FastMap<&str, (bool, u32)> = HashMap::with_capacity_and_hasher(64, FastHash);
-                let mut need_icons: Vec<VariantIconQuery> = Vec::new();
-                let mut seen_icons: FastMap<&VariantIconQuery, (bool, u32)> = HashMap::with_capacity_and_hasher(all_missed.len(), FastHash);
-                let mut refs: Vec<(Option<(bool, u32)>, Option<(bool, u32)>, Option<(bool, u32)>)> = Vec::with_capacity(all_missed.len());
-                {
-                    let names_guard = cache.aux_names.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let icons_guard = cache.aux_icons.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let cats_guard = cache.aux_cats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let names_ok = names_guard.matches_names(&this.names);
-                    for (_, _, query, ..) in &all_missed {
-                        if let DesignQuery::Read { name, picture } = query {
-                            let n_ref = if let Some(&slot) = seen_names.get(name) {
-                                slot
-                            } else {
-                                let slot = if names_ok
-                                    && let Some(hit) = names_guard.name_cache.get(name)
-                                {
-                                    let idx = hit_names.len() as u32;
-                                    hit_names.push(hit.clone());
-                                    (false, idx)
-                                } else {
-                                    let idx = need_names.len() as u32;
-                                    need_names.push(name.clone());
-                                    (true, idx)
-                                };
-                                seen_names.insert(name, slot);
-                                slot
-                            };
-                            let (i_ref, c_ref) = match picture {
-                                Picked::Asked(icon_q) => {
-                                    let ir = if let Some(&slot) = seen_icons.get(icon_q.as_ref()) {
-                                        slot
-                                    } else {
-                                        let slot = if let Some(hit) = icons_guard.get(icon_q.as_ref()) {
-                                            let idx = hit_icons.len() as u32;
-                                            hit_icons.push(hit.clone());
-                                            (false, idx)
-                                        } else {
-                                            let idx = need_icons.len() as u32;
-                                            need_icons.push(icon_q.as_ref().clone());
-                                            (true, idx)
-                                        };
-                                        seen_icons.insert(icon_q.as_ref(), slot);
-                                        slot
-                                    };
-                                    let cr = if icon_q.capital {
-                                        None
-                                    } else if let Some(&slot) = seen_cats.get(icon_q.equipment.as_str()) {
-                                        Some(slot)
-                                    } else {
-                                        let key = (icon_q.equipment.clone(), false);
-                                        let slot = if let Some(hit) = cats_guard.get(&key) {
-                                            let idx = hit_cats.len() as u32;
-                                            hit_cats.push(hit.clone());
-                                            (false, idx)
-                                        } else {
-                                            let idx = need_cats.len() as u32;
-                                            need_cats.push(key.0);
-                                            (true, idx)
-                                        };
-                                        seen_cats.insert(icon_q.equipment.as_str(), slot);
-                                        Some(slot)
-                                    };
-                                    (Some(ir), cr)
-                                }
-                                Picked::Unpictured { equipment, capital, .. } if !*capital => {
-                                    let cr = if let Some(&slot) = seen_cats.get(equipment.as_str()) {
-                                        Some(slot)
-                                    } else {
-                                        let key = (equipment.clone(), false);
-                                        let slot = if let Some(hit) = cats_guard.get(&key) {
-                                            let idx = hit_cats.len() as u32;
-                                            hit_cats.push(hit.clone());
-                                            (false, idx)
-                                        } else {
-                                            let idx = need_cats.len() as u32;
-                                            need_cats.push(key.0);
-                                            (true, idx)
-                                        };
-                                        seen_cats.insert(equipment.as_str(), slot);
-                                        Some(slot)
-                                    };
-                                    (None, cr)
-                                }
-                                _ => (None, None),
-                            };
-                            refs.push((Some(n_ref), c_ref, i_ref));
-                        } else {
-                            refs.push((None, None, None));
-                        }
-                    }
-                }
-                drop(seen_names);
-                drop(seen_cats);
-                drop(seen_icons);
+                // Deduplicate and compute unique NameQuery, equipment category, and VariantIconQuery
+                // in parallel lanes so dedup + resolution overlap completely.
                 let prof_dm = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
                 let dm_t0 = prof_dm.then(std::time::Instant::now);
-                let dm_n_names = need_names.len();
-                let dm_n_cats = need_cats.len();
-                let dm_n_icons = need_icons.len();
                 let dm_n_miss = all_missed.len();
-                let ((made_names, dm_names_ms), (made_cats, dm_cats_ms), (made_icons, dm_icons_ms)) = std::thread::scope(|scope| {
+                let all_missed_ref = &all_missed;
+                let (
+                    (name_refs, hit_names, made_names, dm_n_names, dm_names_ms),
+                    (cat_refs, hit_cats, made_cats, dm_n_cats, dm_cats_ms),
+                    (icon_refs, hit_icons, made_icons, dm_n_icons, dm_icons_ms),
+                ) = std::thread::scope(|scope| {
                     let t_nc = scope.spawn(|| {
                         design_pool().install(|| {
                             rayon::join(
                                 || {
                                     let t = prof_dm.then(std::time::Instant::now);
-                                    let res = need_names
+                                    let mut hit_names: Vec<TextValue> = Vec::new();
+                                    let mut need_names: Vec<NameQuery> = Vec::new();
+                                    let mut seen_names: FastMap<&NameQuery, (bool, u32)> = HashMap::with_capacity_and_hasher(all_missed_ref.len(), FastHash);
+                                    let mut name_refs: Vec<Option<(bool, u32)>> = Vec::with_capacity(all_missed_ref.len());
+                                    {
+                                        let names_guard = cache.aux_names.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        let names_ok = names_guard.matches_names(&this.names) && !names_guard.name_cache.is_empty();
+                                        for (_, _, query, ..) in all_missed_ref {
+                                            if let DesignQuery::Read { name, .. } = query {
+                                                let n_ref = if let Some(&slot) = seen_names.get(name) {
+                                                    slot
+                                                } else {
+                                                    let slot = if names_ok
+                                                        && let Some(hit) = names_guard.name_cache.get(name)
+                                                    {
+                                                        let idx = hit_names.len() as u32;
+                                                        hit_names.push(hit.clone());
+                                                        (false, idx)
+                                                    } else {
+                                                        let idx = need_names.len() as u32;
+                                                        need_names.push(name.clone());
+                                                        (true, idx)
+                                                    };
+                                                    seen_names.insert(name, slot);
+                                                    slot
+                                                };
+                                                name_refs.push(Some(n_ref));
+                                            } else {
+                                                name_refs.push(None);
+                                            }
+                                        }
+                                    }
+                                    drop(seen_names);
+                                    let n_names = need_names.len();
+                                    let made_names = need_names
                                         .into_par_iter()
                                         .map(|q| {
                                             let v = q.text(&this.names);
                                             (q, v)
                                         })
                                         .collect::<Vec<_>>();
-                                    (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                                    (name_refs, hit_names, made_names, n_names, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                                 },
                                 || {
                                     let t = prof_dm.then(std::time::Instant::now);
-                                    let res = need_cats
+                                    let mut hit_cats: Vec<Result<Option<Category>, String>> = Vec::new();
+                                    let mut need_cats: Vec<String> = Vec::new();
+                                    let mut seen_cats: FastMap<&str, (bool, u32)> = HashMap::with_capacity_and_hasher(64, FastHash);
+                                    let mut cat_refs: Vec<Option<(bool, u32)>> = Vec::with_capacity(all_missed_ref.len());
+                                    {
+                                        let cats_guard = cache.aux_cats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        let cats_ok = !cats_guard.is_empty();
+                                        for (_, _, query, ..) in all_missed_ref {
+                                            let equip_opt = match query {
+                                                DesignQuery::Read { picture: Picked::Asked(icon_q), .. } if !icon_q.capital => Some(icon_q.equipment.as_str()),
+                                                DesignQuery::Read { picture: Picked::Unpictured { equipment, capital, .. }, .. } if !*capital => Some(equipment.as_str()),
+                                                _ => None,
+                                            };
+                                            let c_ref = equip_opt.map(|equip| {
+                                                if let Some(&slot) = seen_cats.get(equip) {
+                                                    slot
+                                                } else {
+                                                    let slot = if cats_ok
+                                                        && let Some(hit) = cats_guard.get(&(equip.to_owned(), false))
+                                                    {
+                                                        let idx = hit_cats.len() as u32;
+                                                        hit_cats.push(hit.clone());
+                                                        (false, idx)
+                                                    } else {
+                                                        let idx = need_cats.len() as u32;
+                                                        need_cats.push(equip.to_owned());
+                                                        (true, idx)
+                                                    };
+                                                    seen_cats.insert(equip, slot);
+                                                    slot
+                                                }
+                                            });
+                                            cat_refs.push(c_ref);
+                                        }
+                                    }
+                                    drop(seen_cats);
+                                    let n_cats = need_cats.len();
+                                    let made_cats = need_cats
                                         .into_par_iter()
                                         .map(|equip| {
                                             let v = category_of(&this.definitions, &equip, false);
                                             (equip, v)
                                         })
                                         .collect::<Vec<_>>();
-                                    (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                                    (cat_refs, hit_cats, made_cats, n_cats, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                                 },
                             )
                         })
                     });
                     let t_i = prof_dm.then(std::time::Instant::now);
+                    let mut hit_icons: Vec<Result<Option<Picture>, String>> = Vec::new();
+                    let mut need_icons: Vec<VariantIconQuery> = Vec::new();
+                    let mut seen_icons: FastMap<&VariantIconQuery, (bool, u32)> = HashMap::with_capacity_and_hasher(all_missed_ref.len(), FastHash);
+                    let mut icon_refs: Vec<Option<(bool, u32)>> = Vec::with_capacity(all_missed_ref.len());
+                    {
+                        let icons_guard = cache.aux_icons.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let icons_ok = !icons_guard.is_empty();
+                        for (_, _, query, ..) in all_missed_ref {
+                            let i_ref = if let DesignQuery::Read { picture: Picked::Asked(icon_q), .. } = query {
+                                let ir = if let Some(&slot) = seen_icons.get(icon_q.as_ref()) {
+                                    slot
+                                } else {
+                                    let slot = if icons_ok
+                                        && let Some(hit) = icons_guard.get(icon_q.as_ref())
+                                    {
+                                        let idx = hit_icons.len() as u32;
+                                        hit_icons.push(hit.clone());
+                                        (false, idx)
+                                    } else {
+                                        let idx = need_icons.len() as u32;
+                                        need_icons.push(icon_q.as_ref().clone());
+                                        (true, idx)
+                                    };
+                                    seen_icons.insert(icon_q.as_ref(), slot);
+                                    slot
+                                };
+                                Some(ir)
+                            } else {
+                                None
+                            };
+                            icon_refs.push(i_ref);
+                        }
+                    }
+                    drop(seen_icons);
+                    let n_icons = need_icons.len();
                     let icons_res = if need_icons.is_empty() {
                         Vec::new()
                     } else {
@@ -1666,17 +1717,15 @@ impl Designs {
                             .unwrap_or(0);
                         let first_v = this.definitions.variant_icon(&need_icons[first_idx]);
                         let mut first_slot = Some(first_v);
-                        let out = if need_icons.len() == 1 {
+                        if need_icons.len() == 1 {
                             vec![(need_icons.pop().expect("len 1"), first_slot.take().expect("computed"))]
                         } else {
                             let first_v_ref = first_slot.take().expect("computed");
-                            let rest_start = first_idx + 1;
                             let mut all_out: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::with_capacity(need_icons.len());
                             let mut iter = need_icons.into_iter();
                             let head: Vec<VariantIconQuery> = iter.by_ref().take(first_idx).collect();
                             let first_q = iter.next().expect("first_idx in bounds");
                             let tail: Vec<VariantIconQuery> = iter.collect();
-                            let _ = rest_start;
                             let (head_out, tail_out) = design_pool().install(|| {
                                 rayon::join(
                                     || head.into_par_iter().map(|q| { let v = this.definitions.variant_icon(&q); (q, v) }).collect::<Vec<_>>(),
@@ -1687,12 +1736,11 @@ impl Designs {
                             all_out.push((first_q, first_v_ref));
                             all_out.extend(tail_out);
                             all_out
-                        };
-                        out
+                        }
                     };
                     let icons_ms = t_i.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                    let (names_pair, cats_pair) = t_nc.join().expect("design names/cats");
-                    (names_pair, cats_pair, (icons_res, icons_ms))
+                    let (names_res, cats_res) = t_nc.join().expect("design names/cats");
+                    (names_res, cats_res, (icon_refs, hit_icons, icons_res, n_icons, icons_ms))
                 });
                 if let Some(t0) = dm_t0 {
                     let tot = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1712,11 +1760,15 @@ impl Designs {
                 let made_cats_ref = &made_cats_vec;
                 let hit_icons_ref = &hit_icons;
                 let made_icons_ref = &made_icons_vec;
+                let name_refs_ref = &name_refs;
+                let cat_refs_ref = &cat_refs;
+                let icon_refs_ref = &icon_refs;
                 let built_missed: Vec<BatchItem> = design_pool().install(|| {
                     all_missed
                         .into_par_iter()
-                        .zip(refs.into_par_iter())
-                        .map(|((variant, fp_opt, query, digest, token, slots, _designer_id, _owner_id), (n_ref, c_ref, i_ref))| {
+                        .enumerate()
+                        .map(|(idx, (variant, fp_opt, query, digest, token, slots, _designer_id, _owner_id))| {
+                            let (n_ref, c_ref, i_ref) = (name_refs_ref[idx], cat_refs_ref[idx], icon_refs_ref[idx]);
                             let design = match &query {
                                 DesignQuery::Missing(why) => Design::missing(why),
                                 DesignQuery::Read { name: name_query, picture: picked } => {
@@ -1796,7 +1848,7 @@ impl Designs {
             if any_resolved || any_fast {
                 for (variant, query_opt, fp_opt, entry, digest, _, _) in &mut resolved {
                     if let Some(query) = query_opt.take() {
-                        let sh = query_shard(&query);
+                        let sh = (digest[0] as usize) & (RESOLVED_SHARDS - 1);
                         buckets[sh].push((query, Arc::clone(entry)));
                     }
                     if let Some(fp) = *fp_opt {
@@ -2711,15 +2763,15 @@ fn place_of(key: &NameKey) -> Option<Result<Option<IconPlace>, String>> {
     })
 }
 
-fn designer_key(designer: &Result<Option<IconDesigner>, String>) -> NameKey {
+fn designer_key(designer: &Result<Option<Shared<IconDesigner>>, String>) -> NameKey {
     result(designer, |designer| {
-        optional(designer.as_ref().map(|designer| NameKey::List(vec![place_key(&designer.place), optional(designer.ideology.as_deref().map(words)), words(&designer.culture)])))
+        optional(designer.as_deref().map(|designer| NameKey::List(vec![place_key(&designer.place), optional(designer.ideology.as_deref().map(words)), words(&designer.culture)])))
     })
 }
 
-fn owner_key(owner: &Result<Option<IconOwner>, String>) -> NameKey {
+fn owner_key(owner: &Result<Option<Shared<IconOwner>>, String>) -> NameKey {
     result(owner, |owner| {
-        optional(owner.as_ref().map(|owner| {
+        optional(owner.as_deref().map(|owner| {
             NameKey::List(vec![
                 place_key(&owner.place),
                 result(&owner.tag, |tag| words(tag)),
@@ -2741,13 +2793,13 @@ fn icon_of(key: &NameKey) -> Option<VariantIconQuery> {
     let designer = result_of(designer, |held| {
         optional_of(held, |designer| {
             let [place, ideology, culture] = designer.list() else { return None };
-            Some(IconDesigner { place: place_of(place)?, ideology: optional_of(ideology, word)?, culture: word(culture)? })
+            Some(Shared::new(IconDesigner { place: place_of(place)?, ideology: optional_of(ideology, word)?, culture: word(culture)? }))
         })
     })?;
     let owner = result_of(owner, |held| {
         optional_of(held, |owner| {
             let [place, tag, technology_tag, culture_2d] = owner.list() else { return None };
-            Some(IconOwner { place: place_of(place)?, tag: result_of(tag, word)?, technology_tag: result_of(technology_tag, word)?, culture_2d: result_of(culture_2d, |culture| optional_of(culture, word))? })
+            Some(Shared::new(IconOwner { place: place_of(place)?, tag: result_of(tag, word)?, technology_tag: result_of(technology_tag, word)?, culture_2d: result_of(culture_2d, |culture| optional_of(culture, word))? }))
         })
     })?;
     Some(VariantIconQuery { equipment: word(equipment)?, entry: entry_of(entry)?, capital: flag_of(capital)?, designer, owner })
@@ -3036,8 +3088,8 @@ mod tests {
                 equipment: "zq_rifle_kit".to_owned(),
                 entry: RecordedIcon::Pool,
                 capital: false,
-                designer: Ok(Some(IconDesigner { place: Ok(Some(place.clone())), ideology: Some("zq_red".to_owned()), culture: "zq_west_gfx".to_owned() })),
-                owner: Ok(Some(IconOwner { place: Ok(Some(place)), tag: Ok("KRR".to_owned()), technology_tag: Ok("KRR".to_owned()), culture_2d: Ok(Some("zq_west_2d".to_owned())) })),
+                designer: Ok(Some(Shared::new(IconDesigner { place: Ok(Some(place.clone())), ideology: Some("zq_red".to_owned()), culture: "zq_west_gfx".to_owned() }))),
+                owner: Ok(Some(Shared::new(IconOwner { place: Ok(Some(place)), tag: Ok("KRR".to_owned()), technology_tag: Ok("KRR".to_owned()), culture_2d: Ok(Some("zq_west_2d".to_owned())) }))),
             },
             "the creator's ruling party, graphical culture, faction roster in member order and capital continent are read from the hour's tables"
         );

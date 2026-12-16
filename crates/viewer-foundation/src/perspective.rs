@@ -295,6 +295,11 @@ impl Vision {
         self
     }
 
+    pub fn with_province_controllers(mut self, province_controllers: Values<u32, u32>) -> Self {
+        self.province_controllers = province_controllers;
+        self
+    }
+
     pub fn from_parts(parts: Parts) -> Self {
         Self {
             ours: parts.ours,

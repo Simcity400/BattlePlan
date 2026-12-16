@@ -532,32 +532,72 @@ fn direct_unsorted_fast_rows(
                 acc += counts[c] as usize;
             }
             offsets[num_buckets] = acc;
-            let mut cursor = offsets[..num_buckets].to_vec();
             let col0 = mirror.resolve(0);
             let mut rows = vec![ResearchTechnologyRow::default(); total];
-            for slot in mirror.rows() {
-                let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
-                if !keep(key) {
-                    continue;
+            if total >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
+                let mut cursor = offsets[..num_buckets].to_vec();
+                for slot in mirror.rows() {
+                    let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+                    if !keep(key) {
+                        continue;
+                    }
+                    let country = (key >> 32) as usize;
+                    let dst = cursor[country];
+                    cursor[country] = dst + 1;
+                    let out = &mut rows[dst];
+                    out.country = country as u32;
+                    out.database_index = key as u32 as i32;
+                    out.classifier = match col0.bits(slot) {
+                        Cell::Value(bits) => bits as u32,
+                        _ => 0,
+                    };
                 }
-                let country = (key >> 32) as usize;
-                let dst = cursor[country];
-                cursor[country] = dst + 1;
-                let out = &mut rows[dst];
-                out.country = country as u32;
-                out.database_index = key as u32 as i32;
-                out.classifier = match col0.bits(slot) {
-                    Cell::Value(bits) => bits as u32,
-                    _ => 0,
-                };
-            }
-            for c in 0..num_buckets {
-                let start = offsets[c];
-                let end = offsets[c + 1];
-                if end - start > 1 {
-                    let slice = &mut rows[start..end];
+                let mut rem: &mut [ResearchTechnologyRow] = &mut rows;
+                let mut slices: Vec<std::sync::Mutex<&mut [ResearchTechnologyRow]>> = Vec::with_capacity(num_buckets);
+                let mut prev_end = 0usize;
+                for c in 0..num_buckets {
+                    let start = offsets[c];
+                    let end = offsets[c + 1];
+                    let (_, after_gap) = rem.split_at_mut(start - prev_end);
+                    let (bucket, rest) = after_gap.split_at_mut(end - start);
+                    if bucket.len() > 1 {
+                        slices.push(std::sync::Mutex::new(bucket));
+                    }
+                    rem = rest;
+                    prev_end = end;
+                }
+                viewer_runtime::parallel::map(&slices, |cell| {
+                    let mut slice = cell.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if !slice.is_sorted_by_key(|r| r.database_index as u32) {
                         slice.sort_unstable_by_key(|r| r.database_index as u32);
+                    }
+                });
+            } else {
+                let mut cursor = offsets[..num_buckets].to_vec();
+                for slot in mirror.rows() {
+                    let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+                    if !keep(key) {
+                        continue;
+                    }
+                    let country = (key >> 32) as usize;
+                    let dst = cursor[country];
+                    cursor[country] = dst + 1;
+                    let out = &mut rows[dst];
+                    out.country = country as u32;
+                    out.database_index = key as u32 as i32;
+                    out.classifier = match col0.bits(slot) {
+                        Cell::Value(bits) => bits as u32,
+                        _ => 0,
+                    };
+                }
+                for c in 0..num_buckets {
+                    let start = offsets[c];
+                    let end = offsets[c + 1];
+                    if end - start > 1 {
+                        let slice = &mut rows[start..end];
+                        if !slice.is_sorted_by_key(|r| r.database_index as u32) {
+                            slice.sort_unstable_by_key(|r| r.database_index as u32);
+                        }
                     }
                 }
             }
@@ -619,8 +659,8 @@ fn direct_unsorted_fast_rows(
                 }
                 pairs
             };
-            let rows = if !in_parallel_views() && pairs.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
-                let workers = viewer_runtime::parallel::usable_processors().min(4);
+            let rows = if pairs.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(8);
                 let chunk_size = pairs.len().div_ceil(workers);
                 let chunks: Vec<&[(u32, u32)]> = pairs.chunks(chunk_size).collect();
                 let parts: Vec<(Vec<LexicalTokenRow>, u64)> = viewer_runtime::parallel::map(&chunks, |slice| {
@@ -1172,8 +1212,8 @@ fn direct_fast_rows(
                 }
                 Some(rows)
             };
-            if !in_parallel_views() && order.len() >= 16_384 && viewer_runtime::parallel::usable_processors() > 1 {
-                let workers = viewer_runtime::parallel::usable_processors().min(4);
+            if !in_parallel_views() && order.len() >= 8_192 && viewer_runtime::parallel::usable_processors() > 1 {
+                let workers = viewer_runtime::parallel::usable_processors().min(6);
                 let chunk_size = order.len().div_ceil(workers);
                 let chunks: Vec<&[(u128, u32)]> = order.chunks(chunk_size).collect();
                 let parts: Vec<Option<Vec<WeatherProvinceRow>>> =
@@ -1213,8 +1253,8 @@ fn in_parallel_views() -> bool {
     IN_PARALLEL_VIEWS.with(std::cell::Cell::get)
 }
 
-fn allow_nested_parallel(_table: TableId) -> bool {
-    false
+fn allow_nested_parallel(table: TableId) -> bool {
+    matches!(table, TableId::DivisionStatus)
 }
 
 fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep: &impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>, made: &mut Made) -> io::Result<replay_data::rows::TableRows> {

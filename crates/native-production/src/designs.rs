@@ -1225,114 +1225,104 @@ impl EquipmentDesigns {
             let compute_sig_ref = &compute_sig;
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(ordered.len());
             let chunk = ordered.len().div_ceil(threads);
-            let (rows, scripted_chunks, sig_chunks): (Vec<_>, Vec<_>, Vec<_>) = std::thread::scope(|scope| {
-                let handles: Vec<_> = ordered
-                    .chunks(chunk)
-                    .zip(resolved_designs.chunks(chunk))
-                    .map(|(ord_slice, des_slice)| {
-                        let current_text = &current_text;
-                        let obsolete_text = &obsolete_text;
-                        let no_stats_text = &no_stats_text;
-                        let no_mio_text = &no_mio_text;
-                        let customised_err_val = &customised_err_val;
-                        scope.spawn(move || {
-                            use std::fmt::Write as _;
-                            let mut out_rows = Vec::with_capacity(ord_slice.len());
-                            let mut out_scripted = Vec::new();
-                            let mut out_sigs = if want_sigs { Vec::with_capacity(ord_slice.len()) } else { Vec::new() };
-                            let mut key_buf = String::with_capacity(32);
-                            for (&(country_slot, variant, slot_row), design) in ord_slice.iter().zip(des_slice) {
-                                if want_sigs {
-                                    let origin_raw = definitions_ref.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
-                                    let origin_slot = if origin_raw == 0 {
-                                        None
-                                    } else {
-                                        origin_slots_ref.get(&origin_raw).copied().flatten()
-                                    };
-                                    let (sig, _) = compute_sig_ref(
-                                        country_slot,
-                                        variant,
-                                        slot_row,
-                                        origin_slot,
-                                        country_sigs_ref,
-                                        token_sigs_ref,
-                                        module_keys,
-                                        upgrade_keys,
-                                        &stat_cols,
-                                        organisation_col,
-                                        obsolete_col,
-                                        design_col,
-                                        equip_col,
-                                    );
-                                    out_sigs.push((variant, (country_slot, sig)));
-                                }
-                                let Some(country) = holders.country(country_slot) else { continue };
-                                let key = u128::from(variant);
-                                let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
-                                let equipment = equip_cache_ref[&token_id].clone();
-                                let extra_slot = extra_ref.find(key);
-                                let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
-                                let state = if obsolete { obsolete_text.clone() } else { current_text.clone() };
-                                key_buf.clear();
-                                let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
-                                let row_key = RowKey::new(key_buf.as_str());
-                                let mut cells = Vec::with_capacity(16);
-                                cells.push(design.name_cell());
-                                cells.push(design.art_cell());
-                                cells.push(Cell::Text(equipment));
-                                match &design.category {
-                                    Ok(Some(cat)) => cells.extend(cat_cells_ref[cat].iter().cloned()),
-                                    Ok(None) => cells.extend(cat_none_ref.iter().cloned()),
-                                    Err(_) => cells.extend(design.category_cells(names_ref)),
-                                }
-                                cells.push(Cell::Text(state));
-                                cells.push(Cell::Value(match customised_err_val {
-                                    None => {
-                                        let has = module_keys.contains_variant(variant) || upgrade_keys.contains_variant(variant);
-                                        Value::known(Fixed::integer(i128::from(has)))
-                                    }
-                                    Some(val) => val.clone(),
-                                }));
-                                let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
-                                let stats_slot = stats_complete.then(|| stats_ref.find(key)).flatten();
-                                for (lane, column) in stat_cols.into_iter().enumerate() {
-                                    cells.push(Cell::Value(if ship && lane == SPEED_LANE {
-                                        ship_speed_at(extra_ref, design_col, extra_slot, speed_ref)
-                                    } else {
-                                        stat_value_at(stats_ref, column, stats_slot, stats_refusal_ref)
-                                    }));
-                                }
-                                let organisation = stats_slot.map(|slot| stats_ref.number(organisation_col, slot).unwrap_or(0) as u64);
-                                let (mio, mio_art, mio_scripted) = match organisation {
-                                    None if !stats_complete => (TextValue::NotRecorded(stats_refusal_ref.cloned().unwrap_or_else(|| reason(&stats_ref.refusal()))), None, false),
-                                    None => (no_stats_text.clone(), None, false),
-                                    Some(0) => (no_mio_text.clone(), None, false),
-                                    Some(id) => org_cache_ref[&id].clone(),
-                                };
-                                if mio_scripted {
-                                    out_scripted.push(variant);
-                                }
-                                cells.push(Cell::Text(mio));
-                                cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
-                                cells.push(country.cells[COUNTRY_TAG].clone());
-                                cells.push(country.cells[COUNTRY_FLAG].clone());
-                                out_rows.push(((country_slot, variant), row_key, cells));
+            let parts = dataset::designs::par_map_paired_chunks(
+                &ordered,
+                &resolved_designs,
+                chunk,
+                |ord_slice, des_slice| {
+                    use std::fmt::Write as _;
+                    let mut out_rows = Vec::with_capacity(ord_slice.len());
+                    let mut out_scripted = Vec::new();
+                    let mut out_sigs = if want_sigs { Vec::with_capacity(ord_slice.len()) } else { Vec::new() };
+                    let mut key_buf = String::with_capacity(32);
+                    for (&(country_slot, variant, slot_row), design) in ord_slice.iter().zip(des_slice) {
+                        if want_sigs {
+                            let origin_raw = definitions_ref.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
+                            let origin_slot = if origin_raw == 0 {
+                                None
+                            } else {
+                                origin_slots_ref.get(&origin_raw).copied().flatten()
+                            };
+                            let (sig, _) = compute_sig_ref(
+                                country_slot,
+                                variant,
+                                slot_row,
+                                origin_slot,
+                                country_sigs_ref,
+                                token_sigs_ref,
+                                module_keys,
+                                upgrade_keys,
+                                &stat_cols,
+                                organisation_col,
+                                obsolete_col,
+                                design_col,
+                                equip_col,
+                            );
+                            out_sigs.push((variant, (country_slot, sig)));
+                        }
+                        let Some(country) = holders.country(country_slot) else { continue };
+                        let key = u128::from(variant);
+                        let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
+                        let equipment = equip_cache_ref[&token_id].clone();
+                        let extra_slot = extra_ref.find(key);
+                        let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
+                        let state = if obsolete { obsolete_text.clone() } else { current_text.clone() };
+                        key_buf.clear();
+                        let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
+                        let row_key = RowKey::new(key_buf.as_str());
+                        let mut cells = Vec::with_capacity(16);
+                        cells.push(design.name_cell());
+                        cells.push(design.art_cell());
+                        cells.push(Cell::Text(equipment));
+                        match &design.category {
+                            Ok(Some(cat)) => cells.extend(cat_cells_ref[cat].iter().cloned()),
+                            Ok(None) => cells.extend(cat_none_ref.iter().cloned()),
+                            Err(_) => cells.extend(design.category_cells(names_ref)),
+                        }
+                        cells.push(Cell::Text(state));
+                        cells.push(Cell::Value(match &customised_err_val {
+                            None => {
+                                let has = module_keys.contains_variant(variant) || upgrade_keys.contains_variant(variant);
+                                Value::known(Fixed::integer(i128::from(has)))
                             }
-                            (out_rows, out_scripted, out_sigs)
-                        })
-                    })
-                    .collect();
-                let mut all_rows = Vec::with_capacity(ordered.len());
-                let mut all_scripted = Vec::new();
-                let mut all_sigs = if want_sigs { Vec::with_capacity(ordered.len()) } else { Vec::new() };
-                for handle in handles {
-                    let (r, s, sigs) = handle.join().expect("designs rebuild worker panicked");
-                    all_rows.extend(r);
-                    all_scripted.extend(s);
-                    all_sigs.extend(sigs);
-                }
-                (all_rows, all_scripted, all_sigs)
-            });
+                            Some(val) => val.clone(),
+                        }));
+                        let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
+                        let stats_slot = stats_complete.then(|| stats_ref.find(key)).flatten();
+                        for (lane, column) in stat_cols.into_iter().enumerate() {
+                            cells.push(Cell::Value(if ship && lane == SPEED_LANE {
+                                ship_speed_at(extra_ref, design_col, extra_slot, speed_ref)
+                            } else {
+                                stat_value_at(stats_ref, column, stats_slot, stats_refusal_ref)
+                            }));
+                        }
+                        let organisation = stats_slot.map(|slot| stats_ref.number(organisation_col, slot).unwrap_or(0) as u64);
+                        let (mio, mio_art, mio_scripted) = match organisation {
+                            None if !stats_complete => (TextValue::NotRecorded(stats_refusal_ref.cloned().unwrap_or_else(|| reason(&stats_ref.refusal()))), None, false),
+                            None => (no_stats_text.clone(), None, false),
+                            Some(0) => (no_mio_text.clone(), None, false),
+                            Some(id) => org_cache_ref[&id].clone(),
+                        };
+                        if mio_scripted {
+                            out_scripted.push(variant);
+                        }
+                        cells.push(Cell::Text(mio));
+                        cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
+                        cells.push(country.cells[COUNTRY_TAG].clone());
+                        cells.push(country.cells[COUNTRY_FLAG].clone());
+                        out_rows.push(((country_slot, variant), row_key, cells));
+                    }
+                    (out_rows, out_scripted, out_sigs)
+                },
+            );
+            let mut rows = Vec::with_capacity(ordered.len());
+            let mut scripted_chunks = Vec::new();
+            let mut sig_chunks = if want_sigs { Vec::with_capacity(ordered.len()) } else { Vec::new() };
+            for (r, s, sigs) in parts {
+                rows.extend(r);
+                scripted_chunks.extend(s);
+                sig_chunks.extend(sigs);
+            }
             self.scripted_variants.extend(scripted_chunks);
             if want_sigs {
                 self.row_sigs.reserve(sig_chunks.len());
