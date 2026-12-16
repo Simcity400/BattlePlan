@@ -1024,6 +1024,11 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 stats_panel(plan, layout, root, guis, resources, path, &rows, loc_or(localisation, NO_STAT))?;
             }
             adjuster_panel(plan, layout, root, guis, resources, localisation, &panels.adjusters, &tag, state)?;
+            for (line, why) in [(RESOURCE_LINE, panels.resources.as_ref().err()), (PRODUCTION_LINE, panels.production.as_ref().err())] {
+                if let Some(why) = why {
+                    plan.warnings.push(format!("{line} is not drawn: {why}"));
+                }
+            }
             if panels.edited
                 && let Some(reset) = find_direct(root, "reset_button")
             {
@@ -1121,12 +1126,7 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     match &panels.resources {
         Ok(line) if line.is_empty() => hide_by_name(instance, root, RESOURCE_LINE),
         Ok(line) => set_text_by_name(instance, root, RESOURCE_LINE, line.clone()),
-        Err(why) => {
-            set_text_by_name(instance, root, RESOURCE_LINE, no_stat.clone());
-            if let Some(element) = find_direct(root, RESOURCE_LINE) {
-                tooltips.insert(element.path.clone(), missing(why));
-            }
-        }
+        Err(_) => hide_by_name(instance, root, RESOURCE_LINE),
     }
     set_text_by_name(instance, root, &format!("{view}/divisions/name"), display_name(template, localisation));
     set_sprite_by_name(instance, root, &format!("{view}/div_templ_symbol_button"), &state.template_sprite);
@@ -1163,17 +1163,9 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     if let (Err(why), Some(element)) = (&stats.width, find_direct(root, width_path)) {
         tooltips.insert(element.path.clone(), missing(why));
     }
-    match &panels.production {
-        Ok(estimate) => match production_text(localisation, *estimate) {
-            Some(text) => set_text_by_name(instance, root, PRODUCTION_LINE, text),
-            None => hide_by_name(instance, root, PRODUCTION_LINE),
-        },
-        Err(why) => {
-            set_text_by_name(instance, root, PRODUCTION_LINE, no_stat);
-            if let Some(element) = find_direct(root, PRODUCTION_LINE) {
-                tooltips.insert(element.path.clone(), missing(why));
-            }
-        }
+    match panels.production.as_ref().ok().and_then(|estimate| production_text(localisation, *estimate)) {
+        Some(text) => set_text_by_name(instance, root, PRODUCTION_LINE, text),
+        None => hide_by_name(instance, root, PRODUCTION_LINE),
     }
 }
 
