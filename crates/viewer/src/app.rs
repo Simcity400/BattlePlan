@@ -708,6 +708,7 @@ pub struct Viewer {
     overlay_hour: Option<replay_data::Hour>,
 
     shown_whole: bool,
+    opening_hour: Option<(replay_data::BranchId, Option<u64>, replay_data::Hour)>,
     scrubbing: bool,
     switch_trace: switch_trace::SwitchTrace,
     observing: observe::Observing,
@@ -1418,6 +1419,7 @@ impl Viewer {
             seek_owed: false,
             overlay_hour: None,
             shown_whole: false,
+            opening_hour: None,
             switch_trace: Default::default(),
             observing: Default::default(),
             playhead_opening: None,
@@ -1792,6 +1794,7 @@ impl Viewer {
         if let Some(side) = self.playhead_map.take() {
             if !self.dashboard_map {
                 self.shown_whole = false;
+                self.opening_hour = None;
                 self.revealed_at = None;
                 self.rendered = None;
                 self.forget_overlay();
@@ -2748,6 +2751,7 @@ impl Viewer {
             return;
         }
         self.shown_whole = true;
+        self.opening_hour = None;
         if let Some(side) = &self.playhead_map {
             side.first_picture_shown();
         }
@@ -3617,6 +3621,7 @@ impl Viewer {
                     self.volumes = document.game_audio;
                 }
                 self.shown_whole = false;
+                self.opening_hour = None;
                 self.revealed_at = None;
                 if let Some((source_viewport, crop)) = self.video_crop.take() {
                     let map_size = MapSize::of(&document.map);
@@ -4702,7 +4707,41 @@ impl Viewer {
         (view, at, overlay_ask, combat_ask)
     }
 
-    fn wanted_head(&self, drawing: bool) -> crate::playhead_host::Head {
+    fn opening_still_hour(&mut self) -> Option<replay_data::Hour> {
+        if self.shown_whole
+            || !self.playing
+            || self.hosted.is_some()
+            || self.dashboard_map
+            || self.tile_map
+            || self.saves_a_frame()
+            || self.options.window_dump
+        {
+            self.opening_hour = None;
+            return None;
+        }
+        let head = self.playhead?;
+        let epoch = self.playhead_map.as_ref().map(|side| side.clock().epoch());
+        let held = match self.opening_hour {
+            Some((branch, held_epoch, hour))
+                if !self.seek_owed
+                    && branch == head.branch
+                    && held_epoch == epoch
+                    && hour <= head.hour =>
+            {
+                hour
+            }
+            _ => {
+                self.opening_hour = Some((head.branch, epoch, head.hour));
+                head.hour
+            }
+        };
+        Some(held)
+    }
+
+    fn wanted_head(&mut self, drawing: bool) -> crate::playhead_host::Head {
+        if let Some(hour) = self.opening_still_hour() {
+            return crate::playhead_host::Head::Sample(hour, true);
+        }
         let sample = self.head_sample().map(|sample| (sample.hour(), sample.playing || self.scrubbing));
         head_wanted(self.capture.as_ref().map(|capture| capture.paced), self.playhead.map(|head| head.hour), self.options.window_dump, drawing, sample)
     }
@@ -6416,7 +6455,7 @@ impl Viewer {
                         if self.rendered.is_some() && !art_moved {
                             break;
                         }
-                        if self.playing && !saved {
+                        if self.playing && !saved && self.shown_whole {
                             let prepared = self.prepared_overlay.as_ref().expect("held above");
                             if !prepared.retries().is_empty() || document.icons.lazy.has_pending() {
                                 ctx.request_repaint();
@@ -7273,14 +7312,14 @@ impl Viewer {
             if self.worker_pool().is_ok_and(|pool| {
                 pool.try_submit(
                     Box::new(move || {
-                        for chunk in pages.chunks(4) {
+                        for page in pages {
                             let Some(textures) = textures.upgrade() else {
                                 break;
                             };
                             if textures.failure().is_some() {
                                 break;
                             }
-                            textures.warm_pages(chunk);
+                            textures.warm_pages(&[page]);
                         }
                     }),
                     || {},

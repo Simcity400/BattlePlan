@@ -3285,6 +3285,10 @@ impl Instance {
         layout(root, Some(parent), resources, &bindings)
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn layout_kept(
         &self,
         root: &Element,

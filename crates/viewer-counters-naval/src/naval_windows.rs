@@ -34,8 +34,9 @@ use viewer_native_gui::gui_resources::hit_rectangle;
 use viewer_native_gui::gui_resources::noted_cause;
 use viewer_native_gui::gui_resources::refused_cause;
 use viewer_native_gui::gui_resources::viewport as gui_resources_viewport;
-use viewer_native_gui::icon_windows::Retry;
+#[cfg(test)]
 use viewer_native_gui::icon_windows::visible_layout_kept;
+use viewer_native_gui::icon_windows::{Painted, Retry, visible_layout_stamped};
 use viewer_native_gui::icon_windows::{POOL_EXHAUSTED, admission, frame, point, rectangle_admitted};
 use viewer_native_gui::sprites::hovered_layer;
 
@@ -334,6 +335,7 @@ pub struct Windows {
     diverged_results: Option<Cow<'static, str>>,
     items: HashMap<ItemKey, Item>,
     pub(crate) stamp: Option<u64>,
+    base_painted: Painted<u32, (SlotId, u64, usize, Option<viewer_gpu::icon_tracks::IconAnchor>)>,
     grids: HashMap<(IconSlot, String), Held_>,
     items_withheld: Withheld<ItemKey>,
     grown: HashMap<IconSlot, Cow<'static, str>>,
@@ -3542,7 +3544,7 @@ pub(crate) fn resources_stamp(inputs: &CounterInputs<'_>, countries: Option<&Cou
 fn draw_ports(
     inputs: &CounterInputs<'_>,
     plan: &Plan,
-    windows: &Windows,
+    windows: &mut Windows,
     carrier_wings: &mut CarrierViews,
     tick: Tick,
     window: &native::Element,
@@ -3551,9 +3553,13 @@ fn draw_ports(
     batch: &mut Batch,
     report: &mut CounterReport,
 ) -> io::Result<()> {
+    let mut base_painted = std::mem::take(&mut windows.base_painted);
     let Some(pool) = &windows.bases else {
+        base_painted.finish();
+        windows.base_painted = base_painted;
         return Ok(());
     };
+    const NAVAL_BASE_PART: u32 = 100;
     let grid = window.find(native::Kind::Grid, "box_ships");
     let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
     let anchors: HashMap<u32, [f32; 3]> = plan
@@ -3571,13 +3577,14 @@ fn draw_ports(
         });
         glyphs.at_anchor(anchor);
         batch.at_anchor(anchor);
-        let drawn = visible_layout_kept(
+        let drawn = visible_layout_stamped(
             &base,
             window,
             NAVAL_BASE_WINDOW,
             resources,
             &mut report.icon_gui_notes,
-            windows.stamp.unwrap_or(0),
+            false,
+            windows.stamp,
         );
         if let Some(drawn) = &drawn {
             let key = layer(
@@ -3586,7 +3593,25 @@ fn draw_ports(
                 0,
             );
             glyphs.at_layer(key);
-            match native_gui::draw(&drawn.layout, drawn.origin, resources, glyphs) {
+            let draw_base = |glyphs: &mut Batch| native_gui::draw(&drawn.layout, drawn.origin, resources, glyphs);
+            let painted_result = match windows.stamp {
+                Some(res_stamp) => base_painted.paint(
+                    viewer_native_gui::sprites::WindowKey::new(
+                        viewer_native_gui::sprites::WindowPool::Base,
+                        NAVAL_BASE_PART,
+                        *base.owner,
+                    ),
+                    *base.owner,
+                    base.instance.revision(),
+                    drawn.origin,
+                    key,
+                    (base.slot, res_stamp, std::ptr::from_ref(window) as usize, anchor),
+                    glyphs,
+                    draw_base,
+                ),
+                None => draw_base(glyphs),
+            };
+            match painted_result {
                 Ok(()) => {
                     let first = report.base_hits.len();
                     super::base_windows::record_hit(
@@ -3737,6 +3762,8 @@ fn draw_ports(
             }
         }
     }
+    base_painted.finish();
+    windows.base_painted = base_painted;
     glyphs.at_anchor(None);
     batch.at_anchor(None);
     Ok(())

@@ -285,6 +285,17 @@ impl Plane {
         }
     }
 
+    pub(crate) fn track_events_on(&mut self, from: Hour, to: Hour) {
+        let held = self.events.get_or_insert_with(|| Box::new(Events { since: None, changes: Changes::new(self.kind) }));
+        match held.since {
+            Some((first, last)) if last == from => held.since = Some((first, to)),
+            _ => {
+                held.since = Some((from, to));
+                held.changes.clear();
+            }
+        }
+    }
+
     pub(crate) fn recording_events(&self) -> bool {
         self.events.as_ref().is_some_and(|held| held.since.is_some())
     }

@@ -868,6 +868,41 @@ fn the_load_ends_only_once_the_picture_asked_for_is_whole() {
     map(&mut viewer).ask(View { camera_height: 4.0, ..View::default() }, crate::playhead_host::Head::Clock, None, None);
     assert!(viewer.load_complete(false, true), "a camera-only ask does not invalidate the drawn picture");
     assert!(!viewer.load_complete(true, true) && !viewer.load_complete(false, false), "art decoding, or an overlay laid out before it, holds the load");
+    viewer.playing = true;
+    viewer.shown_whole = false;
+    assert!(
+        !viewer.load_complete(true, true) && !viewer.load_complete(false, false),
+        "even while playing, pending visible art or a stale overlay holds the initial load cover"
+    );
+    assert!(
+        viewer.load_complete(false, true),
+        "once visible art settles and the overlay is fresh, playing initial load completes"
+    );
+    map(&mut viewer).anchor(8, true, 1440.0, false);
+    assert_eq!(
+        viewer.wanted_head(true),
+        crate::playhead_host::Head::Sample(8, true),
+        "cold playing startup holds the side at the initial hour until the first whole picture settles"
+    );
+    viewer.playhead = Some(at(12));
+    assert_eq!(
+        viewer.wanted_head(true),
+        crate::playhead_host::Head::Sample(8, true),
+        "advancing playhead while loading does not supersede the first whole picture"
+    );
+    map(&mut viewer).anchor(12, true, 1.0, false);
+    assert_eq!(
+        viewer.wanted_head(true),
+        crate::playhead_host::Head::Sample(12, true),
+        "slowing playback bumps the reader epoch and re-latches the startup hold"
+    );
+    viewer.shown_whole = true;
+    assert_eq!(
+        viewer.wanted_head(true),
+        crate::playhead_host::Head::Clock,
+        "after the first whole picture is shown, live playback resumes immediately"
+    );
+    viewer.playing = false;
 }
 
 fn day_night_reset(viewer: &mut Viewer, hour: Hour) -> bool {

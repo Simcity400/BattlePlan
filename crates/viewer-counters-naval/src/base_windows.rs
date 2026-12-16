@@ -366,6 +366,7 @@ impl PreparedBases {
         let ticks: [_; 2] = std::array::from_fn(|at| wings[at].tick(time));
         let flags = viewer_counter_kit::gui_windows::window_flags(inputs, countries);
         let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
+        let stamp = crate::naval_windows::resources_stamp(inputs, countries);
         let context = Context {
             resources: &resources,
             windows: inputs.windows,
@@ -414,6 +415,7 @@ impl PreparedBases {
                 })
                 .collect();
             view.set_cleaning(self.placed[family as usize].iter().any(|icon| schedule.cleans(icon.province)));
+            view.set_resources_stamp(Some(stamp));
             debug_assert_eq!(index, family as usize);
             if let Some((at, _)) = family.wing_grid()
                 && !view.same(&context)

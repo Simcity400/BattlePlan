@@ -207,7 +207,7 @@ impl Worker {
             }
             (resets, reset_indices)
         };
-        match self.tables.advance_with(next, generation, None, &mut (), None, moving, false).ok()? {
+        match self.tables.advance_with(next, generation, None, &mut (), Some(&table_set), moving, false).ok()? {
             Moved::Same => {
                 self.at = Some(next);
                 let (resets, reset_indices) = if snapshot { all_mirrors(&self.tables) } else { (Vec::new(), Vec::new()) };
@@ -286,6 +286,7 @@ impl LookAhead {
         let thread = std::thread::Builder::new()
             .name("map-look-ahead".to_owned())
             .spawn(move || {
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Worker);
                 let mut worker = Worker::new(reading);
                 loop {
                     if worker.step_once(&worker_shared) {
