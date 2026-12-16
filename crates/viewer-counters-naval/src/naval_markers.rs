@@ -20,7 +20,18 @@ use viewer_counter_kit::flotilla::Flotilla;
 use viewer_foundation::allegiance;
 use viewer_foundation::allegiance::Allegiance;
 use viewer_foundation::perspective::{Sight, Vision};
-use viewer_foundation::tables::{Available, rows};
+const NAVAL_COMBAT_SHIP_MARKER_FIELDS: u64 =
+    replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
+        "ship",
+        "member_source",
+        "group_index",
+        "member_index",
+        "live_ship",
+        "live_convoy",
+        "formation_flags",
+    ]);
+
+use viewer_foundation::tables::{Available, rows, rows_fields};
 use viewer_foundation::unit_rules::{SHIP_IN_PORT, STANDSTILL};
 #[cfg(test)]
 use viewer_counter_kit::UiColors;
@@ -432,7 +443,7 @@ impl NavalMarkerTables {
             .collect();
         let empty_census = combats.is_complete() && combats.rows().is_empty();
         let locations = if empty_census { None } else { unit_locations(frame, &unit_refs)? };
-        let members = rows::<tables::NavalCombatShips>(frame)?;
+        let members = rows_fields::<tables::NavalCombatShips>(frame, NAVAL_COMBAT_SHIP_MARKER_FIELDS)?;
         let census: Vec<CensusMember> = members.rows().iter().map(CensusMember::of).collect();
         let ships = rows::<tables::Ships>(frame)?;
         let forces = rows::<tables::TaskForces>(frame)?;
@@ -909,9 +920,10 @@ impl CombatTables {
 }
 
 fn unit_locations(frame: &DecodedFrame, units: &[Units]) -> io::Result<Option<BTreeMap<u64, u32>>> {
+    const GUN_PROVINCE: u64 = replay_data::rows::mask::<replay_data::rows::RailwayGunCounterInputRow>(&["province"]);
     let divisions = rows::<tables::Divisions>(frame)?;
     let forces = rows::<tables::TaskForces>(frame)?;
-    let guns = rows::<tables::RailwayGunCounterInputs>(frame)?;
+    let guns = viewer_foundation::tables::rows_fields::<tables::RailwayGunCounterInputs>(frame, GUN_PROVINCE)?;
     if !(divisions.is_complete() && forces.is_complete() && guns.is_complete()) {
         return Ok(None);
     }
@@ -1017,10 +1029,6 @@ fn combat_icons(
     let direct = rows::<tables::NavalProvinceCombats>(frame)?.rows();
     let details_of: BTreeMap<u64, &NavalCombatDetailsRow> = details.iter().map(|row| (row.combat, row)).collect();
     let vector_of: BTreeMap<u32, &NavalProvinceCombatRow> = direct.iter().map(|row| (row.province, row)).collect();
-    let members = rows::<tables::NavalCombatShips>(frame)?;
-    let ships = rows::<tables::Ships>(frame)?;
-    let forces = rows::<tables::TaskForces>(frame)?;
-    let inputs_rows = rows::<tables::TaskForceCounterInputs>(frame)?;
     let own_naval: OnceCell<NavalContext<'_>> = OnceCell::new();
     let mut grid_index: Option<grid::Index<'_>> = None;
     for icon in &combats.icons {
@@ -1102,8 +1110,12 @@ fn combat_icons(
                         }
                     },
                 };
-                let index = grid_index.get_or_insert_with(|| {
-                    grid::Index::new(grid::Sources {
+                if grid_index.is_none() {
+                    let members = rows_fields::<tables::NavalCombatShips>(frame, NAVAL_COMBAT_SHIP_MARKER_FIELDS)?;
+                    let ships = rows::<tables::Ships>(frame)?;
+                    let forces = rows::<tables::TaskForces>(frame)?;
+                    let inputs_rows = rows::<tables::TaskForceCounterInputs>(frame)?;
+                    grid_index = Some(grid::Index::new(grid::Sources {
                         combat_ships: members.is_complete().then(|| members.rows()),
                         ships: ships.is_complete().then(|| grid::ShipCensus {
                             task_forces: Cow::Borrowed(&naval.ship_task_forces),
@@ -1113,8 +1125,9 @@ fn combat_icons(
                         task_forces: forces.is_complete().then_some(forces.rows()),
                         counter_inputs: inputs_rows.is_complete().then_some(inputs_rows.rows()),
                         aggression: Some(inputs.content.aggression.as_slice()),
-                    })
-                });
+                    }));
+                }
+                let index = grid_index.as_ref().expect("initialized above");
                 let tiles = grid::derive(
                     index,
                     icon.combat,

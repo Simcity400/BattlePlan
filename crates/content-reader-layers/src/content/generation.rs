@@ -265,6 +265,18 @@ impl Drop for Generation {
     }
 }
 
+pub(crate) struct Captured(Option<Arc<super::graph::Graph>>);
+
+impl Captured {
+    pub(crate) fn enter(&self) -> Generation {
+        Generation::resume(self.0.clone())
+    }
+}
+
+pub(crate) fn capture_for_parallel() -> Captured {
+    Captured(current())
+}
+
 pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let generation = current();
     let pending = generation
@@ -616,9 +628,20 @@ impl Witnesses {
     }
 
     pub(super) fn inherit_listing(&self, root: &Path, prefix: &[u8], inventory: &Self) {
-        let prefix = String::from_utf8_lossy(prefix)
-            .trim_end_matches('/')
-            .to_owned();
+        let mut prefix_end = prefix.len();
+        while prefix_end > 0 && prefix[prefix_end - 1] == b'/' {
+            prefix_end -= 1;
+        }
+        let prefix_lower: Vec<u8> = prefix[..prefix_end]
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b.to_ascii_lowercase() })
+            .collect();
+        let root_bytes = root.as_os_str().as_encoded_bytes();
+        let mut root_end = root_bytes.len();
+        while root_end > 0 && matches!(root_bytes[root_end - 1], b'/' | b'\\') {
+            root_end -= 1;
+        }
+        let root_trimmed = &root_bytes[..root_end];
         let source = inventory
             .0
             .lock()
@@ -626,32 +649,42 @@ impl Witnesses {
         let mut selected = Vec::new();
         let mut ancestor = None;
         for (path, stamp) in source.iter() {
-            let Ok(relative) = path.strip_prefix(root) else {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            let Some(tail) = bytes.strip_prefix(root_trimmed) else {
                 continue;
             };
-            let relative = relative
-                .to_string_lossy()
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            if relative.starts_with(&prefix) {
+            let rel = if tail.is_empty() {
+                tail
+            } else if matches!(tail[0], b'/' | b'\\') {
+                &tail[1..]
+            } else {
+                continue;
+            };
+            let norm_byte = |b: u8| if b == b'\\' { b'/' } else { b.to_ascii_lowercase() };
+            let starts_with_prefix = rel.len() >= prefix_lower.len()
+                && rel[..prefix_lower.len()]
+                    .iter()
+                    .zip(&prefix_lower)
+                    .all(|(&a, &b)| norm_byte(a) == b);
+            if starts_with_prefix {
                 selected.push((path.clone(), stamp.clone()));
-            } else if relative.is_empty()
-                || prefix
-                    .strip_prefix(&relative)
-                    .is_some_and(|tail| tail.starts_with('/'))
+            } else if rel.is_empty()
+                || (rel.len() < prefix_lower.len()
+                    && prefix_lower[rel.len()] == b'/'
+                    && rel
+                        .iter()
+                        .zip(&prefix_lower)
+                        .all(|(&a, &b)| norm_byte(a) == b))
             {
-                if ancestor
-                    .as_ref()
-                    .is_none_or(|(length, _, _)| relative.len() > *length)
-                {
-                    ancestor = Some((relative.len(), path.clone(), stamp.clone()));
+                if ancestor.is_none_or(|(length, _, _)| rel.len() > length) {
+                    ancestor = Some((rel.len(), path, stamp));
                 }
             }
         }
         if selected.is_empty()
             && let Some((_, path, stamp)) = ancestor
         {
-            selected.push((path, stamp));
+            selected.push((path.clone(), stamp.clone()));
         }
         drop(source);
         let mut own = self.0.lock().unwrap_or_else(|error| error.into_inner());

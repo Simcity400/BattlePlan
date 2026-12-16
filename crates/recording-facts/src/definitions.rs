@@ -1,13 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use content_reader_defines::defines::Defines;
 use content_reader_focus::focus::{Database as FocusDatabase, StaticFocuses, StaticIcon};
 use content_reader_gfx::gfx::SpriteSet;
 use content_reader_key_names::characters::{Authored, Characters, PORTRAIT_ROLES, StaticAdvisor, StaticCharacters};
 use content_reader_key_names::equipment::Database as Equipment;
-use content_reader_key_names::unit_leader::Leaders;
+use content_reader_key_names::unit_leader::{Leaders, Traits as LeaderTraits};
 use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::ResolvedContent;
@@ -49,7 +49,9 @@ type Loaded<T> = OnceLock<Result<T, String>>;
 
 fn loaded<'a, T>(from: &dyn Holder, held: &'a Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&'a T, String> {
     held.get_or_init(|| {
+        let _loading = from.loading_guard();
         let result = load();
+        drop(_loading);
         from.release_if_unheld();
         result
     })
@@ -75,11 +77,6 @@ impl Deref for HeldLayers {
             Self::Direct(layers) => layers,
         }
     }
-}
-
-pub(crate) fn heavy_parse_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub enum HeldTags {
@@ -119,6 +116,9 @@ pub trait Holder {
     fn events(&self) -> Result<Arc<LazyEvents>, String>;
     fn refused(&self, _why: &str, _token: &str) {}
     fn release_if_unheld(&self) {}
+    fn loading_guard(&self) -> Option<content_reader_layers::content::Loading> {
+        None
+    }
 }
 
 fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
@@ -301,6 +301,7 @@ pub struct Decoded {
     technologies: Loaded<Technologies>,
     defines: Loaded<Defines>,
     leaders: Loaded<Leaders<String>>,
+    leader_traits: Loaded<LeaderTraits>,
     decisions: Loaded<Decisions>,
     focuses: Loaded<StaticFocuses>,
     continuous_focuses: Loaded<StaticFocuses>,
@@ -328,11 +329,12 @@ pub struct Decoded {
     power_balances: Loaded<PowerBalances>,
     autonomy_tiers: Loaded<Arc<[String]>>,
     air_orders: Loaded<BTreeMap<String, u32>>,
-    guis: Loaded<Arc<Guis>>,
+    guis: RwLock<HashMap<String, Arc<OnceLock<Result<Arc<Guis>, String>>>>>,
+    gui_icon_sprites: RwLock<HashMap<(String, String), Result<Option<String>, String>>>,
     medals: Loaded<Medals>,
     ace_events: Loaded<AceEvents>,
     war_names: Loaded<WarNames>,
-    division_names: Loaded<DivisionNames>,
+    division_names: RwLock<Option<Result<Arc<DivisionNames>, String>>>,
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
@@ -381,11 +383,11 @@ impl Decoded {
             || self.power_balances.get().is_some()
             || self.autonomy_tiers.get().is_some()
             || self.air_orders.get().is_some()
-            || self.guis.get().is_some()
+            || !self.guis.read().unwrap_or_else(PoisonError::into_inner).is_empty()
             || self.medals.get().is_some()
             || self.ace_events.get().is_some()
             || self.war_names.get().is_some()
-            || self.division_names.get().is_some()
+            || self.division_names.read().unwrap_or_else(PoisonError::into_inner).is_some()
             || self.province_regions.get().is_some()
             || self.province_states.get().is_some()
             || self.province_terrains.get().is_some()
@@ -422,6 +424,20 @@ impl Decoded {
 
     pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
         loaded(from, &self.factory_buildings, || {
+            if self.buildings.get().is_none()
+                && let Ok(layers) = from.layers()
+                && let Ok(Some(flags)) = content_reader_key_names::buildings::read_factory_flags(&layers)
+            {
+                return Ok(flags
+                    .into_iter()
+                    .map(|(token, flags)| dataset::definitions::FactoryBuilding {
+                        name_key: token,
+                        military_production: flags.military(),
+                        naval_production: flags.naval(),
+                        general_production: flags.civilian(),
+                    })
+                    .collect());
+            }
             let buildings = self.buildings(from)?;
             Ok(buildings
                 .declaration_order
@@ -461,9 +477,9 @@ impl Decoded {
         match presentation {
             Ok(Some(pres)) if !pres.icon.is_empty() => {
                 let sprite = text_of(&pres.icon, "Doctrine sprite")?;
-                match self.sprites(from)?.find(&sprite)? {
-                    Some(_) => Ok(Some(sprite)),
-                    None => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
+                match self.sprites(from)?.declared(&sprite)? {
+                    true => Ok(Some(sprite)),
+                    false => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
                 }
             }
             Ok(_) => Ok(None),
@@ -508,7 +524,7 @@ impl Decoded {
 
     pub fn technology_icon(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
         let sprite_name = format!("GFX_{token}_medium");
-        self.sprites(from).and_then(|sprites| sprites.find(&sprite_name)).map(|found| found.map(|_| sprite_name))
+        self.sprites(from).and_then(|sprites| sprites.declared(&sprite_name)).map(|found| found.then_some(sprite_name))
     }
 
     pub fn technology_details(&self, from: &dyn Holder, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
@@ -540,13 +556,22 @@ impl Decoded {
         loaded(from, &self.leaders, || {
             let layers = from.layers()?;
             let terrain = self.terrains(from).ok();
+            let terrain_key = {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                if let Some(t) = terrain {
+                    1u8.hash(&mut h);
+                    t.categories.len().hash(&mut h);
+                    for c in &t.categories {
+                        c.name.hash(&mut h);
+                    }
+                } else {
+                    0u8.hash(&mut h);
+                }
+                h.finish()
+            };
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
-            let _heavy = heavy_parse_lock();
-            scripted(from, || Leaders::<String>::load(&layers, &terrain))?
-                .map(|mut leaders| {
-                    leaders.detach_sources();
-                    leaders
-                })
+            scripted(from, || Leaders::<String>::load_detached_cached(&layers, terrain_key, &terrain))?
                 .map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }
@@ -554,12 +579,7 @@ impl Decoded {
     pub fn decisions(&self, from: &dyn Holder) -> Result<&Decisions, String> {
         loaded(from, &self.decisions, || {
             let layers = from.layers()?;
-            let _heavy = heavy_parse_lock();
-            scripted(from, || content_reader_politics::decisions::read(&layers))?
-                .map(|mut db| {
-                    db.strip_scripts();
-                    db
-                })
+            scripted(from, || content_reader_politics::decisions::read_stripped(&layers))?
                 .map_err(|error| format!("The recording's decisions are unreadable: {error}"))
         })
     }
@@ -568,14 +588,12 @@ impl Decoded {
         if continuous {
             loaded(from, &self.continuous_focuses, || {
                 let layers = from.layers()?;
-                let _heavy = heavy_parse_lock();
                 scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::Continuous))?
                     .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
             })
         } else {
             loaded(from, &self.focuses, || {
                 let layers = from.layers()?;
-                let _heavy = heavy_parse_lock();
                 scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::National))?
                     .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
             })
@@ -585,15 +603,13 @@ impl Decoded {
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
         loaded(from, &self.sprites, || {
             let layers = from.layers()?;
-            let _heavy = heavy_parse_lock();
-            scoped(from, || content_reader_gfx::gfx::read(&layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
+            scoped(from, || content_reader_gfx::gfx::read_lazy(&layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
         })
     }
 
     pub fn equipment(&self, from: &dyn Holder) -> Result<&Arc<Equipment>, String> {
         loaded(from, &self.equipment, || {
             let layers = from.layers()?;
-            let _heavy = heavy_parse_lock();
             let db = scripted(from, || Equipment::shared_complete(&layers))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
             if let Some(why) = &db.lost {
                 return Err(format!("The recording's equipment definitions are refused: {why}"));
@@ -814,12 +830,12 @@ impl Decoded {
                 let mut found = None;
                 let mut sprite_err = None;
                 for name in def.button_sprite_overrides(token, tag) {
-                    match sprites.find(&name) {
-                        Ok(Some(_)) => {
+                    match sprites.declared(&name) {
+                        Ok(true) => {
                             found = Some(name);
                             break;
                         }
-                        Ok(None) => {}
+                        Ok(false) => {}
                         Err(why) => {
                             sprite_err = Some(why);
                             break;
@@ -834,9 +850,9 @@ impl Decoded {
                     match &def.icon {
                         StaticIcon::Chosen(chosen) => {
                             let candidate = chosen.as_deref().unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
-                            match sprites.find(candidate) {
-                                Ok(Some(_)) => Ok(Some(candidate.to_owned())),
-                                Ok(None) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
+                            match sprites.declared(candidate) {
+                                Ok(true) => Ok(Some(candidate.to_owned())),
+                                Ok(false) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
                                 Err(why) => Err(why),
                             }
                         }
@@ -859,7 +875,7 @@ impl Decoded {
         let sprites = self.sprites(from)?;
         if let Some(idea) = idea {
             for name in idea.sprite_candidates(tag) {
-                if sprites.find(&name)?.is_some() {
+                if sprites.declared(&name)? {
                     return Ok(Some(IconAsset::Sprite(name)));
                 }
             }
@@ -878,7 +894,7 @@ impl Decoded {
             }
         }
         let fallback = format!("GFX_idea_{token}");
-        Ok(sprites.find(&fallback)?.map(|_| IconAsset::Sprite(fallback)))
+        Ok(sprites.declared(&fallback)?.then_some(IconAsset::Sprite(fallback)))
     }
 
     pub fn idea_description_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
@@ -922,10 +938,10 @@ impl Decoded {
                     let role = PORTRAIT_ROLES.get(usize::from(*role_idx)).copied().unwrap_or("");
                     match authored {
                         Authored::Asset(name) => {
-                            resolved = match self.sprites(from).and_then(|sprites| sprites.find(name)) {
-                                Ok(Some(_)) => Ok(Some(IconAsset::Sprite(name.clone()))),
-                                Ok(None) if name.starts_with("GFX_") => Err(format!("character {script_token}: portrait sprite {name} is not declared in the recording's content")),
-                                Ok(None) => Ok(Some(IconAsset::Texture(name.clone()))),
+                            resolved = match self.sprites(from).and_then(|sprites| sprites.declared(name)) {
+                                Ok(true) => Ok(Some(IconAsset::Sprite(name.clone()))),
+                                Ok(false) if name.starts_with("GFX_") => Err(format!("character {script_token}: portrait sprite {name} is not declared in the recording's content")),
+                                Ok(false) => Ok(Some(IconAsset::Texture(name.clone()))),
                                 Err(why) => Err(why),
                             };
                             break;
@@ -987,9 +1003,9 @@ impl Decoded {
             Err(why) => Err(why),
             Ok(sprites) => {
                 if let Some(custom) = definition.icon.as_deref().filter(|s| !s.is_empty()) {
-                    match sprites.find(custom) {
-                        Ok(Some(_)) => Ok(Some(custom.to_owned())),
-                        Ok(None) => Err(format!("project {token}: sprite {custom} is not declared in the recording's content")),
+                    match sprites.declared(custom) {
+                        Ok(true) => Ok(Some(custom.to_owned())),
+                        Ok(false) => Err(format!("project {token}: sprite {custom} is not declared in the recording's content")),
                         Err(why) => Err(why),
                     }
                 } else {
@@ -997,19 +1013,19 @@ impl Decoded {
                     let mut chosen: Result<Option<String>, String> = Ok(None);
                     if let Some(tag) = tag {
                         let candidate = format!("{prefix}{tag}_{token}");
-                        match sprites.find(&candidate) {
-                            Ok(Some(_)) => chosen = Ok(Some(candidate)),
-                            Ok(None) => {}
+                        match sprites.declared(&candidate) {
+                            Ok(true) => chosen = Ok(Some(candidate)),
+                            Ok(false) => {}
                             Err(why) => chosen = Err(why),
                         }
                     }
                     if matches!(chosen, Ok(None)) {
                         let generic = format!("{prefix}{token}");
-                        match sprites.find(&generic) {
-                            Ok(Some(_)) => chosen = Ok(Some(generic)),
-                            Ok(None) => match sprites.find(PLACEHOLDER_ICON) {
-                                Ok(Some(_)) => chosen = Ok(Some(PLACEHOLDER_ICON.to_owned())),
-                                Ok(None) => {}
+                        match sprites.declared(&generic) {
+                            Ok(true) => chosen = Ok(Some(generic)),
+                            Ok(false) => match sprites.declared(PLACEHOLDER_ICON) {
+                                Ok(true) => chosen = Ok(Some(PLACEHOLDER_ICON.to_owned())),
+                                Ok(false) => {}
                                 Err(why) => chosen = Err(why),
                             },
                             Err(why) => chosen = Err(why),
@@ -1134,8 +1150,38 @@ impl Decoded {
         self.read(from, &self.buildings, "building definitions", content_reader_key_names::buildings::read)
     }
 
-    fn guis(&self, from: &dyn Holder) -> Result<&Arc<Guis>, String> {
-        self.read(from, &self.guis, "interface definitions", |layers| content_reader_gui::gui::native::read_shared_layers(layers, None))
+    fn has_sheddable(&self) -> bool {
+        !self.guis.read().unwrap_or_else(PoisonError::into_inner).is_empty()
+            || self.division_names.read().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
+    fn shed_heavy(&self) {
+        self.guis.write().unwrap_or_else(PoisonError::into_inner).clear();
+        self.division_names.write().unwrap_or_else(PoisonError::into_inner).take();
+    }
+
+    fn gui_window(&self, from: &dyn Holder, window: &str) -> Result<Arc<Guis>, String> {
+        let cell = {
+            let guard = self.guis.read().unwrap_or_else(PoisonError::into_inner);
+            guard.get(window).cloned()
+        }
+        .unwrap_or_else(|| {
+            let mut guard = self.guis.write().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(guard.entry(window.to_owned()).or_default())
+        });
+        cell.get_or_init(|| {
+            let _loading = from.loading_guard();
+            let built = (|| {
+                let layers = from.layers()?;
+                scripted(from, || content_reader_gui::gui::native::read_window_layers(&layers, window))?
+                    .map(Arc::new)
+                    .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
+            })();
+            drop(_loading);
+            from.release_if_unheld();
+            built
+        })
+        .clone()
     }
 
     fn medals(&self, from: &dyn Holder) -> Result<&Medals, String> {
@@ -1189,14 +1235,21 @@ impl Decoded {
         };
         let group = text_of(group, "Faction goal artwork group")?;
         let sprite = format!("GFX_{group}");
-        match self.sprites(from)?.find(&sprite)? {
-            Some(_) => Ok(Some(sprite)),
-            None => Err(format!("Faction goal {goal:?} artwork: sprite {sprite} is not declared in the recording's content")),
+        match self.sprites(from)?.declared(&sprite)? {
+            true => Ok(Some(sprite)),
+            false => Err(format!("Faction goal {goal:?} artwork: sprite {sprite} is not declared in the recording's content")),
         }
     }
 
+    fn leader_traits(&self, from: &dyn Holder) -> Result<&LeaderTraits, String> {
+        if let Some(Ok(leaders)) = self.leaders.get() {
+            return Ok(&leaders.traits);
+        }
+        self.read(from, &self.leader_traits, "unit leader traits", LeaderTraits::registered)
+    }
+
     pub fn leader_trait(&self, from: &dyn Holder, ordinal: u32) -> Result<Option<LeaderTrait>, String> {
-        let traits = &self.leaders(from)?.traits;
+        let traits = self.leader_traits(from)?;
         let Some(token) = traits.by_ordinal(ordinal) else { return Ok(None) };
         let sprite = traits.assignment_sprite(token).map_err(str::to_owned)?;
         Ok(Some(LeaderTrait { token: token.to_owned(), sprite }))
@@ -1244,7 +1297,7 @@ impl Decoded {
     }
 
     pub fn leader_trait_name_key(&self, from: &dyn Holder, token: &str, tag: &str) -> Result<Option<String>, String> {
-        let traits = &self.leaders(from)?.traits;
+        let traits = self.leader_traits(from)?;
         let localisation = from.localisation()?;
         traits.name_key(token, tag, |key| localisation.get(key).is_some()).map_err(str::to_owned)
     }
@@ -1296,6 +1349,10 @@ impl Decoded {
 
     pub fn sprite(&self, from: &dyn Holder, name: &str) -> Result<Option<Sprite>, String> {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
+    }
+
+    pub fn sprite_declared(&self, from: &dyn Holder, name: &str) -> Result<bool, String> {
+        self.sprites(from)?.declared(name)
     }
 
     pub fn occupation_law(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::OccupationLaw>, String> {
@@ -1477,12 +1534,12 @@ impl Decoded {
         let probe = |name: &str| -> Result<Option<String>, String> {
             if let Some(tag) = tag {
                 let candidate = format!("GFX_{tag}_{name}_medium");
-                if sprites.find(&candidate)?.is_some() {
+                if sprites.declared(&candidate)? {
                     return Ok(Some(candidate));
                 }
             }
             let generic = format!("GFX_{name}_medium");
-            if sprites.find(&generic)?.is_some() {
+            if sprites.declared(&generic)? {
                 return Ok(Some(generic));
             }
             Ok(None)
@@ -1508,12 +1565,47 @@ impl Decoded {
 
     pub fn gui_button_tooltip(&self, from: &dyn Holder, window: &str, button: &str) -> Result<Option<String>, String> {
         let mut warnings = Vec::new();
-        content_reader_gui::gui::native::window_button_tooltip(self.guis(from)?, window, button, &mut warnings).map(Some).map_err(|error| error.to_string())
+        let guis = self.gui_window(from, window)?;
+        content_reader_gui::gui::native::window_button_tooltip(&guis, window, button, &mut warnings).map(Some).map_err(|error| error.to_string())
     }
 
     pub fn gui_icon_sprite(&self, from: &dyn Holder, window: &str, icon: &str) -> Result<Option<String>, String> {
-        let mut warnings = Vec::new();
-        content_reader_gui::gui::native::window_icon_sprite(self.guis(from)?, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
+        {
+            let guard = self.gui_icon_sprites.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(found) = guard.get(&(window.to_owned(), icon.to_owned())) {
+                return found.clone();
+            }
+        }
+        let mut cache_hit: Option<Result<Option<String>, String>> = None;
+        if let Ok(layers) = from.layers() {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("gui_icon_sprite/v1");
+            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_str(window);
+            hasher.update_str(icon);
+            let key = hasher.finish();
+            let entry_name = format!("icon_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
+            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde_lazy("gui", &entry_name, 1, key, |_| {
+                let mut warnings = Vec::new();
+                let res = self
+                    .gui_window(from, window)
+                    .and_then(|guis| content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string()));
+                Ok(res)
+            });
+            if let Ok(res) = loaded_res {
+                cache_hit = Some(res);
+            }
+        }
+        let out = match cache_hit {
+            Some(res) => res,
+            None => {
+                let mut warnings = Vec::new();
+                let guis = self.gui_window(from, window)?;
+                content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
+            }
+        };
+        let mut guard = self.gui_icon_sprites.write().unwrap_or_else(PoisonError::into_inner);
+        guard.entry((window.to_owned(), icon.to_owned())).or_insert(out).clone()
     }
 
     pub fn decision_name_key(&self, from: &dyn Holder, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
@@ -1536,7 +1628,7 @@ impl Decoded {
         };
         let sprites = self.sprites(from)?;
         for name in &candidates {
-            if sprites.find(name)?.is_some() {
+            if sprites.declared(name)? {
                 return Ok(Some(name.clone()));
             }
         }
@@ -1559,9 +1651,9 @@ impl Decoded {
         let picture = if found.picture.is_empty() {
             Ok(None)
         } else {
-            text_of(&found.picture, &format!("Event {token} picture key")).and_then(|picture| match self.sprites(from).and_then(|sprites| sprites.find(&picture)) {
-                Ok(Some(_)) => Ok(Some(picture)),
-                Ok(None) => Err(format!("Event {token}: picture {picture} is undeclared")),
+            text_of(&found.picture, &format!("Event {token} picture key")).and_then(|picture| match self.sprites(from).and_then(|sprites| sprites.declared(&picture)) {
+                Ok(true) => Ok(Some(picture)),
+                Ok(false) => Err(format!("Event {token}: picture {picture} is undeclared")),
                 Err(why) => Err(why),
             })
         };
@@ -1576,8 +1668,10 @@ impl Decoded {
 
     pub fn event_hidden(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
         let events = from.events()?;
-        let found = scripted(from, || events.get(token.as_bytes()))??;
-        Ok(found.refused.is_none() && found.hidden)
+        if let Some(cached) = events.try_is_hidden_cached(token.as_bytes()) {
+            return cached;
+        }
+        scripted(from, || events.is_hidden(token.as_bytes()))?
     }
 
     pub fn ace_event(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
@@ -1626,12 +1720,21 @@ impl Decoded {
     }
 
     pub fn division_name_group(&self, from: &dyn Holder, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
-        let names = loaded(from, &self.division_names, || {
-            let layers = from.layers()?;
-            scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES))?
-                .map(|(database, _)| database)
-                .map_err(|error| format!("Division name groups unavailable: {error}"))
-        })?;
+        let names = if let Some(found) = self.division_names.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            found.clone()?
+        } else {
+            let _loading = from.loading_guard();
+            let built = (|| {
+                let layers = from.layers()?;
+                scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES))?
+                    .map(|(database, _)| Arc::new(database))
+                    .map_err(|error| format!("Division name groups unavailable: {error}"))
+            })();
+            drop(_loading);
+            from.release_if_unheld();
+            let mut slot = self.division_names.write().unwrap_or_else(PoisonError::into_inner);
+            slot.get_or_insert(built).clone()?
+        };
         let name = names.resolve(group, order, ordered).map_err(|why| why.to_string())?;
         content_reader_localisation::localisation::plain_text(&name)
     }
@@ -1779,13 +1882,7 @@ impl Recorded {
     }
 
     fn shed_decoded(&self) {
-        let mut current = self.decoded.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(decoded) = Arc::get_mut(&mut current) {
-            decoded.guis.take();
-            decoded.division_names.take();
-        } else {
-            *current = Arc::default();
-        }
+        self.decoded().shed_heavy();
     }
 }
 
@@ -1924,6 +2021,10 @@ mod source {
             self.decoded().sprite(&*self.content, name)
         }
 
+        fn sprite_declared(&self, name: &str) -> Result<bool, String> {
+            self.decoded().sprite_declared(&*self.content, name)
+        }
+
         fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
             self.decoded().ideology(&*self.content, token)
         }
@@ -1962,6 +2063,23 @@ mod source {
             let kind = equipment.named(archetype).filter(|kind| kind.is_archetype)
                 .ok_or_else(|| format!("The recording's equipment definitions have no archetype named {archetype}"))?;
             Ok(EquipmentLogistics { category: equipment.category(kind), supply_truck: kind.supply_truck })
+        }
+
+        fn equipment_archetypes_in_category(&self, category: &str) -> Result<Option<Vec<String>>, String> {
+            let decoded = self.decoded();
+            let Some(mask) = decoded.unit_category_mask(&*self.content, category)? else {
+                return Ok(Some(Vec::new()));
+            };
+            let equipment = decoded.equipment(&*self.content)?;
+            let mut out = Vec::new();
+            for kind in &equipment.equipment {
+                if kind.is_archetype && equipment.category(kind) & mask != 0
+                    && let Ok(name) = kind.name_str()
+                {
+                    out.push(name.to_owned());
+                }
+            }
+            Ok(Some(out))
         }
 
         fn equipment_stat(&self, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
@@ -2163,6 +2281,10 @@ mod source {
 
         fn has_caches(&self) -> bool {
             self.content.has_caches() || self.decoded().any_loaded()
+        }
+
+        fn has_sheddable_caches(&self) -> bool {
+            self.content.has_sheddable_caches() || self.decoded().has_sheddable()
         }
 
         fn release_caches(&self) {

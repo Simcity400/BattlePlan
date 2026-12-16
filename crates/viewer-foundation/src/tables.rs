@@ -303,18 +303,22 @@ pub const DISPLAY_UNAVAILABLE: &str = "unavailable";
 
 impl RowFacts {
     pub fn of(frame: &DecodedFrame) -> Self {
-        fn held<'f, T: TableSchema>(frame: &'f DecodedFrame) -> &'f [T::Row] {
-            rows::<T>(frame).map_or(&[][..], |rows| rows.rows())
+        use replay_data::rows::{
+            DivisionTemplateIconRow, NavalBaseRow, ShipModelRow, WeatherProvinceRow,
+            WeatherRegionRow, mask,
+        };
+        fn held_fields<'f, T: TableSchema>(frame: &'f DecodedFrame, cols: u64) -> &'f [T::Row] {
+            rows_fields::<T>(frame, cols).map_or(&[][..], |rows| rows.rows())
         }
-        let models = held::<tables::ShipModels>(frame);
-        let provinces = held::<tables::WeatherProvinces>(frame);
+        let models = held_fields::<tables::ShipModels>(frame, mask::<ShipModelRow>(&["counter"]));
+        let provinces = held_fields::<tables::WeatherProvinces>(frame, mask::<WeatherProvinceRow>(&["display"]));
         Self {
-            unreadable_naval_bases: held::<tables::NavalBases>(frame).iter().filter(|base| base.countries_unreadable).count(),
-            divisions: !held::<tables::Divisions>(frame).is_empty(),
-            task_forces: !held::<tables::TaskForces>(frame).is_empty(),
-            unreadable_templates: held::<tables::DivisionTemplateIcons>(frame).iter().filter(|template| template.model_unreadable != 0).count(),
+            unreadable_naval_bases: held_fields::<tables::NavalBases>(frame, mask::<NavalBaseRow>(&["countries_unreadable"])).iter().filter(|base| base.countries_unreadable).count(),
+            divisions: !held_fields::<tables::Divisions>(frame, 0).is_empty(),
+            task_forces: !held_fields::<tables::TaskForces>(frame, 0).is_empty(),
+            unreadable_templates: held_fields::<tables::DivisionTemplateIcons>(frame, mask::<DivisionTemplateIconRow>(&["model_unreadable"])).iter().filter(|template| template.model_unreadable != 0).count(),
             ship_counters: (!models.is_empty()).then(|| models.iter().all(|row| row.counter.is_some())),
-            weather: held::<tables::WeatherRegions>(frame).iter().any(|r| [r.light_rain, r.heavy_rain, r.snow, r.blizzard, r.sandstorm].iter().any(|v| *v != 0)),
+            weather: held_fields::<tables::WeatherRegions>(frame, mask::<WeatherRegionRow>(&["light_rain", "heavy_rain", "snow", "blizzard", "sandstorm"])).iter().any(|r| [r.light_rain, r.heavy_rain, r.snow, r.blizzard, r.sandstorm].iter().any(|v| *v != 0)),
             weather_display: (!provinces.is_empty()).then(|| match provinces.iter().find(|row| row.id == 0).map(|row| &row.display) {
                 Some(replay_data::rows::Recorded::Value(Some(_))) => None,
                 Some(replay_data::rows::Recorded::NotRecorded) => Some(DISPLAY_NOT_RECORDED),

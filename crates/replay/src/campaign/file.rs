@@ -72,6 +72,78 @@ pub(super) fn reading(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+pub(super) struct PooledFile {
+    handles: Vec<File>,
+}
+
+impl PooledFile {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        Self::from_file(reading(path)?)
+    }
+
+    pub(super) fn from_file(file: File) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle};
+            use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
+            };
+            let count = std::thread::available_parallelism().map_or(8, |n| n.get().clamp(4, 16));
+            let mut handles = Vec::with_capacity(count);
+            let raw = file.as_raw_handle();
+            handles.push(file);
+            for _ in 1..count {
+                // SAFETY: `raw` is a valid open file handle held by `handles[0]`; `ReOpenFile`
+                // creates an independent kernel `FILE_OBJECT` bound to the exact same underlying
+                // file so concurrent `seek_read` calls do not serialize on one `FILE_OBJECT->Lock`.
+                let dup = unsafe {
+                    ReOpenFile(
+                        raw,
+                        FILE_GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        0,
+                    )
+                };
+                if dup.is_null() || dup == INVALID_HANDLE_VALUE {
+                    break;
+                }
+                // SAFETY: `dup` is a freshly opened owned Win32 file handle.
+                handles.push(unsafe { File::from_raw_handle(dup) });
+            }
+            Ok(Self { handles })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self { handles: vec![file] })
+        }
+    }
+
+    #[inline]
+    fn slot(&self) -> &File {
+        if self.handles.len() <= 1 {
+            return &self.handles[0];
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static THREAD_SLOT: usize = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+        }
+        let idx = THREAD_SLOT.with(|&slot| slot) % self.handles.len();
+        &self.handles[idx]
+    }
+}
+
+impl ReadAt for PooledFile {
+    fn len(&self) -> io::Result<u64> {
+        <File as ReadAt>::len(&self.handles[0])
+    }
+
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        <File as ReadAt>::read_at(self.slot(), at, out)
+    }
+}
+
 #[cfg(any(test, feature = "recording"))]
 pub(super) fn put_blob(out: &mut Bytes, bytes: &[u8]) -> io::Result<()> {
     out.varint(bytes.len() as u64)?;

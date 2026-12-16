@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, TextQuery};
@@ -16,10 +16,10 @@ use replay_frame::frame::DecodedFrame;
 
 const CACHE_CAP: usize = 1024;
 const FRAME_CACHE_BYTES: usize = 1 << 20;
-const FRAME_POOL_BYTES: usize = 8 << 20;
+const FRAME_POOL_BYTES: usize = 16 << 20;
 const RESULT_CACHE_HALF_CAP: usize = 4096;
 const RESULT_CACHE_HALF_BYTES: usize = 1 << 20;
-const HELD_FRAMES_CAP: usize = 4;
+const HELD_FRAMES_CAP: usize = 16;
 const HELD_FRAME_SPAN: i32 = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -97,20 +97,27 @@ fn table_full_mask(table: Recorded) -> u64 {
     full_mask(table.schema().len())
 }
 
-fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Recorded> {
-    let mut stale = Vec::new();
+fn stale_table_masks(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<(Recorded, u64)> {
+    let mut stale: Vec<(Recorded, u64)> = Vec::new();
     let mut check_read = |read: &TableRead| {
-        if let Some(&(_, valid)) = loaded.iter().find(|&&(table, _)| table == read.table)
-            && read.fields & !valid != 0
-            && !stale.contains(&read.table)
-        {
-            stale.push(read.table);
+        if let Some(&(_, valid)) = loaded.iter().find(|&&(table, _)| table == read.table) {
+            let missing = read.fields & !valid;
+            if missing != 0 {
+                if let Some((_, mask)) = stale.iter_mut().find(|(table, _)| *table == read.table) {
+                    *mask |= missing;
+                } else {
+                    stale.push((read.table, missing));
+                }
+            }
         }
     };
-    let all_partial = || {
+    let all_partial = || -> Vec<(Recorded, u64)> {
         loaded
             .iter()
-            .filter_map(|&(table, valid)| (valid != table_full_mask(table)).then_some(table))
+            .filter_map(|&(table, valid)| {
+                let full = table_full_mask(table);
+                (valid != full).then_some((table, full))
+            })
             .collect()
     };
     let Some(inputs) = inputs else {
@@ -142,6 +149,11 @@ fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Reco
         }
     }
     stale
+}
+
+#[cfg(test)]
+fn stale_tables(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<Recorded> {
+    stale_table_masks(loaded, inputs).into_iter().map(|(table, _)| table).collect()
 }
 
 fn record_seen_read(seen: &mut Vec<(Recorded, u64)>, read: &TableRead) {
@@ -344,61 +356,135 @@ impl<'a> Scripted<'a> {
             }
             slot => &mut slot.insert((run, HeldFrame::unread(reader.revision(), hour))).1,
         };
-        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text, &[])
+        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text, &[], None)
     }
 }
 
 fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting) -> Result<&'c ScriptedContent, &'c String> {
-    content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())).as_ref()
+    content
+        .get_or_init(|| {
+            let _loading = scripting.content.layers.loading();
+            let res = executable_tables::scope(scripting.tables, || {
+                ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())
+            });
+            drop(_loading);
+            res
+        })
+        .as_ref()
 }
 
+fn default_initial_mask(table: Recorded) -> u64 {
+    use replay_data::rows::{
+        CountryCounterInputRow, CountryLinkRow, CountryRow, ReservedCountryNamingRow, mask,
+    };
+    match table {
+        Recorded::Countries => mask::<CountryRow>(&["canonical_slot", "tag"]),
+        Recorded::CountryLinks => mask::<CountryLinkRow>(&["canonical_slot"]),
+        Recorded::CountryCounterInputs => mask::<CountryCounterInputRow>(&["owned_state_count"]),
+        Recorded::ReservedCountryNaming => {
+            mask::<ReservedCountryNamingRow>(&["owned_state_count", "original_tag_buckets"])
+        }
+        _ => table_full_mask(table),
+    }
+}
+
+fn mask_for_table(table: Recorded, seen: &[(Recorded, u64)], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> u64 {
+    let full = table_full_mask(table);
+    let mut mask = seen.iter().find(|&&(t, _)| t == table).map_or(0, |&(_, m)| m);
+    if let Some(learned) = learned
+        && let Some(&m) = learned.lock().unwrap_or_else(PoisonError::into_inner).get(&table)
+    {
+        mask |= m;
+    }
+    mask &= full;
+    if mask == 0 { default_initial_mask(table) & full } else { mask }
+}
+
+#[cfg(test)]
 fn load_tables(reader: &Reader, line: &Line, hour: i32, needed: &[Recorded], held: &mut HeldFrame) -> io::Result<()> {
-    let missing: Vec<Recorded> = needed.iter().copied().filter(|table| !held.loaded.iter().any(|&(held_table, _)| held_table == *table)).collect();
-    if missing.is_empty() {
+    let masked: Vec<(Recorded, u64)> = needed.iter().map(|&table| (table, table_full_mask(table))).collect();
+    load_tables_masked(reader, line, hour, &masked, held)
+}
+
+fn load_tables_masked(reader: &Reader, line: &Line, hour: i32, needed: &[(Recorded, u64)], held: &mut HeldFrame) -> io::Result<()> {
+    let mut to_load: Vec<(Recorded, u64)> = Vec::new();
+    for &(table, want) in needed {
+        let full = table_full_mask(table);
+        let existing = held.loaded.iter().find(|&&(held_table, _)| held_table == table).map_or(0, |&(_, m)| m);
+        let want_clamped = if want == 0 { full } else { want & full };
+        if (want_clamped & !existing) == 0 && held.loaded.iter().any(|&(held_table, _)| held_table == table) {
+            continue;
+        }
+        let target = (existing | want_clamped) & full;
+        if let Some((_, m)) = to_load.iter_mut().find(|(t, _)| *t == table) {
+            *m |= target;
+        } else {
+            to_load.push((table, target));
+        }
+    }
+    if to_load.is_empty() {
         return Ok(());
     }
     let at = At { revision: reader.revision(), line: line.id, hour };
-    let tables: Vec<TableId> = missing.iter().map(|&table| TableId::from(table)).collect();
+    let masked: Vec<(TableId, u64)> = to_load.iter().map(|&(table, mask)| (TableId::from(table), mask)).collect();
     let generation = Generation::new(0);
     let mut batch = reader.batch(&generation);
     batch.follow(recording::Follow::Own);
-    let asked = batch.rows(&at, &tables);
+    let asked = batch.rows_masked(&at, &masked);
     let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
-    scoped::merge(&mut held.frame, &missing, rows.frame());
+    let recorded_tables: Vec<Recorded> = to_load.iter().map(|&(table, _)| table).collect();
+    scoped::merge(&mut held.frame, &recorded_tables, rows.frame());
     held.branch = Some(held.frame.branch);
-    held.loaded.extend(missing.into_iter().map(|table| (table, table_full_mask(table))));
+    for (table, mask) in to_load {
+        if let Some((_, valid)) = held.loaded.iter_mut().find(|(held_table, _)| *held_table == table) {
+            *valid = mask;
+        } else {
+            held.loaded.push((table, mask));
+        }
+    }
     Ok(())
 }
 
 #[expect(clippy::too_many_arguments, reason = "scripted expansion needs the reader, line, scripting content, frame cache, scope, text and any pre-probed table needs")]
-fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str, pre_needed: &[Recorded]) -> Result<String, String> {
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str, pre_needed: &[Recorded], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> Result<String, String> {
     let (scope, owned) = scope;
     let cache_key: CacheKey = (owned, key.to_owned(), text.to_owned());
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
-    if !pre_needed.is_empty()
-        && let Err(error) = load_tables(reader, line, held.hour, pre_needed, held)
-    {
-        return Err(scoped::not_evaluated(key, &error.to_string()));
+    if !pre_needed.is_empty() {
+        let pre_masked: Vec<(Recorded, u64)> = pre_needed
+            .iter()
+            .filter(|table| !held.loaded.iter().any(|&(held_table, _)| held_table == **table))
+            .map(|&table| (table, mask_for_table(table, &held.seen_fields, learned)))
+            .collect();
+        if !pre_masked.is_empty()
+            && let Err(error) = load_tables_masked(reader, line, held.hour, &pre_masked, held)
+        {
+            return Err(scoped::not_evaluated(key, &error.to_string()));
+        }
     }
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
+        let seen_snapshot = &held.seen_fields;
         let mut read = |needed: &[Recorded], frame: &mut DecodedFrame| -> io::Result<()> {
-            let tables: Vec<TableId> = needed.iter().map(|&table| TableId::from(table)).collect();
+            let masked: Vec<(Recorded, u64)> = needed
+                .iter()
+                .map(|&table| (table, mask_for_table(table, seen_snapshot, learned)))
+                .collect();
+            let ask_tables: Vec<(TableId, u64)> = masked.iter().map(|&(table, mask)| (TableId::from(table), mask)).collect();
             let generation = Generation::new(0);
             let mut batch = reader.batch(&generation);
             batch.follow(recording::Follow::Own);
-            let asked = batch.rows(&at, &tables);
+            let asked = batch.rows_masked(&at, &ask_tables);
             let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
             scoped::merge(frame, needed, rows.frame());
-            for &table in needed {
-                let full = table_full_mask(table);
+            for (table, mask) in masked {
                 if let Some((_, valid)) = loaded.iter_mut().find(|(held_table, _)| *held_table == table) {
-                    *valid = full;
+                    *valid = mask;
                 } else {
-                    loaded.push((table, full));
+                    loaded.push((table, mask));
                 }
             }
             Ok(())
@@ -411,19 +497,29 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
         }
         match expanded {
             Ok((result, inputs)) => {
-                let stale = stale_tables(&held.loaded, inputs.as_ref());
+                let stale = stale_table_masks(&held.loaded, inputs.as_ref());
                 if !stale.is_empty() {
-                    for table in &stale {
-                        held.loaded.retain(|&(held_table, _)| held_table != *table);
-                        scoped::evict(&mut held.frame, *table);
+                    let mut reload: Vec<(Recorded, u64)> = Vec::with_capacity(stale.len());
+                    for (table, missing) in stale {
+                        let prev = held.loaded.iter().find(|&&(held_table, _)| held_table == table).map_or(0, |&(_, m)| m);
+                        let want = (prev | missing) & table_full_mask(table);
+                        held.loaded.retain(|&(held_table, _)| held_table != table);
+                        scoped::evict(&mut held.frame, table);
+                        reload.push((table, want));
                     }
-                    if let Err(error) = load_tables(reader, line, held.hour, &stale, held) {
+                    if let Err(error) = load_tables_masked(reader, line, held.hour, &reload, held) {
                         return Err(scoped::not_evaluated(key, &error.to_string()));
                     }
                     continue;
                 }
                 if let Some(inputs) = inputs {
                     record_seen_inputs(&mut held.seen_fields, &inputs);
+                    if let Some(learned) = learned {
+                        let mut guard = learned.lock().unwrap_or_else(PoisonError::into_inner);
+                        for &(table, mask) in &held.seen_fields {
+                            *guard.entry(table).or_insert(0) |= mask;
+                        }
+                    }
                     if let Some(footprint) = inputs.footprint() {
                         let footprint_copy = footprint.to_vec();
                         let entry = CachedExpansion { inputs, result: result.clone() };
@@ -572,46 +668,58 @@ impl ResultCache {
 
 #[derive(Default)]
 struct FramePool {
-    frames: Vec<HeldFrame>,
+    frames: Vec<(recording::Revision, i32, Arc<Mutex<HeldFrame>>)>,
 }
 
 impl FramePool {
-    fn pick(&mut self, revision: recording::Revision, hour: i32) -> usize {
-        if let Some(pos) = self.frames.iter().position(|held| held.revision == revision && held.hour == hour) {
-            let held = self.frames.remove(pos);
-            self.frames.push(held);
-            return self.frames.len() - 1;
+    fn acquire(&mut self, revision: recording::Revision, hour: i32) -> Arc<Mutex<HeldFrame>> {
+        if let Some(pos) = self.frames.iter().position(|&(rev, h, _)| rev == revision && h == hour) {
+            let entry = self.frames.remove(pos);
+            let slot = Arc::clone(&entry.2);
+            self.frames.push(entry);
+            return slot;
         }
         let nearest = self
             .frames
             .iter()
             .enumerate()
-            .filter(|(_, held)| held.revision == revision)
-            .min_by_key(|(_, held)| held.hour.abs_diff(hour))
-            .filter(|(_, held)| held.hour.abs_diff(hour) <= HELD_FRAME_SPAN as u32)
+            .filter(|(_, (rev, h, slot))| {
+                *rev == revision
+                    && Arc::strong_count(slot) == 1
+                    && h.abs_diff(hour) <= HELD_FRAME_SPAN as u32
+            })
+            .min_by_key(|(_, (_, h, _))| h.abs_diff(hour))
             .map(|(pos, _)| pos);
         if let Some(pos) = nearest {
-            let held = self.frames.remove(pos);
-            self.frames.push(held);
-            return self.frames.len() - 1;
+            let mut entry = self.frames.remove(pos);
+            entry.1 = hour;
+            let slot = Arc::clone(&entry.2);
+            self.frames.push(entry);
+            return slot;
         }
-        if self.frames.len() < HELD_FRAMES_CAP {
-            self.frames.push(HeldFrame::unread(revision, hour));
-            return self.frames.len() - 1;
+        let slot = Arc::new(Mutex::new(HeldFrame::unread(revision, hour)));
+        while self.frames.len() >= HELD_FRAMES_CAP {
+            if let Some(victim) = self.frames.iter().position(|(_, _, s)| Arc::strong_count(s) == 1) {
+                self.frames.remove(victim);
+            } else {
+                break;
+            }
         }
-        let held = self.frames.remove(0);
-        self.frames.push(held);
-        self.frames.len() - 1
+        self.frames.push((revision, hour, Arc::clone(&slot)));
+        slot
     }
 
-    fn get_mut(&mut self, index: usize) -> &mut HeldFrame {
-        &mut self.frames[index]
+    fn post_eval(&mut self, slot: &Arc<Mutex<HeldFrame>>) {
+        if let Some(keep_slot) = self.frames.iter().position(|(_, _, s)| Arc::ptr_eq(s, slot)) {
+            self.enforce_cap(keep_slot);
+        }
     }
 
     fn bytes(&self) -> usize {
         let mut seen_ptrs = HashSet::new();
         self.frames
             .iter()
+            .filter_map(|(_, _, slot)| slot.try_lock().ok())
             .map(|held| held.own_bytes().saturating_add(held.tables_bytes(&mut seen_ptrs)))
             .sum()
     }
@@ -621,9 +729,12 @@ impl FramePool {
     }
 
     fn enforce_cap_with(&mut self, mut keep_slot: usize, cap_bytes: usize) {
-        if let Some(held) = self.frames.get(keep_slot)
-            && held.total_bytes() > cap_bytes
-        {
+        let keep_over = self
+            .frames
+            .get(keep_slot)
+            .and_then(|(_, _, slot)| slot.try_lock().ok().map(|held| held.total_bytes() > cap_bytes))
+            .unwrap_or(false);
+        if keep_over {
             self.frames.remove(keep_slot);
             return;
         }
@@ -645,6 +756,40 @@ impl FramePool {
     }
 }
 
+type FlightSlot = Arc<(Mutex<Option<Result<String, String>>>, Condvar)>;
+type FlightMap = HashMap<(recording::Revision, ResultKey), FlightSlot>;
+
+struct FlightGuard<'a> {
+    map: &'a Mutex<FlightMap>,
+    key: Option<(recording::Revision, ResultKey)>,
+    slot: FlightSlot,
+    done: bool,
+}
+
+impl FlightGuard<'_> {
+    fn finish(mut self, answer: &Result<String, String>) {
+        if let Some(key) = self.key.take() {
+            self.map.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+        }
+        *self.slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer.clone());
+        self.slot.1.notify_all();
+        self.done = true;
+    }
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            if let Some(key) = self.key.take() {
+                self.map.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+            }
+            *self.slot.0.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Err("scripted text evaluation aborted".into()));
+            self.slot.1.notify_all();
+        }
+    }
+}
+
 pub(crate) struct OnLine {
     reader: Reader,
     line: Line,
@@ -652,6 +797,8 @@ pub(crate) struct OnLine {
     content: OnceLock<Result<ScriptedContent, String>>,
     frames: Mutex<FramePool>,
     results: Mutex<ResultCache>,
+    in_flight: Mutex<FlightMap>,
+    learned_fields: Mutex<HashMap<Recorded, u64>>,
     release_gen: AtomicU64,
 }
 
@@ -665,6 +812,8 @@ impl OnLine {
             content: OnceLock::new(),
             frames: Mutex::new(FramePool::default()),
             results: Mutex::new(ResultCache::new(revision)),
+            in_flight: Mutex::new(HashMap::new()),
+            learned_fields: Mutex::new(HashMap::new()),
             release_gen: AtomicU64::new(0),
         }
     }
@@ -687,8 +836,44 @@ impl ScriptedSource for OnLine {
         if let Some(cached) = self.results.lock().unwrap_or_else(PoisonError::into_inner).get(revision, &result_key) {
             return cached;
         }
-        let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
-        let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
+        let flight_key = (revision, result_key.clone());
+        let guard = {
+            let mut flights = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = flights.get(&flight_key).cloned() {
+                drop(flights);
+                let mut state = existing.0.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if let Some(ans) = state.as_ref() {
+                        return ans.clone();
+                    }
+                    state = existing.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            let slot: FlightSlot = Arc::new((Mutex::new(None), Condvar::new()));
+            flights.insert(flight_key.clone(), Arc::clone(&slot));
+            FlightGuard {
+                map: &self.in_flight,
+                key: Some(flight_key),
+                slot,
+                done: false,
+            }
+        };
+        let scripting = match self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why)) {
+            Ok(s) => s,
+            Err(e) => {
+                let res = Err(e);
+                guard.finish(&res);
+                return res;
+            }
+        };
+        let content = match content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why)) {
+            Ok(c) => c,
+            Err(e) => {
+                let res = Err(e);
+                guard.finish(&res);
+                return res;
+            }
+        };
         let occurrence;
         let eval_scope = match scope {
             dataset::Scope::Country(slot) => Scope::Country(slot),
@@ -704,17 +889,17 @@ impl ScriptedSource for OnLine {
         let answer = if needed.is_empty() {
             probed
         } else {
-            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-            let slot = guard.pick(revision, hour);
+            let slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner).acquire(revision, hour);
             let out = recording::run_inline(|| {
-                let held = guard.get_mut(slot);
+                let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+                expand_on(&self.reader, &self.line, &scripting, content, &mut held, (eval_scope, owned), key, text, &needed, Some(&self.learned_fields))
             });
+            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
             if self.release_gen.load(Ordering::Acquire) != gen_before {
                 guard.clear();
             } else {
-                guard.enforce_cap(slot);
+                guard.post_eval(&slot);
             }
             out
         };
@@ -722,6 +907,8 @@ impl ScriptedSource for OnLine {
         if self.release_gen.load(Ordering::Acquire) == gen_before {
             results.insert(revision, result_key, answer.clone());
         }
+        drop(results);
+        guard.finish(&answer);
         answer
     }
 
@@ -735,6 +922,12 @@ impl ScriptedSource for OnLine {
         self.release_gen.fetch_add(1, Ordering::AcqRel);
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.results.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    fn warm(&self) {
+        if let Ok(scripting) = self.localised.scripting() {
+            let _ = content_of(&self.content, &scripting);
+        }
     }
 }
 
@@ -800,16 +993,24 @@ mod tests {
     fn frame_pool_separates_live_and_historical_hours() {
         let rev = recording::Revision { number: 1, length: 100, root: [0; 16] };
         let mut pool = FramePool::default();
-        let live = pool.pick(rev, 60_812_000);
-        assert_eq!(pool.get_mut(live).hour, 60_812_000);
-        let hist = pool.pick(rev, 60_811_000);
+        let live = pool.acquire(rev, 60_812_000);
+        assert_eq!(live.lock().unwrap().hour, 60_812_000);
+        pool.post_eval(&live);
+        drop(live);
+        let hist = pool.acquire(rev, 60_811_000);
+        assert_eq!(hist.lock().unwrap().hour, 60_811_000);
+        pool.post_eval(&hist);
+        drop(hist);
         assert_eq!(pool.frames.len(), 2, "far historical hour gets its own held frame");
-        assert_eq!(pool.get_mut(hist).hour, 60_811_000);
-        let near_hist = pool.pick(rev, 60_811_024);
-        assert_eq!(pool.frames.len(), 2, "nearby historical hour reuses the historical frame instead of allocating");
-        assert_eq!(pool.get_mut(near_hist).hour, 60_811_000);
-        let back_live = pool.pick(rev, 60_812_000);
-        assert_eq!(pool.get_mut(back_live).hour, 60_812_000, "live hour frame stays intact");
+        let near_hist = pool.acquire(rev, 60_811_024);
+        assert_eq!(near_hist.lock().unwrap().hour, 60_811_000, "nearby historical hour reuses the historical frame instead of allocating");
+        pool.post_eval(&near_hist);
+        drop(near_hist);
+        assert_eq!(pool.frames.len(), 2);
+        let back_live = pool.acquire(rev, 60_812_000);
+        assert_eq!(back_live.lock().unwrap().hour, 60_812_000, "live hour frame stays intact");
+        pool.post_eval(&back_live);
+        drop(back_live);
     }
 
     #[test]
@@ -950,7 +1151,8 @@ mod tests {
         shared_copy.frame.tables[Recorded::Countries.index()] = large.frame.tables[Recorded::Countries.index()].clone();
         shared_copy.loaded.push((Recorded::Countries, table_full_mask(Recorded::Countries)));
         let large_bytes = large.total_bytes();
-        let mut pool = FramePool { frames: vec![large, shared_copy] };
+        let wrap = |f: HeldFrame| (f.revision, f.hour, Arc::new(Mutex::new(f)));
+        let mut pool = FramePool { frames: vec![wrap(large), wrap(shared_copy)] };
         let combined = pool.bytes();
         assert!(
             combined < large_bytes * 2,
@@ -962,15 +1164,15 @@ mod tests {
         let f3 = make_frame(30, 60);
         let single_bytes = f1.total_bytes();
         let cap = single_bytes + single_bytes / 2;
-        pool = FramePool { frames: vec![f1, f2, f3] };
+        pool = FramePool { frames: vec![wrap(f1), wrap(f2), wrap(f3)] };
         pool.enforce_cap_with(2, cap);
         assert_eq!(pool.frames.len(), 1, "aggregate cap evicts older frames to stay within cap");
-        assert_eq!(pool.frames[0].hour, 30, "kept slot is retained");
+        assert_eq!(pool.frames[0].1, 30, "kept slot is retained");
         assert!(pool.bytes() <= cap);
 
         let huge = make_frame(40, 200);
         let small_cap = huge.total_bytes() / 2;
-        pool = FramePool { frames: vec![huge] };
+        pool = FramePool { frames: vec![wrap(huge)] };
         pool.enforce_cap_with(0, small_cap);
         assert!(pool.frames.is_empty(), "single oversized frame must not be retained");
 

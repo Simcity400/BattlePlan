@@ -1,5 +1,32 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 
 use std::sync::OnceLock;
 
@@ -69,48 +96,43 @@ pub struct Sweep<'s, 'f> {
 
 const PART_ROWS: usize = 8;
 
-struct BuildingLevels {
-    province: Result<HashMap<(u32, u32), i16>, String>,
-    state: Result<HashMap<(u32, u32), i16>, String>,
+struct BuildingLevels<'f> {
+    province: Result<&'f [replay_data::rows::BuildingRow], String>,
+    state: Result<&'f [replay_data::rows::BuildingRow], String>,
 }
 
-impl BuildingLevels {
-    fn read(world: &World<'_>) -> Self {
+impl<'f> BuildingLevels<'f> {
+    fn read(world: &World<'f>) -> Self {
         let frame = world.frame();
         let province = frame
             .complete::<tables::ProvinceBuildings>()
-            .map(|rows| {
-                let mut map = HashMap::with_capacity(rows.len());
-                for row in rows {
-                    map.insert((row.location, row.building_type), row.level);
-                }
-                map
-            })
             .map_err(|error| error.to_string());
         let state = frame
             .complete::<tables::StateBuildings>()
-            .map(|rows| {
-                let mut map = HashMap::with_capacity(rows.len());
-                for row in rows {
-                    map.insert((row.location, row.building_type), row.level);
-                }
-                map
-            })
             .map_err(|error| error.to_string());
         Self { province, state }
     }
 
     fn level(&self, scope: &RaidScope) -> Result<i32, String> {
-        let map = if scope.building_flags & 1 != 0 {
+        let table = if scope.building_flags & 1 != 0 {
             &self.province
         } else {
             &self.state
         };
-        match map {
-            Ok(levels) => Ok(levels
-                .get(&(scope.building_location, scope.building_type))
-                .copied()
-                .map_or(0, i32::from)),
+        match table {
+            Ok(rows) => {
+                let target = (scope.building_location, scope.building_type);
+                let found = if rows.len() <= 256 {
+                    rows.iter()
+                        .rfind(|row| (row.location, row.building_type) == target)
+                        .map(|row| row.level)
+                } else {
+                    rows.binary_search_by_key(&target, |row| (row.location, row.building_type))
+                        .ok()
+                        .map(|at| rows[at].level)
+                };
+                Ok(found.map_or(0, i32::from))
+            }
             Err(reason) => Err(reason.clone()),
         }
     }
@@ -181,14 +203,15 @@ struct Status<'s, 'f> {
     allowed: Allowed,
     unlocked: BTreeMap<usize, Eval>,
     unlocked_types: Vec<usize>,
-    buildings: HashMap<u32, Result<&'s BuildingType, String>>,
-    levels: Option<BuildingLevels>,
-    by_building: HashMap<u32, Vec<usize>>,
-    by_province: HashMap<u32, Vec<usize>>,
+    buildings: FastMap<u32, Result<&'s BuildingType, String>>,
+    levels: Option<BuildingLevels<'f>>,
+    by_building: FastMap<u32, Vec<usize>>,
+    by_province: FastMap<u32, Vec<usize>>,
     state_kinds: Vec<usize>,
     leader_kinds: Vec<usize>,
     country_only_show: Vec<bool>,
-    country_show: HashMap<(usize, Option<u32>), Eval>,
+    country_show: FastMap<(usize, Option<u32>), Eval>,
+    target_countries: Vec<Option<Result<Option<u32>, String>>>,
     launcher: super::launch::Launcher<'s, 'f>,
 }
 
@@ -266,30 +289,83 @@ impl<'s, 'f> Sweep<'s, 'f> {
         }
         let allowed = allowed_types(assets, world, ours, &mut out.reasons);
         let country = Scopes::of(Scope::Country(ours));
-        let unlocked: BTreeMap<usize, Eval> = allowed
-            .types
-            .keys()
-            .map(|&index| {
-                let kind = &assets.catalog.types[index];
-                let unlock = world
-                    .evaluate(&kind.visible, country)
-                    .and(|| category_admits_unlock(assets, world, ours, kind))
-                    .and(|| match (kind.fire_only_once, used.contains(&index)) {
-                        (true, true) => Eval::False,
-                        (true, false) if used_refused.is_some() => Eval::unknown(format!(
-                            "a used raid type may be this one: {}",
-                            used_refused.as_deref().unwrap_or_default()
-                        )),
-                        _ => Eval::True,
-                    });
-                (index, unlock)
-            })
-            .collect();
+        let allowed_keys: Vec<usize> = allowed.types.keys().copied().collect();
+        let mut category_unlocks: HashMap<&str, Eval> = HashMap::new();
+        for &index in &allowed_keys {
+            if let Some(name) = assets.catalog.types[index].category.as_deref() {
+                category_unlocks.entry(name).or_insert_with(|| {
+                    category_admits_unlock(assets, world, ours, &assets.catalog.types[index])
+                });
+            }
+        }
+        let cat_eval = |index: usize| -> Eval {
+            let kind = &assets.catalog.types[index];
+            match kind.category.as_deref() {
+                Some(name) => category_unlocks.get(name).cloned().unwrap_or(Eval::True),
+                None => Eval::unknown(format!("raid type {} has no category", kind.name)),
+            }
+        };
+        let unlocked: BTreeMap<usize, Eval> = if allowed_keys.len() >= 4 && out.workers.threads() > 1 {
+            let parts = out.workers.threads().min(allowed_keys.len()).max(1);
+            let discovery = replay_frame::frame::Discovery::current();
+            let chunks: Vec<&[usize]> = allowed_keys.chunks(allowed_keys.len().div_ceil(parts)).collect();
+            let built: Vec<OnceLock<(Vec<(usize, Eval)>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
+            out.workers.run(chunks.len(), &|part| {
+                let (res, found) = discovery.run(|| {
+                    chunks[part]
+                        .iter()
+                        .map(|&index| {
+                            let kind = &assets.catalog.types[index];
+                            let unlock = world
+                                .evaluate(&kind.visible, country)
+                                .and(|| cat_eval(index))
+                                .and(|| match (kind.fire_only_once, used.contains(&index)) {
+                                    (true, true) => Eval::False,
+                                    (true, false) if used_refused.is_some() => Eval::unknown(format!(
+                                        "a used raid type may be this one: {}",
+                                        used_refused.as_deref().unwrap_or_default()
+                                    )),
+                                    _ => Eval::True,
+                                });
+                            (index, unlock)
+                        })
+                        .collect()
+                });
+                let _ = built[part].set((res, found));
+            });
+            let mut map = BTreeMap::new();
+            for part in built {
+                if let Some((items, found)) = part.into_inner() {
+                    replay_frame::frame::Discovery::credit(found);
+                    map.extend(items);
+                }
+            }
+            map
+        } else {
+            allowed_keys
+                .into_iter()
+                .map(|index| {
+                    let kind = &assets.catalog.types[index];
+                    let unlock = world
+                        .evaluate(&kind.visible, country)
+                        .and(|| cat_eval(index))
+                        .and(|| match (kind.fire_only_once, used.contains(&index)) {
+                            (true, true) => Eval::False,
+                            (true, false) if used_refused.is_some() => Eval::unknown(format!(
+                                "a used raid type may be this one: {}",
+                                used_refused.as_deref().unwrap_or_default()
+                            )),
+                            _ => Eval::True,
+                        });
+                    (index, unlock)
+                })
+                .collect()
+        };
         let unlocked_types: Vec<usize> = unlocked
             .iter()
             .filter_map(|(&index, eval)| (*eval != Eval::False).then_some(index))
             .collect();
-        let mut buildings = HashMap::new();
+        let mut buildings = FastMap::default();
         for row in targets {
             let token = row.scope.building_type;
             if token != 0 {
@@ -298,8 +374,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     .or_insert_with(|| assets.building(world, token));
             }
         }
-        let mut by_building: HashMap<u32, Vec<usize>> = HashMap::with_capacity(buildings.len());
-        let mut by_province: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut by_building: FastMap<u32, Vec<usize>> =
+            FastMap::with_capacity_and_hasher(buildings.len(), Default::default());
+        let mut by_province: FastMap<u32, Vec<usize>> = FastMap::default();
         let mut state_kinds = Vec::new();
         let mut leader_kinds = Vec::new();
         for &index in &unlocked_types {
@@ -370,22 +447,59 @@ impl<'s, 'f> Sweep<'s, 'f> {
         });
         let levels = needs_levels.then(|| BuildingLevels::read(world));
         let scripted = &assets.trigger_content.triggers.scripted;
-        let country_only_show: Vec<bool> = assets
-            .catalog
-            .types
-            .iter()
-            .map(|kind| {
-                let mut visited = std::collections::HashSet::new();
-                !items_use_target_location(&kind.show_target, scripted, &mut visited)
-            })
-            .collect();
+        let country_only_show = assets.country_only_show.get_or_init(|| {
+            assets
+                .catalog
+                .types
+                .iter()
+                .map(|kind| {
+                    let mut visited = std::collections::HashSet::new();
+                    !items_use_target_location(&kind.show_target, scripted, &mut visited)
+                })
+                .collect()
+        });
         let mut unique_countries: BTreeSet<Option<u32>> = BTreeSet::new();
-        for row in targets {
-            if row.valid != 0
-                && let Ok(country) = target_country(world, &row.scope)
-                && country != Some(ours)
+        let target_countries: Vec<Option<Result<Option<u32>, String>>> = if targets.len() >= 128 {
+            let parts = out.workers.threads().min(targets.len().div_ceil(64)).max(1);
+            if parts > 1 {
+                let discovery = replay_frame::frame::Discovery::current();
+                let chunks: Vec<&[RaidTargetStatusRow]> = targets.chunks(targets.len().div_ceil(parts)).collect();
+                let built: Vec<OnceLock<(Vec<Option<Result<Option<u32>, String>>>, _)>> =
+                    chunks.iter().map(|_| OnceLock::new()).collect();
+                out.workers.run(chunks.len(), &|part| {
+                    let (res, found) = discovery.run(|| {
+                        chunks[part]
+                            .iter()
+                            .map(|row| (row.valid != 0).then(|| target_country(world, &row.scope)))
+                            .collect()
+                    });
+                    let _ = built[part].set((res, found));
+                });
+                let mut flat = Vec::with_capacity(targets.len());
+                for part in built {
+                    if let Some((items, found)) = part.into_inner() {
+                        replay_frame::frame::Discovery::credit(found);
+                        flat.extend(items);
+                    }
+                }
+                flat
+            } else {
+                targets
+                    .iter()
+                    .map(|row| (row.valid != 0).then(|| target_country(world, &row.scope)))
+                    .collect()
+            }
+        } else {
+            targets
+                .iter()
+                .map(|row| (row.valid != 0).then(|| target_country(world, &row.scope)))
+                .collect()
+        };
+        for entry in &target_countries {
+            if let Some(Ok(country)) = entry
+                && *country != Some(ours)
             {
-                unique_countries.insert(country);
+                unique_countries.insert(*country);
             }
         }
         let pairs: Vec<(usize, Option<u32>)> = unlocked_types
@@ -394,9 +508,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .filter(|&index| country_only_show.get(index).copied().unwrap_or(false))
             .flat_map(|index| unique_countries.iter().copied().map(move |c| (index, c)))
             .collect();
-        let mut country_show = HashMap::with_capacity(pairs.len());
+        let mut country_show = FastMap::with_capacity_and_hasher(pairs.len(), Default::default());
         if !pairs.is_empty() {
-            let parts = out.workers.threads().min(pairs.len().div_ceil(32)).max(1);
+            let parts = out.workers.threads().min(pairs.len().div_ceil(8)).max(1);
             if parts > 1 {
                 let discovery = replay_frame::frame::Discovery::current();
                 let chunks: Vec<&[(usize, Option<u32>)]> = pairs.chunks(pairs.len().div_ceil(parts)).collect();
@@ -434,6 +548,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 }
             }
         }
+        let launcher = super::launch::Launcher::new(assets, world, ours, paths);
         out.status = Some(Status {
             allowed,
             unlocked,
@@ -444,9 +559,10 @@ impl<'s, 'f> Sweep<'s, 'f> {
             by_province,
             state_kinds,
             leader_kinds,
-            country_only_show,
+            country_only_show: country_only_show.clone(),
             country_show,
-            launcher: super::launch::Launcher::new(assets, world, ours, paths),
+            target_countries,
+            launcher,
         });
         out
     }
@@ -471,7 +587,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             Some(hour) if parts > 1 => self.split(status, hour, rows, parts),
             _ => {
                 let local = status.launcher.local();
-                let mut memo = HashMap::new();
+                let mut memo = FastMap::default();
                 let shown: Vec<Shown> = rows
                     .iter()
                     .map(|&at| self.shown(status, at, &mut memo))
@@ -485,15 +601,19 @@ impl<'s, 'f> Sweep<'s, 'f> {
         &self,
         status: &Status<'s, 'f>,
         at: usize,
-        memo: &mut HashMap<(usize, Option<u32>), Eval>,
+        memo: &mut FastMap<(usize, Option<u32>), Eval>,
     ) -> Shown {
         let row = &self.targets[at];
         if row.valid == 0 {
             return Shown::Done((Ok(Vec::new()), Eval::False));
         }
+        let country = match status.target_countries.get(at).and_then(Option::as_ref) {
+            Some(cached) => cached.clone(),
+            None => target_country(self.world, &row.scope),
+        };
         let target = Target {
             row,
-            country: target_country(self.world, &row.scope),
+            country,
         };
         let candidates: &[usize] = if row.scope.building_type != 0 {
             status
@@ -562,7 +682,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let shown: Vec<OnceLock<(Vec<Shown>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
             let (items, found) = discovery.run(|| {
-                let mut memo = HashMap::new();
+                let mut memo = FastMap::default();
                 chunks[part]
                     .iter()
                     .map(|&at| self.shown(status, at, &mut memo))
@@ -810,11 +930,11 @@ fn shown_types(
     allowed: &Allowed,
     unlocked: &BTreeMap<usize, Eval>,
     unlocked_types: &[usize],
-    buildings: &HashMap<u32, Result<&BuildingType, String>>,
-    levels: Option<&BuildingLevels>,
+    buildings: &FastMap<u32, Result<&BuildingType, String>>,
+    levels: Option<&BuildingLevels<'_>>,
     country_only_show: &[bool],
-    country_show: &HashMap<(usize, Option<u32>), Eval>,
-    memo: &mut HashMap<(usize, Option<u32>), Eval>,
+    country_show: &FastMap<(usize, Option<u32>), Eval>,
+    memo: &mut FastMap<(usize, Option<u32>), Eval>,
     target: &Target<'_>,
 ) -> Shown {
     let row = target.row;
@@ -853,28 +973,34 @@ fn shown_types(
     if allowed.uncertain.is_empty() && unlocked_types.is_empty() {
         return Shown::Done((Ok(Vec::new()), Eval::False));
     }
-    let from_country = target.country.clone().ok().flatten();
-    let scopes = Scopes {
-        cursor: None,
-        root: Scope::Country(ours),
-        this: Scope::Country(ours),
-        prev: None,
-        from: from_country.map(Scope::Country),
-        target_state: target_state(world, scope),
-        target_province: [
-            scope.province,
-            if scope.building_type != 0 && scope.building_flags & 1 != 0 {
-                scope.building_location
-            } else {
-                0
-            },
-            scope.leader_province,
-        ]
-        .into_iter()
-        .find(|&id| id != 0),
-        target_leader: (scope.leader_reference != 0).then_some(scope.leader_reference),
-        unknown: Default::default(),
-        bare: false,
+    let from_country = match &target.country {
+        Ok(country) => *country,
+        Err(_) => None,
+    };
+    let mut scopes_cache: Option<Scopes> = None;
+    let get_scopes = |cache: &mut Option<Scopes>| -> Scopes {
+        *cache.get_or_insert_with(|| Scopes {
+            cursor: None,
+            root: Scope::Country(ours),
+            this: Scope::Country(ours),
+            prev: None,
+            from: from_country.map(Scope::Country),
+            target_state: target_state(world, scope),
+            target_province: [
+                scope.province,
+                if scope.building_type != 0 && scope.building_flags & 1 != 0 {
+                    scope.building_location
+                } else {
+                    0
+                },
+                scope.leader_province,
+            ]
+            .into_iter()
+            .find(|&id| id != 0),
+            target_leader: (scope.leader_reference != 0).then_some(scope.leader_reference),
+            unknown: Default::default(),
+            bare: false,
+        })
     };
     let mut row_cache = RowMatchCache::default();
     let mut shown = Vec::new();
@@ -902,19 +1028,25 @@ fn shown_types(
         let kind = &assets.catalog.types[index];
         let country_only = country_only_show.get(index).copied().unwrap_or(false);
         let pre_show = if country_only {
-            let show_val = if let Some(cached) = country_show.get(&(index, from_country)) {
-                cached.clone()
+            if let Some(cached) = country_show.get(&(index, from_country)) {
+                if *cached == Eval::False {
+                    continue;
+                }
+                Some(cached.clone())
             } else if let Some(cached) = memo.get(&(index, from_country)) {
-                cached.clone()
+                if *cached == Eval::False {
+                    continue;
+                }
+                Some(cached.clone())
             } else {
+                let scopes = get_scopes(&mut scopes_cache);
                 let v = world.evaluate(&kind.show_target, scopes);
                 memo.insert((index, from_country), v.clone());
-                v
-            };
-            if show_val == Eval::False {
-                continue;
+                if v == Eval::False {
+                    continue;
+                }
+                Some(v)
             }
-            Some(show_val)
         } else {
             None
         };
@@ -922,7 +1054,10 @@ fn shown_types(
             .and(|| unlocked[&index].clone())
             .and(|| match pre_show {
                 Some(show_val) => show_val,
-                None => world.evaluate(&kind.show_target, scopes),
+                None => {
+                    let scopes = get_scopes(&mut scopes_cache);
+                    world.evaluate(&kind.show_target, scopes)
+                }
             });
         match result {
             Eval::True => shown.push(index),
@@ -932,8 +1067,11 @@ fn shown_types(
             }
         }
     }
+    if shown.is_empty() && unknown.is_empty() {
+        return Shown::Done((Ok(Vec::new()), Eval::False));
+    }
     Shown::Launch {
-        scopes,
+        scopes: get_scopes(&mut scopes_cache),
         shown,
         unknown,
     }
@@ -1016,7 +1154,7 @@ fn matches<'a>(
     kind: &'a RaidType,
     scope: &RaidScope,
     building: Option<&Result<&BuildingType, String>>,
-    levels: Option<&BuildingLevels>,
+    levels: Option<&BuildingLevels<'_>>,
     cache: &mut RowMatchCache<'a>,
 ) -> Eval {
     let mut result = Eval::False;
@@ -1090,7 +1228,7 @@ fn building_matches(
     selector: &BuildingSelector,
     scope: &RaidScope,
     building: &Result<&BuildingType, String>,
-    levels: Option<&BuildingLevels>,
+    levels: Option<&BuildingLevels<'_>>,
     cache: &mut RowMatchCache<'_>,
 ) -> Eval {
     let building = match building {

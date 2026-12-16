@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use replay_data::rows::{Recorded, TableId};
 
-use crate::definitions::{Continent, ContinentFact, IconDesigner, IconOwner, IconPlace, RecordedIcon, VariantIconQuery};
+use crate::definitions::{Continent, ContinentFact, IconDesigner, IconOwner, IconPlace, RecordedIcon, Shared, VariantIconQuery};
 use crate::fold::{self, In, Input};
 
 pub const CAPITAL_FLAG: u64 = 1 << 6;
@@ -114,7 +114,7 @@ fn technology_tag_of(facts: &impl IconFacts, slot: u32, own_handle: u32) -> Resu
     }
 }
 
-pub(crate) fn designer(facts: &impl IconFacts, creator: u32) -> Result<Option<IconDesigner>, String> {
+pub(crate) fn designer(facts: &impl IconFacts, creator: u32) -> Result<Option<Shared<IconDesigner>>, String> {
     if (creator as i32) <= 0 {
         return Ok(None);
     }
@@ -122,18 +122,18 @@ pub(crate) fn designer(facts: &impl IconFacts, creator: u32) -> Result<Option<Ic
     let (ideology, culture) = facts.ruling_and_culture(slot).ok_or_else(|| format!("variant creator {creator} has no recorded appearance"))?;
     let ideology = ideology.ok_or("the creator's ruling party is unknown at this hour: not recorded, or its token is not text")?;
     let culture = culture.ok_or("the creator's graphical culture is not recorded")?;
-    Ok(Some(IconDesigner {
+    Ok(Some(Shared::new(IconDesigner {
         place: facts.place(creator),
         ideology: ideology.filter(|token| !token.is_empty()).map(str::to_owned),
         culture: culture.to_owned(),
-    }))
+    })))
 }
 
-fn owner(facts: &impl IconFacts, variant: &Variant<'_>) -> Result<Option<IconOwner>, String> {
+fn owner(facts: &impl IconFacts, variant: &Variant<'_>) -> Result<Option<Shared<IconOwner>>, String> {
     owner_of(facts, variant.creator, variant.origin)
 }
 
-pub(crate) fn owner_of(facts: &impl IconFacts, creator: u32, origin: u32) -> Result<Option<IconOwner>, String> {
+pub(crate) fn owner_of(facts: &impl IconFacts, creator: u32, origin: u32) -> Result<Option<Shared<IconOwner>>, String> {
     let (raw, slot) = if (origin as i32) > 0 {
         let slot = facts.link(origin).ok_or_else(|| format!("variant origin {} has no country link", origin))?;
         (origin, slot)
@@ -168,7 +168,7 @@ pub(crate) fn owner_of(facts: &impl IconFacts, creator: u32, origin: u32) -> Res
         Some(culture) => Ok((!culture.is_empty()).then(|| culture.to_owned())),
         None => Err(format!("{} has no recorded appearance, so its 2D culture is unknown", tag.as_deref().unwrap_or("the country"))),
     });
-    Ok(Some(IconOwner { place: facts.place(raw), technology_tag: technology_tag_of(facts, slot, raw), tag, culture_2d }))
+    Ok(Some(Shared::new(IconOwner { place: facts.place(raw), technology_tag: technology_tag_of(facts, slot, raw), tag, culture_2d })))
 }
 
 pub const INPUTS: [Input; 8] = [

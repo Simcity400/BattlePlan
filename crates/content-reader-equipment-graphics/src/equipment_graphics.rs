@@ -58,7 +58,7 @@ pub struct Context<'a> {
     pub capital_continent: Result<Option<&'a str>, &'a str>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Bucket {
     Default,
     Country(String),
@@ -123,37 +123,73 @@ impl Limit {
             })
             .collect()
     }
-
-    fn holds(&self, has_dlc: &impl Fn(&str) -> Option<bool>) -> Result<bool, String> {
-        match self {
-            Self::Dlc(name) => {
-                has_dlc(name).ok_or_else(|| format!("DLC availability is unknown for {name}"))
-            }
-            Self::All(inner) => all(inner, has_dlc),
-            Self::Any(inner) => {
-                for limit in inner {
-                    if limit.holds(has_dlc)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            Self::Not(inner) => {
-                for limit in inner {
-                    if limit.holds(has_dlc)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-            Self::Unsupported(name) => Err(format!("unsupported empty-scope predicate {name}")),
-        }
-    }
 }
 
-fn all(limits: &[Limit], has_dlc: &impl Fn(&str) -> Option<bool>) -> Result<bool, String> {
-    for limit in limits {
-        if !limit.holds(has_dlc)? {
+fn eval_limit_item(
+    item: &Item,
+    has_dlc: &impl Fn(&str) -> Option<bool>,
+) -> io::Result<bool> {
+    let name = key(item)?;
+    if item.operator != Operator::Equals {
+        return Err(io::Error::other(format!(
+            "unsupported empty-scope predicate {name} {}",
+            String::from_utf8_lossy(item.operator.text())
+        )));
+    }
+    let kw = item.keyword();
+    if let Some(kw) = kw {
+        if kw.is("has_dlc") {
+            let Some(dlc) = item.value.scalar_str().filter(|d| !d.starts_with('@')) else {
+                return Err(io::Error::other(format!(
+                    "unsupported empty-scope predicate has_dlc {:?}",
+                    item.value
+                )));
+            };
+            return has_dlc(dlc).ok_or_else(|| {
+                io::Error::other(format!("DLC availability is unknown for {dlc}"))
+            });
+        }
+        if kw.is("and")
+            && let Value::Block(inner) = &item.value
+        {
+            return eval_limit_items(inner, has_dlc);
+        }
+        if kw.is("or")
+            && let Value::Block(inner) = &item.value
+        {
+            for sub in inner {
+                if eval_limit_item(sub, has_dlc)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if kw.is("not")
+            && let Value::Block(inner) = &item.value
+        {
+            for sub in inner {
+                if eval_limit_item(sub, has_dlc)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+    } else if item.key_quoted {
+        return Err(io::Error::other(format!(
+            "unsupported empty-scope predicate quoted {name:?} (no built-in token)"
+        )));
+    }
+    Err(io::Error::other(format!(
+        "unsupported empty-scope predicate {name}"
+    )))
+}
+
+fn eval_limit_items(
+    items: &[Item],
+    has_dlc: &impl Fn(&str) -> Option<bool>,
+) -> io::Result<bool> {
+    for item in items {
+        if !eval_limit_item(item, has_dlc)? {
             return Ok(false);
         }
     }
@@ -164,7 +200,10 @@ pub fn empty_scope_condition(
     items: &[Item],
     has_dlc: impl Fn(&str) -> Option<bool>,
 ) -> io::Result<bool> {
-    all(&Limit::parse(items)?, &has_dlc).map_err(io::Error::other)
+    if items.is_empty() {
+        return Ok(true);
+    }
+    eval_limit_items(items, &has_dlc)
 }
 
 pub trait PoolLimits {
@@ -177,7 +216,7 @@ impl<F: Fn(&str) -> Option<bool>> PoolLimits for F {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Pool {
     id: usize,
     weight: i64,
@@ -229,7 +268,11 @@ impl Pool {
 
     fn matches(&self, context: &Context<'_>) -> bool {
         let accepts = |allowed: &BTreeSet<String>, value: Option<&str>| {
-            allowed.is_empty() || allowed.contains(&value.unwrap_or_default().to_ascii_lowercase())
+            if allowed.is_empty() {
+                return true;
+            }
+            let val = value.unwrap_or_default();
+            allowed.iter().any(|s| s.eq_ignore_ascii_case(val))
         };
         accepts(&self.subunits, context.subunit)
             && accepts(&self.ideologies, context.ideology)
@@ -310,11 +353,89 @@ impl Names {
         default_map: &crate::terrain::DefaultMap,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
+        let continent_file = default_map.file("continent")?;
+        if !layers.shows_visual_mods() {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("equipment_graphics/names_bin/v1");
+            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_str(&continent_file);
+            let (countries, continents, warning): (BTreeSet<String>, BTreeSet<String>, Option<String>) =
+                layers.cached_bytes_lazy(
+                    "equipment_graphics",
+                    "names_bin",
+                    1,
+                    hasher.finish(),
+                    |layers| {
+                        let (index_res, continent_res) = std::thread::scope(|scope| {
+                            use content_reader_layers::parallel::{join, spawn};
+                            let t_cont = spawn(scope, || {
+                                layers
+                                    .read(&continent_file)
+                                    .and_then(|bytes| context::continent_names(&bytes))
+                            });
+                            let idx = crate::country_tags::country_tag_index(layers);
+                            (idx, join(t_cont))
+                        });
+                        let index = index_res?;
+                        let warning = index.warning();
+                        let countries: BTreeSet<String> = index.files.into_keys().collect();
+                        let continents: BTreeSet<String> = continent_res?.into_iter().collect();
+                        Ok((countries, continents, warning))
+                    },
+                    |(countries, continents, warning): &(BTreeSet<String>, BTreeSet<String>, Option<String>)| {
+                        let countries = countries.clone();
+                        let continents = continents.clone();
+                        let warning = warning.clone();
+                        Some(move || {
+                            let mut out = Vec::with_capacity(countries.len() * 8 + continents.len() * 12 + 32);
+                            put_u32(&mut out, countries.len() as u32);
+                            for c in &countries {
+                                put_str(&mut out, c);
+                            }
+                            put_u32(&mut out, continents.len() as u32);
+                            for c in &continents {
+                                put_str(&mut out, c);
+                            }
+                            match &warning {
+                                Some(w) => {
+                                    out.push(1);
+                                    put_str(&mut out, w);
+                                }
+                                None => out.push(0),
+                            }
+                            Some(out)
+                        })
+                    },
+                    |bytes| {
+                        let mut pos = 0;
+                        let n_countries = get_u32(bytes, &mut pos)? as usize;
+                        let mut countries = BTreeSet::new();
+                        for _ in 0..n_countries {
+                            countries.insert(get_str(bytes, &mut pos)?);
+                        }
+                        let n_continents = get_u32(bytes, &mut pos)? as usize;
+                        let mut continents = BTreeSet::new();
+                        for _ in 0..n_continents {
+                            continents.insert(get_str(bytes, &mut pos)?);
+                        }
+                        let warning = match get_u8(bytes, &mut pos)? {
+                            0 => None,
+                            1 => Some(get_str(bytes, &mut pos)?),
+                            _ => return None,
+                        };
+                        (pos == bytes.len()).then_some((countries, continents, warning))
+                    },
+                )?;
+            if let Some(w) = warning {
+                warnings.push(w);
+            }
+            return Ok(Self { countries, continents });
+        }
         let index = crate::country_tags::country_tag_index(layers)?;
         warnings.extend(index.warning());
         Ok(Self {
             countries: index.files.into_keys().collect(),
-            continents: context::continent_names(&layers.read(&default_map.file("continent")?)?)?
+            continents: context::continent_names(&layers.read(&continent_file)?)?
                 .into_iter()
                 .collect(),
         })
@@ -325,21 +446,39 @@ impl Names {
             return Some(Bucket::Default);
         }
         let key = std::str::from_utf8(parser::c_string(key)).ok()?;
-        let folded = key.to_ascii_lowercase();
-        if self.continents.contains(&folded) {
-            return Some(Bucket::Continent(folded));
-        }
         if key.len() == 3 {
-            let tag = key.to_ascii_uppercase();
+            let b = key.as_bytes();
+            let lower_buf = [
+                b[0].to_ascii_lowercase(),
+                b[1].to_ascii_lowercase(),
+                b[2].to_ascii_lowercase(),
+            ];
+            if let Ok(folded) = std::str::from_utf8(&lower_buf)
+                && self.continents.contains(folded)
+            {
+                return Some(Bucket::Continent(folded.to_owned()));
+            }
+            let upper_buf = [
+                b[0].to_ascii_uppercase(),
+                b[1].to_ascii_uppercase(),
+                b[2].to_ascii_uppercase(),
+            ];
+            let tag = std::str::from_utf8(&upper_buf).ok()?;
             return self
                 .countries
-                .contains(&tag)
-                .then_some(Bucket::Country(tag));
+                .contains(tag)
+                .then(|| Bucket::Country(tag.to_owned()));
         }
-        match key.split('_').collect::<Vec<_>>()[..] {
-            ["FACTION", tag] if tag.len() == 3 => Some(Bucket::Faction(tag.to_owned())),
-            _ => None,
+        if let Some(tag) = key.strip_prefix("FACTION_")
+            && tag.len() == 3
+            && !tag.contains('_')
+        {
+            return Some(Bucket::Faction(tag.to_owned()));
         }
+        let folded = key.to_ascii_lowercase();
+        self.continents
+            .contains(&folded)
+            .then_some(Bucket::Continent(folded))
     }
 }
 
@@ -351,12 +490,12 @@ enum Node {
     Pool,
 }
 
-fn document(bytes: &[u8], names: &Names, key_names: &KeyNames) -> io::Result<Vec<Item>> {
+fn document(bytes: &[u8], names: &Names, key_names: Option<&KeyNames>) -> io::Result<Vec<Item>> {
     let read = native::read(
         bytes,
         native::Mode::SkipMark,
         native::Top::File(Node::File),
-        Some(key_names),
+        key_names,
         &mut |node, field| match node {
             Node::File => match names.bucket(&field.key.text, field.keyword_is("default")) {
                 Some(_) => Shape::Object(Node::Bucket),
@@ -381,9 +520,9 @@ fn document(bytes: &[u8], names: &Names, key_names: &KeyNames) -> io::Result<Vec
 }
 
 impl Content {
-    pub fn load(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
+    pub fn load_shared(layers: &ResolvedLayers, names: &Names) -> io::Result<Arc<Self>> {
         if layers.shows_visual_mods() {
-            return Self::read(layers, names);
+            return Self::read(layers, names).map(Arc::new);
         }
         let mut key = Vec::new();
         for roster in [&names.countries, &names.continents] {
@@ -393,24 +532,144 @@ impl Content {
             }
         }
         layers.retained_recorded_product("equipment graphic pools", 1, &key, |layers| Self::read(layers, names))
-            .map(|content| content.as_ref().clone())
+    }
+
+    pub fn load(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
+        Self::load_shared(layers, names).map(|content| content.as_ref().clone())
     }
 
     fn read(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
-        let mut content = Self::default();
-        let key_names = layers.key_names()?;
-        let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
-        let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
-            let bytes = path.read_uncovered(layers)?;
-            document(&bytes, names, &key_names)
-                .map_err(|error| invalid(format!("{path}: {error}")))
-        });
-        for (path, items) in paths.iter().zip(parsed) {
-            content
-                .read_document(&items?, names, &path.text())
-                .map_err(|error| invalid(format!("{path}: {error}")))?;
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("equipment_graphics/pools_bin/v2");
+        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_u8(u8::from(layers.shows_visual_mods()));
+        for roster in [&names.countries, &names.continents] {
+            hasher.update_u64(roster.len() as u64);
+            for name in roster {
+                hasher.update_str(name);
+            }
         }
-        Ok(content)
+        let (buckets, pool_count) = layers.cached_bytes_lazy(
+            "equipment_graphics",
+            "pools_bin",
+            2,
+            hasher.finish(),
+            |layers| {
+                let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
+                let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
+                enum FastOrSlow {
+                    Fast(Vec<(Bucket, Vec<(String, Vec<Pool>)>)>, usize),
+                    Slow(Content),
+                    Retry(content_reader_layers::content::Bytes),
+                }
+                let first: Vec<io::Result<FastOrSlow>> =
+                    layers.scan_paths_uncovered_indexed(&raw_paths, |idx, bytes| {
+                        let path = &paths[idx];
+                        let path_text = path.text();
+                        if let Some((entries, count)) = Self::try_read_fast_flat(bytes, names, &path_text) {
+                            return Ok(FastOrSlow::Fast(entries, count));
+                        }
+                        match document(bytes, names, None) {
+                            Ok(items) => {
+                                let mut local = Self::default();
+                                local
+                                    .read_document(&items, names, &path_text)
+                                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+                                Ok(FastOrSlow::Slow(local))
+                            }
+                            Err(_) => Ok(FastOrSlow::Retry(content_reader_layers::content::Bytes::from(bytes.to_vec()))),
+                        }
+                    })?;
+                let mut partials: Vec<Option<FastOrSlow>> = Vec::with_capacity(paths.len());
+                let mut retries: Vec<(usize, content_reader_layers::content::Bytes)> = Vec::new();
+                for (idx, item) in first.into_iter().enumerate() {
+                    match item? {
+                        FastOrSlow::Retry(bytes) => {
+                            partials.push(None);
+                            retries.push((idx, bytes));
+                        }
+                        done => partials.push(Some(done)),
+                    }
+                }
+                if !retries.is_empty() {
+                    let kn = layers.key_names()?;
+                    let retried: Vec<io::Result<(usize, Self)>> =
+                        content_reader_layers::parallel::map(&retries, |(idx, bytes)| {
+                            let path = &paths[*idx];
+                            let items = document(bytes, names, Some(&kn))
+                                .map_err(|error| invalid(format!("{path}: {error}")))?;
+                            let mut local = Self::default();
+                            local
+                                .read_document(&items, names, &path.text())
+                                .map_err(|error| invalid(format!("{path}: {error}")))?;
+                            Ok((*idx, local))
+                        });
+                    for entry in retried {
+                        let (idx, local) = entry?;
+                        partials[idx] = Some(FastOrSlow::Slow(local));
+                    }
+                }
+                let mut merged: BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>> = BTreeMap::new();
+                let mut pool_count = 0usize;
+                for part in partials.into_iter().flatten() {
+                    match part {
+                        FastOrSlow::Fast(entries, count) => {
+                            let base = pool_count;
+                            pool_count += count;
+                            for (bucket, eqs) in entries {
+                                let dst = merged.entry(bucket).or_default();
+                                for (eq, mut pools) in eqs {
+                                    for pool in &mut pools {
+                                        pool.id += base;
+                                    }
+                                    match dst.entry(eq) {
+                                        std::collections::btree_map::Entry::Vacant(v) => {
+                                            v.insert(pools);
+                                        }
+                                        std::collections::btree_map::Entry::Occupied(mut o) => {
+                                            o.get_mut().extend(pools);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        FastOrSlow::Slow(part) => {
+                            let base = pool_count;
+                            pool_count += part.pool_count;
+                            let part_buckets = Arc::try_unwrap(part.buckets).unwrap_or_else(|arc| (*arc).clone());
+                            for (bucket, eqs) in part_buckets {
+                                let dst = merged.entry(bucket).or_default();
+                                for (eq, mut pools) in eqs {
+                                    for pool in &mut pools {
+                                        pool.id += base;
+                                    }
+                                    match dst.entry(eq) {
+                                        std::collections::btree_map::Entry::Vacant(v) => {
+                                            v.insert(pools);
+                                        }
+                                        std::collections::btree_map::Entry::Occupied(mut o) => {
+                                            o.get_mut().extend(pools);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        FastOrSlow::Retry(_) => {}
+                    }
+                }
+                Ok((Arc::new(merged), pool_count))
+            },
+            |(buckets, pool_count)| {
+                let buckets = Arc::clone(buckets);
+                let pool_count = *pool_count;
+                Some(move || Some(encode_pools(&buckets, pool_count)))
+            },
+            |bytes| decode_pools(bytes).map(|(b, n)| (Arc::new(b), n)),
+        )?;
+        Ok(Self {
+            buckets,
+            pool_count,
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -425,9 +684,319 @@ impl Content {
             ..KeyNames::default()
         };
         for text in texts {
-            content.read_document(&document(text, names, &key_names)?, names, "fixture")?;
+            content.read_document(&document(text, names, Some(&key_names))?, names, "fixture")?;
         }
         Ok(content)
+    }
+
+    fn try_read_fast_flat(
+        input: &[u8],
+        names: &Names,
+        file: &str,
+    ) -> Option<(Vec<(Bucket, Vec<(String, Vec<Pool>)>)>, usize)> {
+        if input.contains(&b'@') || input.contains(&b'$') {
+            return None;
+        }
+        let bytes = input.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(input);
+        let len = bytes.len();
+        let mut pos = 0usize;
+
+        #[inline]
+        fn skip_ws(bytes: &[u8], pos: &mut usize) {
+            let len = bytes.len();
+            while *pos < len {
+                let b = bytes[*pos];
+                if b <= b' ' {
+                    *pos += 1;
+                } else if b == b'#' {
+                    *pos += 1;
+                    while *pos < len && bytes[*pos] != b'\n' {
+                        *pos += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        #[inline]
+        fn read_atom<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<(&'a [u8], bool)> {
+            skip_ws(bytes, pos);
+            if *pos >= bytes.len() {
+                return None;
+            }
+            let b = bytes[*pos];
+            if b == b'"' {
+                *pos += 1;
+                let start = *pos;
+                while *pos < bytes.len() {
+                    let c = bytes[*pos];
+                    if c == b'\\' {
+                        return None;
+                    }
+                    if c == b'"' {
+                        let slice = &bytes[start..*pos];
+                        *pos += 1;
+                        return Some((slice, true));
+                    }
+                    *pos += 1;
+                }
+                return None;
+            }
+            if matches!(b, b'{' | b'}' | b'=' | b'<' | b'>' | b'!') {
+                return None;
+            }
+            let start = *pos;
+            while *pos < bytes.len() {
+                let c = bytes[*pos];
+                if c <= b' ' || matches!(c, b'#' | b'{' | b'}' | b'=' | b'<' | b'>' | b'!' | b'"') {
+                    break;
+                }
+                *pos += 1;
+            }
+            (*pos > start).then_some((&bytes[start..*pos], false))
+        }
+
+        #[inline]
+        fn expect_eq(bytes: &[u8], pos: &mut usize) -> Option<()> {
+            skip_ws(bytes, pos);
+            if *pos < bytes.len() && bytes[*pos] == b'=' {
+                *pos += 1;
+                if *pos < bytes.len() && matches!(bytes[*pos], b'=' | b'?') {
+                    return None;
+                }
+                Some(())
+            } else {
+                None
+            }
+        }
+
+        #[inline]
+        fn expect_byte(bytes: &[u8], pos: &mut usize, want: u8) -> Option<()> {
+            skip_ws(bytes, pos);
+            if *pos < bytes.len() && bytes[*pos] == want {
+                *pos += 1;
+                Some(())
+            } else {
+                None
+            }
+        }
+
+        fn skip_block_body(bytes: &[u8], pos: &mut usize) -> Option<()> {
+            let mut depth = 1usize;
+            while *pos < bytes.len() {
+                let b = bytes[*pos];
+                if b == b'#' {
+                    *pos += 1;
+                    while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                        *pos += 1;
+                    }
+                } else if b == b'"' {
+                    *pos += 1;
+                    while *pos < bytes.len() {
+                        let c = bytes[*pos];
+                        if c == b'\\' {
+                            return None;
+                        }
+                        *pos += 1;
+                        if c == b'"' {
+                            break;
+                        }
+                    }
+                } else if b == b'{' {
+                    depth += 1;
+                    *pos += 1;
+                } else if b == b'}' {
+                    depth -= 1;
+                    *pos += 1;
+                    if depth == 0 {
+                        return Some(());
+                    }
+                } else {
+                    *pos += 1;
+                }
+            }
+            None
+        }
+
+        fn skip_value(bytes: &[u8], pos: &mut usize) -> Option<()> {
+            skip_ws(bytes, pos);
+            if *pos >= bytes.len() {
+                return None;
+            }
+            if bytes[*pos] == b'{' {
+                *pos += 1;
+                skip_block_body(bytes, pos)
+            } else {
+                let _ = read_atom(bytes, pos)?;
+                Some(())
+            }
+        }
+
+        fn read_string_list(bytes: &[u8], pos: &mut usize, fold: bool, out: &mut impl Extend<String>) -> Option<()> {
+            expect_byte(bytes, pos, b'{')?;
+            loop {
+                skip_ws(bytes, pos);
+                if *pos >= bytes.len() {
+                    return None;
+                }
+                if bytes[*pos] == b'}' {
+                    *pos += 1;
+                    return Some(());
+                }
+                let (tok, _) = read_atom(bytes, pos)?;
+                let s = std::str::from_utf8(parser::c_string(tok)).ok()?;
+                if fold {
+                    out.extend(std::iter::once(s.to_ascii_lowercase()));
+                } else {
+                    out.extend(std::iter::once(s.to_owned()));
+                }
+            }
+        }
+
+        let mut out_buckets: Vec<(Bucket, Vec<(String, Vec<Pool>)>)> = Vec::new();
+        let mut pool_count = 0usize;
+        loop {
+            skip_ws(bytes, &mut pos);
+            if pos >= len {
+                return Some((out_buckets, pool_count));
+            }
+            let (bucket_tok, bucket_quoted) = read_atom(bytes, &mut pos)?;
+            expect_eq(bytes, &mut pos)?;
+            let Some(bucket) = names.bucket(
+                bucket_tok,
+                !bucket_quoted && bucket_tok.eq_ignore_ascii_case(b"default"),
+            ) else {
+                skip_value(bytes, &mut pos)?;
+                continue;
+            };
+            expect_byte(bytes, &mut pos, b'{')?;
+            let mut eqs: Vec<(String, Vec<Pool>)> = Vec::new();
+            loop {
+                skip_ws(bytes, &mut pos);
+                if pos >= len {
+                    return None;
+                }
+                if bytes[pos] == b'}' {
+                    pos += 1;
+                    break;
+                }
+                let (eq_tok, _) = read_atom(bytes, &mut pos)?;
+                expect_eq(bytes, &mut pos)?;
+                skip_ws(bytes, &mut pos);
+                if pos >= len {
+                    return None;
+                }
+                if bytes[pos] != b'{' {
+                    let _ = read_atom(bytes, &mut pos)?;
+                    continue;
+                }
+                pos += 1;
+                let eq_key = std::str::from_utf8(parser::c_string(eq_tok)).ok()?.to_ascii_lowercase();
+                let mut pools: Vec<Pool> = Vec::new();
+                loop {
+                    skip_ws(bytes, &mut pos);
+                    if pos >= len {
+                        return None;
+                    }
+                    if bytes[pos] == b'}' {
+                        pos += 1;
+                        break;
+                    }
+                    let (item_tok, item_quoted) = read_atom(bytes, &mut pos)?;
+                    expect_eq(bytes, &mut pos)?;
+                    if item_quoted || !item_tok.eq_ignore_ascii_case(b"pool") {
+                        skip_value(bytes, &mut pos)?;
+                        continue;
+                    }
+                    skip_ws(bytes, &mut pos);
+                    if pos >= len {
+                        return None;
+                    }
+                    if bytes[pos] != b'{' {
+                        let _ = read_atom(bytes, &mut pos)?;
+                        continue;
+                    }
+                    pos += 1;
+                    let mut pool = Pool {
+                        file: file.to_owned(),
+                        ..Pool::default()
+                    };
+                    loop {
+                        skip_ws(bytes, &mut pos);
+                        if pos >= len {
+                            return None;
+                        }
+                        if bytes[pos] == b'}' {
+                            pos += 1;
+                            break;
+                        }
+                        let (field_tok, field_quoted) = read_atom(bytes, &mut pos)?;
+                        expect_eq(bytes, &mut pos)?;
+                        if field_quoted {
+                            skip_value(bytes, &mut pos)?;
+                            continue;
+                        }
+                        if field_tok.eq_ignore_ascii_case(b"icons") {
+                            skip_ws(bytes, &mut pos);
+                            if pos < len && bytes[pos] == b'{' {
+                                read_string_list(bytes, &mut pos, false, &mut pool.icons)?;
+                            } else {
+                                skip_value(bytes, &mut pos)?;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"models") {
+                            skip_ws(bytes, &mut pos);
+                            if pos < len && bytes[pos] == b'{' {
+                                read_string_list(bytes, &mut pos, false, &mut pool.models)?;
+                            } else {
+                                skip_value(bytes, &mut pos)?;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"weight") {
+                            let (val, _) = read_atom(bytes, &mut pos)?;
+                            if let Some(v) = script_fixed5(val) {
+                                pool.weight = v;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"models_weight") {
+                            let (val, _) = read_atom(bytes, &mut pos)?;
+                            if let Some(v) = script_fixed5(val) {
+                                pool.models_weight = v;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"icons_weight") {
+                            let (val, _) = read_atom(bytes, &mut pos)?;
+                            if let Some(v) = script_fixed5(val) {
+                                pool.icons_weight = v;
+                            }
+                        } else if field_tok.eq_ignore_ascii_case(b"sub_units") {
+                            read_string_list(bytes, &mut pos, true, &mut pool.subunits)?;
+                        } else if field_tok.eq_ignore_ascii_case(b"ideologies") {
+                            read_string_list(bytes, &mut pos, true, &mut pool.ideologies)?;
+                        } else if field_tok.eq_ignore_ascii_case(b"cultures") {
+                            read_string_list(bytes, &mut pos, true, &mut pool.cultures)?;
+                        } else if field_tok.eq_ignore_ascii_case(b"limit") {
+                            expect_byte(bytes, &mut pos, b'{')?;
+                            let inner_start = pos;
+                            skip_block_body(bytes, &mut pos)?;
+                            let inner_end = pos - 1;
+                            let doc = parser::parse(&bytes[inner_start..inner_end]).ok()?;
+                            pool.limit.extend(doc.items);
+                        } else {
+                            skip_value(bytes, &mut pos)?;
+                        }
+                    }
+                    if !pool.models.is_empty() || !pool.icons.is_empty() {
+                        pool.id = pool_count;
+                        pool_count += 1;
+                        pools.push(pool);
+                    }
+                }
+                if !pools.is_empty() {
+                    eqs.push((eq_key, pools));
+                }
+            }
+            if !eqs.is_empty() {
+                out_buckets.push((bucket, eqs));
+            }
+        }
     }
 
     fn read_document(&mut self, items: &[Item], names: &Names, file: &str) -> io::Result<()> {
@@ -640,6 +1209,70 @@ impl Content {
             Pool::icons_weight,
             |pool| pool.icons.as_slice(),
         )
+    }
+
+    pub fn find_icon_known_continent<T>(
+        &self,
+        context: &Context<'_>,
+        has_dlc: impl Fn(&str) -> Option<bool>,
+        mut accept: impl FnMut(&str) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        let Ok(continent) = context.capital_continent else {
+            return Ok(None);
+        };
+        let mut buckets: Vec<(Bucket, u8)> = Vec::with_capacity(4 + context.faction_tags.len());
+        if let Some(country) = context.country {
+            buckets.push((Bucket::Country(country.to_owned()), 0_u8));
+            for tag in context.faction_tags {
+                buckets.push((Bucket::Faction(tag.clone()), 0_u8));
+            }
+            if let Some(continent) = continent {
+                buckets.push((Bucket::Continent(continent.to_ascii_lowercase()), 1_u8));
+            }
+        }
+        buckets.push((Bucket::Default, 2_u8));
+        let mut contexts: [Option<(&str, Option<&str>)>; 2] = [Some((context.equipment, context.archetype)), None];
+        if let Some(family) = context.family
+            && family.0 != context.equipment
+        {
+            contexts[1] = Some(family);
+        }
+        let mut known_pools: Vec<(&Pool, i64)> = Vec::new();
+        for (equipment, archetype) in contexts.into_iter().flatten() {
+            for (bucket, _) in &buckets {
+                let Some(definitions) = self.buckets.get(bucket) else {
+                    continue;
+                };
+                for name in [Some(equipment), archetype].into_iter().flatten() {
+                    let Some(pools) = get_lower(definitions, name) else {
+                        continue;
+                    };
+                    for pool in pools
+                        .iter()
+                        .rev()
+                        .filter(|pool| !pool.icons.is_empty() && pool.matches(context))
+                    {
+                        if has_dlc.holds(pool.id, &pool.limit).map_err(|reason| {
+                            format!(
+                                "equipment graphics pool for {name} in {}: {reason}",
+                                pool.file
+                            )
+                        })? {
+                            known_pools.push((pool, pool.icons_weight()));
+                        }
+                    }
+                }
+            }
+        }
+        known_pools.sort_by_key(|&(_, weight)| std::cmp::Reverse(weight));
+        for (pool, _) in known_pools {
+            for item in pool.icons.iter().rev() {
+                if let Some(found) = accept(item)? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn relevant_icon_continents(
@@ -1127,6 +1760,324 @@ fn folded_strings(value: &Value) -> io::Result<Vec<String>> {
         .collect())
 }
 
+fn get_lower<'a, V>(map: &'a BTreeMap<String, V>, name: &str) -> Option<&'a V> {
+    if name.bytes().all(|b| !b.is_ascii_uppercase()) {
+        return map.get(name);
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, &b) in buf.iter_mut().zip(bytes) {
+            *dst = b.to_ascii_lowercase();
+        }
+        if let Ok(lower) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return map.get(lower);
+        }
+    }
+    map.get(&name.to_ascii_lowercase())
+}
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend(v.to_le_bytes());
+}
+
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    put_u32(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    put_bytes(out, s.as_bytes());
+}
+
+fn put_str_list(out: &mut Vec<u8>, list: &[String]) {
+    put_u32(out, list.len() as u32);
+    for s in list {
+        put_str(out, s);
+    }
+}
+
+fn put_str_set(out: &mut Vec<u8>, set: &BTreeSet<String>) {
+    put_u32(out, set.len() as u32);
+    for s in set {
+        put_str(out, s);
+    }
+}
+
+fn put_item(out: &mut Vec<u8>, item: &Item) {
+    match &item.key {
+        Some(k) => {
+            out.push(1);
+            put_bytes(out, k);
+        }
+        None => out.push(0),
+    }
+    out.push(u8::from(item.key_quoted));
+    out.push(match item.operator {
+        Operator::Equals => 0,
+        Operator::Less => 1,
+        Operator::Greater => 2,
+    });
+    out.push(match item.kind {
+        parser::Kind::Bare => 0,
+        parser::Kind::Quoted => 1,
+        parser::Kind::Equals => 2,
+        parser::Kind::Less => 3,
+        parser::Kind::Greater => 4,
+        parser::Kind::Open => 5,
+        parser::Kind::Close => 6,
+        parser::Kind::Other => 7,
+        parser::Kind::End => 8,
+        parser::Kind::Comment => 9,
+        parser::Kind::Code => 10,
+    });
+    match &item.value {
+        Value::Scalar(b) => {
+            out.push(0);
+            put_bytes(out, b);
+        }
+        Value::Block(items) => {
+            out.push(1);
+            put_u32(out, items.len() as u32);
+            for sub in items {
+                put_item(out, sub);
+            }
+        }
+        Value::Tagged { tag, items } => {
+            out.push(2);
+            put_bytes(out, tag);
+            put_u32(out, items.len() as u32);
+            for sub in items {
+                put_item(out, sub);
+            }
+        }
+    }
+}
+
+fn encode_pools(
+    buckets: &BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>>,
+    pool_count: usize,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pool_count.saturating_mul(160) + 1024);
+    out.extend((pool_count as u64).to_le_bytes());
+    put_u32(&mut out, buckets.len() as u32);
+    for (bucket, eqs) in buckets {
+        match bucket {
+            Bucket::Default => out.push(0),
+            Bucket::Country(s) => {
+                out.push(1);
+                put_str(&mut out, s);
+            }
+            Bucket::Faction(s) => {
+                out.push(2);
+                put_str(&mut out, s);
+            }
+            Bucket::Continent(s) => {
+                out.push(3);
+                put_str(&mut out, s);
+            }
+        }
+        put_u32(&mut out, eqs.len() as u32);
+        for (eq, pools) in eqs {
+            put_str(&mut out, eq);
+            put_u32(&mut out, pools.len() as u32);
+            for pool in pools {
+                out.extend((pool.id as u64).to_le_bytes());
+                out.extend(pool.weight.to_le_bytes());
+                out.extend(pool.models_weight.to_le_bytes());
+                out.extend(pool.icons_weight.to_le_bytes());
+                put_str_list(&mut out, &pool.icons);
+                put_str_list(&mut out, &pool.models);
+                put_str_set(&mut out, &pool.subunits);
+                put_str_set(&mut out, &pool.ideologies);
+                put_str_set(&mut out, &pool.cultures);
+                put_u32(&mut out, pool.limit.len() as u32);
+                for item in &pool.limit {
+                    put_item(&mut out, item);
+                }
+                put_str(&mut out, &pool.file);
+            }
+        }
+    }
+    out
+}
+
+fn get_u8(bytes: &[u8], pos: &mut usize) -> Option<u8> {
+    let v = *bytes.get(*pos)?;
+    *pos += 1;
+    Some(v)
+}
+
+fn get_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+    let end = pos.checked_add(4)?;
+    let raw: [u8; 4] = bytes.get(*pos..end)?.try_into().ok()?;
+    *pos = end;
+    Some(u32::from_le_bytes(raw))
+}
+
+fn get_u64(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let end = pos.checked_add(8)?;
+    let raw: [u8; 8] = bytes.get(*pos..end)?.try_into().ok()?;
+    *pos = end;
+    Some(u64::from_le_bytes(raw))
+}
+
+fn get_i64(bytes: &[u8], pos: &mut usize) -> Option<i64> {
+    Some(get_u64(bytes, pos)? as i64)
+}
+
+fn get_bytes(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    let len = get_u32(bytes, pos)? as usize;
+    let end = pos.checked_add(len)?;
+    let slice = bytes.get(*pos..end)?;
+    *pos = end;
+    Some(slice.to_vec())
+}
+
+fn get_str(bytes: &[u8], pos: &mut usize) -> Option<String> {
+    let len = get_u32(bytes, pos)? as usize;
+    let end = pos.checked_add(len)?;
+    let slice = bytes.get(*pos..end)?;
+    *pos = end;
+    std::str::from_utf8(slice).ok().map(str::to_owned)
+}
+
+fn get_str_list(bytes: &[u8], pos: &mut usize) -> Option<Vec<String>> {
+    let len = get_u32(bytes, pos)? as usize;
+    let mut out = Vec::with_capacity(len.min(4096));
+    for _ in 0..len {
+        out.push(get_str(bytes, pos)?);
+    }
+    Some(out)
+}
+
+fn get_str_set(bytes: &[u8], pos: &mut usize) -> Option<BTreeSet<String>> {
+    let len = get_u32(bytes, pos)? as usize;
+    let mut out = BTreeSet::new();
+    for _ in 0..len {
+        out.insert(get_str(bytes, pos)?);
+    }
+    Some(out)
+}
+
+fn get_item(bytes: &[u8], pos: &mut usize) -> Option<Item> {
+    let key = match get_u8(bytes, pos)? {
+        0 => None,
+        1 => Some(get_bytes(bytes, pos)?),
+        _ => return None,
+    };
+    let key_quoted = get_u8(bytes, pos)? != 0;
+    let operator = match get_u8(bytes, pos)? {
+        0 => Operator::Equals,
+        1 => Operator::Less,
+        2 => Operator::Greater,
+        _ => return None,
+    };
+    let kind = match get_u8(bytes, pos)? {
+        0 => parser::Kind::Bare,
+        1 => parser::Kind::Quoted,
+        2 => parser::Kind::Equals,
+        3 => parser::Kind::Less,
+        4 => parser::Kind::Greater,
+        5 => parser::Kind::Open,
+        6 => parser::Kind::Close,
+        7 => parser::Kind::Other,
+        8 => parser::Kind::End,
+        9 => parser::Kind::Comment,
+        10 => parser::Kind::Code,
+        _ => return None,
+    };
+    let value = match get_u8(bytes, pos)? {
+        0 => Value::Scalar(get_bytes(bytes, pos)?),
+        1 => {
+            let len = get_u32(bytes, pos)? as usize;
+            let mut items = Vec::with_capacity(len.min(1024));
+            for _ in 0..len {
+                items.push(get_item(bytes, pos)?);
+            }
+            Value::Block(items)
+        }
+        2 => {
+            let tag = get_bytes(bytes, pos)?;
+            let len = get_u32(bytes, pos)? as usize;
+            let mut items = Vec::with_capacity(len.min(1024));
+            for _ in 0..len {
+                items.push(get_item(bytes, pos)?);
+            }
+            Value::Tagged { tag, items }
+        }
+        _ => return None,
+    };
+    Some(Item {
+        key,
+        key_quoted,
+        operator,
+        value,
+        kind,
+    })
+}
+
+fn decode_pools(
+    bytes: &[u8],
+) -> Option<(BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>>, usize)> {
+    let mut pos = 0;
+    let pool_count = usize::try_from(get_u64(bytes, &mut pos)?).ok()?;
+    let bucket_len = get_u32(bytes, &mut pos)? as usize;
+    let mut buckets = BTreeMap::new();
+    for _ in 0..bucket_len {
+        let bucket = match get_u8(bytes, &mut pos)? {
+            0 => Bucket::Default,
+            1 => Bucket::Country(get_str(bytes, &mut pos)?),
+            2 => Bucket::Faction(get_str(bytes, &mut pos)?),
+            3 => Bucket::Continent(get_str(bytes, &mut pos)?),
+            _ => return None,
+        };
+        let eq_len = get_u32(bytes, &mut pos)? as usize;
+        let mut eqs = BTreeMap::new();
+        for _ in 0..eq_len {
+            let eq = get_str(bytes, &mut pos)?;
+            let pools_len = get_u32(bytes, &mut pos)? as usize;
+            let mut pools = Vec::with_capacity(pools_len.min(1024));
+            for _ in 0..pools_len {
+                let id = usize::try_from(get_u64(bytes, &mut pos)?).ok()?;
+                let weight = get_i64(bytes, &mut pos)?;
+                let models_weight = get_i64(bytes, &mut pos)?;
+                let icons_weight = get_i64(bytes, &mut pos)?;
+                let icons = get_str_list(bytes, &mut pos)?;
+                let models = get_str_list(bytes, &mut pos)?;
+                let subunits = get_str_set(bytes, &mut pos)?;
+                let ideologies = get_str_set(bytes, &mut pos)?;
+                let cultures = get_str_set(bytes, &mut pos)?;
+                let limit_len = get_u32(bytes, &mut pos)? as usize;
+                let mut limit = Vec::with_capacity(limit_len.min(1024));
+                for _ in 0..limit_len {
+                    limit.push(get_item(bytes, &mut pos)?);
+                }
+                let file = get_str(bytes, &mut pos)?;
+                pools.push(Pool {
+                    id,
+                    weight,
+                    models_weight,
+                    icons_weight,
+                    icons,
+                    models,
+                    subunits,
+                    ideologies,
+                    cultures,
+                    limit,
+                    file,
+                });
+            }
+            eqs.insert(eq, pools);
+        }
+        buckets.insert(bucket, eqs);
+    }
+    if pos != bytes.len() {
+        return None;
+    }
+    Some((buckets, pool_count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,7 +2126,7 @@ mod tests {
             ..KeyNames::default()
         };
         content.read_document(
-            &document(text, &names(), &key_names)?,
+            &document(text, &names(), Some(&key_names))?,
             &names(),
             "graphic_db/a.txt",
         )?;
@@ -1204,7 +2155,7 @@ mod tests {
         let items = document(
             b"default = { plane = { pool = { limit = { EST = { always = yes } } } } }",
             &names(),
-            &key_names,
+            Some(&key_names),
         )
         .unwrap();
         let mut fields = items.as_slice();
@@ -1864,5 +2815,66 @@ mod tests {
             missing_continent_asset.aircraft_override(&unknown, &(|_: &str| Some(true)), |_| false),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn two_files_assign_distinct_pool_ids_for_opposite_limits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        content_reader_script::test_game::enter();
+        let unique = format!(
+            "bp-eq-gfx-pool-ids-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let root = std::env::temp_dir().join(unique);
+        let dir = root.join("gfx/interface/equipmentdesigner/graphic_db");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("00_first.txt"),
+            br#"
+            GER = {
+                tank_1 = {
+                    pool = {
+                        limit = { has_dlc = "dlc_a" }
+                        models = { model_a }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("01_second.txt"),
+            br#"
+            GER = {
+                tank_1 = {
+                    pool = {
+                        limit = { has_dlc = "dlc_b" }
+                        models = { model_b }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        let layers = ResolvedLayers::from_folders(&[(root.as_path(), &[][..])]).unwrap();
+        let names = Names {
+            countries: ["GER".to_owned()].into(),
+            continents: Default::default(),
+        };
+        let loaded = Content::load(&layers, &names).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(loaded.pool_count, 2);
+        let pools = loaded
+            .buckets
+            .get(&Bucket::Country("GER".to_owned()))
+            .and_then(|eqs| eqs.get("tank_1"))
+            .expect("merged tank_1 pools");
+        assert_eq!(pools.len(), 2);
+        assert_ne!(pools[0].id, pools[1].id);
+        assert_eq!(pools[0].id, 0);
+        assert_eq!(pools[1].id, 1);
     }
 }

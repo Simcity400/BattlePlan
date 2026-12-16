@@ -206,6 +206,46 @@ fn network_moved(old: &RailNetwork, new: &RailNetwork) -> BTreeSet<u32> {
 
 const STANDING: [TableId; 2] = [TableId::ProvinceSupply, TableId::NavalBases];
 
+struct RestartInput {
+    tables: Tables,
+    net: Tables,
+    network: Option<RailNetwork>,
+    standing: [Option<Standing>; STANDING.len()],
+    statuses: HashMap<usize, Option<Status>>,
+    tokens: Vec<(u32, u128, Option<Vec<u8>>)>,
+}
+
+impl RestartInput {
+    fn from_mirrors(mirrors: &Mirrors, columns: &Columns, network: Option<RailNetwork>) -> Self {
+        let mut tokens = Vec::new();
+        if let (Some(variants), Some(lex)) = (mirrors.get(TableId::VariantDefinitions), mirrors.get(TableId::LexicalTokens)) {
+            let mut seen: HashSet<u32> = HashSet::with_capacity(256);
+            for slot in variants.rows() {
+                let tok = variants.number(columns.equipment_token, slot).value().unwrap_or(0);
+                if tok == 0 || !seen.insert(tok) {
+                    continue;
+                }
+                let key = u128::from(tok);
+                if let Some(lex_slot) = lex.slot(key) {
+                    let slice = match lex.text(columns.literal, lex_slot) {
+                        Cell::Value(id) => lex.string(id).map(<[u8]>::to_vec),
+                        _ => None,
+                    };
+                    tokens.push((lex_slot, key, slice));
+                }
+            }
+        }
+        Self {
+            tables: Tables::from_mirrors(mirrors, &shapes(columns)),
+            net: Tables::from_mirrors(mirrors, &network_shapes(columns)),
+            network,
+            standing: STANDING.map(|table| mirrors.get(table).map(Standing::of)),
+            statuses: WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect(),
+            tokens,
+        }
+    }
+}
+
 struct Work {
     columns: Columns,
     ours: Option<u32>,
@@ -238,24 +278,23 @@ fn native_of(tables: &Tables, columns: &Columns, ours: Option<u32>) -> Option<u3
 }
 
 impl Work {
-    fn new(content: &Arc<dyn Yard>, mirrors: &Mirrors, columns: Columns, ours: Option<u32>) -> Self {
-        let tables = Tables::from_mirrors(mirrors, &shapes(&columns));
-        let net = Tables::from_mirrors(mirrors, &network_shapes(&columns));
-        let network = network_of(&net, &columns);
-        let whole = native_of(&tables, &columns, ours);
-        let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, mirrors, whole));
+    fn new(content: &Arc<dyn Yard>, mirrors: &Mirrors, columns: Columns, ours: Option<u32>, network: Option<RailNetwork>) -> Self {
+        let input = RestartInput::from_mirrors(mirrors, &columns, network);
+        let network = input.network.unwrap_or_else(|| network_of(&input.net, &columns));
+        let whole = native_of(&input.tables, &columns, ours);
+        let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, &input.tables, &input.standing, whole, input.tokens));
         let mut work = Self {
             columns,
             ours,
-            tables,
-            standing: STANDING.map(|table| mirrors.get(table).map(Standing::of)),
+            tables: input.tables,
+            standing: input.standing,
             whole,
             natives_moved: false,
-            statuses: WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect(),
+            statuses: input.statuses,
             dirty: Default::default(),
             batch: Batch::default(),
             maker,
-            net,
+            net: input.net,
             network,
             net_stale: false,
         };
@@ -263,17 +302,27 @@ impl Work {
         work
     }
 
-    fn restart(&mut self, mirrors: &Mirrors) {
-        self.tables = Tables::from_mirrors(mirrors, &shapes(&self.columns));
-        self.net = Tables::from_mirrors(mirrors, &network_shapes(&self.columns));
-        self.net_stale = true;
-        self.standing = STANDING.map(|table| mirrors.get(table).map(Standing::of));
-        self.statuses = WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect();
+    fn restart(&mut self, input: RestartInput, ours: Option<u32>) {
+        self.ours = ours;
+        self.tables = input.tables;
+        self.net = input.net;
+        match input.network {
+            Some(network) => {
+                self.network = network;
+                self.net_stale = false;
+            }
+            None => {
+                self.network = network_of(&self.net, &self.columns);
+                self.net_stale = false;
+            }
+        }
+        self.standing = input.standing;
+        self.statuses = input.statuses;
         self.read_whole(false);
         self.dirty = Default::default();
         self.natives_moved = false;
         self.batch.drop_rows();
-        self.maker.restart(mirrors, &self.columns, self.whole);
+        self.maker.restart(&self.tables, &self.standing, &self.columns, self.whole, ours, input.tokens);
     }
 
     fn refresh_network(&mut self) {
@@ -373,11 +422,20 @@ impl Work {
         if std::mem::take(&mut self.natives_moved) && self.whole_native() != self.whole {
             self.read_whole(true);
         }
+        let lex = self.tables.get(TableId::LexicalTokens);
         for (at, &table) in ROWS.iter().enumerate() {
             let slots = std::mem::take(&mut self.dirty[at]);
             let Some(rows) = self.tables.get(table) else { continue };
             for slot in slots {
                 self.batch.copy(table, slot, rows, &self.columns, self.whole);
+                if table == TableId::VariantDefinitions
+                    && let Some(lex) = lex
+                    && let Some(tok) = rows.number(self.columns.equipment_token, slot).value()
+                    && tok != 0
+                    && let Some(lex_slot) = lex.slot(u128::from(tok))
+                {
+                    self.batch.copy(TableId::LexicalTokens, lex_slot, lex, &self.columns, self.whole);
+                }
             }
         }
         let metas = ROWS.iter().map(|&table| (table, Meta::of_table(self.tables.get(table)))).chain(STANDING.iter().zip(&self.standing).map(|(&table, standing)| (table, Meta::of_standing(standing.as_ref())))).collect();
@@ -390,8 +448,8 @@ impl Work {
 }
 
 enum Job {
-    Reset { epoch: u64, work: Box<Work>, stamp: Option<Hour> },
-    Restart { epoch: u64, mirrors: Box<Mirrors>, stamp: Option<Hour> },
+    Reset { epoch: u64, work: Box<Work>, stamp: Option<Hour>, carry: bool },
+    Restart { epoch: u64, input: Box<RestartInput>, ours: Option<u32>, stamp: Option<Hour>, carry: bool },
     Step { epoch: u64, step: Arc<Step> },
     Rails { epoch: u64, forget: Forget },
     Trash(Vec<TrainPlan>),
@@ -402,6 +460,7 @@ struct Product {
     stamp: Option<Hour>,
     begun: Option<Hour>,
     plans: Option<(TrainPlan, TrainPlan)>,
+    curved: Option<HashSet<u32>>,
     refused: Option<String>,
     stats: Stats,
     held: usize,
@@ -427,12 +486,15 @@ fn run(jobs: Receiver<Job>, out: landed::Sender<Product>, due: Due) {
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         while let Some(job) = queue.pop_front() {
             let started = Instant::now();
+            let mut carry = true;
             match job {
-                Job::Reset { epoch: next, work: made, stamp: at } => (epoch, work, stamp) = (next, Some(made), at),
-                Job::Restart { epoch: next, mirrors, stamp: at } => {
-                    (epoch, stamp) = (next, at);
+                Job::Reset { epoch: next, work: made, stamp: at, carry: c } => {
+                    (epoch, work, stamp, carry) = (next, Some(made), at, c);
+                }
+                Job::Restart { epoch: next, input, ours, stamp: at, carry: c } => {
+                    (epoch, stamp, carry) = (next, at, c);
                     if let Some(work) = &mut work {
-                        work.restart(&mirrors);
+                        work.restart(*input, ours);
                     }
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
@@ -463,15 +525,22 @@ fn run(jobs: Receiver<Job>, out: landed::Sender<Product>, due: Due) {
             let copies = work.batch.node_copies() as u64;
             work.maker.take(std::mem::take(&mut work.batch));
             let seen = [steps, writes, marked, copies, work.maker.moved[0], work.maker.moved[1]];
-            let made = work.maker.make_now(&work.network, true);
-            work.maker.add_worker(started.elapsed().as_nanos() as u64);
+            let made = work.maker.make_now(&work.network, carry);
+            let stats = if carry {
+                work.maker.add_worker(started.elapsed().as_nanos() as u64);
+                work.maker.take_stats()
+            } else {
+                let _ = work.maker.take_stats();
+                Stats::default()
+            };
             let sent = Product {
                 epoch,
                 stamp,
                 begun,
                 plans: matches!(made, Made::Plan).then(|| (work.maker.plan.clone(), work.maker.plan.clone())),
+                curved: (!carry).then(|| work.maker.curved().collect()),
                 refused: work.maker.refused.clone(),
-                stats: work.maker.take_stats(),
+                stats,
                 held: work.held(),
                 nodes: work.maker.shown_nodes(),
                 seen,
@@ -731,6 +800,9 @@ impl Trains {
         }
         self.nodes = product.nodes;
         self.whole = product.whole;
+        if let Some(curved) = product.curved {
+            self.curved = curved;
+        }
         if let Some((layer, scene)) = product.plans {
             self.trash.push(std::mem::replace(&mut self.plan, layer));
             self.trash.extend(self.to_scene.replace(scene));
@@ -832,16 +904,15 @@ impl Layer for Trains {
             self.refused = Some("the trains are hidden".into());
             return Ok(());
         }
-        let mut work = Work::new(&self.content, mirrors, self.columns(), self.ours);
-        work.maker.make_now(&work.network, false);
-        work.maker.take_stats();
-        self.curved = work.maker.curved().collect();
-        self.plan = work.maker.plan.clone();
-        (self.nodes, self.made, self.quiet, self.whole, self.since_plan) = (work.maker.shown_nodes(), ("compose", mirrors.get(TableId::Countries).and_then(Mirror::head), None), None, work.whole, [0; 6]);
-        self.to_scene = Some(work.maker.plan.clone());
-        self.refused = work.maker.refused.clone();
-        self.worker_held = work.held();
+        let head = mirrors.get(TableId::Countries).and_then(Mirror::head);
+        let mut rail_network = upstream.get::<Rails>().filter(|r| r.shown()).map(|r| r.network().clone());
+        if self.worker.is_some() {
+            let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns(), rail_network.take()));
+            self.fed.compose(head);
+            self.send(Job::Restart { epoch: self.epoch, input, ours: self.ours, stamp: None, carry: false });
+        }
         if self.worker.is_none() {
+            let work = Work::new(&self.content, mirrors, self.columns(), self.ours, rail_network);
             let (jobs, receive) = mpsc::channel();
             let (send, made) = landed::channel();
             let due = self.fed.due();
@@ -850,9 +921,9 @@ impl Layer for Trains {
                 run(receive, send, due)
             })?;
             self.worker = Some((jobs, made));
+            self.fed.compose(head);
+            self.send(Job::Reset { epoch: self.epoch, work: Box::new(work), stamp: None, carry: false });
         }
-        self.fed.compose(mirrors.get(TableId::Countries).and_then(Mirror::head));
-        self.send(Job::Reset { epoch: self.epoch, work: Box::new(work), stamp: None });
         self.exchange(true);
         if let Some(owed) = self.stalled.take() {
             return Err(io::Error::other(format!("The trains' first plan did not come within {} s: {owed}", WAIT.as_secs())));
@@ -890,14 +961,9 @@ impl Layer for Trains {
         }
         self.epoch += 1;
         self.fed.void();
-        let mut held = Mirrors::default();
-        for table in WHOLE.into_iter().chain(READ) {
-            if let Some(mirror) = mirrors.get(table) {
-                held.insert(Box::new(mirror.clone()));
-            }
-        }
+        let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns(), None));
         let stamp = self.fed.applied_hour();
-        self.send(Job::Restart { epoch: self.epoch, mirrors: Box::new(held), stamp });
+        self.send(Job::Restart { epoch: self.epoch, input, ours: self.ours, stamp, carry: true });
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {

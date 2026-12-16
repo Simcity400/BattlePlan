@@ -1131,6 +1131,9 @@ impl Layer for Convoys {
 
 
     fn carried(&self) -> Carried {
+        if self.fresh_vision.load(Ordering::Acquire) {
+            return Carried { entities: 1 };
+        }
         if self.refused.is_some() {
             return Carried::default();
         }

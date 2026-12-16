@@ -203,7 +203,7 @@ fn nothing() -> Arc<Placements> {
     Arc::new(Placements { generation: next_generation(), ..Placements::default() })
 }
 
-const PLACERS: usize = 2;
+const PLACERS: usize = 12;
 
 struct Placing {
     slot: u32,
@@ -408,6 +408,80 @@ impl Model {
             }
         }
         None
+    }
+
+    fn reset_tables(&mut self, tables: Tables, columns: Columns, stamp: Option<Hour>) {
+        self.tables = tables;
+        self.columns = columns;
+        self.stamp = stamp;
+        self.whole = true;
+        self.touched.clear();
+        self.link_raws.clear();
+        self.country_natives.clear();
+        self.provinces.clear();
+        self.operand_slots.clear();
+        self.places.clear();
+        if self.refused.is_some() || self.slot_of.is_empty() {
+            self.refused = Some("composing".into());
+            return;
+        }
+        self.statuses = NAMING.iter().filter_map(|&table| self.tables.get(table).and_then(Table::status).map(|status| (table.index(), status))).collect();
+        self.read_links();
+        self.read_countries();
+        let mut next_ctrl = vec![0u32; self.controller_of.len()];
+        if let Some(provinces) = self.tables.get(TableId::Provinces) {
+            for slot in provinces.rows() {
+                if let Some(key) = provinces.key(slot) {
+                    let at = key as usize;
+                    if at < next_ctrl.len() {
+                        next_ctrl[at] = provinces.number(self.columns.controller, slot).value().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        for &id in &self.defined {
+            let at = id as usize;
+            if at >= self.slot_of.len() {
+                continue;
+            }
+            let controller = next_ctrl[at];
+            let ruler = self.controller_of[at];
+            if ruler != controller {
+                self.controller_of[at] = controller;
+                if let Some(set) = self.by_controller.get_mut(&ruler) {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        self.by_controller.remove(&ruler);
+                    }
+                }
+                self.by_controller.entry(controller).or_default().insert(id);
+            }
+            let slot = if controller > 0 { self.links.get(&controller).map_or(0, |&slot| slot + 1) } else { 0 };
+            let held = self.slot_of[at];
+            if held == slot {
+                continue;
+            }
+            self.slot_of[at] = slot;
+            if held != 0
+                && let Some(area) = self.areas.get_mut(&(held - 1))
+            {
+                area.members.remove(&id);
+                self.places.insert(held - 1);
+            }
+            if slot != 0 {
+                let fresh = !self.areas.contains_key(&(slot - 1));
+                self.areas
+                    .entry(slot - 1)
+                    .or_insert_with(|| Area { members: BTreeSet::new(), tag: None, text: Err(String::new()), placed: Vec::new(), placed_as: None })
+                    .members
+                    .insert(id);
+                if fresh {
+                    self.text_slots.insert(slot - 1);
+                }
+                self.places.insert(slot - 1);
+            }
+        }
+        self.every_operand = true;
     }
 
     fn restart(&mut self) {
@@ -677,7 +751,9 @@ impl Model {
             self.operand_slots.clear();
             let slots: BTreeSet<u32> = self.natives.iter().map(|&(slot, _)| slot).chain(self.operands.keys().copied()).collect();
             slots.into_iter().for_each(|slot| self.settle_operands(slot));
-            self.texts_dirty = true;
+            if self.areas.values().any(|area| area.tag.is_none()) {
+                self.texts_dirty = true;
+            }
         }
         let mut dirty = std::mem::take(&mut self.operand_slots);
         let _ = dirty.settle(|slot| {
@@ -691,7 +767,8 @@ impl Model {
             return Vec::new();
         }
         self.kept_marks = 0;
-        let jobs: Vec<Placing> = std::mem::take(&mut self.places).into_iter().filter_map(|slot| self.placing(slot)).collect();
+        let mut jobs: Vec<Placing> = std::mem::take(&mut self.places).into_iter().filter_map(|slot| self.placing(slot)).collect();
+        jobs.sort_unstable_by(|a, b| b.members.len().cmp(&a.members.len()));
         let mut times = Vec::with_capacity(jobs.len());
         for done in placers.place(&*self.content, jobs) {
             times.push(done.ns);
@@ -867,9 +944,14 @@ fn run(content: Arc<dyn Atlas>, jobs: mpsc::Receiver<Job>, made: landed::Sender<
             match job {
                 Job::Reset { epoch: next, tables, columns, stamp, placing: drawn } => {
                     (epoch, placing) = (next, drawn);
-                    let mut made = Model::new(Arc::clone(&content), columns, *tables);
-                    made.stamp = stamp;
-                    model = Some(made);
+                    match &mut model {
+                        Some(existing) => existing.reset_tables(*tables, columns, stamp),
+                        None => {
+                            let mut made = Model::new(Arc::clone(&content), columns, *tables);
+                            made.stamp = stamp;
+                            model = Some(made);
+                        }
+                    }
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some(model) = &mut model else { continue };
@@ -1183,10 +1265,31 @@ impl Names {
         self.made_token = Some(made.as_ref().map(|_| ()));
         let made = made.into_inner();
         if made.whole {
-            self.areas = made.areas.into_iter().filter_map(|(slot, area)| Some((slot, area?))).collect();
-            (self.drawn_stale, self.sent, self.warned) = (true, None, None);
-            self.unsent.clear();
-            self.unsent_held.clear();
+            let next: BTreeMap<u32, Area> = made.areas.into_iter().filter_map(|(slot, area)| Some((slot, area?))).collect();
+            if self.sent.is_some() {
+                let mut changed = Vec::new();
+                for (&slot, area) in &next {
+                    let same = self.areas.get(&slot).is_some_and(|old| old.tag == area.tag && old.text == area.text && old.placed == area.placed);
+                    if !same {
+                        changed.push(slot);
+                    }
+                }
+                for &slot in self.areas.keys() {
+                    if !next.contains_key(&slot) {
+                        changed.push(slot);
+                    }
+                }
+                self.areas = next;
+                self.warned = None;
+                for slot in changed {
+                    self.owe(slot);
+                }
+            } else {
+                self.areas = next;
+                (self.drawn_stale, self.sent, self.warned) = (true, None, None);
+                self.unsent.clear();
+                self.unsent_held.clear();
+            }
         } else {
             for (slot, area) in made.areas {
                 match area {

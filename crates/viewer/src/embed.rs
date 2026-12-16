@@ -904,17 +904,25 @@ impl Map {
                 let held = self.held();
                 held.viewer.chrome_hidden = false;
                 held.viewer.exported = None;
-                painted_now = true;
-                match held.viewer.export_side(ask) {
+                let after_paint = match held.viewer.export_check(ask) {
+                    ready @ Some(Exported::Ready(_)) => ready,
+                    _ => held.viewer.export_side(ask),
+                };
+                painted_now = held.viewer.export_painted(branch, hour, generation, fraction);
+                match after_paint {
                     None => return picture(),
                     Some(Exported::Ready(stamp)) => stamp,
-                    Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+                    Some(Exported::Waiting(outstanding)) => {
+                        return Readiness::Waiting(waits(placement, hour, outstanding));
+                    }
                     Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
                     Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
                     Some(Exported::Cancelled) => return Readiness::Cancelled,
                 }
             }
-            Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+            Some(Exported::Waiting(outstanding)) => {
+                return Readiness::Waiting(waits(placement, hour, outstanding));
+            }
             Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
             Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
             Some(Exported::Cancelled) => return Readiness::Cancelled,

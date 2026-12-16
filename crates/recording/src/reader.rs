@@ -191,6 +191,13 @@ impl Reader {
         self.inner.source.runs().iter().find(|held| held.id == run).is_some_and(|held| held.table(table).is_some())
     }
 
+    pub fn key_map(&self, run: RunId, table: TableId) -> Result<Arc<crate::cache::KeyMap>, crate::Refusal> {
+        if let Some(keys) = self.inner.cached_keys(run, table) {
+            return Ok(keys);
+        }
+        self.inner.keys(run, table).map_err(|error| crate::Refusal::refused("unreadable", error.to_string()))
+    }
+
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
         let resolved = line::resolve(self.inner.source.runs(), branch, choices)?;
         let line = resolved.line.clone();
@@ -406,6 +413,10 @@ impl Inner {
         Ok(page)
     }
 
+    pub fn decode_page(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<Arc<YearPage>> {
+        Ok(Arc::new(self.source.year(run, column, year)?))
+    }
+
     pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
         match self.cache().get(&Item::Epoch { run, column, first, chunks }) {
             Some(Held::Epoch(epoch)) => Some(epoch),
@@ -451,5 +462,9 @@ impl Inner {
         let bytes = keys.held() as u64;
         self.cache().insert(item, Held::Keys(Arc::clone(&keys)), bytes);
         Ok(keys)
+    }
+
+    pub fn decode_keys(&self, run: RunId, table: TableId) -> io::Result<Arc<KeyMap>> {
+        Ok(Arc::new(KeyMap::new(self.source.keys(run, table)?)))
     }
 }

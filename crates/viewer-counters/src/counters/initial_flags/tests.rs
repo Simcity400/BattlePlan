@@ -430,6 +430,7 @@ fn overlay_hour_tables_reuse_settled_country_index_and_preserve_partial_appearan
                 air_missions: false,
                 by_key: true,
                 shown: Shown::EVERY,
+                hovers: true,
             };
             let build = |frame: &DecodedFrame| {
                 hour_tables_profiled(

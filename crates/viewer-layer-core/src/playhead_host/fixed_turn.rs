@@ -1230,10 +1230,21 @@ impl<P: PlaybackProducts> MapSide<P> {
         if self.applied != Some(ask.hour) {
             return Exported::Waiting(vec![read]);
         }
-        match self.settle_makers() {
-            Err(error) => return failed(error),
-            Ok(false) => return Exported::Waiting(self.unready(ask.hour, read)),
-            Ok(true) => {}
+        let mut preasked_tables = std::mem::take(&mut self.export_overlay_preasked);
+        if !preasked_tables
+            && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
+            && self.vision_refused().is_none()
+        {
+            preasked_tables = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
+        }
+        if !self.makers_home() || !self.exact_for_request(ask.hour) {
+            match self.settle_makers() {
+                Err(error) => return failed(error),
+                Ok(false) => {
+                    return Exported::Waiting(self.unready(ask.hour, read));
+                }
+                Ok(true) => {}
+            }
         }
         if let Some(next) = ask.next
             && self.export.moved.is_none()
@@ -1244,9 +1255,16 @@ impl<P: PlaybackProducts> MapSide<P> {
                 Err(why) => return Exported::Failed(vec![why]),
             }
         }
-        match self.overlay_whole(ask.hour) {
+        if preasked_tables
+            && self.overlay.as_deref().is_some_and(|overlay| overlay.offered_tables_stale(self.layer_parts(), self.branch))
+        {
+            preasked_tables = false;
+        }
+        match self.overlay_whole(ask.hour, preasked_tables) {
             Err(error) => return failed(error),
-            Ok(false) => return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]),
+            Ok(false) => {
+                return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]);
+            }
             Ok(true) => {}
         }
         if !self.exact_for_request(ask.hour) {
@@ -1255,6 +1273,11 @@ impl<P: PlaybackProducts> MapSide<P> {
         if !self.overlay_answers_request() {
             return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]);
         }
+        self.update_shown();
+        self.export_check(ask)
+    }
+
+    pub fn export_check_after_paint(&mut self, ask: ExportAsk) -> Exported {
         self.update_shown();
         self.export_check(ask)
     }

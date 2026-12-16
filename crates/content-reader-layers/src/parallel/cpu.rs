@@ -54,6 +54,18 @@ impl Measurement {
     }
 }
 
+pub(super) struct Captured(Option<Arc<Totals>>);
+
+impl Captured {
+    pub(super) fn enter(&self) -> Option<Scope> {
+        self.0.clone().map(Scope::enter)
+    }
+}
+
+pub(super) fn capture_for_parallel() -> Captured {
+    Captured(CURRENT.with(|current| current.borrow().clone()))
+}
+
 pub(super) fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let totals = CURRENT.with(|current| current.borrow().clone());
     move || {
@@ -62,7 +74,7 @@ pub(super) fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     }
 }
 
-struct Scope {
+pub(super) struct Scope {
     totals: Arc<Totals>,
     previous: Option<Arc<Totals>>,
     counted: bool,

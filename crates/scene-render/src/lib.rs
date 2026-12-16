@@ -969,7 +969,7 @@ impl Renderer {
         }
         let held: std::collections::HashSet<u32> = self
             .live_widgets()
-            .flat_map(|w| w.mirror.pool.iter().zip(&w.drawn).filter(|(r, drawn)| **drawn > 0 && r.kind == kind::ART).map(|(r, _)| r.color2))
+            .flat_map(|w| w.mirror.pool.iter().filter(|r| r.kind == kind::ART).map(|r| r.color2))
             .collect();
         let released: Vec<ArtId> = ids.iter().copied().filter(|id| !held.contains(&id.0)).collect();
         for id in &released {
@@ -990,6 +990,43 @@ impl Renderer {
     }
 
     pub fn apply(&mut self, id: WidgetId, patch: &Patch) -> Result<(), RenderError> {
+        self.apply_with_rasters(id, patch, None)
+    }
+
+    pub fn apply_batch(&mut self, patches: &[(WidgetId, &Patch)]) -> Vec<(usize, RenderError)> {
+        if patches.len() <= 1 {
+            let mut errs = Vec::new();
+            for (idx, &(id, patch)) in patches.iter().enumerate() {
+                if let Err(err) = self.apply(id, patch) {
+                    errs.push((idx, err));
+                }
+            }
+            return errs;
+        }
+        let mut candidates: Vec<InkedGlyph> = Vec::new();
+        for &(_, patch) in patches {
+            for rec in &patch.records {
+                if rec.kind == kind::GLYPH {
+                    candidates.push(inked(rec));
+                }
+            }
+        }
+        let rasters = self.atlas.prerender(&candidates);
+        let mut errs = Vec::new();
+        for (idx, &(id, patch)) in patches.iter().enumerate() {
+            if let Err(err) = self.apply_with_rasters(id, patch, Some(&rasters)) {
+                errs.push((idx, err));
+            }
+        }
+        errs
+    }
+
+    fn apply_with_rasters(
+        &mut self,
+        id: WidgetId,
+        patch: &Patch,
+        prerendered: Option<&std::collections::HashMap<InkedGlyph, scene_text::GlyphBitmap>>,
+    ) -> Result<(), RenderError> {
         let i = self.live(id)?;
         let w = self.widgets[i].widget.as_mut().expect("live widget");
         let m = &w.mirror;
@@ -1041,9 +1078,12 @@ impl Renderer {
         for g in outgoing.drain(..) {
             self.atlas.release(g);
         }
-        for g in incoming.drain(..) {
-            self.atlas.acquire(g);
+        if let Some(rasters) = prerendered {
+            self.atlas.acquire_batch_with(incoming, rasters);
+        } else {
+            self.atlas.acquire_batch(incoming);
         }
+        incoming.clear();
         self.atlas.retry();
         let need = |len: usize, r: Range| len as u32 > r.cap;
         if need(w.mirror.pool.len(), w.records)

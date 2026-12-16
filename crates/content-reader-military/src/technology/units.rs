@@ -6,7 +6,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::{fields::invalid, parser::{self, Item}};
 use content_reader_script::{modifiers, native::{self, Field, Shape}};
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Registry {
     pub units: BTreeSet<Vec<u8>>,
     pub categories: BTreeSet<Vec<u8>>,
@@ -115,7 +115,7 @@ impl Registry {
         }
     }
 
-    fn apply(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn parse_one(&self, bytes: &[u8]) -> io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
         let mut undecided = Vec::new();
         let mut refused = Vec::new();
         let read = native::read(
@@ -134,12 +134,13 @@ impl Registry {
         if let Some(cause) = refused.first() {
             return Err(invalid(cause));
         }
+        let mut units = Vec::new();
+        let mut categories = Vec::new();
         for root in &read.items {
             if root.keyword_is("sub_units") {
                 for unit in root.value.items().unwrap_or_default() {
                     if let Some(key) = &unit.key {
-                        self.units
-                            .insert(parser::c_string(key).to_ascii_lowercase());
+                        units.push(parser::c_string(key).to_ascii_lowercase());
                     }
                     for field in unit.value.items().unwrap_or_default() {
                         if field.keyword_is("type")
@@ -154,7 +155,7 @@ impl Registry {
                 }
             } else if root.keyword_is("sub_unit_categories") {
                 for item in root.value.items().unwrap_or_default() {
-                    self.categories.insert(
+                    categories.push(
                         item.value
                             .read_string()
                             .ok_or_else(|| invalid("subunit category is not scalar"))?
@@ -163,31 +164,104 @@ impl Registry {
                 }
             }
         }
-        Ok(())
+        Ok((units, categories))
+    }
+
+    fn encode_bin(registry: &Self) -> Option<Vec<u8>> {
+        fn put_set(out: &mut Vec<u8>, set: &BTreeSet<Vec<u8>>) {
+            out.extend_from_slice(&(set.len() as u32).to_le_bytes());
+            for item in set {
+                out.extend_from_slice(&(item.len() as u32).to_le_bytes());
+                out.extend_from_slice(item);
+            }
+        }
+        let mut out = Vec::with_capacity(8192);
+        put_set(&mut out, &registry.units);
+        put_set(&mut out, &registry.categories);
+        put_set(&mut out, &registry.terrains);
+        put_set(&mut out, &registry.equipment);
+        Some(out)
+    }
+
+    fn decode_bin(bytes: &[u8]) -> Option<Self> {
+        let mut pos = 0usize;
+        let get_u32 = |pos: &mut usize| -> Option<u32> {
+            let slice = bytes.get(*pos..*pos + 4)?;
+            *pos += 4;
+            Some(u32::from_le_bytes(slice.try_into().ok()?))
+        };
+        let get_set = |pos: &mut usize| -> Option<BTreeSet<Vec<u8>>> {
+            let len = get_u32(pos)? as usize;
+            let mut set = BTreeSet::new();
+            for _ in 0..len {
+                let item_len = get_u32(pos)? as usize;
+                let slice = bytes.get(*pos..*pos + item_len)?;
+                *pos += item_len;
+                set.insert(slice.to_vec());
+            }
+            Some(set)
+        };
+        let units = get_set(&mut pos)?;
+        let categories = get_set(&mut pos)?;
+        let terrains = get_set(&mut pos)?;
+        let equipment = get_set(&mut pos)?;
+        if pos != bytes.len() {
+            return None;
+        }
+        Some(Self { units, categories, terrains, equipment })
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let equipment = content_reader_key_names::equipment::Database::shared_complete(layers)?;
-        let mut registry = Self {
-            equipment: equipment_pool_roster(&equipment),
-            terrains: content_reader_key_names::terrain::read_definitions(layers)?
-                .categories
-                .into_iter()
-                .map(|entry| entry.name.to_ascii_lowercase())
-                .collect(),
-            ..Self::default()
-        };
-        for folder in [
-            "common/unit_tags",
-            "common/units/critical_parts",
-            "common/units",
-        ] {
-            for path in layers.directory_files(folder, ".txt")? {
-                registry
-                    .apply(&path.read(layers)?)
-                    .map_err(|e| invalid(format!("{path}: {e}")))?;
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("unit_registry_bin/v1");
+        hasher.update_fixed(&layers.recorded_cache_digest());
+        let key = hasher.finish();
+        layers.cached_bytes_lazy("military", "unit_registry_bin", 1, key, |layers| {
+            let (equipment, terrains, listed) = std::thread::scope(|scope| {
+                let t_eq = content_reader_layers::parallel::spawn(scope, || {
+                    content_reader_key_names::equipment::Database::shared_complete(layers)
+                });
+                let t_list = content_reader_layers::parallel::spawn(scope, || -> io::Result<Vec<_>> {
+                    let mut paths = Vec::new();
+                    for folder in [
+                        "common/unit_tags",
+                        "common/units/critical_parts",
+                        "common/units",
+                    ] {
+                        paths.extend(layers.directory_files(folder, ".txt")?);
+                    }
+                    Ok(paths)
+                });
+                let t_tr = content_reader_key_names::terrain::read_definitions(layers);
+                (
+                    content_reader_layers::parallel::join(t_eq),
+                    t_tr,
+                    content_reader_layers::parallel::join(t_list),
+                )
+            });
+            let equipment = equipment?;
+            let mut registry = Self {
+                equipment: equipment_pool_roster(&equipment),
+                terrains: terrains?
+                    .categories
+                    .into_iter()
+                    .map(|entry| entry.name.to_ascii_lowercase())
+                    .collect(),
+                ..Self::default()
+            };
+            let all_paths = listed?;
+            let raw_paths: Vec<&[u8]> = all_paths.iter().map(|path| path.as_bytes()).collect();
+            let parsed: Vec<io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)>> =
+                layers.scan_paths(&raw_paths, |bytes| registry.parse_one(bytes))?;
+            for (path, item) in all_paths.iter().zip(parsed) {
+                let (units, categories) = item.map_err(|e| invalid(format!("{path}: {e}")))?;
+                registry.units.extend(units);
+                registry.categories.extend(categories);
             }
-        }
-        Ok(registry)
+            Ok(registry)
+        }, |registry: &Self| {
+            let cloned = registry.clone();
+            Some(move || Self::encode_bin(&cloned))
+        }, Self::decode_bin)
     }
 }

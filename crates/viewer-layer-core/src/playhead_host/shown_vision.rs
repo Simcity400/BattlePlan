@@ -9,6 +9,7 @@ pub struct ShownVision {
     making: Option<(VisionKey, Instant, u64)>,
     forgotten: u64,
     maker: Option<(std::sync::mpsc::Sender<crate::vision::SeenCopy>, landed::Receiver<Arc<Vision>>)>,
+    has_thread: bool,
     progress: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -25,6 +26,10 @@ impl ShownVision {
         Self { progress: Some(progress), ..Self::default() }
     }
 
+    pub fn kick(&mut self, layer: Option<&crate::vision::Vision>, applied: Option<Hour>) {
+        let _ = self.shown(layer, applied, true, false);
+    }
+
     pub fn shown(&mut self, layer: Option<&crate::vision::Vision>, applied: Option<Hour>, parts_home: bool, exact: bool) -> Result<Landed<Arc<Vision>>, String> {
         use crate::layers::Layer as _;
         self.take_made();
@@ -38,11 +43,25 @@ impl ShownVision {
         }
         let key = VisionKey { applied, published: layer.published(), carried: layer.carried().entities, choice: layer.choice().clone() };
         let now = Instant::now();
+        if exact && self.has_thread && self.making.as_ref().is_some_and(|(making_key, ..)| *making_key != key) {
+            if let Some((_, made)) = &self.maker
+                && let Ok(vision) = made.recv()
+            {
+                self.install(vision);
+            }
+        }
         let due = self.held.as_ref().is_none_or(|(held, ..)| *held != key);
         if due && self.making.is_none() {
             match layer.shown_copy() {
                 Err(why) => self.held = Some((key.clone(), now, Err(why))),
                 Ok(copy) => self.make(key.clone(), now, copy),
+            }
+        }
+        if exact && self.has_thread && self.making.is_some() {
+            if let Some((_, made)) = &self.maker
+                && let Ok(vision) = made.recv()
+            {
+                self.install(vision);
             }
         }
         match &self.held {
@@ -73,6 +92,7 @@ impl ShownVision {
             });
             if started.is_ok() {
                 self.maker = Some((jobs, made));
+                self.has_thread = true;
             }
         }
         match &self.maker {

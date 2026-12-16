@@ -629,7 +629,7 @@ pub fn sample_memory(peak: &Peak, shell: &Shell) {
             "appPrivateBytes": now.private,
             "workingSetBytes": now.working_set,
             "privateWorkingSetBytes": now.private_working_set,
-            "allocatorCommittedBytes": engine_heap::committed(),
+            "allocatorCommittedBytes": engine_heap::committed_fast(),
             "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
             "openReaders": shell.readers.len(),
@@ -691,7 +691,9 @@ fn memory(shell: &Shell, state: &PeakState) -> Value {
     let peak = (state.private, state.working, state.private_working);
     let now = platform::meter::memory();
     let renderer = shell.renderer_memory();
-    let heap = engine_heap::stats().map(|s| {
+    let heap_stats = engine_heap::stats();
+    let heap_committed = heap_stats.map(engine_heap::HeapStats::total_committed);
+    let heap = heap_stats.map(|s| {
         json!({
             "mimallocCommittedBytes": s.mimalloc_committed,
             "pagesCommittedBytes": s.pages_committed,
@@ -714,7 +716,7 @@ fn memory(shell: &Shell, state: &PeakState) -> Value {
             "rendererGpuBytes": renderer.gpu.tracked_total(),
             "rendererCpuBytes": renderer.cpu.tracked_total(),
             "openReaders": shell.readers.len(),
-            "allocatorCommittedBytes": engine_heap::committed(),
+            "allocatorCommittedBytes": heap_committed,
             "heap": heap,
             "readers": reader_owners(shell),
             "notNamed": NOT_NAMED,

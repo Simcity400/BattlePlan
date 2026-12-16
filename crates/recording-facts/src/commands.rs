@@ -193,9 +193,15 @@ pub fn on_line(reader: &Reader, line: &Line, records: Arc<Records>, scanned: Arc
         match index(&records, &pieces, fallback, &scanned) {
             Ok(index) => {
                 let stretches = stretches_of(&line);
-                let (reader, line) = (reader.clone(), line.clone());
-                let held = stretches.clone();
-                of_index(&index, span_of(&stretches), Arc::new(move |from, to, raws: &[u32]| window(&reader, &line, &held, raws, from, to)))
+                let raws = raws(&index);
+                let recorded = index.analysis.recorded;
+                let timelines = timelines(&index);
+                let placements = if raws.is_empty() || stretches.is_empty() {
+                    raws.iter().map(|&raw| (raw, Vec::new())).collect()
+                } else {
+                    resolve(&reader, &line, &stretches, &raws)
+                };
+                Commands::new(recorded, timelines, placements)
             }
             Err(why) => Commands::unavailable(why),
         }

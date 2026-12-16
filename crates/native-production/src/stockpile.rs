@@ -97,7 +97,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &STOCKPILE,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: true,
     open: |_, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -242,6 +242,7 @@ pub struct Stockpile {
 #[derive(Clone)]
 enum Classified {
     NoConvoyCategory,
+    Known { convoys: Vec<u32> },
     Read { convoys: Vec<u32>, read: Vec<u32> },
 }
 
@@ -249,12 +250,16 @@ impl Classified {
     fn convoys(&self) -> &[u32] {
         match self {
             Classified::NoConvoyCategory => &[],
-            Classified::Read { convoys, .. } => convoys,
+            Classified::Known { convoys } | Classified::Read { convoys, .. } => convoys,
         }
     }
 
     fn unresolved(&self, token: u32) -> bool {
-        matches!(self, Classified::Read { read, .. } if token != 0 && read.binary_search(&token).is_err())
+        match self {
+            Classified::NoConvoyCategory => false,
+            Classified::Known { .. } => token != 0,
+            Classified::Read { read, .. } => token != 0 && read.binary_search(&token).is_err(),
+        }
     }
 }
 
@@ -296,6 +301,23 @@ impl Stockpile {
     }
 
     fn classify(&self, lexical: &dataset::fold::In<'_>, mask: u64) -> Convoys {
+        match self.definitions.equipment_archetypes_in_category("convoy") {
+            Err(why) => return Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
+            Ok(Some(names)) => {
+                let mut convoys = Vec::new();
+                if !names.is_empty() {
+                    for (row, token) in lexical.rows() {
+                        let Ok(token) = u32::try_from(token) else { continue };
+                        let Some(literal) = lexical.text(self.fields.literal, row) else { continue };
+                        if names.iter().any(|name| name.as_bytes() == literal) {
+                            convoys.push(token);
+                        }
+                    }
+                }
+                return Ok(Classified::Known { convoys });
+            }
+            Ok(None) => {}
+        }
         let mut convoys = Vec::new();
         let mut read = Vec::new();
         let mut unread = None;
@@ -567,6 +589,43 @@ impl Stockpile {
         let mut live_series: BTreeMap<u64, Reading> = BTreeMap::new();
         let bound = NEED_BOUND_RAW.unsigned_abs();
 
+        let mut batch_variants: Vec<u64> = Vec::new();
+        for (&country_slot, types) in &by_country {
+            if holders.country(country_slot).is_none() {
+                continue;
+            }
+            for (&token, acc) in types {
+                if acc.has_activity() {
+                    if let Some(v) = acc.first_variant {
+                        batch_variants.push(v);
+                    }
+                    if token != 0 {
+                        for (&variant, design) in &acc.variants {
+                            if design.active() {
+                                batch_variants.push(variant);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut batch_art: std::collections::HashMap<u64, Cell> = std::collections::HashMap::new();
+        if batch_variants.len() >= 128 {
+            batch_variants.sort_unstable();
+            batch_variants.dedup();
+            let resolved = self.designs.design_batch(at, holders, &batch_variants);
+            batch_art.reserve(batch_variants.len());
+            for (v, design) in batch_variants.into_iter().zip(resolved) {
+                batch_art.insert(v, design.art_cell());
+            }
+        }
+
+        let mut type_name_cache: std::collections::HashMap<u32, TextValue> = std::collections::HashMap::new();
+        let mut type_art_cache: std::collections::HashMap<(u32, Option<&str>), Cell> = std::collections::HashMap::new();
+        let mut shown_rows: Vec<((u32, u32, Option<u64>), RowKey, Vec<Cell>)> = Vec::with_capacity(by_country.values().map(BTreeMap::len).sum());
+        let untyped_holds_val = Value::NotRecorded(reason(UNTYPED_HOLDS));
+        let untyped_holds_arc: Arc<str> = Arc::from(UNTYPED_HOLDS);
+
         for (&country_slot, types) in &by_country {
             let Some(country) = holders.country(country_slot) else { continue };
             let untyped_blocks = types.get(&0).is_some_and(|acc| {
@@ -581,7 +640,7 @@ impl Stockpile {
                 }
                 let blocked = token != 0 && untyped_blocks;
                 let (stored_val, series_reading) = if blocked {
-                    (Value::NotRecorded(reason(UNTYPED_HOLDS)), Reading::Missing(Arc::from(UNTYPED_HOLDS)))
+                    (untyped_holds_val.clone(), Reading::Missing(Arc::clone(&untyped_holds_arc)))
                 } else if let Some(why) = stock_refusal.as_deref() {
                     (Value::NotRecorded(reason(why)), Reading::Missing(Arc::from(why)))
                 } else if let Some(why) = &acc.stock_missing {
@@ -642,17 +701,26 @@ impl Stockpile {
                     }
                 };
 
-                let name = self.type_name(&lexical, token);
+                let name = type_name_cache.entry(token).or_insert_with(|| self.type_name(&lexical, token)).clone();
                 let art = match acc.first_variant {
-                    Some(v) => self.designs.design(at, holders, v).art_cell(),
-                    None => self.type_art(&lexical, token, &name, holder_tag(holders, country_slot)),
+                    Some(v) => match batch_art.get(&v) {
+                        Some(cell) => cell.clone(),
+                        None => self.designs.design(at, holders, v).art_cell(),
+                    },
+                    None => {
+                        let tag = holder_tag(holders, country_slot);
+                        type_art_cache
+                            .entry((token, tag))
+                            .or_insert_with(|| self.type_art(&lexical, token, &name, tag))
+                            .clone()
+                    }
                 };
                 let type_key = format!("{}/t#{token}", country.key.as_str());
-                self.shown.set(
+                shown_rows.push((
                     (country_slot, token, None),
                     RowKey::new(type_key.clone()),
                     vec![Cell::Text(name), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val), Cell::Empty],
-                );
+                ));
                 if token == 0 {
                     continue;
                 }
@@ -666,10 +734,11 @@ impl Stockpile {
                     let produced = if lines_refusal.is_some() { Cell::Empty } else { figure(design.daily.or(Some(0)), design.daily_missing) };
                     let origin = self.origin_of(at, &archetypes, variant).map_or(Cell::Empty, |slot| Cell::Value(Value::known(Fixed::integer(i128::from(slot)))));
                     let shown = self.designs.design(at, holders, variant);
-                    self.shown.set((country_slot, token, Some(variant)), RowKey::new(format!("{type_key}/v#{variant}")), vec![shown.name_cell(), shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin]);
+                    shown_rows.push(((country_slot, token, Some(variant)), RowKey::new(format!("{type_key}/v#{variant}")), vec![shown.name_cell(), shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin]));
                 }
             }
         }
+        self.shown.set_sorted(shown_rows);
 
         if let Some(why) = stock_refusal {
             self.series.dark(Dark::Blind(Arc::from(why)));
@@ -772,5 +841,13 @@ impl Fold for Stockpile {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        true
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
     }
 }

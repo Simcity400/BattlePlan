@@ -68,7 +68,11 @@ impl CoveragePolicy {
 
     fn covered_path(self, path: &[u8]) -> bool {
         let lower = path.to_ascii_lowercase();
-        (is_descriptor(&lower) || COVERAGE_ROOTS.iter().any(|root| below(&lower, root.as_bytes())))
+        self.covered_path_lower(&lower)
+    }
+
+    fn covered_path_lower(self, lower: &[u8]) -> bool {
+        (is_descriptor(lower) || COVERAGE_ROOTS.iter().any(|root| below(lower, root.as_bytes())))
             && !lower.split(|byte| *byte == b'/').any(|part| {
                 matches!(
                     part,
@@ -587,6 +591,24 @@ impl FolderMap {
 
     fn values(&self) -> impl Iterator<Item = &[u8]> {
         (0..self.ends.len()).map(|i| self.entry(i))
+    }
+
+    fn values_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let (mut lo, mut hi) = (0, self.ends.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if cmp_ascii_lower(self.entry(mid), lower_prefix) == std::cmp::Ordering::Less {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo..self.ends.len())
+            .map(|i| self.entry(i))
+            .take_while(move |path| {
+                path.len() >= lower_prefix.len()
+                    && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
+            })
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
@@ -1281,6 +1303,14 @@ fn replaced_by(path: &[u8], replace_path: &[u8]) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(&b'/'))
 }
 
+fn replaced_by_lower(lower: &[u8], replace_path: &[u8]) -> bool {
+    let prefix_len = replace_path.len();
+    lower.len() > prefix_len + 1
+        && lower[prefix_len] == b'/'
+        && lower[..prefix_len].eq_ignore_ascii_case(replace_path)
+        && !lower[prefix_len + 1..].contains(&b'/')
+}
+
 const DESCRIPTOR_ROOT: &str = "gfx";
 
 fn is_descriptor(lower: &[u8]) -> bool {
@@ -1589,6 +1619,7 @@ fn update_value(hash: &mut Sha256, value: &parser::Value) -> io::Result<()> {
 }
 
 fn directory_entries(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    crate::stop::check()?;
     generation::listing(path)?;
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
@@ -1926,16 +1957,21 @@ impl ResolvedLayer {
     }
 
     fn fact_path(&self, path: &[u8]) -> bool {
-        self.facts
-            .as_ref()
-            .is_some_and(|facts| fact_class(path) && !facts.pack.is_art(path))
+        let lower = path.to_ascii_lowercase();
+        self.fact_path_lower(&lower)
     }
 
-    fn fact_lookup(&self, path: &[u8]) -> io::Result<Option<(LayerPath, u32)>> {
-        let Some(facts) = self.facts.as_ref().filter(|_| self.fact_path(path)) else {
+    fn fact_path_lower(&self, lower: &[u8]) -> bool {
+        self.facts
+            .as_ref()
+            .is_some_and(|facts| fact_class_lower(lower) && !facts.pack.is_art_lower(lower))
+    }
+
+    fn fact_lookup_lower(&self, path: &[u8], lower: &[u8]) -> io::Result<Option<(LayerPath, u32)>> {
+        let Some(facts) = self.facts.as_ref().filter(|_| self.fact_path_lower(lower)) else {
             return Ok(None);
         };
-        if !self.coverage.covered_path(path) {
+        if !self.coverage.covered_path_lower(lower) {
             return Err(unproven(path, self.coverage));
         }
         Ok(facts
@@ -1997,6 +2033,33 @@ impl ResolvedLayer {
         }
     }
 
+    fn listed_keys_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let facts = self
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.layer().paths_with_prefix(lower_prefix).ok())
+            .into_iter()
+            .flatten();
+        let use_folders = !lower_prefix.is_empty() && self.lookup.folders.ends.len() == self.files.len();
+        let from_folders = use_folders
+            .then(|| self.lookup.folders.values_with_prefix(lower_prefix))
+            .into_iter()
+            .flatten();
+        let from_files = (!use_folders)
+            .then(|| {
+                self.files
+                    .keys()
+                    .map(AsRef::as_ref)
+                    .filter(move |path: &&[u8]| {
+                        path.len() >= lower_prefix.len()
+                            && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
+                    })
+            })
+            .into_iter()
+            .flatten();
+        facts.chain(from_folders).chain(from_files)
+    }
+
     fn listed_keys(&self) -> impl Iterator<Item = &[u8]> {
         let facts = self
             .facts
@@ -2041,6 +2104,7 @@ impl ResolvedLayer {
 
     fn inventory_cached(&mut self, cache_dir: Option<&Path>, art_only: bool, slot: usize) -> io::Result<()> {
         let _collection = generation::Collect::enter(Arc::clone(&self.inventory_witnesses));
+        crate::stop::check()?;
         if let LayerSource::Folder(root) = &mut self.source {
             if let Some(graph) = generation::current() {
                 graph.watch_root(root, true);
@@ -2131,7 +2195,8 @@ impl ResolvedLayer {
                     files.retain(|path, _| pack.is_art(path));
                     paths.retain(|path| !(fact_class(path) && !pack.is_art(path)));
                 }
-                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
+                if !crate::stop::requested()
+                    && let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
                     && let Some(key) =
                         folder_inventory_key(root, self.coverage.0, listed_as_game, art_only)
                 {
@@ -2729,6 +2794,10 @@ impl ResolvedLayer {
 
 fn fact_class(path: &[u8]) -> bool {
     CoveragePolicy::default().covered_path(path)
+}
+
+fn fact_class_lower(lower: &[u8]) -> bool {
+    CoveragePolicy::default().covered_path_lower(lower)
 }
 
 fn lists_facts(prefix: &[u8], suffixes: &[String]) -> bool {
@@ -3644,21 +3713,46 @@ impl ResolvedLayers {
     pub fn listed_layer_paths(&self, prefix: &[u8]) -> io::Result<BTreeSet<LayerPath>> {
         self.product("covered file listing", 1, prefix, |reader| {
             reader.watch_listing(prefix);
-            reader.listed_layer_paths_uncached(prefix)
+            reader.listed_layer_paths_uncached(prefix, b"")
         })
         .map(|paths| paths.as_ref().clone())
     }
 
-    fn listed_layer_paths_uncached(&self, prefix: &[u8]) -> io::Result<BTreeSet<LayerPath>> {
+    pub fn listed_layer_paths_with_suffix(
+        &self,
+        prefix: &[u8],
+        suffix: &[u8],
+    ) -> io::Result<BTreeSet<LayerPath>> {
+        let mut params = Vec::with_capacity(prefix.len() + suffix.len() + 1);
+        params.extend_from_slice(prefix);
+        params.push(0);
+        params.extend_from_slice(suffix);
+        self.product("covered file listing suffix", 1, &params, |reader| {
+            reader.watch_listing(prefix);
+            reader.listed_layer_paths_uncached(prefix, suffix)
+        })
+        .map(|paths| paths.as_ref().clone())
+    }
+
+    fn listed_layer_paths_uncached(
+        &self,
+        prefix: &[u8],
+        suffix: &[u8],
+    ) -> io::Result<BTreeSet<LayerPath>> {
         self.refuse_listing(prefix, &[])?;
         let prefix = prefix.to_ascii_lowercase();
         let mut listed = BTreeSet::new();
         let mut hidden: Vec<(LayerPath, bool)> = Vec::new();
         for layer in self.layers.iter().rev() {
-            for path in layer.listed_keys() {
+            for path in layer.listed_keys_with_prefix(&prefix) {
+                if !suffix.is_empty()
+                    && (path.len() < suffix.len()
+                        || !path[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix))
+                {
+                    continue;
+                }
                 let lower = path.to_ascii_lowercase();
-                if lower.starts_with(&prefix)
-                    && !self.hides(layer, &lower)
+                if !self.hides(layer, &lower)
                     && !hidden.iter().any(|(root, overlay)| {
                         replaced_by(&lower, root) && (!overlay || self.overlay_sees(&lower))
                     })
@@ -4180,6 +4274,18 @@ impl ResolvedLayers {
         self.shared_read(relative, false)
     }
 
+    pub fn has_path(&self, relative: &[u8]) -> io::Result<bool> {
+        let Some(path) = sanitize(relative) else {
+            return Ok(false);
+        };
+        let resolved = self.resolved_file(&path, false)?;
+        let Some(file) = resolved.as_ref() else {
+            return Ok(false);
+        };
+        let _release = ReleaseHandles(file);
+        Ok(true)
+    }
+
     pub fn read_pieces(&self, relative: &str, piece: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
         let path = sanitize(relative.as_bytes()).ok_or_else(|| not_found(relative.as_bytes()))?;
         if self.covered_path(&path)
@@ -4192,7 +4298,342 @@ impl ResolvedLayers {
     }
 
     pub fn read_paths<P: AsRef<[u8]> + Sync>(&self, paths: &[P]) -> Vec<io::Result<Bytes>> {
-        crate::parallel::map(paths, |path| self.read_path(path.as_ref()))
+        crate::parallel::map(paths, |path| {
+            crate::stop::check()?;
+            self.read_path(path.as_ref())
+        })
+    }
+
+    pub fn scan_paths<P, T, F>(&self, paths: &[P], f: F) -> io::Result<Vec<T>>
+    where
+        P: AsRef<[u8]> + Sync,
+        T: Send,
+        F: Fn(&[u8]) -> T + Sync,
+    {
+        self.scan_paths_inner(paths, false, |_, bytes| f(bytes))
+    }
+
+    pub fn scan_paths_uncovered_indexed<P, T, F>(&self, paths: &[P], f: F) -> io::Result<Vec<T>>
+    where
+        P: AsRef<[u8]> + Sync,
+        T: Send,
+        F: Fn(usize, &[u8]) -> T + Sync,
+    {
+        self.scan_paths_inner(paths, true, f)
+    }
+
+    fn scan_paths_inner<P, T, F>(&self, paths: &[P], uncovered: bool, f: F) -> io::Result<Vec<T>>
+    where
+        P: AsRef<[u8]> + Sync,
+        T: Send,
+        F: Fn(usize, &[u8]) -> T + Sync,
+    {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.layers.iter().any(|layer| layer.facts.is_some()) {
+            let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
+            let results: Vec<io::Result<T>> = crate::parallel::map(&indexed, |&(out_idx, path)| {
+                let bytes = if uncovered {
+                    self.read_uncovered_path(path.as_ref())?
+                } else {
+                    self.read_path(path.as_ref())?
+                };
+                Ok(f(out_idx, &bytes))
+            });
+            return results.into_iter().collect();
+        }
+        struct ChunkItem {
+            out_idx: usize,
+            layer: usize,
+            fact: u32,
+            from: usize,
+            to: usize,
+            length: u64,
+            digest: [u8; 32],
+            real: Vec<u8>,
+        }
+        struct MultiChunkItem {
+            out_idx: usize,
+            layer: usize,
+            fact: u32,
+            first_chunk: usize,
+            last_chunk: usize,
+            offset: u64,
+            length: u64,
+            digest: [u8; 32],
+            real: Vec<u8>,
+        }
+        enum ResolvedItem {
+            Single(usize, ChunkItem),
+            Multi(MultiChunkItem),
+            Fallback(usize),
+        }
+        let trace_on = self.read_trace.is_some();
+        let resolve_one = |out_idx: usize, raw_bytes: &[u8]| -> io::Result<ResolvedItem> {
+            let Some(sanitized) = sanitize(raw_bytes) else {
+                return Err(not_found(raw_bytes));
+            };
+            let lower = sanitized.to_ascii_lowercase();
+            if self.coverage.covered_path_lower(&lower)
+                && let Some(hit) = self.lookup_path_lower(&sanitized, &lower)?
+                && let (Some(fact), Some(facts)) = (hit.fact, self.layers[hit.layer].facts.as_ref())
+                && self.layers[hit.layer].overlay.is_none()
+                && let Some((first_chunk, last_chunk, off, length, digest)) = facts.pack.chunk_span(fact)
+            {
+                let real = if trace_on {
+                    self.layers[hit.layer].record_name(&hit.path).to_vec()
+                } else {
+                    Vec::new()
+                };
+                if first_chunk == last_chunk {
+                    let from = off as usize;
+                    let to = from + length as usize;
+                    Ok(ResolvedItem::Single(
+                        first_chunk,
+                        ChunkItem {
+                            out_idx,
+                            layer: hit.layer,
+                            fact,
+                            from,
+                            to,
+                            length,
+                            digest,
+                            real,
+                        },
+                    ))
+                } else {
+                    Ok(ResolvedItem::Multi(MultiChunkItem {
+                        out_idx,
+                        layer: hit.layer,
+                        fact,
+                        first_chunk,
+                        last_chunk,
+                        offset: off,
+                        length,
+                        digest,
+                        real,
+                    }))
+                }
+            } else {
+                Ok(ResolvedItem::Fallback(out_idx))
+            }
+        };
+        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 32 {
+            let chunk_size = paths.len().div_ceil(8).max(16);
+            let ranges: Vec<(usize, usize)> = (0..paths.len())
+                .step_by(chunk_size)
+                .map(|start| (start, (start + chunk_size).min(paths.len())))
+                .collect();
+            crate::parallel::map(&ranges, |&(start, end)| {
+                (start..end)
+                    .map(|out_idx| resolve_one(out_idx, paths[out_idx].as_ref()))
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(out_idx, raw_path)| resolve_one(out_idx, raw_path.as_ref()))
+                .collect()
+        };
+        let mut by_chunk: std::collections::BTreeMap<(usize, usize), Vec<ChunkItem>> =
+            std::collections::BTreeMap::new();
+        let mut multi_items: Vec<MultiChunkItem> = Vec::new();
+        let mut multi_chunks: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
+        let mut fallback: Vec<usize> = Vec::new();
+        for item in resolved {
+            match item? {
+                ResolvedItem::Single(chunk_idx, ci) => {
+                    by_chunk.entry((ci.layer, chunk_idx)).or_default().push(ci);
+                }
+                ResolvedItem::Multi(mi) => {
+                    for c in mi.first_chunk..=mi.last_chunk {
+                        by_chunk.entry((mi.layer, c)).or_default();
+                        multi_chunks.insert((mi.layer, c));
+                    }
+                    multi_items.push(mi);
+                }
+                ResolvedItem::Fallback(out_idx) => {
+                    fallback.push(out_idx);
+                }
+            }
+        }
+        let mut groups: Vec<((usize, usize), Vec<ChunkItem>)> = by_chunk.into_iter().collect();
+        let n_chunks = groups.len();
+        let mut slots: Vec<Option<T>> = (0..paths.len()).map(|_| None).collect();
+        let mut kept_multi: std::collections::HashMap<(usize, usize), Arc<Vec<u8>>> =
+            std::collections::HashMap::with_capacity(multi_chunks.len());
+        if n_chunks >= 8 {
+            groups.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
+            let next_group = std::sync::atomic::AtomicUsize::new(0);
+            let n_workers = n_chunks.min(12);
+            let worker_ids: Vec<usize> = (0..n_workers).collect();
+            let worker_results: Vec<io::Result<(Vec<(usize, T)>, Vec<((usize, usize), Arc<Vec<u8>>)>)>> =
+                crate::parallel::map(&worker_ids, |_| {
+                    let mut comp_buf = Vec::new();
+                    let mut raw_buf = Vec::new();
+                    let mut out = Vec::new();
+                    let mut kept_local = Vec::new();
+                    loop {
+                        crate::stop::check()?;
+                        let idx = next_group.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(((layer_idx, chunk_idx), items)) = groups.get(idx) else {
+                            break;
+                        };
+                        let facts = self.layers[*layer_idx]
+                            .facts
+                            .as_ref()
+                            .expect("carried fact layer");
+                        let need_keep = multi_chunks.contains(&(*layer_idx, *chunk_idx));
+                        facts.pack.with_chunk_uncached(
+                            *chunk_idx,
+                            &mut comp_buf,
+                            &mut raw_buf,
+                            |raw| {
+                                out.reserve(items.len());
+                                for item in items {
+                                    let slice = &raw[item.from..item.to];
+                                    facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                                    if trace_on {
+                                        self.trace_read(
+                                            &item.real,
+                                            Some(item.layer),
+                                            ReadOutcome::Bytes {
+                                                length: item.length,
+                                                digest: item.digest,
+                                            },
+                                        );
+                                    }
+                                    out.push((item.out_idx, f(item.out_idx, slice)));
+                                }
+                                if need_keep {
+                                    kept_local.push(((*layer_idx, *chunk_idx), Arc::new(raw.to_vec())));
+                                }
+                                Ok(())
+                            },
+                        )?;
+                    }
+                    Ok((out, kept_local))
+                });
+            for part in worker_results {
+                let (vals, kept_local) = part?;
+                for (out_idx, val) in vals {
+                    slots[out_idx] = Some(val);
+                }
+                for (k, raw) in kept_local {
+                    kept_multi.insert(k, raw);
+                }
+            }
+        } else {
+            let share_chunks = n_chunks <= 2;
+            let raw_chunks: Vec<io::Result<Arc<Vec<u8>>>> =
+                crate::parallel::map(&groups, |((layer_idx, chunk_idx), _)| {
+                    crate::stop::check()?;
+                    let facts = self.layers[*layer_idx]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    if share_chunks {
+                        facts.pack.decompress_chunk_shared(*chunk_idx)
+                    } else {
+                        facts.pack.decompress_chunk_uncached(*chunk_idx)
+                    }
+                });
+            let raw_chunks: Vec<Arc<Vec<u8>>> = raw_chunks.into_iter().collect::<io::Result<Vec<_>>>()?;
+            for (group_idx, &(key, _)) in groups.iter().enumerate() {
+                if multi_chunks.contains(&key) {
+                    kept_multi.insert(key, Arc::clone(&raw_chunks[group_idx]));
+                }
+            }
+            let mut flat: Vec<(usize, &ChunkItem)> = Vec::with_capacity(paths.len());
+            for (group_idx, (_, items)) in groups.iter().enumerate() {
+                for item in items {
+                    flat.push((group_idx, item));
+                }
+            }
+            let item_results: Vec<io::Result<(usize, T)>> =
+                crate::parallel::map(&flat, |&(group_idx, item)| {
+                    let facts = self.layers[item.layer]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    let raw = &raw_chunks[group_idx];
+                    let slice = &raw[item.from..item.to];
+                    facts.pack.verify_slice(item.fact, slice, item.digest)?;
+                    if trace_on {
+                        self.trace_read(
+                            &item.real,
+                            Some(item.layer),
+                            ReadOutcome::Bytes {
+                                length: item.length,
+                                digest: item.digest,
+                            },
+                        );
+                    }
+                    Ok((item.out_idx, f(item.out_idx, slice)))
+                });
+            for item in item_results {
+                let (out_idx, val) = item?;
+                slots[out_idx] = Some(val);
+            }
+        }
+        if !multi_items.is_empty() {
+            let multi_results: Vec<io::Result<(usize, T)>> =
+                crate::parallel::map(&multi_items, |item| {
+                    let facts = self.layers[item.layer]
+                        .facts
+                        .as_ref()
+                        .expect("carried fact layer");
+                    let end = item.offset + item.length;
+                    let mut buf = Vec::with_capacity(item.length as usize);
+                    for c in item.first_chunk..=item.last_chunk {
+                        let (start, raw_len) = facts
+                            .pack
+                            .chunk_start_raw(c)
+                            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+                        let raw = &kept_multi[&(item.layer, c)];
+                        let from = (item.offset + buf.len() as u64 - start) as usize;
+                        let to = (end.min(start + u64::from(raw_len)) - start) as usize;
+                        buf.extend_from_slice(&raw[from..to]);
+                    }
+                    facts.pack.verify_slice(item.fact, &buf, item.digest)?;
+                    if trace_on {
+                        self.trace_read(
+                            &item.real,
+                            Some(item.layer),
+                            ReadOutcome::Bytes {
+                                length: item.length,
+                                digest: item.digest,
+                            },
+                        );
+                    }
+                    Ok((item.out_idx, f(item.out_idx, &buf)))
+                });
+            for item in multi_results {
+                let (out_idx, val) = item?;
+                slots[out_idx] = Some(val);
+            }
+        }
+        drop(kept_multi);
+        let fallback_results: Vec<io::Result<(usize, T)>> =
+            crate::parallel::map(&fallback, |&out_idx| {
+                let bytes = if uncovered {
+                    self.read_uncovered_path(paths[out_idx].as_ref())?
+                } else {
+                    self.read_path(paths[out_idx].as_ref())?
+                };
+                Ok((out_idx, f(out_idx, &bytes)))
+            });
+        for item in fallback_results {
+            let (out_idx, val) = item?;
+            slots[out_idx] = Some(val);
+        }
+        Ok(slots.into_iter().map(|v| v.expect("every path scanned")).collect())
     }
 
     fn resolved_file(
@@ -4234,6 +4675,7 @@ impl ResolvedLayers {
         explicit_uncovered: bool,
         file: Option<&ResolvedFile>,
     ) -> io::Result<Bytes> {
+        crate::stop::check()?;
         let path = sanitize(relative).ok_or_else(|| not_found(relative))?;
         let mut observed = self.observation();
         let result = (|| -> ObservedResult<ReadSuccess<Bytes>> {
@@ -4688,6 +5130,31 @@ impl ResolvedLayers {
         Some(*hasher.finalize().as_bytes())
     }
 
+    pub fn recorded_cache_digest(&self) -> [u8; 32] {
+        if let Some(fp) = self.carried_fingerprint() {
+            return fp;
+        }
+        if !self.shows_visual_mods() {
+            let mut hasher = blake3::Hasher::new();
+            let mut count = 0usize;
+            let mut all_carried = true;
+            for layer in self.layers.iter().filter(|layer| layer.overlay.is_none()) {
+                count += 1;
+                let Some(facts) = layer.facts.as_ref() else {
+                    all_carried = false;
+                    break;
+                };
+                hasher.update(&(layer.id.len() as u64).to_le_bytes());
+                hasher.update(layer.id.as_bytes());
+                hasher.update(&facts.pack.fingerprint());
+            }
+            if count > 0 && all_carried {
+                return *hasher.finalize().as_bytes();
+            }
+        }
+        self.context
+    }
+
     pub fn presentation(&self) -> &ResolvedLayers {
         self.presentation.as_deref().unwrap_or(self)
     }
@@ -4836,12 +5303,16 @@ impl ResolvedLayers {
 
     fn lookup_path(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
+        self.lookup_path_lower(relative, &lower)
+    }
+
+    fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
         for (index, layer) in self.layers.iter().enumerate().rev() {
-            if self.hides(layer, &lower) {
+            if self.hides(layer, lower) {
                 continue;
             }
-            if layer.fact_path(relative) {
-                if let Some((path, file)) = layer.fact_lookup(relative)? {
+            if layer.fact_path_lower(lower) {
+                if let Some((path, file)) = layer.fact_lookup_lower(relative, lower)? {
                     return Ok(Some(RecordedHit {
                         layer: index,
                         path,
@@ -4853,7 +5324,7 @@ impl ResolvedLayers {
                 if layer
                     .replace_paths
                     .iter()
-                    .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
+                    .any(|path| replaced_by_lower(lower, path))
                 {
                     break;
                 }
@@ -4891,7 +5362,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by_lower(lower, path))
             {
                 break;
             }
@@ -5233,9 +5704,21 @@ fn listed_files(
     let mut paths = BTreeSet::new();
     let mut folded = BTreeSet::new();
     let overlay = layer.listed_as_game();
+    let matches_filter = |relative: &[u8]| -> bool {
+        let below_ok = relative.len() >= prefix.len()
+            && relative[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && (relative.len() == prefix.len() || relative[prefix.len()] == b'/');
+        if !below_ok {
+            return false;
+        }
+        extensions.iter().any(|e| {
+            let eb = e.as_bytes();
+            relative.len() >= eb.len() && relative[relative.len() - eb.len()..].eq_ignore_ascii_case(eb)
+        })
+    };
     let mut admit = |relative: LayerPath| -> io::Result<()> {
-        let lower = relative.to_ascii_lowercase();
-        if below(&lower, prefix) && extensions.iter().any(|e| lower.ends_with(e.as_bytes())) {
+        if matches_filter(&relative) {
+            let lower = relative.to_ascii_lowercase();
             if !folded.insert(lower) && !overlay {
                 return Err(invalid(format!(
                     "layer holds case-ambiguous paths: {}",
@@ -5253,16 +5736,13 @@ fn listed_files(
         && let Ok(carried) = facts.layer().paths()
     {
         for path in carried {
-            admit(path.to_vec())?;
+            if matches_filter(path) {
+                admit(path.to_vec())?;
+            }
         }
     }
     match &layer.source {
         LayerSource::Folder(root) => {
-            let directories: Vec<PathBuf> =
-                folded_paths(root, folder_text(prefix)?)?.into_iter().filter(|directory| directory.is_dir()).collect();
-            if directories.is_empty() {
-                return Ok(paths);
-            }
             let covered_inventory = COVERAGE_ROOTS
                 .iter()
                 .copied()
@@ -5271,12 +5751,18 @@ fn listed_files(
             if covered_inventory
                 && let Some(inventory_paths) = &layer.inventory_paths
             {
+                let _ = folder_text(prefix)?;
                 for relative in inventory_paths.iter() {
-                    if !layer.fact_path(relative) {
+                    if matches_filter(relative) && !layer.fact_path(relative) {
                         admit(relative.to_vec())?;
                     }
                 }
             } else {
+                let directories: Vec<PathBuf> =
+                    folded_paths(root, folder_text(prefix)?)?.into_iter().filter(|directory| directory.is_dir()).collect();
+                if directories.is_empty() {
+                    return Ok(paths);
+                }
                 for directory in &directories {
                     walk_folder(
                         root,
@@ -6053,6 +6539,9 @@ pub fn playback(
         layers.layers.push(layer);
     }
     layers.finish()?;
+    if !options.cache_dir.as_os_str().is_empty() {
+        layers.set_cache_dir(&options.cache_dir);
+    }
     for layer in &mut layers.layers {
         layer.release_files();
     }

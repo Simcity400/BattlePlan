@@ -681,15 +681,15 @@ impl Layer for BuildingsFed {
             let (send, made) = landed::channel();
             let wake = self.wake.clone();
             thread::Builder::new().name("buildings".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(receive, send, wake)
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));
         }
         let mut copies = Box::<Mirrors>::default();
         for table in READ {
-            if let Some(mirror) = mirrors.get(table) {
-                copies.insert(Box::new(mirror.clone()));
+            if let Some(mirror) = mirrors.get_arc(table) {
+                copies.insert_arc(mirror);
             }
         }
         let model = (!std::mem::replace(&mut self.started, true)).then(|| Box::new(self.spec.fresh()));
@@ -736,7 +736,7 @@ impl Layer for BuildingsFed {
     }
 
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        let whole = settling.waits() && !self.policy.may_lag();
+        let whole = settling.waits();
         self.exchange(false)?;
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();

@@ -1,11 +1,12 @@
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -34,24 +35,46 @@ const MAX_MANIFEST: usize = 1 << 30;
 
 static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
 
+thread_local! {
+    static FACT_DECOMPRESSOR: RefCell<Option<engine_allocation::zstd::Decompressor>> = const { RefCell::new(None) };
+}
+
 fn decompress_fact(compressed: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
-    let mut decompressor = engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?;
-    let mut out = vec![0u8; raw_len];
-    let len = decompressor.decompress(&mut out, compressed)?;
-    out.truncate(len);
+    let mut out = Vec::with_capacity(raw_len);
+    decompress_fact_into(compressed, raw_len, &mut out)?;
     Ok(out)
+}
+
+fn decompress_fact_into(compressed: &[u8], raw_len: usize, out: &mut Vec<u8>) -> io::Result<()> {
+    FACT_DECOMPRESSOR.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let decompressor = match guard.as_mut() {
+            Some(existing) => existing,
+            None => guard.insert(engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?),
+        };
+        out.clear();
+        if out.capacity() < raw_len {
+            out.reserve_exact(raw_len - out.capacity());
+        }
+        decompressor.decompress_append(compressed, out)?;
+        Ok(())
+    })
 }
 
 pub fn is_art(path: &[u8]) -> bool {
     is_art_under(ART_POLICY, path)
 }
 
-fn is_art_under(_policy: u32, path: &[u8]) -> bool {
+fn is_art_under(policy: u32, path: &[u8]) -> bool {
     let lower = path.to_ascii_lowercase();
-    if below(&lower, b"gfx") {
+    is_art_under_lower(policy, &lower)
+}
+
+pub(super) fn is_art_under_lower(_policy: u32, lower: &[u8]) -> bool {
+    if below(lower, b"gfx") {
         return !(lower.ends_with(b".gfx") || lower.ends_with(b".asset") || lower.ends_with(b".txt"));
     }
-    if below(&lower, b"map/terrain") || lower.starts_with(b"map/world_normal.") {
+    if below(lower, b"map/terrain") || lower.starts_with(b"map/world_normal.") {
         return true;
     }
     let extension = lower
@@ -210,6 +233,19 @@ impl CarriedFiles {
         self.entries.iter().map(|&entry| self.path(entry))
     }
 
+    fn paths_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let start = self
+            .folded
+            .partition_point(|&idx| cmp_ascii_lower(self.path(self.entries[idx as usize]), lower_prefix) == std::cmp::Ordering::Less);
+        self.folded[start..]
+            .iter()
+            .map(|&idx| self.path(self.entries[idx as usize]))
+            .take_while(move |path| {
+                path.len() >= lower_prefix.len()
+                    && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
+            })
+    }
+
     fn file_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.entries.iter().map(|&(_, _, file)| file)
     }
@@ -248,6 +284,16 @@ impl PackLayer {
         match &self.facts {
             LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
             LayerFacts::Carried(files) => Ok(files.paths()),
+        }
+    }
+
+    pub(super) fn paths_with_prefix<'a>(
+        &'a self,
+        lower_prefix: &'a [u8],
+    ) -> io::Result<impl Iterator<Item = &'a [u8]> + 'a> {
+        match &self.facts {
+            LayerFacts::Withheld(reason) => Err(withheld(&self.id, reason)),
+            LayerFacts::Carried(files) => Ok(files.paths_with_prefix(lower_prefix)),
         }
     }
 
@@ -306,6 +352,7 @@ pub struct Pack {
     pub bytes: u64,
     art_policy: u32,
     files: Vec<FileEntry>,
+    verified_files: Box<[AtomicU64]>,
     chunks: Vec<Chunk>,
     source: Arc<dyn PackSource>,
     kept: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
@@ -584,6 +631,7 @@ impl Pack {
             equipment,
             bytes: length,
             art_policy,
+            verified_files: (0..files.len().div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             files,
             chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,
@@ -644,6 +692,7 @@ impl Pack {
             equipment,
             bytes: 0,
             art_policy: ART_POLICY,
+            verified_files: Box::new([]),
             files: Vec::new(),
             chunks: Vec::new(),
             chunk_locks: Vec::new(),
@@ -700,13 +749,21 @@ impl Pack {
     }
 
     pub(crate) fn release_loading(&self) {
-        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
-        if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.keeps.store(KEPT_CHUNKS, Ordering::Release);
-            while kept.len() > KEPT_CHUNKS {
-                kept.remove(0);
+        let evicted = {
+            let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+            if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.keeps.store(KEPT_CHUNKS, Ordering::Release);
+                if kept.len() > KEPT_CHUNKS {
+                    let drop_count = kept.len() - KEPT_CHUNKS;
+                    kept.drain(..drop_count).collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
             }
-        }
+        };
+        drop(evicted);
     }
 
     pub fn clear_kept(&self) {
@@ -740,8 +797,26 @@ impl Pack {
         is_art_under(self.art_policy, path)
     }
 
+    pub(super) fn is_art_lower(&self, lower: &[u8]) -> bool {
+        is_art_under_lower(self.art_policy, lower)
+    }
+
     pub fn language_name(&self) -> &str {
         self.language.strip_prefix("l_").unwrap_or(&self.language)
+    }
+
+    fn file_verified(&self, file: u32) -> bool {
+        let idx = file as usize;
+        self.verified_files
+            .get(idx / 64)
+            .is_some_and(|word| (word.load(Ordering::Acquire) & (1u64 << (idx % 64))) != 0)
+    }
+
+    fn mark_file_verified(&self, file: u32) {
+        let idx = file as usize;
+        if let Some(word) = self.verified_files.get(idx / 64) {
+            word.fetch_or(1u64 << (idx % 64), Ordering::Release);
+        }
     }
 
     pub(super) fn read_payload(&self, file: u32) -> io::Result<(Vec<u8>, super::ReadPayload)> {
@@ -771,10 +846,16 @@ impl Pack {
             self.kept.lock().unwrap_or_else(|error| error.into_inner())
                 .retain(|(index, _)| !whole_chunks.contains(index));
         }
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if digest != entry.digest {
-            return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
-        }
+        let digest = if self.file_verified(file) {
+            entry.digest
+        } else {
+            let computed: [u8; 32] = Sha256::digest(&bytes).into();
+            if computed != entry.digest {
+                return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+            }
+            self.mark_file_verified(file);
+            computed
+        };
         Ok((bytes, super::ReadPayload { length: entry.length, digest }))
     }
 
@@ -785,7 +866,8 @@ impl Pack {
             .ok_or_else(|| invalid("fact pack file is absent"))?;
         let end = entry.offset + entry.length;
         let mut at = entry.offset;
-        let mut digest = Sha256::new();
+        let verify = !self.file_verified(file);
+        let mut digest = verify.then(Sha256::new);
         let mut index = self.chunks.partition_point(|chunk| chunk.start + u64::from(chunk.raw) <= entry.offset);
         while at < end {
             let chunk = *self
@@ -795,14 +877,102 @@ impl Pack {
             let raw = self.decompressed(index, chunk, false)?;
             let from = (at - chunk.start) as usize;
             let to = (end.min(chunk.start + u64::from(chunk.raw)) - chunk.start) as usize;
-            digest.update(&raw[from..to]);
+            if let Some(hasher) = digest.as_mut() {
+                hasher.update(&raw[from..to]);
+            }
             piece(&raw[from..to])?;
             at += (to - from) as u64;
             index += 1;
         }
-        let digest: [u8; 32] = digest.finalize().into();
-        if digest != entry.digest {
-            return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+        if let Some(hasher) = digest {
+            let computed: [u8; 32] = hasher.finalize().into();
+            if computed != entry.digest {
+                return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+            }
+            self.mark_file_verified(file);
+        }
+        Ok(())
+    }
+
+    pub(super) fn chunk_span(&self, file: u32) -> Option<(usize, usize, u64, u64, [u8; 32])> {
+        let entry = *self.files.get(file as usize)?;
+        let first = self
+            .chunks
+            .partition_point(|chunk| chunk.start + u64::from(chunk.raw) <= entry.offset);
+        let chunk = *self.chunks.get(first)?;
+        let end = entry.offset + entry.length;
+        if end <= chunk.start + u64::from(chunk.raw) {
+            return Some((first, first, entry.offset - chunk.start, entry.length, entry.digest));
+        }
+        let mut last = first;
+        while last < self.chunks.len()
+            && self.chunks[last].start + u64::from(self.chunks[last].raw) < end
+        {
+            last += 1;
+        }
+        if last >= self.chunks.len() {
+            return None;
+        }
+        Some((first, last, entry.offset, entry.length, entry.digest))
+    }
+
+    pub(super) fn chunk_start_raw(&self, index: usize) -> Option<(u64, u32)> {
+        self.chunks.get(index).map(|c| (c.start, c.raw))
+    }
+
+    pub(super) fn decompress_chunk_uncached(&self, index: usize) -> io::Result<Arc<Vec<u8>>> {
+        let chunk = *self
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+        self.decompressed(index, chunk, false)
+    }
+
+    pub(super) fn decompress_chunk_shared(&self, index: usize) -> io::Result<Arc<Vec<u8>>> {
+        let chunk = *self
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+        self.decompressed(index, chunk, true)
+    }
+
+    pub(super) fn with_chunk_uncached<R>(
+        &self,
+        index: usize,
+        comp_buf: &mut Vec<u8>,
+        raw_buf: &mut Vec<u8>,
+        f: impl FnOnce(&[u8]) -> io::Result<R>,
+    ) -> io::Result<R> {
+        let chunk = *self
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+        let keeps = self.keeps.load(Ordering::Acquire);
+        if keeps > 0 {
+            let kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
+                let raw = Arc::clone(&kept[at].1);
+                drop(kept);
+                return f(&raw);
+            }
+        }
+        comp_buf.resize(chunk.compressed as usize, 0);
+        self.source.read_at(chunk.at, comp_buf)?;
+        let raw_len = chunk.raw as usize;
+        decompress_fact_into(comp_buf, raw_len, raw_buf)?;
+        if raw_buf.len() != raw_len {
+            return Err(invalid("a fact pack chunk is damaged"));
+        }
+        f(raw_buf)
+    }
+
+    pub(super) fn verify_slice(&self, file: u32, slice: &[u8], expected: [u8; 32]) -> io::Result<()> {
+        if !self.file_verified(file) {
+            let computed: [u8; 32] = Sha256::digest(slice).into();
+            if computed != expected {
+                return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+            }
+            self.mark_file_verified(file);
         }
         Ok(())
     }
@@ -813,12 +983,14 @@ impl Pack {
 
     fn decompressed(&self, index: usize, chunk: Chunk, keep: bool) -> io::Result<Arc<Vec<u8>>> {
         let keeps = self.keeps.load(Ordering::Acquire);
-        if keep && keeps > 0 {
+        if keeps > 0 {
             let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(at) = kept.iter().position(|(kept, _)| *kept == index) {
-                let entry = kept.remove(at);
-                let raw = Arc::clone(&entry.1);
-                kept.push(entry);
+                let raw = Arc::clone(&kept[at].1);
+                if keep {
+                    let entry = kept.remove(at);
+                    kept.push(entry);
+                }
                 return Ok(raw);
             }
         }
@@ -1507,6 +1679,7 @@ mod tests {
             equipment: Err("none".into()),
             bytes: bytes.len() as u64,
             art_policy: ART_POLICY,
+            verified_files: Box::new([AtomicU64::new(0)]),
             files: vec![FileEntry { digest: digest.unwrap_or(own), offset: from, length: to - from }],
             chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,

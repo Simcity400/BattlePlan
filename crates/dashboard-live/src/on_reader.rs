@@ -742,6 +742,76 @@ impl OnReader {
             self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
             self.counting.tables_read.fetch_add(planned_tables, Ordering::Relaxed);
             work.tables_read += planned_tables;
+            let warm_land = at.iter().any(|&i| {
+                matches!(
+                    asks[i].instance.descriptor.name,
+                    "land.army" | "land.leaders" | "land.leader-career"
+                )
+            });
+            let warm_prod_icons = at.iter().any(|&i| {
+                matches!(
+                    asks[i].instance.descriptor.name,
+                    "production.designs"
+                        | "production.stockpile"
+                        | "production.produced-models"
+                        | "production.lines"
+                )
+            });
+            let warm_scripted = at.iter().any(|&i| {
+                matches!(
+                    asks[i].instance.descriptor.name,
+                    "production.lines" | "politics.focus" | "politics.active-ideas"
+                )
+            });
+            if warm_land || warm_prod_icons || warm_scripted {
+                let defs = Arc::clone(&self.facts.definitions);
+                let scripted = self.facts.scripted.clone();
+                let has_leaders = at.iter().any(|&i| asks[i].instance.descriptor.name == "land.leaders");
+                let _ = std::thread::Builder::new().name("dash-warm-defs".into()).spawn(move || {
+                    std::thread::scope(|s| {
+                        let t_land = warm_land.then(|| {
+                            s.spawn(|| {
+                                std::thread::scope(|ls| {
+                                    let t1 = ls.spawn(|| {
+                                        let _ = defs.leader_trait(0);
+                                    });
+                                    let t2 = has_leaders.then(|| {
+                                        ls.spawn(|| {
+                                            let _ = defs.gui_icon_sprite("unitleader_trait_tree_window", "skill_bg");
+                                        })
+                                    });
+                                    let t3 = has_leaders.then(|| {
+                                        ls.spawn(|| {
+                                            for icon in [
+                                                "leader_stat_attack_bg",
+                                                "leader_stat_defense_bg",
+                                                "leader_stat_planning_bg",
+                                                "leader_stat_logistics_bg",
+                                            ] {
+                                                let _ = defs.gui_icon_sprite("armyleaderentry", icon);
+                                            }
+                                        })
+                                    });
+                                    let _ = defs.sub_unit("");
+                                    let _ = t1.join();
+                                    if let Some(t) = t2 { let _ = t.join(); }
+                                    if let Some(t) = t3 { let _ = t.join(); }
+                                });
+                            })
+                        });
+                        let t_prod = warm_prod_icons.then(|| {
+                            s.spawn(|| {
+                                defs.warm_pictures();
+                            })
+                        });
+                        if warm_scripted {
+                            scripted.warm();
+                        }
+                        if let Some(t) = t_land { let _ = t.join(); }
+                        if let Some(t) = t_prod { let _ = t.join(); }
+                    });
+                });
+            }
             let mut answers = batch.run(deadline);
             let countries_ready = countries_plan.map(|plan| match plan {
                 Ok(plan) => match plan.take(&mut answers) {
@@ -776,11 +846,48 @@ impl OnReader {
             .enumerate()
             .find(|(_, (_, inst))| **inst == countries_instance)
             .and_then(|(idx, _)| weak_hits[idx].as_ref().map(|(state, _)| Arc::clone(state)));
-        let run_forms = |formed_reads: Vec<(usize, Result<FormedRead, recording::Refusal>)>, countries_state: &mut Option<Arc<State>>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
+        struct LazyCountries {
+            state: Mutex<Option<(Option<Arc<State>>, Option<[u8; 32]>)>>,
+            ready: std::sync::Condvar,
+        }
+        impl LazyCountries {
+            fn new() -> Self {
+                Self { state: Mutex::new(None), ready: std::sync::Condvar::new() }
+            }
+            fn resolve(&self, countries: Option<Arc<State>>) {
+                let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard.is_none() {
+                    let digest = countries.as_deref().map(back::countries_identity_digest);
+                    *guard = Some((countries, digest));
+                    self.ready.notify_all();
+                }
+            }
+            fn wait_state(&self) -> Option<Arc<State>> {
+                let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                while guard.is_none() {
+                    guard = self.ready.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                }
+                guard.as_ref().and_then(|(s, _)| s.clone())
+            }
+            fn wait_digest(&self) -> Option<[u8; 32]> {
+                let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                while guard.is_none() {
+                    guard = self.ready.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                }
+                guard.as_ref().and_then(|(_, d)| *d)
+            }
+        }
+        struct ResolveOnDrop<'a>(&'a LazyCountries);
+        impl Drop for ResolveOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.resolve(None);
+            }
+        }
+        let run_forms = |formed_reads: Vec<(usize, Result<FormedRead, recording::Refusal>)>, countries_state: &mut Option<Arc<State>>, lazy_countries: Option<&LazyCountries>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
             let mut form_out: Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> = Vec::new();
             type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
             let mut to_assemble: Vec<PendingForm> = Vec::new();
-            let countries_digest = countries_state.as_deref().map(back::countries_identity_digest);
+            let mut countries_digest = countries_state.as_deref().map(back::countries_identity_digest);
             {
                 let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.formed.retain(|entry| entry.revision == reading.revision);
@@ -799,40 +906,42 @@ impl OnReader {
                             let standing = read.standing();
                             let mut prev_for_inc: Option<(Arc<State>, FormCache, i32)> = None;
                             let mut prev_state_for_dedup: Option<Arc<State>> = None;
-                            let matched = kept.formed.iter_mut().find(|entry| {
-                                entry.instance == *instance
-                                    && entry.run == run
-                                    && entry.standing == standing
-                                    && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
-                                    && (!read.needs_countries() || entry.countries_digest == countries_digest)
-                            });
-                            if let Some(entry) = matched {
-                                if (!entry.has_varying || entry.hour == hour) && read.unchanged_since(entry.hour) {
-                                    entry.hour = hour;
-                                    entry.tick = tick;
+                            if lazy_countries.is_none() {
+                                let matched = kept.formed.iter_mut().find(|entry| {
+                                    entry.instance == *instance
+                                        && entry.run == run
+                                        && entry.standing == standing
+                                        && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
+                                        && (!read.needs_countries() || entry.countries_digest == countries_digest)
+                                });
+                                if let Some(entry) = matched {
+                                    if (!entry.has_varying || entry.hour == hour) && read.unchanged_since(entry.hour) {
+                                        entry.hour = hour;
+                                        entry.tick = tick;
+                                        self.counting.forms_cached.fetch_add(1, Ordering::Relaxed);
+                                        form_out.push((position, Ok((Arc::clone(&entry.state), entry.standing.clone()))));
+                                        continue;
+                                    }
+                                    prev_state_for_dedup = Some(Arc::clone(&entry.state));
+                                    if let Some(cache) = entry.cache.take() {
+                                        prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
+                                    }
+                                } else if let Some(weak) = kept.weak_formed.iter_mut().find(|entry| {
+                                    entry.instance == *instance
+                                        && entry.run == run
+                                        && entry.standing == standing
+                                        && (!entry.has_varying || entry.hour == hour)
+                                        && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
+                                        && (!read.needs_countries() || entry.countries_digest == countries_digest)
+                                        && read.unchanged_since(entry.hour)
+                                }) && let Some(state) = weak.state.upgrade()
+                                {
+                                    weak.hour = hour;
+                                    weak.tick = tick;
                                     self.counting.forms_cached.fetch_add(1, Ordering::Relaxed);
-                                    form_out.push((position, Ok((Arc::clone(&entry.state), entry.standing.clone()))));
+                                    form_out.push((position, Ok((state, weak.standing.clone()))));
                                     continue;
                                 }
-                                prev_state_for_dedup = Some(Arc::clone(&entry.state));
-                                if let Some(cache) = entry.cache.take() {
-                                    prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
-                                }
-                            } else if let Some(weak) = kept.weak_formed.iter_mut().find(|entry| {
-                                entry.instance == *instance
-                                    && entry.run == run
-                                    && entry.standing == standing
-                                    && (!entry.has_varying || entry.hour == hour)
-                                    && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
-                                    && (!read.needs_countries() || entry.countries_digest == countries_digest)
-                                    && read.unchanged_since(entry.hour)
-                            }) && let Some(state) = weak.state.upgrade()
-                            {
-                                weak.hour = hour;
-                                weak.tick = tick;
-                                self.counting.forms_cached.fetch_add(1, Ordering::Relaxed);
-                                form_out.push((position, Ok((state, weak.standing.clone()))));
-                                continue;
                             }
                             to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
                         }
@@ -848,7 +957,10 @@ impl OnReader {
                         .run(|| {
                             guarded(|| match prev {
                                 Some((prev_state, prev_cache, prev_hour)) => read.assemble_incremental(&prev_state, prev_cache, prev_hour, &self.reader, run, countries_ref, &self.facts).map_err(refusal),
-                                None => read.assemble_with_cache(&self.reader, run, countries_ref, &self.facts).map_err(refusal),
+                                None => match lazy_countries {
+                                    Some(lazy) => read.assemble_with_cache_lazy(&self.reader, run, back::CountriesSource::Lazy(&|| lazy.wait_state()), &self.facts).map_err(refusal),
+                                    None => read.assemble_with_cache(&self.reader, run, countries_ref, &self.facts).map_err(refusal),
+                                },
                             })
                         })
                         .unwrap_or_else(|said| Err(stopped(&instance, hour, &said)))
@@ -861,6 +973,9 @@ impl OnReader {
                         });
                     (positions, instance, needs, res)
                 });
+                if let Some(lazy) = lazy_countries {
+                    countries_digest = lazy.wait_digest();
+                }
                 let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
                 let allow_commit = self.release_gen.load(Ordering::Acquire) == gen_before;
                 let formed_cap = kept.formed_cap;
@@ -1025,14 +1140,81 @@ impl OnReader {
             })
         };
 
+        let run_walked = |items: Vec<(usize, &'static dataset::Dataset)>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
+            if items.len() > 1 {
+                self.reader.spread(items, |(position, dataset)| {
+                    let instance = &asks[at[position]].instance;
+                    let res = guarded(|| self.walked(dataset, instance, hour, asked, generation)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                    (position, res)
+                })
+            } else {
+                items
+                    .into_iter()
+                    .map(|(position, dataset)| {
+                        let instance = &asks[at[position]].instance;
+                        let res = guarded(|| self.walked(dataset, instance, hour, asked, generation)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                        (position, res)
+                    })
+                    .collect()
+            }
+        };
+        let run_series = |items: Vec<(usize, Registration)>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
+            if items.len() > 1 {
+                self.reader.spread(items, |(position, registration)| {
+                    let instance = &asks[at[position]].instance;
+                    let res = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                    (position, res)
+                })
+            } else {
+                items
+                    .into_iter()
+                    .map(|(position, registration)| {
+                        let instance = &asks[at[position]].instance;
+                        let res = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                        (position, res)
+                    })
+                    .collect()
+            }
+        };
+
         let overlap_forms = formed_reads.as_ref().is_some_and(|r| !r.is_empty()) && (other_ready.is_some() || countries_ready.is_some()) && (!need_countries || split_countries.is_some() || countries_state.is_some());
-        let (countries_assembled, other_assembled, other_work, form_results) = if overlap_forms {
-            let reads_for_forms = formed_reads.take().unwrap_or_default();
-            let (indep_forms, dep_forms): (Vec<_>, Vec<_>) = reads_for_forms
-                .into_iter()
-                .partition(|(_, read)| !read.as_ref().is_ok_and(FormedRead::needs_countries));
+        let has_rows_or_forms = other_ready.is_some() || countries_ready.is_some() || formed_reads.as_ref().is_some_and(|r| !r.is_empty());
+        let use_scope = overlap_forms || (!walked.is_empty() && (has_rows_or_forms || !series.is_empty())) || (!series.is_empty() && has_rows_or_forms);
+        let (countries_assembled, other_assembled, other_work, form_results, walked_results, series_results) = if use_scope {
+            let walked_items = std::mem::take(&mut walked);
+            let series_items = std::mem::take(&mut series);
+            let (indep_forms, dep_forms): (Vec<_>, Vec<_>) = if overlap_forms {
+                formed_reads
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .partition(|(_, read)| !read.as_ref().is_ok_and(FormedRead::needs_countries))
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let (cold_dep_forms, warm_dep_forms): (Vec<_>, Vec<_>) = if !dep_forms.is_empty() && countries_state.is_none() && countries_ready.is_some() {
+                let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                dep_forms.into_iter().partition(|(position, read)| {
+                    let Ok(read) = read else { return false };
+                    let instance = &asks[at[*position]].instance;
+                    let standing = read.standing();
+                    let has_cached = kept.formed.iter().any(|e| e.revision == reading.revision && e.instance == *instance && e.run == run && e.standing == standing)
+                        || kept.weak_formed.iter().any(|e| e.revision == reading.revision && e.instance == *instance && e.run == run && e.standing == standing && e.state.strong_count() > 0);
+                    !has_cached
+                })
+            } else {
+                (Vec::new(), dep_forms)
+            };
+            let lazy_countries = LazyCountries::new();
+            let lazy_ref = &lazy_countries;
             let tables = self.tables;
             std::thread::scope(|scope| {
+                let t_walked = (!walked_items.is_empty()).then(|| {
+                    scope.spawn(|| tables.run(|| run_walked(walked_items)))
+                });
+                let t_series = (!series_items.is_empty()).then(|| {
+                    scope.spawn(|| tables.run(|| run_series(series_items)))
+                });
                 let t_other = other_ready.map(|ready| {
                     scope.spawn(|| {
                         let mut local_work = Work::default();
@@ -1043,47 +1225,66 @@ impl OnReader {
                 let t_indep = (!indep_forms.is_empty()).then(|| {
                     scope.spawn(|| {
                         let mut no_countries = None;
-                        tables.run(|| run_forms(indep_forms, &mut no_countries))
+                        tables.run(|| run_forms(indep_forms, &mut no_countries, None))
                     })
                 });
-                let c_res = countries_ready.map(|ready| {
-                    guarded(|| {
-                        let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, &mut work) {
-                            Ok(followed) => followed,
-                            Err((refused_here, kept)) => {
-                                self.put_kept(kept, gen_before);
-                                return Err(refusal(refused_here));
-                            }
-                        };
-                        let assembled = followed.into_iter().next().map(|f| {
-                            let a = f.assembled();
-                            let weak = match &a {
-                                Assembled::Table { state, standing } => Some((Arc::clone(state), standing.clone())),
-                                _ => None,
+                let t_cold_dep = (!cold_dep_forms.is_empty()).then(|| {
+                    scope.spawn(|| {
+                        let mut no_countries = None;
+                        tables.run(|| run_forms(cold_dep_forms, &mut no_countries, Some(lazy_ref)))
+                    })
+                });
+                let c_answer = {
+                    let _resolve_guard = ResolveOnDrop(lazy_ref);
+                    let c_res = countries_ready.map(|ready| {
+                        guarded(|| {
+                            let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, &mut work) {
+                                Ok(followed) => followed,
+                                Err((refused_here, kept)) => {
+                                    self.put_kept(kept, gen_before);
+                                    return Err(refusal(refused_here));
+                                }
                             };
-                            self.put_kept_with_weak(vec![(f, weak)], gen_before);
-                            a
-                        });
-                        Ok(assembled)
-                    })
-                });
-                let c_answer = match c_res {
-                    Some(Ok(Ok(Some(made)))) => Some(shown(made, &countries_instance, hour)),
-                    Some(Ok(Err(whole))) => Some(Err(whole)),
-                    Some(Err(said)) => Some(Err(stopped(&countries_instance, hour, &said))),
-                    _ => None,
+                            let assembled = followed.into_iter().next().map(|f| {
+                                let a = f.assembled();
+                                let weak = match &a {
+                                    Assembled::Table { state, standing } => Some((Arc::clone(state), standing.clone())),
+                                    _ => None,
+                                };
+                                self.put_kept_with_weak(vec![(f, weak)], gen_before);
+                                a
+                            });
+                            Ok(assembled)
+                        })
+                    });
+                    let c_answer = match c_res {
+                        Some(Ok(Ok(Some(made)))) => Some(shown(made, &countries_instance, hour)),
+                        Some(Ok(Err(whole))) => Some(Err(whole)),
+                        Some(Err(said)) => Some(Err(stopped(&countries_instance, hour, &said))),
+                        _ => None,
+                    };
+                    if let Some(Ok((state, _))) = &c_answer {
+                        countries_state = Some(Arc::clone(state));
+                    }
+                    lazy_ref.resolve(countries_state.clone());
+                    c_answer
                 };
-                if let Some(Ok((state, _))) = &c_answer {
-                    countries_state = Some(Arc::clone(state));
-                }
-                let mut form_out = if dep_forms.is_empty() {
-                    Vec::new()
+                let form_out = if overlap_forms {
+                    let mut out = if warm_dep_forms.is_empty() {
+                        Vec::new()
+                    } else {
+                        run_forms(warm_dep_forms, &mut countries_state, None)
+                    };
+                    if let Some(handle) = t_cold_dep {
+                        out.extend(handle.join().unwrap_or_default());
+                    }
+                    if let Some(handle) = t_indep {
+                        out.extend(handle.join().unwrap_or_default());
+                    }
+                    Some(out)
                 } else {
-                    run_forms(dep_forms, &mut countries_state)
+                    None
                 };
-                if let Some(handle) = t_indep {
-                    form_out.extend(handle.join().unwrap_or_default());
-                }
                 let (o_res, o_work) = match t_other {
                     Some(handle) => {
                         let (res, local_work) = handle.join().unwrap_or_else(|_| (Err("row assembly panicked".into()), Work::default()));
@@ -1091,11 +1292,13 @@ impl OnReader {
                     }
                     None => (None, Work::default()),
                 };
-                (c_answer, o_res, o_work, Some(form_out))
+                let w_out = t_walked.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+                let s_out = t_series.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+                (c_answer, o_res, o_work, form_out, w_out, s_out)
             })
         } else {
             let o_res = other_ready.map(|ready| run_other(ready, &mut work));
-            (None, o_res, Work::default(), None)
+            (None, o_res, Work::default(), None, Vec::new(), Vec::new())
         };
         work += other_work;
         self.counting.batches.fetch_add(work.batches, Ordering::Relaxed);
@@ -1142,38 +1345,24 @@ impl OnReader {
             }
             None => {}
         }
-        let form_results = form_results.unwrap_or_else(|| run_forms(formed_reads.take().unwrap_or_default(), &mut countries_state));
+        let form_results = form_results.unwrap_or_else(|| run_forms(formed_reads.take().unwrap_or_default(), &mut countries_state, None));
         for (position, res) in form_results {
             out[position] = res;
         }
-        if walked.len() > 1 {
-            let results = self.reader.spread(walked, |(position, dataset)| {
-                let instance = &asks[at[position]].instance;
-                let res = guarded(|| self.walked(dataset, instance, hour, asked, generation)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
-                (position, res)
-            });
-            for (position, res) in results {
+        for (position, res) in walked_results {
+            out[position] = res;
+        }
+        if !walked.is_empty() {
+            for (position, res) in run_walked(walked) {
                 out[position] = res;
-            }
-        } else {
-            for (position, dataset) in walked {
-                let instance = &asks[at[position]].instance;
-                out[position] = guarded(|| self.walked(dataset, instance, hour, asked, generation)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
             }
         }
-        if series.len() > 1 {
-            let results = self.reader.spread(series, |(position, registration)| {
-                let instance = &asks[at[position]].instance;
-                let res = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
-                (position, res)
-            });
-            for (position, res) in results {
+        for (position, res) in series_results {
+            out[position] = res;
+        }
+        if !series.is_empty() {
+            for (position, res) in run_series(series) {
                 out[position] = res;
-            }
-        } else {
-            for (position, registration) in series {
-                let instance = &asks[at[position]].instance;
-                out[position] = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
             }
         }
         out

@@ -1,6 +1,6 @@
 
-use super::Columns;
-use viewer_layer_core::{layers::{List, Num, Number, Text}, owned::{Standing, Table}, playhead_host::mirror::{Cell, Mirror, Mirrors}};
+use super::{Columns, STANDING};
+use viewer_layer_core::{layers::{List, Num, Number, Text}, owned::{Standing, Table, Tables}, playhead_host::mirror::{Cell, Mirror}};
 
 pub(super) trait Source {
     fn live(&self, slot: u32) -> bool;
@@ -69,6 +69,36 @@ impl Source for Table {
 use replay_columnar::manifest::Status;
 use replay_data::{Hour, rows::TableId};
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct IntHasher(u64);
+
+impl Hasher for IntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        let lo = i as u64;
+        let hi = (i >> 64) as u64;
+        self.0 = (self.0.rotate_left(5) ^ lo).wrapping_mul(0x517cc1b727220a95);
+        self.0 = (self.0.rotate_left(5) ^ hi).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<IntHasher>>;
 
 fn bytes<S: Source>(rows: &S, column: Text, slot: u32) -> Option<Vec<u8>> {
     match rows.text(column, slot) {
@@ -155,10 +185,6 @@ pub(super) struct Meta {
 }
 
 impl Meta {
-    fn of(mirror: Option<&Mirror>) -> Self {
-        mirror.map_or_else(Self::default, |mirror| Self { held: true, status: mirror.status(), refusal: mirror.not_recorded(), head: mirror.head() })
-    }
-
     pub(super) fn of_table(table: Option<&Table>) -> Self {
         table.map_or_else(Self::default, |table| Self { held: true, status: table.status(), refusal: table.not_recorded(), head: table.head() })
     }
@@ -177,15 +203,88 @@ impl Meta {
 }
 
 #[derive(Debug)]
+enum SlotMap {
+    Dense(Vec<Option<u128>>),
+    Sparse(FastMap<u32, u128>),
+}
+
+impl Default for SlotMap {
+    fn default() -> Self {
+        Self::Sparse(FastMap::default())
+    }
+}
+
+impl SlotMap {
+    fn get(&self, slot: u32) -> Option<u128> {
+        match self {
+            Self::Dense(slots) => slots.get(slot as usize).copied().flatten(),
+            Self::Sparse(slots) => slots.get(&slot).copied(),
+        }
+    }
+
+    fn insert(&mut self, slot: u32, key: u128) {
+        match self {
+            Self::Dense(slots) => {
+                let at = slot as usize;
+                if at >= slots.len() {
+                    slots.resize(at + 1, None);
+                }
+                slots[at] = Some(key);
+            }
+            Self::Sparse(slots) => {
+                slots.insert(slot, key);
+            }
+        }
+    }
+
+    fn remove(&mut self, slot: u32) {
+        match self {
+            Self::Dense(slots) => {
+                if let Some(entry) = slots.get_mut(slot as usize) {
+                    *entry = None;
+                }
+            }
+            Self::Sparse(slots) => {
+                slots.remove(&slot);
+            }
+        }
+    }
+
+    fn clear_sparse(&mut self) {
+        match self {
+            Self::Sparse(slots) => slots.clear(),
+            Self::Dense(_) => *self = Self::Sparse(FastMap::default()),
+        }
+    }
+
+    fn clear_dense(&mut self, len: usize) {
+        match self {
+            Self::Dense(slots) => {
+                slots.clear();
+                slots.resize(len, None);
+            }
+            Self::Sparse(_) => *self = Self::Dense(vec![None; len]),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Dense(slots) => slots.capacity() * std::mem::size_of::<Option<u128>>(),
+            Self::Sparse(slots) => slots.capacity() * 24,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Rows<V> {
     pub(super) meta: Meta,
-    by_key: HashMap<u128, (u32, V)>,
-    by_slot: HashMap<u32, u128>,
+    by_key: FastMap<u128, (u32, V)>,
+    by_slot: SlotMap,
 }
 
 impl<V> Default for Rows<V> {
     fn default() -> Self {
-        Self { meta: Meta::default(), by_key: HashMap::new(), by_slot: HashMap::new() }
+        Self { meta: Meta::default(), by_key: FastMap::default(), by_slot: SlotMap::default() }
     }
 }
 
@@ -202,14 +301,30 @@ impl<V: Clone + PartialEq> Rows<V> {
         self.by_key.iter().map(|(&key, (_, value))| (key, value))
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    fn fill_direct(&mut self, hint: usize, iter: impl Iterator<Item = (u32, u128, V)>) {
+        self.by_key.clear();
+        self.by_slot.clear_dense(hint);
+        if self.by_key.capacity() < hint {
+            self.by_key.reserve(hint - self.by_key.len());
+        }
+        for (slot, key, value) in iter {
+            self.by_key.insert(key, (slot, value));
+            self.by_slot.insert(slot, key);
+        }
+    }
+
     fn take<C>(&mut self, copies: HashMap<u32, Option<(u128, C)>>, merge: impl Fn(Option<&V>, C) -> V) -> Vec<(u128, Option<V>)> {
         let mut before: HashMap<u128, Option<V>> = HashMap::new();
         for (slot, copy) in copies {
             let incoming = copy.as_ref().map(|&(key, _)| key);
-            if let Some(&key) = self.by_slot.get(&slot)
+            if let Some(key) = self.by_slot.get(slot)
                 && Some(key) != incoming
             {
-                self.by_slot.remove(&slot);
+                self.by_slot.remove(slot);
                 if self.by_key.get(&key).is_some_and(|&(held, _)| held == slot) {
                     let (_, old) = self.by_key.remove(&key).expect("held above");
                     before.entry(key).or_insert(Some(old));
@@ -219,9 +334,9 @@ impl<V: Clone + PartialEq> Rows<V> {
             let old = self.by_key.remove(&key);
             if let Some((held, _)) = &old
                 && *held != slot
-                && self.by_slot.get(held) == Some(&key)
+                && self.by_slot.get(*held) == Some(key)
             {
-                self.by_slot.remove(held);
+                self.by_slot.remove(*held);
             }
             let value = merge(old.as_ref().map(|(_, value)| value), copy);
             before.entry(key).or_insert(old.map(|(_, value)| value));
@@ -232,7 +347,7 @@ impl<V: Clone + PartialEq> Rows<V> {
     }
 
     fn bytes(&self, each: usize) -> usize {
-        self.by_key.capacity() * (each + 24) + self.by_slot.capacity() * 24
+        self.by_key.capacity() * (each + 24) + self.by_slot.bytes()
     }
 }
 
@@ -292,19 +407,75 @@ pub(super) fn class(status: Option<Status>) -> Option<Status> {
 }
 
 impl Store {
-    pub(super) fn from_mirrors(mirrors: &Mirrors, columns: &Columns, whole: Option<u32>) -> Self {
-        let mut batch = Batch::default();
+    pub(super) fn from_tables(tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, tokens: Vec<(u32, u128, Option<Vec<u8>>)>) -> Self {
+        let mut store = Self::default();
+        store.refresh_from_tables(tables, standing, columns, whole, tokens);
+        store
+    }
+
+    pub(super) fn refresh_from_tables(&mut self, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, tokens: Vec<(u32, u128, Option<Vec<u8>>)>) {
+        self.copied.clear();
         for table in ROWS {
-            if let Some(mirror) = mirrors.get(table) {
-                for slot in mirror.rows() {
-                    batch.copy(table, slot, mirror, columns, whole);
-                }
+            if let Some(meta) = self.meta_mut(table) {
+                *meta = Meta::of_table(tables.get(table));
             }
         }
-        batch.metas(mirrors);
-        let mut store = Self::default();
-        store.take(batch);
-        store
+        for (&table, s) in STANDING.iter().zip(standing.iter()) {
+            if let Some(meta) = self.meta_mut(table) {
+                *meta = Meta::of_standing(s.as_ref());
+            }
+        }
+        macro_rules! load {
+            ($field:ident, $table:expr, |$t:ident, $slot:ident, $key:ident| $val:expr) => {
+                if let Some($t) = tables.get($table) {
+                    self.$field.fill_direct($t.slots(), $t.rows().filter_map(|$slot| {
+                        let $key = $t.key($slot)?;
+                        Some(($slot, $key, $val))
+                    }));
+                } else {
+                    self.$field.by_key.clear();
+                    self.$field.by_slot.clear_sparse();
+                }
+            };
+        }
+        load!(countries, TableId::Countries, |t, slot, _key| Country { slot: t.number(columns.country_slot, slot).value(), tag: bytes(t, columns.tag, slot) });
+        load!(links, TableId::CountryLinks, |t, slot, _key| t.number(columns.link_slot, slot).value());
+        load!(appearance, TableId::CountryAppearance, |t, slot, _key| Appearance { reference: t.number(columns.reference, slot), original: opaque(t, columns.original_tag, slot), culture: bytes(t, columns.culture, slot) });
+        load!(provinces, TableId::Provinces, |t, slot, _key| t.number(columns.controller, slot).value());
+        load!(reserved, TableId::ReservedCountryNaming, |t, slot, _key| Reserved { tag: bytes(t, columns.reserved_tag, slot), original: opaque(t, columns.reserved_original, slot), reference: t.number(columns.reserved_reference, slot) });
+        load!(nodes, TableId::SupplyNodes, |t, slot, key| {
+            let province = t.number(columns.node_province, slot).value().unwrap_or(0);
+            let kind = t.number(columns.node_kind, slot).value().unwrap_or(0);
+            if Some((key >> 32) as u32) == whole {
+                Node {
+                    province,
+                    kind,
+                    flag: t.number(columns.node_flag, slot).value().unwrap_or(0),
+                    available: t.number(columns.available, slot).value().unwrap_or(0),
+                    consumed: t.number(columns.consumed, slot).value().unwrap_or(0),
+                    parent: t.number(columns.parent, slot).value().unwrap_or(0),
+                    route_from: t.number(columns.route_from, slot).value().unwrap_or(0),
+                    route_to: t.number(columns.route_to, slot).value().unwrap_or(0),
+                    break_after: t.number(columns.break_after, slot).value().unwrap_or(0),
+                    path: match t.list(columns.path, slot) {
+                        Cell::Value(bytes) => bytes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect(),
+                        _ => Vec::new(),
+                    },
+                }
+            } else {
+                Node { province, kind, ..Node::default() }
+            }
+        });
+        load!(inventory, TableId::TrainInventory, |t, slot, _key| Inventory { node_count: t.number(columns.node_count, slot).value().unwrap_or(0), allocations: opaque(t, columns.allocations, slot), access: opaque(t, columns.access, slot) });
+        load!(variants, TableId::VariantDefinitions, |t, slot, _key| (t.number(columns.equipment_token, slot).value().unwrap_or(0), t.number(columns.creator_link, slot).value().unwrap_or(0)));
+        load!(edges, TableId::RailEdges, |_t, _slot, _key| ());
+        load!(cooldowns, TableId::RailCooldowns, |t, slot, _key| t.number(columns.cooldown, slot).value().unwrap_or(0));
+        self.tokens.by_key.clear();
+        self.tokens.by_slot.clear_sparse();
+        for (slot, key, slice) in tokens {
+            self.tokens.by_key.insert(key, (slot, slice));
+            self.tokens.by_slot.insert(slot, key);
+        }
     }
 
     fn meta_mut(&mut self, table: TableId) -> Option<&mut Meta> {
@@ -444,10 +615,6 @@ impl Batch {
 
     pub(super) fn drop_rows(&mut self) {
         *self = Self { forget: std::mem::take(&mut self.forget), ..Self::default() };
-    }
-
-    pub(super) fn metas(&mut self, mirrors: &Mirrors) {
-        self.metas = ROWS.into_iter().chain([TableId::ProvinceSupply, TableId::NavalBases]).map(|table| (table, Meta::of(mirrors.get(table)))).collect();
     }
 
     pub(super) fn metas_of(&mut self, metas: Vec<(TableId, Meta)>) {

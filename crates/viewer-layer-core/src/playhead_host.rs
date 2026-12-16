@@ -30,7 +30,7 @@ use std::{
     ops::RangeBounds,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     time::{Duration, Instant},
@@ -497,102 +497,295 @@ struct Away {
     results: Vec<(io::Result<()>, u64, bool)>,
 }
 
-struct Group {
-    at: Vec<usize>,
-    layers: Vec<Box<dyn Layer>>,
-    results: Vec<(io::Result<()>, u64, bool)>,
-    cost: u64,
-}
-
-impl Group {
-    fn compose(&mut self, mirrors: &Mirrors, compose: &[bool], cancel: &AtomicBool) {
-        for member in 0..self.layers.len() {
-            let at = self.at[member];
-            let wanted = compose[at] && !cancel.load(Ordering::Acquire);
-            let (before, rest) = self.layers.split_at_mut(member);
-            let started = Instant::now();
-            let result = if wanted { rest[0].compose_with(mirrors, &Upstream::new(before)) } else { Ok(()) };
-            self.results.push((result, started.elapsed().as_nanos() as u64, wanted));
-        }
-    }
-}
-
-fn groups(upstream: &[Vec<usize>]) -> Vec<usize> {
-    fn root(of: &mut [usize], mut at: usize) -> usize {
-        while of[at] != at {
-            of[at] = of[of[at]];
-            at = of[at];
-        }
-        at
-    }
-    let mut of: Vec<usize> = (0..upstream.len()).collect();
-    for (at, uppers) in upstream.iter().enumerate() {
-        for &upper in uppers {
-            let (a, b) = (root(&mut of, at), root(&mut of, upper));
-            of[a.max(b)] = a.min(b);
-        }
-    }
-    (0..upstream.len()).map(|at| root(&mut of, at)).collect()
-}
-
 const COMPOSING: &str = "playhead host compose";
 
 const COMPOSE_CLASS: viewer_runtime::worker_priority::Class = viewer_runtime::worker_priority::Class::Kept;
 
+struct DagReady {
+    queue: Vec<usize>,
+    remaining: usize,
+    aborted: bool,
+}
+
+struct ComposeBatch {
+    todo: Vec<Mutex<Option<Box<dyn Layer>>>>,
+    done: Vec<Mutex<Option<Box<dyn Layer>>>>,
+    shared_vision: std::sync::OnceLock<(usize, crate::vision::Vision)>,
+    results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>>,
+    panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
+    ancestors: Vec<Vec<usize>>,
+    dependents: Vec<Vec<usize>>,
+    deps_left: Vec<AtomicUsize>,
+    priority: Vec<u64>,
+    ready: Mutex<DagReady>,
+    ready_wake: std::sync::Condvar,
+    mirrors: Arc<Mirrors>,
+    compose: Arc<[bool]>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ComposeBatch {
+    fn drain(&self) {
+        loop {
+            let next = {
+                let mut ready = lock(&self.ready);
+                loop {
+                    if ready.aborted {
+                        break None;
+                    }
+                    if let Some(at) = ready.queue.pop() {
+                        break Some(at);
+                    }
+                    if ready.remaining == 0 {
+                        break None;
+                    }
+                    ready = self.ready_wake.wait(ready).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            let Some(at) = next else { break };
+            let mut layer = lock(&self.todo[at]).take().expect("ready layer is still pending");
+            let wanted = self.compose[at] && !self.cancel.load(Ordering::Acquire);
+            let started = Instant::now();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = if wanted {
+                    if self.ancestors[at].is_empty() {
+                        layer.compose_with(&self.mirrors, &Upstream::from_refs(&[]))
+                    } else {
+                        let shared_vision = self.shared_vision.get();
+                        let vision_match = shared_vision.and_then(|(idx, v)| self.ancestors[at].contains(idx).then_some((*idx, v)));
+                        let guards: Vec<_> = self.ancestors[at]
+                            .iter()
+                            .copied()
+                            .filter(|&u| vision_match.is_none_or(|(idx, _)| u != idx))
+                            .map(|u| lock(&self.done[u]))
+                            .collect();
+                        let refs: Vec<&dyn Layer> = guards
+                            .iter()
+                            .map(|guard| guard.as_ref().expect("ancestor finished before dependent").as_ref())
+                            .collect();
+                        layer.compose_with(&self.mirrors, &Upstream::from_refs_with_vision(&refs, vision_match.map(|(_, v)| v)))
+                    }
+                } else {
+                    Ok(())
+                };
+                let elapsed = started.elapsed().as_nanos() as u64;
+                if !self.dependents[at].is_empty()
+                    && let Some(vision) = layer.any_mut().and_then(|any| any.downcast_mut::<crate::vision::Vision>())
+                {
+                    let empty = vision.empty_placeholder();
+                    let moved = std::mem::replace(vision, empty);
+                    let _ = self.shared_vision.set((at, moved));
+                }
+                (result, elapsed)
+            }));
+            match outcome {
+                Ok((result, elapsed)) => {
+                    *lock(&self.done[at]) = Some(layer);
+                    let _ = self.results[at].set((result, elapsed, wanted));
+
+                    let mut unlocked = Vec::new();
+                    for &dep in &self.dependents[at] {
+                        if self.deps_left[dep].fetch_sub(1, Ordering::AcqRel) == 1 {
+                            unlocked.push(dep);
+                        }
+                    }
+                    let mut ready = lock(&self.ready);
+                    if ready.aborted {
+                        break;
+                    }
+                    ready.remaining -= 1;
+                    if !unlocked.is_empty() {
+                        for dep in unlocked {
+                            ready.queue.push(dep);
+                        }
+                        ready.queue.sort_unstable_by_key(|&idx| self.priority[idx]);
+                        self.ready_wake.notify_all();
+                    } else if ready.remaining == 0 {
+                        self.ready_wake.notify_all();
+                    }
+                }
+                Err(payload) => {
+                    let mut slot = lock(&self.panic);
+                    if slot.is_none() {
+                        *slot = Some(payload);
+                    }
+                    drop(slot);
+                    let mut ready = lock(&self.ready);
+                    ready.aborted = true;
+                    ready.queue.clear();
+                    ready.remaining = 0;
+                    self.ready_wake.notify_all();
+                    break;
+                }
+            }
+        }
+    }
+}
+
+struct ComposeDone {
+    remaining: Mutex<usize>,
+    finished: std::sync::Condvar,
+}
+
+struct ComposePool {
+    pending: Mutex<VecDeque<(Arc<ComposeBatch>, Arc<ComposeDone>)>>,
+    wake: std::sync::Condvar,
+    workers: usize,
+}
+
+impl ComposePool {
+    fn global() -> &'static Self {
+        static POOL: std::sync::OnceLock<ComposePool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| {
+            let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).saturating_sub(1);
+            ComposePool { pending: Mutex::new(VecDeque::new()), wake: std::sync::Condvar::new(), workers }
+        })
+    }
+
+    fn ensure_started(&'static self) -> usize {
+        static STARTED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *STARTED.get_or_init(|| {
+            let mut count = 0usize;
+            for _ in 0..self.workers {
+                if std::thread::Builder::new()
+                    .name(COMPOSING.into())
+                    .spawn(move || {
+                        viewer_runtime::worker_priority::enter(COMPOSE_CLASS);
+                        loop {
+                            let job = {
+                                let mut pending = lock(&self.pending);
+                                while pending.is_empty() {
+                                    pending = self.wake.wait(pending).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                }
+                                pending.pop_front()
+                            };
+                            if let Some((batch, done)) = job {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch.drain()));
+                                drop(batch);
+                                let mut left = lock(&done.remaining);
+                                *left -= 1;
+                                if *left == 0 {
+                                    done.finished.notify_one();
+                                }
+                            }
+                        }
+                    })
+                    .is_ok()
+                {
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            count
+        })
+    }
+
+    fn run(&'static self, threads: usize, batch: Arc<ComposeBatch>) {
+        let helpers = if threads <= 1 { 0 } else { (threads - 1).min(self.ensure_started()) };
+        if helpers == 0 {
+            batch.drain();
+            return;
+        }
+        let done = Arc::new(ComposeDone {
+            remaining: Mutex::new(helpers),
+            finished: std::sync::Condvar::new(),
+        });
+        {
+            let mut pending = lock(&self.pending);
+            for _ in 0..helpers {
+                pending.push_back((Arc::clone(&batch), Arc::clone(&done)));
+            }
+            self.wake.notify_all();
+        }
+        batch.drain();
+        drop(batch);
+        let mut left = lock(&done.remaining);
+        while *left > 0 {
+            left = done.finished.wait(left).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
 fn compose_away(away: &mut Away) {
     let _stage = viewer_runtime::load_record::stage("side.compose_away");
     let count = away.layers.len();
-    let first = groups(&away.upstream);
-    let mut group_of = vec![usize::MAX; count];
-    let mut all: Vec<Group> = Vec::new();
-    for (at, layer) in std::mem::take(&mut away.layers).into_iter().enumerate() {
-        let root = first[at];
-        if group_of[root] == usize::MAX {
-            group_of[root] = all.len();
-            all.push(Group { at: Vec::new(), layers: Vec::new(), results: Vec::new(), cost: 0 });
-        }
-        let group = &mut all[group_of[root]];
-        group.at.push(at);
-        group.layers.push(layer);
-        if away.compose[at] {
-            group.cost += away.cost.get(at).copied().unwrap_or(0).max(1);
+    let active_count = away.compose.iter().filter(|&&c| c).count();
+    if active_count == 0 {
+        away.results = (0..count).map(|_| (Ok(()), 0, false)).collect();
+        return;
+    }
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut deps_left: Vec<AtomicUsize> = Vec::with_capacity(count);
+    for (at, uppers) in away.upstream.iter().enumerate() {
+        deps_left.push(AtomicUsize::new(uppers.len()));
+        for &upper in uppers {
+            dependents[upper].push(at);
         }
     }
-    let (mut waiting, idle): (Vec<Group>, Vec<Group>) = all.into_iter().partition(|group| group.cost > 0);
-    waiting.sort_by_key(|group| group.cost);
-    let threads = waiting.len().min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
-    let (queue, done) = (Mutex::new(waiting), Mutex::new(Vec::with_capacity(count)));
-    let (mirrors, compose, cancel) = (&*away.mirrors, &away.compose[..], &*away.cancel);
-    let work = || {
-        loop {
-            let next = lock(&queue).pop();
-            let Some(mut group) = next else { break };
-            group.compose(mirrors, compose, cancel);
-            lock(&done).push(group);
-        }
-    };
-    std::thread::scope(|scope| {
-        for _ in 1..threads {
-            if std::thread::Builder::new().name(COMPOSING.into()).spawn_scoped(scope, || {
-                viewer_runtime::worker_priority::enter(COMPOSE_CLASS);
-                work();
-            }).is_err() {
-                break;
+    let mut ancestors: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for at in 0..count {
+        let mut seen = vec![false; count];
+        let mut stack = away.upstream[at].clone();
+        while let Some(u) = stack.pop() {
+            if !seen[u] {
+                seen[u] = true;
+                ancestors[at].push(u);
+                stack.extend_from_slice(&away.upstream[u]);
             }
         }
-        work();
-    });
-    let mut layers: Vec<Option<Box<dyn Layer>>> = (0..count).map(|_| None).collect();
-    let mut results: Vec<Option<(io::Result<()>, u64, bool)>> = (0..count).map(|_| None).collect();
-    let idle = idle.into_iter().map(|group| Group { results: group.at.iter().map(|_| (Ok(()), 0, false)).collect(), ..group });
-    for group in done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).into_iter().chain(idle) {
-        for ((at, layer), result) in group.at.into_iter().zip(group.layers).zip(group.results) {
-            layers[at] = Some(layer);
-            results[at] = Some(result);
-        }
+        ancestors[at].sort_unstable();
     }
-    away.layers = layers.into_iter().map(|layer| layer.expect("every layer comes back from its group")).collect();
-    away.results = results.into_iter().map(|result| result.expect("every layer of a group has a result")).collect();
+    let mut priority: Vec<u64> = vec![0; count];
+    for at in (0..count).rev() {
+        let own = if away.compose[at] { away.cost.get(at).copied().unwrap_or(0).max(1) } else { 0 };
+        let child_max = dependents[at].iter().map(|&d| priority[d]).max().unwrap_or(0);
+        let async_kickoff = away.compose[at]
+            && matches!(away.layers[at].name(), "scripts at the head" | "orders");
+        priority[at] = if async_kickoff { u64::MAX } else { own.saturating_add(child_max) };
+    }
+    let mut initial_ready: Vec<usize> = (0..count).filter(|&at| away.upstream[at].is_empty()).collect();
+    initial_ready.sort_unstable_by_key(|&at| priority[at]);
+    let todo: Vec<Mutex<Option<Box<dyn Layer>>>> = std::mem::take(&mut away.layers)
+        .into_iter()
+        .map(|layer| Mutex::new(Some(layer)))
+        .collect();
+    let done: Vec<Mutex<Option<Box<dyn Layer>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>> = (0..count).map(|_| std::sync::OnceLock::new()).collect();
+    let threads = active_count.min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
+    let batch = Arc::new(ComposeBatch {
+        todo,
+        done,
+        shared_vision: std::sync::OnceLock::new(),
+        results,
+        panic: Mutex::new(None),
+        ancestors,
+        dependents,
+        deps_left,
+        priority,
+        ready: Mutex::new(DagReady { queue: initial_ready, remaining: count, aborted: false }),
+        ready_wake: std::sync::Condvar::new(),
+        mirrors: Arc::clone(&away.mirrors),
+        compose: Arc::from(away.compose.as_slice()),
+        cancel: Arc::clone(&away.cancel),
+    });
+    ComposePool::global().run(threads, Arc::clone(&batch));
+    let batch = Arc::try_unwrap(batch).ok().expect("all compose workers finished");
+    if let Some(payload) = batch.panic.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        std::panic::resume_unwind(payload);
+    }
+    let mut layers: Vec<Box<dyn Layer>> = batch
+        .done
+        .into_iter()
+        .map(|cell| cell.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).expect("every layer finished"))
+        .collect();
+    if let Some((vision_idx, vision)) = batch.shared_vision.into_inner()
+        && let Some(slot) = layers[vision_idx].any_mut().and_then(|any| any.downcast_mut::<crate::vision::Vision>())
+    {
+        *slot = vision;
+    }
+    away.layers = layers;
+    away.results = batch.results.into_iter().map(|cell| cell.into_inner().expect("every layer has a result")).collect();
 }
 
 struct Worker {
@@ -849,6 +1042,9 @@ pub trait Overlaying<P: PlaybackProducts>: Send {
     fn refused(&self) -> bool;
     fn needs_reask(&self) -> bool;
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool;
+    fn offered_tables_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool {
+        self.offered_stale(layers, branch)
+    }
     fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>) -> bool { true }
     fn fixed_turn_step(&mut self, _step: OverlayStep<'_>, _build_allowance: u32, _install_allowance: u32) -> fixed_turn::OverlayTurnOutcome {
         fixed_turn::OverlayTurnOutcome::not_supported()
@@ -1088,6 +1284,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     composed: Arc<AtomicU64>,
     fixed_turn: fixed_turn::FixedTurnState,
     export: fixed_turn::Exporting,
+    export_overlay_preasked: bool,
     upload_cursor: usize,
 }
 
@@ -1337,6 +1534,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             composed: Arc::default(),
             fixed_turn: fixed_turn::FixedTurnState::default(),
             export: fixed_turn::Exporting::default(),
+            export_overlay_preasked: false,
             upload_cursor: 0,
         };
         Ok(side)
@@ -1573,8 +1771,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.mode_settled.clear();
         }
         if view.perspective != self.view.perspective {
-            if let Some(at) = self.names.iter().position(|name| *name == "vision").filter(|&at| self.reads[at].is_ok()) {
-                (self.ready[at], self.recompose[at]) = (false, true);
+            for (at, layer) in self.layers.iter().enumerate() {
+                if (self.names[at] == "vision" || layer.follows_perspective()) && reads[at].is_ok() {
+                    (self.ready[at], self.recompose[at]) = (false, true);
+                }
             }
             if let Some(overlay) = self.overlay.as_deref_mut() {
                 overlay.reset();
@@ -1619,7 +1819,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.views.settled();
                 if let Some(mirrors) = self.mirrors.as_mut().and_then(Arc::get_mut) {
                     for table in self.declared.keys().filter(|table| !declared.contains_key(table)) {
-                        if let Some(old) = mirrors.remove(*table) {
+                        if let Some(old) = mirrors.drop_table(*table) {
                             self.worker.drop_later(old);
                         }
                     }
@@ -1717,6 +1917,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
+        self.export_overlay_preasked = false;
         self.allow_lag = allow_lag && self.orders_policy.may_lag();
         self.at_playing_end = self.allow_lag && settling.waits();
         self.frame += 1;
@@ -1788,10 +1989,11 @@ impl<P: PlaybackProducts> MapSide<P> {
             steps.extend(self.taken.drain(..));
         }
         let mut fed = feed::Fed::Nothing;
-        let play_scope = if matches!(self.feed, Feed::Reader(_)) && !swapped && !self.composing && allow_lag && !self.at_playing_end && self.applied.is_some() {
+        let interactive_lag = self.orders_policy.may_lag() && !settling.waits() && !self.at_playing_end && self.applied.is_some();
+        let play_scope = if matches!(self.feed, Feed::Reader(_)) && !swapped && !self.composing && (allow_lag || interactive_lag) && !self.at_playing_end && self.applied.is_some() {
             let mut essential_layer = vec![false; self.layers.len()];
             for at in (0..self.layers.len()).rev() {
-                if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && self.can_lag(self.layers[at].as_ref())) {
+                if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && (self.can_lag(self.layers[at].as_ref()) || interactive_lag)) {
                     essential_layer[at] = true;
                 }
                 if essential_layer[at] {
@@ -1919,12 +2121,24 @@ impl<P: PlaybackProducts> MapSide<P> {
                 *again = false;
             }
         }
-        let composed_here = !after_reset && self.drawn.is_some() && !self.composing && !self.superseded && compose.contains(&true);
+        let composed_here = !after_reset
+            && self.drawn.is_some()
+            && !self.composing
+            && !self.superseded
+            && compose.contains(&true);
         if self.superseded && !self.composing && reader_ready && !compose.contains(&true) && self.applied.is_some() {
             self.superseded = false;
         }
+        let mut views_posted = false;
         let skipped_apply = if composed_here {
-            self.compose_here(&compose, &mut frame);
+            if let Some(hour) = self.applied {
+                let post_branch = self.branch.unwrap_or_default();
+                let post_epoch = self.epoch;
+                self.compose_here_with_views(&compose, &mut frame, (hour, post_branch, post_epoch, sought_now));
+                views_posted = true;
+            } else {
+                self.compose_here(&compose, &mut frame);
+            }
             std::mem::replace(&mut compose, vec![false; self.layers.len()])
         } else {
             vec![false; self.layers.len()]
@@ -1941,7 +2155,13 @@ impl<P: PlaybackProducts> MapSide<P> {
         let settles_lap = replay_frame::cpu::scope("side.settles", Some("other"));
         if !self.composing {
             let composing = compose.iter().any(|&wanted| wanted) && !composed_here;
-            let overlay_at = (!composing && self.overlay.is_some()).then(|| self.counter_at.unwrap_or(0));
+            if !composing && self.overlay.is_some() && !lay && !settling.strict() {
+                let layer = self.layers.iter().zip(&self.ready).zip(&self.reads).find_map(|((layer, &ready), reads)| {
+                    (ready && reads.is_ok()).then(|| layer.any().downcast_ref::<crate::vision::Vision>()).flatten()
+                });
+                self.vision.kick(layer, self.applied);
+            }
+            let overlay_at = (!composing && (lay || settling.strict()) && self.overlay.is_some()).then(|| self.counter_at.unwrap_or(0));
             if overlay_at.is_some() {
                 if viewer_runtime::view_record::on() {
                     let (movers, hours) = moved.counts();
@@ -1951,13 +2171,15 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.ask_overlay_step(settling.strict(), lay, Arc::new(std::mem::take(&mut moved)));
             }
             if !composing && let Some(hour) = self.applied {
+                if !views_posted {
+                    let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                    let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
+                    store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
+                }
                 if lay {
                     let engaged = self.engaged();
                     self.combat.ask_step(&self.views, Some(hour), self.branch, self.epoch, engaged);
                 }
-                let _views = replay_frame::cpu::scope("side.views", Some("other"));
-                let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
-                store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
             }
             let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             self.clear.resize(self.layers.len(), false);
@@ -1976,6 +2198,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             let composed = self.composed.load(Ordering::Acquire);
             let mut joins = vec![false; self.layers.len()];
             let mut dated = vec![false; self.layers.len()];
+            let strict_export = matches!(&self.feed, Feed::Reader(reader) if reader.strict());
+            let layer_settle_mode = if strict_export { Settling::Whole } else { settling };
             for at in 0..self.layers.len() {
             if overlay_at == Some(at) {
                 if let Some(overlay) = self.overlay.as_deref_mut() {
@@ -1988,7 +2212,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 continue;
             }
-            let (settling, bound) = self.layer_settling(at, settling);
+            let (settling, bound) = self.layer_settling(at, layer_settle_mode);
             let (before, rest) = self.layers.split_at_mut(at);
             let (layer, upstream) = (&mut rest[0], Upstream::new(before));
             let part = &mut frame.layers[at];
@@ -2057,7 +2281,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     let now = replay_frame::cpu::thread_cycles();
                     part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 } else if !composing && !held {
-                    joins[at] = layer.ask(mirrors, &upstream)? || self.upstream[at].iter().any(|&upper| joins[upper]);
+                    joins[at] = layer.ask_settling(mirrors, &upstream, settling)? || self.upstream[at].iter().any(|&upper| joins[upper]);
                     if !joins[at] {
                         settled[at] = true;
                         let started = Instant::now();
@@ -2089,13 +2313,24 @@ impl<P: PlaybackProducts> MapSide<P> {
                     frame.layers[at].settle_ns += started.elapsed().as_nanos() as u64;
                 }
             }
+            let preask_export_overlay = overlay_at.is_none()
+                && matches!(&self.feed, Feed::Reader(reader) if reader.strict())
+                && !composing
+                && !self.superseded
+                && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
+                && self.vision_refused().is_none();
+            if preask_export_overlay {
+                self.export_overlay_preasked =
+                    self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
+            }
+            let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             timeline::joining();
             watch.lap(&mut frame.stages, 3);
             for at in 0..self.layers.len() {
                 if !joins[at] {
                     continue;
                 }
-                let (settling, bound) = self.layer_settling(at, settling);
+                let (settling, bound) = self.layer_settling(at, layer_settle_mode);
                 let (before, rest) = self.layers.split_at_mut(at);
                 let (layer, upstream) = (&mut rest[0], Upstream::new(before));
                 let part = &mut frame.layers[at];
@@ -2112,7 +2347,9 @@ impl<P: PlaybackProducts> MapSide<P> {
                 let published = layer.published();
                 self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
             }
-            if overlay_at.is_some()
+            if preask_export_overlay {
+                self.post_makers();
+            } else if overlay_at.is_some()
                 && self.overlay.as_deref().is_some_and(|overlay| {
                     overlay.offered_stale(self.layer_parts(), self.branch)
                 })
@@ -2424,7 +2661,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.continuing()?;
             let frame = self.frame_whole_step(head, false)?;
             if !self.composing && !self.superseded && self.applied == Some(head) && self.makers_home() && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
-                if self.settle_makers()? && self.overlay_whole(head)? {
+                if self.settle_makers()? && self.overlay_whole(head, false)? {
                     self.combat_whole = self.combat_whole();
                     if self.exact_for_request(head) {
                         if !self.overlay_answers_request() {
@@ -2490,19 +2727,46 @@ impl<P: PlaybackProducts> MapSide<P> {
         )
     }
 
-    fn overlay_whole(&mut self, head: Hour) -> io::Result<bool> {
+    fn overlay_whole(&mut self, head: Hour, preasked_tables: bool) -> io::Result<bool> {
         if self.overlay.as_deref().is_none_or(|overlay| !overlay.asked()) {
             return Ok(true);
         }
+        let mut reuse_preasked = preasked_tables;
         for lay in [false, true] {
-            if self.vision_refused().is_some() {
-                return Ok(true);
+            let mut settled = false;
+            for _ in 0..4 {
+                if self.vision_refused().is_some() {
+                    return Ok(true);
+                }
+                self.post_makers();
+                let asked = if !lay && std::mem::take(&mut reuse_preasked) {
+                    true
+                } else {
+                    let moved = self.export.moved().unwrap_or_default();
+                    self.ask_overlay_step(true, lay, moved)
+                };
+                self.post_makers();
+                self.views.made();
+                if !self.makers_home() && !self.settle_makers()? {
+                    return Ok(false);
+                }
+                if !asked {
+                    if self.makers_home() {
+                        continue;
+                    }
+                    return Ok(false);
+                }
+                let joined = self.join_overlay(Settling::Whole);
+                self.post_makers();
+                if (!self.makers_home() || !self.head_products_reached(head)) && !self.settle_makers()? {
+                    return Ok(false);
+                }
+                if joined {
+                    settled = true;
+                    break;
+                }
             }
-            self.post_makers();
-            let moved = self.export.moved().unwrap_or_default();
-            let asked = self.ask_overlay_step(true, lay, moved);
-            self.post_makers();
-            if !self.makers_home() || !asked || !self.join_overlay(Settling::Whole) || !self.settle_makers()? {
+            if !settled {
                 return Ok(false);
             }
         }
@@ -2634,32 +2898,51 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn settle_makers(&mut self) -> io::Result<bool> {
-        self.step_makers(false)?;
-        self.doing.set(Doing::WHOLE);
-        self.post_makers();
-        self.views.made();
-        if let Some(mirrors) = self.mirrors.as_deref().filter(|_| !self.superseded) {
-            for at in 0..self.layers.len() {
-                if self.reads[at].is_ok() && self.ready[at] {
-                    let (before, rest) = self.layers.split_at_mut(at);
-                    rest[0].settle_with(mirrors, &Upstream::new(before), Settling::Whole)?;
-                    self.standing.settled_whole(at, rest[0].published());
+        let mut ok = false;
+        for _ in 0..3 {
+            self.step_makers(false)?;
+            self.doing.set(Doing::WHOLE);
+            self.post_makers();
+            self.views.made();
+            if let Some(mirrors) = self.mirrors.as_deref().filter(|_| !self.superseded) {
+                let applied = self.applied;
+                let mut joins = vec![false; self.layers.len()];
+                for at in 0..self.layers.len() {
+                    if self.reads[at].is_ok() && self.ready[at] {
+                        let (before, rest) = self.layers.split_at_mut(at);
+                        let upstream = Upstream::new(before);
+                        joins[at] = rest[0].ask_settling(mirrors, &upstream, Settling::Whole)? || self.upstream[at].iter().any(|&upper| joins[upper]);
+                        if !joins[at] {
+                            rest[0].settle_with(mirrors, &upstream, Settling::Whole)?;
+                            self.standing.settled_whole(at, rest[0].published());
+                        }
+                    }
                 }
-            }
-            let applied = self.applied;
-            hand_naval(&self.names, &mut self.layers, &self.reads, &self.ready);
-            for at in 0..self.layers.len() {
-                if self.reads[at].is_ok() && self.ready[at] {
-                    self.layers[at].stage()?;
-                    if let (true, Some(hour)) = (self.layers[at].timed(), applied) {
-                        let composed = self.composed.load(Ordering::Acquire);
-                        self.layers[at].timed_at(hour, composed)?;
+                for at in 0..self.layers.len() {
+                    if joins[at] {
+                        let (before, rest) = self.layers.split_at_mut(at);
+                        rest[0].join(mirrors, &Upstream::new(before), Settling::Whole)?;
+                        self.standing.settled_whole(at, rest[0].published());
+                    }
+                }
+                hand_naval(&self.names, &mut self.layers, &self.reads, &self.ready);
+                for at in 0..self.layers.len() {
+                    if self.reads[at].is_ok() && self.ready[at] {
+                        self.layers[at].stage()?;
+                        if let (true, Some(hour)) = (self.layers[at].timed(), applied) {
+                            let composed = self.composed.load(Ordering::Acquire);
+                            self.layers[at].timed_at(hour, composed)?;
+                        }
                     }
                 }
             }
+            self.doing.set(Doing::IDLE);
+            ok = self.applied.is_none_or(|hour| self.exact_for_request(hour));
+            if ok || self.superseded || self.composing || self.epoch != self.clock.epoch() || self.makers_home() {
+                break;
+            }
         }
-        self.doing.set(Doing::IDLE);
-        Ok(self.applied.is_none_or(|hour| self.exact_for_request(hour)))
+        Ok(ok)
     }
 
     pub fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
@@ -2667,8 +2950,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("frame.refresh.uploads", Some("other"));
-        let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
-            .then_some(Duration::from_micros(500));
+        let budget = (!gpu.whole && self.clock.playing() && !viewer_runtime::publication_check::on())
+            .then_some(Duration::from_millis(8));
         self.upload_with(budget, |layer| layer.upload(gpu))
     }
 
@@ -2946,7 +3229,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         for (at, wanted) in compose.iter_mut().enumerate() {
             let resets = self.reads[at].as_ref().is_ok_and(|tables| {
                 any_reset
-                    || backward
+                    || (backward && self.layers[at].timed())
                     || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table)))
                     || (!self.ready[at] && tables.iter().any(|table| widened.contains(table)))
             });
@@ -2954,11 +3237,27 @@ impl<P: PlaybackProducts> MapSide<P> {
             if !held[at] {
                 self.layer_hours[at] = Some(last_step.last());
                 *wanted |= resets || was_parked;
+                if backward
+                    && !*wanted
+                    && self.offered.get(at).and_then(|&o| o).is_some_and(|o| o > last_step.last())
+                    && let Some(mirrors) = self.mirrors.as_deref()
+                {
+                    self.layers[at].void_ahead(mirrors, Some(last_step.last()));
+                    self.offered[at] = Some(last_step.last());
+                }
             }
         }
     }
 
     fn compose_here(&mut self, compose: &[bool], frame: &mut Frame) {
+        self.compose_here_inner(compose, frame, None);
+    }
+
+    fn compose_here_with_views(&mut self, compose: &[bool], frame: &mut Frame, post: (Hour, replay_data::BranchId, u64, bool)) {
+        self.compose_here_inner(compose, frame, Some(post));
+    }
+
+    fn compose_here_inner(&mut self, compose: &[bool], frame: &mut Frame, post: Option<(Hour, replay_data::BranchId, u64, bool)>) {
         self.composed.fetch_add(1, Ordering::AcqRel);
         self.compose_ns.resize(self.layers.len(), 0);
         self.fresh.resize(self.layers.len(), false);
@@ -2968,7 +3267,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         if count >= 2 {
             let mirrors = Arc::clone(self.mirrors.as_ref().expect("the mirrors are home while not composing"));
             let mut away = Away {
-                mirrors,
+                mirrors: Arc::clone(&mirrors),
                 layers: std::mem::take(&mut self.layers),
                 compose: compose.to_vec(),
                 upstream: self.upstream.clone(),
@@ -2976,7 +3275,21 @@ impl<P: PlaybackProducts> MapSide<P> {
                 cancel: Arc::default(),
                 results: Vec::new(),
             };
-            compose_away(&mut away);
+            if let Some((hour, branch, epoch, sought_now)) = post {
+                let store = &mut self.views;
+                store.set_posting(true);
+                std::thread::scope(|scope| {
+                    let post_handle = job_priority::spawn_in(scope, move || {
+                        let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                        store.post(&mirrors, hour, branch, epoch, sought_now);
+                        store.set_posting(false);
+                    });
+                    compose_away(&mut away);
+                    let _ = post_handle.join();
+                });
+            } else {
+                compose_away(&mut away);
+            }
             self.layers = away.layers;
             for (at, (result, ns, did)) in away.results.into_iter().enumerate() {
                 if !did {
@@ -2990,6 +3303,11 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
             }
         } else {
+            if let Some((hour, branch, epoch, sought_now)) = post {
+                let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                let held = self.mirrors.as_ref().expect("the mirrors are home while not composing");
+                self.views.post(held, hour, branch, epoch, sought_now);
+            }
             for at in 0..self.layers.len() {
                 if !compose[at] {
                     continue;
@@ -3213,6 +3531,27 @@ impl<P: PlaybackProducts> MapSide<P> {
             || !self.makers_home()
             || !self.on_screen().is_some_and(|on| on.layers_show_at(head, false))
             || self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
+            || self.answers_waiting()
+    }
+
+    pub fn cpu_unsettled(&self, view: &View, head: Hour) -> bool {
+        if self.failure.is_some() || self.clock.error().is_some() {
+            return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.settles_held.load(Ordering::Acquire) {
+            return true;
+        }
+        self.view != *view
+            || self.applied != Some(head)
+            || !self.makers_home()
+            || (self.vision_refused().is_none()
+                && self.overlay.as_deref().is_some_and(|overlay| {
+                    overlay.asked()
+                        && !overlay.refused()
+                        && (!overlay.stands_at(head)
+                            || overlay.offered_stale(self.layer_parts(), self.branch))
+                }))
             || self.answers_waiting()
     }
 

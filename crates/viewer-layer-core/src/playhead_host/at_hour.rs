@@ -94,7 +94,7 @@ pub struct Reading {
     line: Line,
     kinds: Arc<Vec<Vec<Kind>>>,
     capture: Option<CaptureMode>,
-    names: Arc<std::sync::Mutex<Names>>,
+    names: Arc<std::sync::RwLock<Names>>,
 }
 
 impl Reading {
@@ -120,6 +120,14 @@ impl Reading {
         self.capture
     }
 
+    pub(super) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    pub(super) fn line(&self) -> &Line {
+        &self.line
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         self.line.id == other.line.id && self.reader.revision() == other.reader.revision()
     }
@@ -142,7 +150,7 @@ pub struct HourTables {
     follow: recording::Follow,
     declared: Vec<Declared>,
     interest: Vec<Interest>,
-    names: Arc<std::sync::Mutex<Names>>,
+    names: Arc<std::sync::RwLock<Names>>,
     mirrors: Arc<Mirrors>,
     shown: Option<At>,
     standing_in: Vec<(TableId, Hour)>,
@@ -309,7 +317,7 @@ impl HourTables {
         Self::with_asker(reader, asker, line, kinds, capture, Arc::default())
     }
 
-    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>, names: Arc<std::sync::Mutex<Names>>) -> Self {
+    fn with_asker(reader: Reader, asker: recording::Asker, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>, names: Arc<std::sync::RwLock<Names>>) -> Self {
         Self {
             asker: Some(asker),
             reader,
@@ -465,7 +473,7 @@ impl HourTables {
 
     pub fn bytes(&self) -> usize {
         self.mirrors.iter().map(Mirror::bytes).sum::<usize>()
-            + self.names.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes()
+            + self.names.read().unwrap_or_else(std::sync::PoisonError::into_inner).bytes()
             + self.marks.bytes()
     }
 
@@ -484,7 +492,7 @@ impl HourTables {
         for decl in self.declared.drain(..) {
             let index = decl.table.index();
             if !kept.contains(&index) {
-                mirrors.remove(index);
+                mirrors.drop_table(index);
             }
         }
         self.interest.clear();
@@ -680,6 +688,20 @@ impl HourTables {
                             && matches!(stood, Some(recording::Stood::Held { run, standing }) if declared[index].log_state.as_ref() == Some(&(*run, 0, standing.clone())));
                         if unchanged_empty {
                             Some(Answer { table: Answered::LogUnchanged, columns: Vec::new() })
+                        } else if end == 0
+                            && let Some(recording::Stood::Held { run, standing }) = stood
+                        {
+                            Some(Answer {
+                                table: Answered::Log(Ok(recording::LogAt {
+                                    at,
+                                    run: *run,
+                                    standing: standing.clone(),
+                                    columns: 0,
+                                    rows: Vec::new(),
+                                    cells: Vec::new(),
+                                })),
+                                columns: Vec::new(),
+                            })
                         } else {
                             pending_logs.push((index, end));
                             None
@@ -690,7 +712,10 @@ impl HourTables {
             answered.push(entry);
         }
         drop(answers);
-        if !pending_logs.is_empty() {
+        let overlap_logs = deadline.is_none()
+            && !pending_logs.is_empty()
+            && pending_logs.len() < wanted.iter().filter(|&&w| w).count();
+        if !pending_logs.is_empty() && !overlap_logs {
             let mut log_batch = reader.batch(generation);
             log_batch.follow(*follow);
             let slots: Vec<_> = pending_logs.iter().map(|&(index, end)| (index, log_batch.log(&at, recorded(declared[index].table), 0..end))).collect();
@@ -705,7 +730,31 @@ impl HourTables {
                 answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
             }
         }
-        let mut names_guard = names_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let overlapped_log_asks: Vec<(usize, recording::TableId, u64)> = if overlap_logs {
+            read_work.batches += 1;
+            read_work.log_tables_read += pending_logs.len() as u64;
+            #[cfg(test)]
+            {
+                *log_reads += pending_logs.len() as u64;
+            }
+            pending_logs.iter().map(|&(index, end)| (index, recorded(declared[index].table), end)).collect()
+        } else {
+            Vec::new()
+        };
+        let follow_copy = *follow;
+        let reader_ref: &recording::Reader = &*reader;
+        std::thread::scope(|log_scope| {
+        let log_thread = (!overlapped_log_asks.is_empty()).then(|| {
+            let asks = &overlapped_log_asks;
+            log_scope.spawn(move || {
+                let mut log_batch = reader_ref.batch(generation);
+                log_batch.follow(follow_copy);
+                let slots: Vec<_> = asks.iter().map(|&(index, table, end)| (index, log_batch.log(&at, table, 0..end))).collect();
+                let mut log_answers = log_batch.run(None);
+                slots.into_iter().map(|(index, slot)| (index, log_answers.take(slot))).collect::<Vec<_>>()
+            })
+        });
+        let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let names = &mut *names_guard;
         let mut event_hours: Vec<Option<Vec<Changes>>> = (0..declared.len()).map(|_| None).collect();
         let mut fallback_walk = vec![false; declared.len()];
@@ -732,7 +781,7 @@ impl HourTables {
         }
         let mut walks: Vec<Option<Walk>> = declared.iter().map(|_| None).collect();
         if fallback_walk.contains(&true) {
-            let walking = Walking { reader, at: &at, generation, deadline, follow: *follow };
+            let walking = Walking { reader: reader_ref, at: &at, generation, deadline, follow: *follow };
             walking.walk(declared, &froms, &fallback_walk, kinds, mirrors, names, marks, &mut answered, &mut walks);
         }
         let mut gap = false;
@@ -810,7 +859,8 @@ impl HourTables {
             }
             complete.then_some(built)
         };
-        let all_fresh = froms.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none());
+        let all_fresh = froms.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none())
+            && (!overlap_logs || pending_logs.iter().all(|&(idx, _)| froms[idx].is_none()));
         let any_at_same_hour = declared.iter().any(|table| table.at == Some(at));
         let whole = gap || (all_fresh && !any_at_same_hour && (shown.is_none() || only.is_none()));
         if whole {
@@ -823,7 +873,13 @@ impl HourTables {
             filling.set_epoch(*seek);
         }
         if only.is_some() || !whole {
-            let untaken: BTreeSet<TableId> = declared.iter().zip(&taken).filter(|&(_, &t)| !t).map(|(d, _)| d.table).collect();
+            let untaken: BTreeSet<TableId> = declared
+                .iter()
+                .enumerate()
+                .zip(&taken)
+                .filter(|&((idx, _), &t)| !t && (!overlap_logs || !pending_logs.iter().any(|&(p, _)| p == idx)))
+                .map(|((_, d), _)| d.table)
+                .collect();
             standing_in.retain(|(table, _)| untaken.contains(table));
         } else {
             standing_in.clear();
@@ -833,7 +889,20 @@ impl HourTables {
         let (mut tables, mut hours) = (Vec::new(), Vec::new());
         let mut seen = Visited::default();
         let mut first = hour;
-        let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)> = Vec::new();
+        let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>, Option<Hour>, Option<Arc<Mirror>>)> = Vec::new();
+        struct PendingStep<'a> {
+            index: usize,
+            mirror: Box<Mirror>,
+            alive: AliveAt<'a>,
+            held_columns: Vec<ColumnAt<'a>>,
+            from_hour: Hour,
+            one_hour: bool,
+            hourly: bool,
+            fast_skip_hourly: bool,
+            built_events: Option<Vec<Changes>>,
+            walk: Option<Walk>,
+        }
+        let mut parallel_steps: Vec<PendingStep<'_>> = Vec::new();
         for (index, (((((table, answer), from), any_from), &taken), walk)) in declared.iter_mut().zip(answered).zip(&froms).zip(&from_any).zip(&taken).zip(walks).enumerate() {
             let Some(Answer { table: answer, columns }) = answer.filter(|_| taken) else { continue };
             table.at = Some(at);
@@ -850,11 +919,12 @@ impl HourTables {
                     Err(refusal) => refused = refused.or_else(|| Some(named(&refusal))),
                 }
             }
-            let Some(mirror) = filling.get_mut(table.table) else { continue };
+            let Some(mirror) = filling.get(table.table) else { continue };
             let table_kinds = kinds.get(table.table.index()).map_or(&[][..], Vec::as_slice);
             let alive = match answer {
                 Answered::State(alive) => alive,
                 Answered::LogUnchanged => {
+                    let mirror = filling.get_mut(table.table).expect("mirror checked above");
                     mirror.set_head(hour);
                     mirror.reached(hour);
                     if !mirror.complete()
@@ -875,6 +945,7 @@ impl HourTables {
                     }
                     table.log_state = None;
                     let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
+                    let mirror = filling.get_mut(table.table).expect("mirror checked above");
                     match log {
                         _ if gap => mirror.fill_gap(hour),
                         Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
@@ -905,6 +976,7 @@ impl HourTables {
                 && let Some(prev) = any_from
                 && mirror.unchanged_since(alive, &held_columns, prev.hour, names)
             {
+                let mirror = filling.get_mut(table.table).expect("mirror checked above");
                 mirror.set_head(hour);
                 mirror.reached(hour);
                 if !mirror.complete()
@@ -929,6 +1001,7 @@ impl HourTables {
                 && mirror.stands_as(&alive.standing, names)
             {
                 if mirror.unchanged_since(alive, &held_columns, from.hour, names) {
+                    let mirror = filling.get_mut(table.table).expect("mirror checked above");
                     mirror.set_head(hour);
                     mirror.reached(hour);
                     if !mirror.complete()
@@ -943,22 +1016,20 @@ impl HourTables {
                     }
                     continue;
                 }
-                let touched = match &walk {
-                    Some(walk) => walk.touched(),
-                    None => Touched::of(alive, &held_columns, from.hour),
-                };
-                if let Ok((mut made, counted)) = mirror.step(table_kinds, alive, &held_columns, &touched, from.hour, hour, names, marks) {
-                    (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
-                    if fast_skip_hourly && table.read.hourly {
-                        made.mark_undated(from.hour + 1);
-                    }
-                    match (built_events, walk) {
-                        (Some(built), _) => hours.extend(built),
-                        (None, Some(walk)) => hours.extend(walk.hours),
-                        (None, None) if one_hour && table.read.hourly && has_row_changes(&made) => hours.push(made.clone()),
-                        (None, None) => {}
-                    }
-                    tables.push(made);
+                if mirror.columns_count() == held_columns.len() {
+                    let owned = filling.remove(table.table.index()).expect("mirror checked above");
+                    parallel_steps.push(PendingStep {
+                        index,
+                        mirror: owned,
+                        alive: alive.clone(),
+                        held_columns,
+                        from_hour: from.hour,
+                        one_hour,
+                        hourly: table.read.hourly,
+                        fast_skip_hourly,
+                        built_events,
+                        walk,
+                    });
                     continue;
                 }
             }
@@ -968,6 +1039,7 @@ impl HourTables {
                 && let Some(prev) = any_from
                 && mirror.unchanged_since(alive, &held_columns, prev.hour, names)
             {
+                let mirror = filling.get_mut(table.table).expect("mirror checked above");
                 mirror.set_head(hour);
                 mirror.reached(hour);
                 if !mirror.complete()
@@ -988,77 +1060,292 @@ impl HourTables {
             let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
             table.steps = false;
             match alive {
-                _ if gap => mirror.fill_gap(hour),
-                Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
-                Ok(_) if refused.is_some() => mirror.fill_refused(&why(refused.take().unwrap_or_default()), hour, names),
+                _ if gap => filling.get_mut(table.table).expect("mirror checked above").fill_gap(hour),
+                Err(refusal) => filling.get_mut(table.table).expect("mirror checked above").fill_refused(&why(named(&refusal)), hour, names),
+                Ok(_) if refused.is_some() => filling.get_mut(table.table).expect("mirror checked above").fill_refused(&why(refused.take().unwrap_or_default()), hour, names),
                 Ok(alive) if matches!(alive.standing, Standing::NotRecorded(_) | Standing::Unavailable(_)) => {
                     table.steps = true;
-                    if let Some(from_hour) = mirror.fill_standing_in(&alive.standing, hour, names) {
+                    if let Some(from_hour) = filling.get_mut(table.table).expect("mirror checked above").fill_standing_in(&alive.standing, hour, names) {
                         standing_in.push((table.table, from_hour));
                     }
                 }
                 Ok(alive) => {
                     table.steps = true;
-                    if whole && alive.keys.ordinals() > 0 {
-                        if let Some(owned) = filling.remove(table.table.index()) {
-                            parallel_fills.push((table.table, owned, alive, held_columns));
+                    let prev_hour = any_from.map(|prev| prev.hour);
+                    if alive.keys.ordinals() > 0 {
+                        if let Some((owned, prev_shared)) = filling.take_for_fill_with_prev(table.table.index(), |shared| {
+                            prev_hour.is_some_and(|prev| shared.can_patch_readonly(&alive, &held_columns, prev))
+                        }) {
+                            parallel_fills.push((table.table, owned, alive, held_columns, prev_hour, prev_shared));
                         }
-                    } else {
-                        mirror.fill(table_kinds, &alive, &held_columns, hour, names);
+                    } else if let Some(mut owned) = filling.take_for_fill(table.table.index()) {
+                        owned.fill(table_kinds, &alive, &held_columns, hour, names);
+                        filling.insert(owned);
                     }
                 }
             }
         }
-        if !parallel_fills.is_empty() {
-            let workers = job_priority::usable_processors()
-                .min(8)
-                .min(parallel_fills.len());
-            if parallel_fills.len() <= 2 || workers <= 1 {
-                for (_, mut mirror, alive, held_columns) in parallel_fills {
-                    let table_kinds = kinds.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                    mirror.fill(table_kinds, &alive, &held_columns, hour, names);
-                    filling.insert(mirror);
+        if !parallel_steps.is_empty() {
+            let workers = job_priority::usable_processors().min(12).min(parallel_steps.len());
+            if parallel_steps.len() <= 2 || workers <= 1 {
+                for job in parallel_steps {
+                    let table_kinds = kinds.get(job.mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                    let touched = match &job.walk {
+                        Some(walk) => walk.touched(),
+                        None => Touched::of(&job.alive, &job.held_columns, job.from_hour),
+                    };
+                    if let Ok((mut made, counted)) = job.mirror.step(table_kinds, &job.alive, &job.held_columns, &touched, job.from_hour, hour, &mut *names_guard, marks) {
+                        (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
+                        if job.fast_skip_hourly && job.hourly {
+                            made.mark_undated(job.from_hour + 1);
+                        }
+                        match (job.built_events, job.walk) {
+                            (Some(built), _) => hours.extend(built),
+                            (None, Some(walk)) => hours.extend(walk.hours),
+                            (None, None) if job.one_hour && job.hourly && has_row_changes(&made) => hours.push(made.clone()),
+                            (None, None) => {}
+                        }
+                        tables.push(made);
+                    }
+                    filling.insert(job.mirror);
                 }
             } else {
+                parallel_steps.sort_unstable_by(|a, b| b.alive.keys.ordinals().cmp(&a.alive.keys.ordinals()));
+                let _ = names_guard.seal();
                 drop(names_guard);
-                let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
+                let slots: Vec<std::sync::Mutex<Option<PendingStep<'_>>>> =
+                    parallel_steps.into_iter().map(|job| std::sync::Mutex::new(Some(job))).collect();
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let shared_names: &std::sync::RwLock<Names> = names_mutex;
+                let kinds_ref: &[Vec<Kind>] = kinds;
+                static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+                let pool = FILL_WORKERS.get_or_init(|| {
+                    let n = job_priority::usable_processors().clamp(2, 12);
+                    let p = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("at_hour fill pool"));
+                    viewer_runtime::parallel::Workers::new(p)
+                });
+                let worker_slots: Vec<std::sync::OnceLock<Vec<(usize, Box<Mirror>, Option<(Changes, Visited, Vec<Changes>)>)>>> =
+                    (0..workers).map(|_| std::sync::OnceLock::new()).collect();
+                pool.run(workers, &|worker_idx| {
+                    let mut local_marks = Marks::default();
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(slot) = slots.get(i) else { break };
+                        let Some(job) = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { continue };
+                        let table_kinds = kinds_ref.get(job.mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                        let touched = match &job.walk {
+                            Some(walk) => walk.touched(),
+                            None => Touched::of(&job.alive, &job.held_columns, job.from_hour),
+                        };
+                        let res = job
+                            .mirror
+                            .step_shared(table_kinds, &job.alive, &job.held_columns, &touched, job.from_hour, hour, shared_names, &mut local_marks)
+                            .ok()
+                            .map(|(mut made, counted)| {
+                                if job.fast_skip_hourly && job.hourly {
+                                    made.mark_undated(job.from_hour + 1);
+                                }
+                                let extra_hours = match (job.built_events, job.walk) {
+                                    (Some(built), _) => built,
+                                    (None, Some(walk)) => walk.hours,
+                                    (None, None) if job.one_hour && job.hourly && has_row_changes(&made) => vec![made.clone()],
+                                    (None, None) => Vec::new(),
+                                };
+                                (made, counted, extra_hours)
+                            });
+                        done.push((job.index, job.mirror, res));
+                    }
+                    let _ = worker_slots[worker_idx].set(done);
+                });
+                let stepped: Vec<Vec<(usize, Box<Mirror>, Option<(Changes, Visited, Vec<Changes>)>)>> =
+                    worker_slots.into_iter().filter_map(std::sync::OnceLock::into_inner).collect();
+                let mut flat: Vec<_> = stepped.into_iter().flatten().collect();
+                flat.sort_unstable_by_key(|(idx, ..)| *idx);
+                for (_, mirror, res) in flat {
+                    if let Some((made, counted, extra_hours)) = res {
+                        (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
+                        hours.extend(extra_hours);
+                        tables.push(made);
+                    }
+                    filling.insert(mirror);
+                }
+                names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        if !parallel_fills.is_empty() {
+            parallel_fills.sort_unstable_by(|a, b| b.2.keys.ordinals().cmp(&a.2.keys.ordinals()));
+            let workers = job_priority::usable_processors()
+                .min(12)
+                .min(parallel_fills.len());
+            if parallel_fills.len() <= 2 || workers <= 1 {
+                for (_, mut mirror, alive, held_columns, prev_hour, prev_shared) in parallel_fills {
+                    let table_kinds = kinds.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                    let pending = prev_hour
+                        .and_then(|prev| mirror.try_patch_readonly(table_kinds, &alive, &held_columns, prev, hour, &*names_guard));
+                    if let Some(pending) = pending {
+                        if !pending.is_empty() {
+                            let had_texts = mirror.finish_fill(pending, &held_columns, &mut *names_guard);
+                            if had_texts {
+                                let pages = names_guard.seal().to_vec();
+                                mirror.sync_texts(&pages);
+                            }
+                        }
+                    } else if prev_shared.is_some() {
+                        let _ = names_guard.seal();
+                        let pending = mirror.fill_readonly_with_prev(table_kinds, &alive, &held_columns, hour, &*names_guard, prev_shared.as_deref());
+                        if !pending.is_empty() {
+                            let had_texts = mirror.finish_fill(pending, &held_columns, &mut *names_guard);
+                            if had_texts {
+                                let pages = names_guard.seal().to_vec();
+                                mirror.sync_texts(&pages);
+                            }
+                        }
+                    } else {
+                        mirror.fill(table_kinds, &alive, &held_columns, hour, &mut *names_guard);
+                    }
+                    filling.insert(mirror);
+                }
+                drop(names_guard);
+            } else {
+                let _ = names_guard.seal();
+                drop(names_guard);
+                let names_ro = names_mutex.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let names_ref: &Names = &*names_ro;
+                let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>, Option<Hour>, Option<Arc<Mirror>>)>>> =
                     parallel_fills
                         .into_iter()
-                        .map(|(_, mirror, alive, cols)| std::sync::Mutex::new(Some((mirror, alive, cols))))
+                        .map(|(_, mirror, alive, cols, prev, prev_shared)| std::sync::Mutex::new(Some((mirror, alive, cols, prev, prev_shared))))
                         .collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
-                let shared_names: &std::sync::Mutex<Names> = names_mutex;
                 let kinds_ref: &[Vec<Kind>] = kinds;
-                let filled: Vec<Vec<Box<Mirror>>> = std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for _ in 0..workers {
-                        let slots = &slots;
-                        let next = &next;
-                        handles.push(job_priority::spawn_in(scope, move || {
-                            let mut done = Vec::new();
-                            loop {
-                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(slot) = slots.get(i) else { break };
-                                let Some((mut mirror, alive, held_columns)) =
-                                    slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
-                                else {
-                                    continue;
-                                };
-                                let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                                mirror.fill_shared(table_kinds, &alive, &held_columns, hour, shared_names);
-                                done.push(mirror);
-                            }
-                            done
-                        }));
-                    }
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or_default())
-                        .collect()
+                static FILL_WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+                let pool = FILL_WORKERS.get_or_init(|| {
+                    let n = job_priority::usable_processors().clamp(2, 12);
+                    let p = Arc::new(viewer_runtime::builder_pool::Pool::new(n).expect("at_hour fill pool"));
+                    viewer_runtime::parallel::Workers::new(p)
                 });
+                type FillOut<'a> = (Box<Mirror>, Option<(super::mirror::PendingFill, Vec<ColumnAt<'a>>)>);
+                let worker_slots: Vec<std::sync::OnceLock<Vec<FillOut<'_>>>> =
+                    (0..workers).map(|_| std::sync::OnceLock::new()).collect();
+                pool.run(workers, &|worker_idx| {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(slot) = slots.get(i) else { break };
+                        let Some((mut mirror, alive, held_columns, prev_hour, prev_shared)) =
+                            slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+                        else {
+                            continue;
+                        };
+                        let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                        let pending = prev_hour
+                            .and_then(|prev| mirror.try_patch_readonly(table_kinds, &alive, &held_columns, prev, hour, names_ref))
+                            .unwrap_or_else(|| mirror.fill_readonly_with_prev(table_kinds, &alive, &held_columns, hour, names_ref, prev_shared.as_deref()));
+                        let leftover = (!pending.is_empty()).then_some((pending, held_columns));
+                        done.push((mirror, leftover));
+                    }
+                    let _ = worker_slots[worker_idx].set(done);
+                });
+                drop(names_ro);
+                let filled: Vec<Vec<FillOut<'_>>> =
+                    worker_slots.into_iter().filter_map(std::sync::OnceLock::into_inner).collect();
+                let mut needs_finish: Vec<(Box<Mirror>, super::mirror::PendingFill, Vec<ColumnAt<'_>>)> = Vec::new();
                 for chunk in filled {
-                    for mirror in chunk {
+                    for (mirror, leftover) in chunk {
+                        match leftover {
+                            Some((pending, held_columns)) => needs_finish.push((mirror, pending, held_columns)),
+                            None => {
+                                filling.insert(mirror);
+                            }
+                        }
+                    }
+                }
+                if !needs_finish.is_empty() {
+                    let mut guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut sync_indices = Vec::new();
+                    for (idx, (mirror, pending, held_columns)) in needs_finish.iter_mut().enumerate() {
+                        let pending = std::mem::take(pending);
+                        if mirror.finish_fill(pending, held_columns, &mut guard) {
+                            sync_indices.push(idx);
+                        }
+                    }
+                    let pages = guard.seal();
+                    for idx in sync_indices {
+                        needs_finish[idx].0.sync_texts(pages);
+                    }
+                    drop(guard);
+                    for (mirror, _, _) in needs_finish {
                         filling.insert(mirror);
+                    }
+                }
+            }
+        } else {
+            drop(names_guard);
+        }
+        if let Some(handle) = log_thread {
+            let log_results = handle.join().unwrap_or_default();
+            let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let names = &mut *names_guard;
+            for (index, log) in log_results {
+                match &log {
+                    Err(Refusal::Outside { first, last }) => {
+                        let (first, last) = (*first, *last);
+                        *shown = None;
+                        declared.iter_mut().for_each(|table| {
+                            table.at = None;
+                            table.log_state = None;
+                        });
+                        return Err(Unread::Outside { first, last });
+                    }
+                    Err(Refusal::Beyond { through }) => {
+                        let through = *through;
+                        *shown = None;
+                        declared.iter_mut().for_each(|table| {
+                            table.at = None;
+                            table.log_state = None;
+                        });
+                        return Err(Unread::Beyond { through });
+                    }
+                    Err(Refusal::Late | Refusal::Cancelled | Refusal::Superseded) => {
+                        if whole_only {
+                            return Err(Unread::NotReady);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let table = &mut declared[index];
+                table.at = Some(at);
+                let widened_same = table.widened_from.take() == Some(at) && !gap;
+                if !whole {
+                    if widened_same {
+                        widened.insert(table.table.index());
+                    } else {
+                        reset.insert(table.table.index());
+                    }
+                }
+                table.log_state = None;
+                let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
+                let Some(mirror) = filling.get_mut(table.table) else { continue };
+                let table_kinds = kinds.get(table.table.index()).map_or(&[][..], Vec::as_slice);
+                match log {
+                    _ if gap => mirror.fill_gap(hour),
+                    Err(Refusal::Gap(_)) => mirror.fill_gap(hour),
+                    Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
+                    Ok(log) if matches!(log.standing, Standing::NotRecorded(_) | Standing::Unavailable(_)) => {
+                        if log.rows.is_empty() {
+                            table.log_state = Some((log.run, 0, log.standing.clone()));
+                        }
+                        if let Some(from_hour) = mirror.fill_standing_in(&log.standing, hour, names) {
+                            standing_in.push((table.table, from_hour));
+                        }
+                    }
+                    Ok(log) => {
+                        if log.rows.is_empty() {
+                            table.log_state = Some((log.run, 0, log.standing.clone()));
+                        }
+                        mirror.fill_log(table_kinds, &log, hour, names);
                     }
                 }
             }
@@ -1089,6 +1376,7 @@ impl HourTables {
         *visited = seen;
         *shown = Some(at);
         Ok(moved)
+        })
     }
 }
 

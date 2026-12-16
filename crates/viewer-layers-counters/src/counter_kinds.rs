@@ -22,7 +22,7 @@ pub fn published(side: LayerParts<'_>) -> Layered {
     let viewer = side.viewer();
     let shows = |held: Option<(Choice, Arc<Vision>)>| viewer.is_some_and(|viewer| held.is_some_and(|(_, vision)| vision.ours() == viewer));
     Layered {
-        land: crate::counters::published(side).filter(|_| find::<super::counters::fed::Fed>(layers).is_some_and(|layer| shows(layer.perspective()))),
+        land: crate::counters::published(side).filter(|_| viewer.is_some_and(|viewer| find::<super::counters::fed::Fed>(layers).is_some_and(|layer| layer.shows_viewer(viewer)))),
         land_markers: drawn("land_markers").then(|| find::<LandMarkers>(layers).filter(|layer| shows(layer.perspective())).and_then(LandMarkers::published).cloned()).flatten(),
         naval_markers: drawn("naval_markers").then(|| find::<NavalMarkers>(layers).filter(|layer| shows(layer.perspective())).and_then(NavalMarkers::published).cloned()).flatten(),
         bases: drawn("base_counters").then(|| find::<BaseCountersFed>(layers).filter(|layer| shows(layer.perspective())).and_then(BaseCountersFed::published).cloned()).flatten(),

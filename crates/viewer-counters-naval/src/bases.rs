@@ -74,35 +74,13 @@ pub struct BuildingIconContent {
     refused_facilities: BTreeMap<String, String>,
     keys: TokenKeys,
     records: BTreeMap<(u32, String), [f32; 3]>,
-    tokens: TokenMemo,
     carried: TokenCarry,
 }
 
 type BuildingTokens = (BTreeMap<String, u32>, BTreeSet<String>);
 
-const TOKEN_TABLES: &[replay_data::rows::TableId] = &[replay_data::rows::TableId::LexicalTokens];
-
-#[derive(Clone)]
-struct TokenMemo(Arc<viewer_runtime::memo::Keyed<BuildingTokens>>);
-
-impl Default for TokenMemo {
-    fn default() -> Self {
-        Self(Arc::new(viewer_runtime::memo::Keyed::new(
-            TOKEN_TABLES,
-        )))
-    }
-}
-
 #[derive(Clone, Default)]
-struct TokenCarry(Arc<std::sync::Mutex<Option<CarriedTokens>>>);
-
-struct CarriedTokens {
-    branch: replay_data::BranchId,
-    view: replay_frame::frame::SharedView,
-    found: BTreeMap<String, Vec<u32>>,
-    several: BTreeMap<u32, String>,
-    value: Arc<BuildingTokens>,
-}
+struct TokenCarry(Arc<std::sync::Mutex<Vec<(replay_frame::frame::ViewIdentity, Arc<BuildingTokens>)>>>);
 
 impl std::fmt::Debug for TokenCarry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -110,21 +88,119 @@ impl std::fmt::Debug for TokenCarry {
     }
 }
 
+fn building_tokens_parallel(
+    frame: &DecodedFrame,
+    keys: &TokenKeys,
+    needed: &BTreeSet<&str>,
+) -> io::Result<BuildingTokens> {
+    use replay_frame::frame::RecordedSource;
+    if matches!(
+        frame.lexical_status(),
+        replay_frame::frame::OperandStatus::WrongLayout
+            | replay_frame::frame::OperandStatus::TruncatedWrongLayout(_)
+    ) {
+        return Err(invalid(format!(
+            "{} holds rows of another kind",
+            replay_data::rows::TableId::LexicalTokens.words()
+        )));
+    }
+    let rows = frame.lexical_rows();
+    let slice = rows.as_slice();
+    if slice.len() < 4096 {
+        let names = TokenNames::new(frame)?;
+        let (mut found, mut several) = (BTreeMap::new(), BTreeMap::new());
+        add_tokens(names, keys, needed, &mut found, &mut several);
+        return Ok(tokens_of(&found, &several));
+    }
+    let chunk_len = slice.len().div_ceil(8).max(1024);
+    let chunks: Vec<&[replay_data::rows::LexicalTokenRow]> = slice.chunks(chunk_len).collect();
+    for pair in chunks.windows(2) {
+        if let (Some(a), Some(b)) = (pair[0].last(), pair[1].first())
+            && a.token >= b.token
+        {
+            return Err(invalid(format!(
+                "{} are not in order",
+                replay_data::rows::TableId::LexicalTokens.words()
+            )));
+        }
+    }
+    let parts = viewer_runtime::parallel::map(&chunks, |part| {
+        if !part.is_sorted_by(|a, b| a.token < b.token) {
+            return Err(());
+        }
+        let mut hits: Vec<(u32, &str)> = Vec::new();
+        for row in *part {
+            if row.token == 0 {
+                continue;
+            }
+            let bytes = row.literal.as_slice();
+            if !keys.may_match_bytes(bytes) {
+                continue;
+            }
+            let Ok(name) = std::str::from_utf8(bytes) else {
+                continue;
+            };
+            if !name.contains('\0') {
+                hits.push((row.token, name));
+            }
+        }
+        Ok(hits)
+    });
+    let (mut found, mut several) = (BTreeMap::<String, Vec<u32>>::new(), BTreeMap::<u32, String>::new());
+    for part in parts {
+        let Ok(hits) = part else {
+            return Err(invalid(format!(
+                "{} are not in order",
+                replay_data::rows::TableId::LexicalTokens.words()
+            )));
+        };
+        for (token, spelling) in hits {
+            let group = keys.keys(spelling);
+            if group.is_empty() {
+                continue;
+            }
+            let mut any_needed = false;
+            for key in group {
+                if needed.contains(key.as_str()) {
+                    any_needed = true;
+                    let tokens = found.entry(key.clone()).or_default();
+                    if let Err(at) = tokens.binary_search(&token) {
+                        tokens.insert(at, token);
+                    }
+                }
+            }
+            if any_needed && group.len() > 1 {
+                several.insert(
+                    token,
+                    format!(
+                        "building token {token} ({spelling}) names several building types: {}",
+                        group.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+    Ok(tokens_of(&found, &several))
+}
+
 fn add_tokens(names: TokenNames<'_>, keys: &TokenKeys, needed: &BTreeSet<&str>, found: &mut BTreeMap<String, Vec<u32>>, several: &mut BTreeMap<u32, String>) {
-    for (token, spelling) in names.iter() {
+    for (token, spelling) in names.iter_matching(keys) {
         let group = keys.keys(spelling);
-        let named: Vec<&str> = group.iter().map(String::as_str).filter(|key| needed.contains(key)).collect();
-        if named.is_empty() {
+        if group.is_empty() {
             continue;
         }
-        if group.len() > 1 {
-            several.insert(token, format!("building token {token} ({spelling}) names several building types: {}", group.join(", ")));
-        }
-        for key in named {
-            let tokens = found.entry(key.to_owned()).or_default();
-            if let Err(at) = tokens.binary_search(&token) {
-                tokens.insert(at, token);
+        let mut any_needed = false;
+        for key in group {
+            if needed.contains(key.as_str()) {
+                any_needed = true;
+                let tokens = found.entry(key.clone()).or_default();
+                if let Err(at) = tokens.binary_search(&token) {
+                    tokens.insert(at, token);
+                }
             }
+        }
+        if any_needed && group.len() > 1 {
+            several.insert(token, format!("building token {token} ({spelling}) names several building types: {}", group.join(", ")));
         }
     }
 }
@@ -145,74 +221,26 @@ fn tokens_of(found: &BTreeMap<String, Vec<u32>>, several: &BTreeMap<u32, String>
     (out, refused)
 }
 
-fn lexical_rows(view: &replay_frame::frame::SharedView) -> Option<&[replay_data::rows::LexicalTokenRow]> {
-    match view.held() {
-        replay_frame::frame::TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows))
-        | replay_frame::frame::TableView::Truncated { rows: replay_data::rows::TableRows::LexicalTokens(rows), .. } => Some(rows),
-        _ => None,
-    }
-}
-
 impl TokenCarry {
     fn tokens(&self, frame: &DecodedFrame, keys: &TokenKeys, needed: &BTreeSet<&str>) -> io::Result<Arc<BuildingTokens>> {
-        let names = TokenNames::new(frame)?;
-        let view = frame.tables[replay_data::rows::TableId::LexicalTokens.index()].clone();
-        let carried = {
-            let held = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match held.as_ref().filter(|carried| carried.branch == frame.branch) {
-                Some(carried) if replay_frame::frame::SharedView::ptr_eq(&carried.view, &view) => {
-                    return Ok(Arc::clone(&carried.value));
-                }
-                Some(carried) => Some((carried.view.clone(), carried.found.clone(), carried.several.clone())),
-                None => None,
-            }
-        };
-        let store = |found, several, value: &Arc<BuildingTokens>, view| {
-            *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(CarriedTokens { branch: frame.branch, view, found, several, value: Arc::clone(value) });
-        };
-        if let Some((carried_view, mut found, mut several)) = carried {
-            if let (Some(old), Some(new)) = (lexical_rows(&carried_view), lexical_rows(&view)) {
-                let mut added = Vec::new();
-                let (mut at, mut kept) = (0, true);
-                for row in new {
-                    while at < old.len() && old[at].token < row.token {
-                        kept = false;
-                        at += 1;
-                    }
-                    if !kept {
-                        break;
-                    }
-                    match old.get(at) {
-                        Some(previous) if previous.token == row.token => {
-                            if previous.literal != row.literal {
-                                kept = false;
-                                break;
-                            }
-                            at += 1;
-                        }
-                        _ => added.push(row.clone()),
-                    }
-                }
-                if kept && at == old.len() {
-                    add_tokens(TokenNames::from_rows(&added, true), keys, needed, &mut found, &mut several);
-                    let value = Arc::new(tokens_of(&found, &several));
-                    store(found, several, &value, view);
-                    return Ok(value);
+        let shared = &frame.tables[replay_data::rows::TableId::LexicalTokens.index()];
+        {
+            let cache = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, built) in cache.iter().rev() {
+                if id.is(shared) {
+                    return Ok(Arc::clone(built));
                 }
             }
         }
-        let (mut found, mut several) = (BTreeMap::new(), BTreeMap::new());
-        add_tokens(names, keys, needed, &mut found, &mut several);
-        let value = Arc::new(tokens_of(&found, &several));
-        store(found, several, &value, view);
-        Ok(value)
-    }
-}
-
-impl std::fmt::Debug for TokenMemo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TokenMemo")
+        let built = Arc::new(building_tokens_parallel(frame, keys, needed)?);
+        {
+            let mut cache = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= 8 {
+                cache.remove(0);
+            }
+            cache.push((shared.identity(), Arc::clone(&built)));
+        }
+        Ok(built)
     }
 }
 
@@ -350,7 +378,6 @@ impl BuildingIconContent {
             refused_facilities,
             keys,
             records,
-            tokens: TokenMemo::default(),
             carried: TokenCarry::default(),
         }
     }
@@ -382,9 +409,7 @@ impl BuildingIconContent {
     }
 
     fn tokens(&self, frame: &DecodedFrame) -> io::Result<Arc<BuildingTokens>> {
-        self.tokens.0.get_or_build_without_waiting(frame, (), |projected| {
-            building_tokens(projected, &self.keys, &self.names()).map(Arc::new)
-        })
+        self.carried.tokens(frame, &self.keys, &self.names())
     }
 
     fn facility_names(&self) -> impl Iterator<Item = &str> {
@@ -595,12 +620,6 @@ struct BuildingLookup<'a> {
 }
 
 impl BuildingLookup<'_> {
-    fn groups(&self) -> impl Iterator<Item = (u32, &[BuildingRow])> {
-        self.rows
-            .chunk_by(|a, b| a.location == b.location)
-            .map(|rows| (rows[0].location, rows))
-    }
-
     fn get(&self, province: u32) -> &[BuildingRow] {
         let begin = self.rows.partition_point(|row| row.location < province);
         let end = begin + self.rows[begin..].partition_point(|row| row.location == province);
@@ -786,37 +805,86 @@ impl BaseIcons {
             Ok([features]) => Some(features.dlc_mask & 0x8000 != 0),
             _ => None,
         };
-        for (province, rows) in by_province.groups() {
-            if headquarters_enabled == Some(false) {
-                break;
+        if headquarters_enabled != Some(false)
+            && (!icons.headquarters.is_empty() || !icons.refused_headquarters.is_empty())
+        {
+            let mut hq_tokens: Vec<u32> = Vec::with_capacity(icons.headquarters.len() + icons.refused_headquarters.len());
+            for name in icons.refused_headquarters.keys() {
+                if let Some(&t) = tokens.get(name) {
+                    hq_tokens.push(t);
+                }
             }
-            let decided = icons
-                .headquarter_rows(rows.iter(), tokens)
-                .and_then(|found| {
-                    let Some((template, row)) = found else {
-                        return Ok(None);
-                    };
-                    if !complete {
-                        return Err("the ProvinceBuildings census is incomplete".to_owned());
+            for template in &icons.headquarters {
+                if let Some(&t) = tokens.get(&template.name) {
+                    hq_tokens.push(t);
+                }
+            }
+            if !hq_tokens.is_empty() {
+                let all_rows = buildings.rows();
+                let single_hq = (hq_tokens.len() == 1).then(|| hq_tokens[0]);
+                let matching_provinces: Vec<u32> = if all_rows.len() >= 16_384 {
+                    let chunk_len = all_rows.len().div_ceil(12).max(4096);
+                    let chunks: Vec<&[BuildingRow]> = all_rows.chunks(chunk_len).collect();
+                    let parts = viewer_runtime::parallel::map(&chunks, |slice| {
+                        let mut hit = Vec::new();
+                        if let Some(hq0) = single_hq {
+                            for row in *slice {
+                                if row.building_type == hq0 && row.level > 0 && hit.last() != Some(&row.location) {
+                                    hit.push(row.location);
+                                }
+                            }
+                        } else {
+                            for row in *slice {
+                                if hq_tokens.contains(&row.building_type) && row.level > 0 && hit.last() != Some(&row.location) {
+                                    hit.push(row.location);
+                                }
+                            }
+                        }
+                        hit
+                    });
+                    let mut out: Vec<u32> = parts.into_iter().flatten().collect();
+                    out.dedup();
+                    out
+                } else {
+                    let mut out = Vec::new();
+                    for row in all_rows {
+                        if hq_tokens.contains(&row.building_type) && row.level > 0 && out.last() != Some(&row.location) {
+                            out.push(row.location);
+                        }
                     }
-                    if headquarters_enabled.is_none() {
-                        return Err("the SimulationFeatures DLC mask is unavailable".to_owned());
-                    }
-                    let ours = ours_building(row)
-                        .ok_or_else(|| "the building's country is unresolved".to_owned())?;
-                    Ok(ours.then_some(template))
-                })
-                .and_then(|template| {
-                    template
-                        .map(|template| {
-                            icons.anchor(province, template, content.anchor(province, STANDSTILL))
+                    out
+                };
+                for province in matching_provinces {
+                    let rows = by_province.get(province);
+                    let decided = icons
+                        .headquarter_rows(rows.iter(), tokens)
+                        .and_then(|found| {
+                            let Some((template, row)) = found else {
+                                return Ok(None);
+                            };
+                            if !complete {
+                                return Err("the ProvinceBuildings census is incomplete".to_owned());
+                            }
+                            if headquarters_enabled.is_none() {
+                                return Err("the SimulationFeatures DLC mask is unavailable".to_owned());
+                            }
+                            let ours = ours_building(row)
+                                .ok_or_else(|| "the building's country is unresolved".to_owned())?;
+                            Ok(ours.then_some(template))
                         })
-                        .transpose()
-                });
-            match decided {
-                Ok(Some(anchor)) => self.headquarters.push((province, anchor)),
-                Ok(None) => {}
-                Err(reason) => refuse(&mut self.unknown.naval_headquarters, reason),
+                        .and_then(|template| {
+                            template
+                                .map(|template| {
+                                    icons.anchor(province, template, content.anchor(province, STANDSTILL))
+                                })
+                                .transpose()
+                        });
+                    match decided {
+                        Ok(Some(anchor)) => self.headquarters.push((province, anchor)),
+                        Ok(None) => {}
+                        Err(reason) => refuse(&mut self.unknown.naval_headquarters, reason),
+                    }
+                }
             }
         }
 
@@ -1711,7 +1779,7 @@ pub fn building_tokens(
     let tokens = TokenNames::new(frame)?;
     let mut found: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut refused = BTreeSet::new();
-    for (token, spelling) in tokens.iter() {
+    for (token, spelling) in tokens.iter_matching(keys) {
         let group = keys.keys(spelling);
         let mut named = group
             .iter()

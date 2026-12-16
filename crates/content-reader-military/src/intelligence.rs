@@ -8,7 +8,7 @@ use std::{
     io,
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Operation {
     pub token: String,
     pub name: String,
@@ -17,7 +17,7 @@ pub struct Operation {
     pub map_icon: String,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Intelligence {
     pub operations: BTreeMap<String, Operation>,
     pub operation_refusals: Vec<String>,
@@ -220,34 +220,36 @@ fn note_refusal(notes: &mut Vec<Diagnostic>, why: io::Error) -> io::Error {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Intelligence> {
-    let names = layers.key_names()?;
-    let mut result = Intelligence::default();
-    let mut earlier = BTreeSet::new();
-    for path in script_files::paths(layers, "common/operations/", Some(".txt"))? {
-        let mut notes = Vec::new();
-        match parse_operations_with_notes(&path.read(layers)?, &names, &earlier, &mut notes) {
-            Ok((operations, warnings)) => {
-                result
-                    .warnings
-                    .extend(warnings.into_iter().map(|why| format!("{path}: {why}")));
-                for operation in operations {
-                    let key = operation.token.to_ascii_lowercase();
-                    earlier.insert(key.clone());
-                    result.operations.entry(key).or_insert(operation);
+    layers.cached_content("military", "intelligence_operations", 1, |layers| {
+        let names = layers.key_names()?;
+        let mut result = Intelligence::default();
+        let mut earlier = BTreeSet::new();
+        for path in script_files::paths(layers, "common/operations/", Some(".txt"))? {
+            let mut notes = Vec::new();
+            match parse_operations_with_notes(&path.read(layers)?, &names, &earlier, &mut notes) {
+                Ok((operations, warnings)) => {
+                    result
+                        .warnings
+                        .extend(warnings.into_iter().map(|why| format!("{path}: {why}")));
+                    for operation in operations {
+                        let key = operation.token.to_ascii_lowercase();
+                        earlier.insert(key.clone());
+                        result.operations.entry(key).or_insert(operation);
+                    }
                 }
+                Err(why) => result.operation_refusals.push(format!("{path}: {why}")),
             }
-            Err(why) => result.operation_refusals.push(format!("{path}: {why}")),
+            result.notes.extend(
+                notes
+                    .into_iter()
+                    .map(|(kind, reason)| (kind, format!("{path}: {reason}"))),
+            );
         }
-        result.notes.extend(
-            notes
-                .into_iter()
-                .map(|(kind, reason)| (kind, format!("{path}: {reason}"))),
-        );
-    }
-    result
-        .warnings
-        .extend(result.operation_refusals.iter().cloned());
-    Ok(result)
+        result
+            .warnings
+            .extend(result.operation_refusals.iter().cloned());
+        Ok(result)
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -499,7 +501,7 @@ pub fn read_operation_phases(layers: &ResolvedLayers) -> io::Result<OperationPha
     Ok(result)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgencyUpgrade {
     pub token: String,
     pub name: String,
@@ -508,7 +510,7 @@ pub struct AgencyUpgrade {
     pub levels: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct AgencyUpgrades {
     pub branches: Vec<(String, Vec<String>)>,
     pub definitions: BTreeMap<String, AgencyUpgrade>,
@@ -656,44 +658,46 @@ fn parse_agency_upgrades(
 }
 
 pub fn read_agency_upgrades(layers: &ResolvedLayers) -> io::Result<AgencyUpgrades> {
-    let names = layers.key_names()?;
-    let mut result = AgencyUpgrades::default();
-    let mut owners = BTreeMap::new();
-    for path in script_files::paths(layers, "common/intelligence_agency_upgrades/", Some(".txt"))? {
-        match parse_agency_upgrades(&path.read(layers)?, &names) {
-            Ok((branches, warnings)) => {
-                result
-                    .warnings
-                    .extend(warnings.into_iter().map(|why| format!("{path}: {why}")));
-                for (branch, upgrades) in branches {
-                    let branch = branch.to_ascii_lowercase();
-                    let at = match result.branches.iter().position(|(kept, _)| kept == &branch) {
-                        Some(at) => at,
-                        None => {
-                            result.branches.push((branch.clone(), Vec::new()));
-                            result.branches.len() - 1
-                        }
-                    };
-                    for upgrade in upgrades {
-                        let key = upgrade.token.to_ascii_lowercase();
-                        if !result.branches[at].1.contains(&key) {
-                            result.branches[at].1.push(key.clone());
-                        }
-                        let owner = owners.entry(key.clone()).or_insert_with(|| branch.clone());
-                        result
-                            .branch_definitions
-                            .insert((branch.clone(), key.clone()), upgrade.clone());
-                        if owner == &branch {
-                            result.definitions.insert(key, upgrade);
+    layers.cached_content("military", "intelligence_agency_upgrades", 1, |layers| {
+        let names = layers.key_names()?;
+        let mut result = AgencyUpgrades::default();
+        let mut owners = BTreeMap::new();
+        for path in script_files::paths(layers, "common/intelligence_agency_upgrades/", Some(".txt"))? {
+            match parse_agency_upgrades(&path.read(layers)?, &names) {
+                Ok((branches, warnings)) => {
+                    result
+                        .warnings
+                        .extend(warnings.into_iter().map(|why| format!("{path}: {why}")));
+                    for (branch, upgrades) in branches {
+                        let branch = branch.to_ascii_lowercase();
+                        let at = match result.branches.iter().position(|(kept, _)| kept == &branch) {
+                            Some(at) => at,
+                            None => {
+                                result.branches.push((branch.clone(), Vec::new()));
+                                result.branches.len() - 1
+                            }
+                        };
+                        for upgrade in upgrades {
+                            let key = upgrade.token.to_ascii_lowercase();
+                            if !result.branches[at].1.contains(&key) {
+                                result.branches[at].1.push(key.clone());
+                            }
+                            let owner = owners.entry(key.clone()).or_insert_with(|| branch.clone());
+                            result
+                                .branch_definitions
+                                .insert((branch.clone(), key.clone()), upgrade.clone());
+                            if owner == &branch {
+                                result.definitions.insert(key, upgrade);
+                            }
                         }
                     }
                 }
+                Err(why) => result.refusals.push(format!("{path}: {why}")),
             }
-            Err(why) => result.refusals.push(format!("{path}: {why}")),
         }
-    }
-    result.warnings.extend(result.refusals.iter().cloned());
-    Ok(result)
+        result.warnings.extend(result.refusals.iter().cloned());
+        Ok(result)
+    })
 }
 
 #[cfg(test)]

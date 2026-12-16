@@ -112,6 +112,21 @@ const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Witnesses(pub(crate) Vec<Witness>);
 
+impl Witnesses {
+    pub fn split_by_lower_path(self) -> std::collections::HashMap<Vec<u8>, Self> {
+        let mut by_path: std::collections::HashMap<Vec<u8>, Vec<Witness>> =
+            std::collections::HashMap::with_capacity(self.0.len());
+        for w in self.0 {
+            let key = w.path.to_ascii_lowercase();
+            by_path.entry(key).or_default().push(w);
+        }
+        by_path
+            .into_iter()
+            .map(|(k, v)| (k, Self(v)))
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) struct Witness {
     pub path: Vec<u8>,
@@ -127,7 +142,7 @@ pub(crate) enum WitnessOutcome {
 }
 
 fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) -> Option<Vec<u8>> {
-    let witnessed = rmp_serde::to_vec(witnesses).ok()?;
+    let witnessed = encode_serde(witnesses).ok()?;
     let mut body = Vec::with_capacity(4 + witnessed.len() + payload.len());
     body.extend_from_slice(&u32::try_from(witnessed.len()).ok()?.to_le_bytes());
     body.extend_from_slice(&witnessed);
@@ -138,12 +153,43 @@ fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payl
 }
 
 pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) {
-    if let Some(frame) = encode_witnessed_frame(version, key, witnesses, payload) {
-        write_async(path, frame);
+    if crate::stop::requested() {
+        return;
     }
+    send_write_job(WriteJob::Witnessed {
+        path,
+        version,
+        key,
+        witnesses: witnesses.clone(),
+        payload: payload.to_vec(),
+    });
 }
 
-pub(crate) fn read_witnessed(path: &Path, version: u32, key: Digest) -> Option<(Witnesses, std::sync::Arc<Vec<u8>>, usize)> {
+pub fn write_witnessed_lazy(
+    path: PathBuf,
+    version: u32,
+    key: Digest,
+    witnesses: Witnesses,
+    encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+) {
+    if crate::stop::requested() {
+        return;
+    }
+    send_write_job(WriteJob::WitnessedLazy {
+        path,
+        version,
+        key,
+        witnesses,
+        encode: Box::new(encode),
+    });
+}
+
+pub(crate) fn read_witnessed(
+    path: &Path,
+    version: u32,
+    key: Digest,
+    want_witnesses: bool,
+) -> Option<(Witnesses, std::sync::Arc<Vec<u8>>, usize)> {
     let mut bytes = fs::read(path).ok()?;
     if bytes.len() < HEADER_LEN || bytes[0..8] != WITNESSED_MAGIC {
         return None;
@@ -151,7 +197,12 @@ pub(crate) fn read_witnessed(path: &Path, version: u32, key: Digest) -> Option<(
     bytes[..8].copy_from_slice(&MAGIC);
     let body = verify_frame(&bytes, version, key)?;
     let length = usize::try_from(u32::from_le_bytes(body.get(..4)?.try_into().ok()?)).ok()?;
-    let witnesses = rmp_serde::from_slice(body.get(4..4 + length)?).ok()?;
+    let witness_slice = body.get(4..4 + length)?;
+    let witnesses = if want_witnesses {
+        decode_serde(witness_slice).or_else(|| rmp_serde::from_slice(witness_slice).ok())?
+    } else {
+        Witnesses::default()
+    };
     let offset = HEADER_LEN + 4 + length;
     bytes.drain(..offset);
     bytes.shrink_to_fit();
@@ -208,6 +259,8 @@ fn write_atomic(path: &Path, header: &[u8], bytes: &[u8]) -> io::Result<()> {
 
 enum WriteJob {
     Write { path: PathBuf, header: Option<[u8; HEADER_LEN]>, payload: Vec<u8> },
+    Witnessed { path: PathBuf, version: u32, key: Digest, witnesses: Witnesses, payload: Vec<u8> },
+    WitnessedLazy { path: PathBuf, version: u32, key: Digest, witnesses: Witnesses, encode: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> },
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -220,6 +273,18 @@ fn handle_write_job(job: WriteJob) {
     match job {
         WriteJob::Write { path, header, payload } => {
             let _ = write_atomic(&path, header.as_ref().map_or(&[], |bytes| bytes.as_slice()), &payload);
+        }
+        WriteJob::Witnessed { path, version, key, witnesses, payload } => {
+            if let Some(frame) = encode_witnessed_frame(version, key, &witnesses, &payload) {
+                let _ = write_atomic(&path, &[], &frame);
+            }
+        }
+        WriteJob::WitnessedLazy { path, version, key, witnesses, encode } => {
+            if let Some(payload) = encode()
+                && let Some(frame) = encode_witnessed_frame(version, key, &witnesses, &payload)
+            {
+                let _ = write_atomic(&path, &[], &frame);
+            }
         }
         WriteJob::Flush(done) => {
             engine_allocation::collect();
@@ -269,10 +334,16 @@ fn send_write_job(mut job: WriteJob) {
 }
 
 pub fn write_async(path: PathBuf, bytes: Vec<u8>) {
+    if crate::stop::requested() {
+        return;
+    }
     send_write_job(WriteJob::Write { path, header: None, payload: bytes });
 }
 
 fn write_payload(path: PathBuf, version: u32, key: Digest, payload: Vec<u8>) {
+    if crate::stop::requested() {
+        return;
+    }
     let header = frame_header(version, key, &payload);
     send_write_job(WriteJob::Write { path, header: Some(header), payload });
 }
@@ -318,12 +389,20 @@ pub fn load_or_build_bytes<T>(
     Ok(value)
 }
 
+pub(crate) fn encode_serde<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
+    rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))
+}
+
+pub(crate) fn decode_serde<T: DeserializeOwned>(payload: &[u8]) -> Option<T> {
+    rmp_serde::from_slice(payload).ok()
+}
+
 pub fn read_verified_serde<T: DeserializeOwned>(
     path: &Path,
     version: u32,
     key: Digest,
 ) -> Option<T> {
-    read_verified_with(path, version, key, |payload| rmp_serde::from_slice(payload).ok())
+    read_verified_with(path, version, key, decode_serde)
 }
 
 pub fn write_verified_serde<T: Serialize>(
@@ -332,7 +411,7 @@ pub fn write_verified_serde<T: Serialize>(
     key: Digest,
     value: &T,
 ) -> io::Result<()> {
-    let payload = rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))?;
+    let payload = encode_serde(value)?;
     write_verified(path, version, key, &payload)
 }
 
@@ -351,15 +430,13 @@ where
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| entry_path(dir, namespace, name));
     if let Some(path) = &path
-        && let Some(value) = read_verified_with(path, version, key, |payload| {
-            rmp_serde::from_slice::<T>(payload).ok()
-        })
+        && let Some(value) = read_verified_with(path, version, key, decode_serde)
     {
         return Ok(value);
     }
     let value = build()?;
     if let Some(path) = path
-        && let Ok(payload) = rmp_serde::to_vec(&value)
+        && let Ok(payload) = encode_serde(&value)
     {
         write_payload(path, version, key, payload);
     }

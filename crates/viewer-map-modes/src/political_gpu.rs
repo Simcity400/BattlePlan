@@ -685,7 +685,7 @@ impl View {
             let need_empty = (!channels.contains(&Source::Country) && held.contains(&Held::Country))
                 || (regions.mode.as_ref().and_then(|draw| draw.layer.as_ref()).is_none()
                     || !channels.contains(&Source::Mode))
-                    && (!fill.mode.initialized || held.contains(&Held::Mode));
+                    && held.contains(&Held::Mode);
             let empty = if need_empty { vec![0; fill.mode.mapping.len()] } else { Vec::new() };
             let empty_layer = Layer::new(gradient::LayerKind::Country, &empty, &blank, &field);
             {
@@ -713,7 +713,7 @@ impl View {
                     Some(layer) if channels.contains(&Source::Mode) => {
                         fill.mode.update_mode(device, queue, layer)?
                     }
-                    _ if !fill.mode.initialized || held.contains(&Held::Mode) => {
+                    _ if held.contains(&Held::Mode) => {
                         fill.mode.update(device, queue, &empty_layer)?
                     }
                     _ => {}
@@ -1620,6 +1620,7 @@ impl PoliticalGpu {
             }
         });
         let mut alpha_changes = Vec::new();
+        let mut new_alphas: Vec<((u32, u32), usize)> = Vec::new();
         for bits in active_thickness {
             if self.alpha_keys.contains_key(&bits) {
                 continue;
@@ -1629,12 +1630,18 @@ impl PoliticalGpu {
                 self.alpha.resize(self.alpha_slots * self.alpha_stride, 0);
                 self.alpha_slots - 1
             });
+            self.alpha_keys.insert(bits, slot);
+            alpha_changes.push(slot);
+            new_alphas.push((bits, slot));
+        }
+        let base_field = *layer.field;
+        let alpha_stride = self.alpha_stride;
+        let fill_alpha_lut = |bits: (u32, u32), slice: &mut [u8]| {
             let t = f32::from_bits(bits.0);
-            let field = FieldDefines { center: f32::from_bits(bits.1), ..*layer.field };
+            let field = FieldDefines { center: f32::from_bits(bits.1), ..base_field };
             let reach = gradient::field_reach(t, &field);
-            let slice = &mut self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride];
             let limit = if reach >= 0.0 {
-                ((reach * reach).floor() as usize + 1).min(self.alpha_stride)
+                ((reach * reach).floor() as usize + 1).min(alpha_stride)
             } else {
                 0
             };
@@ -1653,8 +1660,21 @@ impl PoliticalGpu {
                 }
             }
             slice[filled_to..].fill(0);
-            self.alpha_keys.insert(bits, slot);
-            alpha_changes.push(slot);
+        };
+        if new_alphas.len() > 2 && viewer_runtime::parallel::usable_processors() > 1 {
+            let computed: Vec<(usize, Vec<u8>)> = viewer_runtime::parallel::map(&new_alphas, |&(bits, slot)| {
+                let mut buf = vec![0u8; alpha_stride];
+                fill_alpha_lut(bits, &mut buf);
+                (slot, buf)
+            });
+            for (slot, buf) in computed {
+                self.alpha[slot * alpha_stride..(slot + 1) * alpha_stride].copy_from_slice(&buf);
+            }
+        } else {
+            for (bits, slot) in new_alphas {
+                let slice = &mut self.alpha[slot * alpha_stride..(slot + 1) * alpha_stride];
+                fill_alpha_lut(bits, slice);
+            }
         }
         let mut region_changes = Vec::new();
         for (&key, &slot) in &self.keys {
@@ -1716,6 +1736,8 @@ impl PoliticalGpu {
             )?;
             shader_pipeline::gpu::stats::write_buffer(&queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
             rebind = true;
+        } else if region_changes.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(&queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
         } else {
             for slot in region_changes {
                 shader_pipeline::gpu::stats::write_buffer(&queue, 
@@ -1732,13 +1754,20 @@ impl PoliticalGpu {
             self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
             shader_pipeline::gpu::stats::write_buffer(&queue, &self.alpha_buffer, 0, &self.alpha);
             rebind = true;
-        } else {
-            for slot in alpha_changes {
-                shader_pipeline::gpu::stats::write_buffer(&queue, 
-                    &self.alpha_buffer,
-                    (slot * self.alpha_stride) as u64,
-                    &self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride],
-                );
+        } else if !alpha_changes.is_empty() {
+            alpha_changes.sort_unstable();
+            let alpha_runs = runs(&alpha_changes);
+            if alpha_runs.len() > 8 {
+                shader_pipeline::gpu::stats::write_buffer(&queue, &self.alpha_buffer, 0, &self.alpha);
+            } else {
+                for range in alpha_runs {
+                    shader_pipeline::gpu::stats::write_buffer(
+                        &queue,
+                        &self.alpha_buffer,
+                        (range.start * self.alpha_stride) as u64,
+                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
+                    );
+                }
             }
         }
         if rebind {
@@ -1758,12 +1787,17 @@ impl PoliticalGpu {
                 ],
             );
         }
-        for range in runs(&changed) {
-            shader_pipeline::gpu::stats::write_buffer(&queue, 
-                &self.mapping_buffer,
-                (range.start * 4) as u64,
-                bytemuck::cast_slice(&self.mapping[range]),
-            );
+        let mapping_runs = runs(&changed);
+        if mapping_runs.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(&queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
+        } else {
+            for range in mapping_runs {
+                shader_pipeline::gpu::stats::write_buffer(&queue, 
+                    &self.mapping_buffer,
+                    (range.start * 4) as u64,
+                    bytemuck::cast_slice(&self.mapping[range]),
+                );
+            }
         }
         let dirty = self
             .dirty
@@ -1992,6 +2026,8 @@ impl PoliticalGpu {
             )?;
             shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
             rebind = true;
+        } else if region_changes.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, 0, bytemuck::cast_slice(&self.regions));
         } else {
             for slot in region_changes {
                 shader_pipeline::gpu::stats::write_buffer(queue, &self.region_buffer, slot as u64 * REGION_BYTES, bytemuck::bytes_of(&self.regions[slot]));
@@ -2004,14 +2040,20 @@ impl PoliticalGpu {
             self.alpha_buffer = zero_buffer(device, "political exact alpha", size, rw)?;
             shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
             rebind = true;
-        } else {
-            for slot in alpha_changes {
-                shader_pipeline::gpu::stats::write_buffer(
-                    queue,
-                    &self.alpha_buffer,
-                    (slot * self.alpha_stride) as u64,
-                    &self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride],
-                );
+        } else if !alpha_changes.is_empty() {
+            alpha_changes.sort_unstable();
+            let alpha_runs = runs(&alpha_changes);
+            if alpha_runs.len() > 8 {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.alpha_buffer, 0, &self.alpha);
+            } else {
+                for range in alpha_runs {
+                    shader_pipeline::gpu::stats::write_buffer(
+                        queue,
+                        &self.alpha_buffer,
+                        (range.start * self.alpha_stride) as u64,
+                        &self.alpha[range.start * self.alpha_stride..range.end * self.alpha_stride],
+                    );
+                }
             }
         }
         if rebind {
@@ -2032,8 +2074,13 @@ impl PoliticalGpu {
             );
         }
         changed.sort_unstable();
-        for range in runs(&changed) {
-            shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
+        let mapping_runs = runs(&changed);
+        if mapping_runs.len() > 8 {
+            shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, 0, bytemuck::cast_slice(&self.mapping));
+        } else {
+            for range in mapping_runs {
+                shader_pipeline::gpu::stats::write_buffer(queue, &self.mapping_buffer, (range.start * 4) as u64, bytemuck::cast_slice(&self.mapping[range]));
+            }
         }
         self.marked.sort_unstable();
         self.dispatched_cells = self.marked.len();

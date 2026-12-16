@@ -36,7 +36,7 @@ pub static STAT_PANELS: Descriptor = Descriptor {
     missing: "Refused, naming why, while the recording's executable stat table is unavailable. A stat the localisation does not name shows its localisation key; a template stat the stat table does not hold has no better direction",
 };
 
-pub static DATASET: Dataset = Dataset { descriptor: &STAT_PANELS, inputs: &[], stored: Stored::Chain, seed: Seed::HourBefore, series: false, open: |_, facts| Box::new(StatPanels::new(facts)) };
+pub static DATASET: Dataset = Dataset { descriptor: &STAT_PANELS, inputs: &[], stored: Stored::Chain, seed: Seed::Hour, series: false, open: |_, facts| Box::new(StatPanels::new(facts)) };
 
 const PANEL_SPAN: i64 = 100_000;
 const NO_DIRECTION: &str = "The game's designers give this stat no better direction";
@@ -155,6 +155,14 @@ impl Fold for StatPanels {
 
     fn state(&self) -> Arc<State> {
         self.shown.state()
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        true
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
     }
 }
 

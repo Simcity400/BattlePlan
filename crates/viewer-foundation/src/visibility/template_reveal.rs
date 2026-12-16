@@ -209,7 +209,10 @@ pub fn entries(
     if counts.is_empty() {
         return Ok(Vec::new());
     }
-    let [clock] = complete::<tables::Clock>(frame, "Clock")? else {
+    let [clock] = frame
+        .complete_fields::<tables::Clock>(replay_data::rows::mask::<replay_data::rows::ClockRow>(&["seed"]))
+        .map_err(|_| "Clock")?
+    else {
         return Err("Clock singleton".into());
     };
     counts

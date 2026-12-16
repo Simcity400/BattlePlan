@@ -24,6 +24,22 @@ impl ResolvedLayers {
         self.cached_serde(namespace, name, version, hasher.finish(), build)
     }
 
+    pub fn cached_recorded_content<T: Serialize + DeserializeOwned>(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u32,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut hasher = KeyHasher::new();
+        hasher.update_str(namespace);
+        hasher.update_str(name);
+        hasher.update_u32(version);
+        hasher.update_fixed(&self.recorded_cache_digest());
+        hasher.update_u8(u8::from(super::is_strict()));
+        self.cached_serde(namespace, name, version, hasher.finish(), build)
+    }
+
     pub fn cached_serde<T: Serialize + DeserializeOwned>(
         &self,
         namespace: &str,
@@ -38,8 +54,52 @@ impl ResolvedLayers {
             version,
             key,
             build,
-            |value| rmp_serde::to_vec(value).ok(),
-            |payload| rmp_serde::from_slice(payload).ok(),
+            |value| disk_cache::encode_serde(value).ok(),
+            |payload| disk_cache::decode_serde(payload),
+        )
+    }
+
+    pub fn cached_serde_lazy<T: Serialize + DeserializeOwned + Clone + Send + 'static>(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u32,
+        key: Digest,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.cached_bytes_lazy(
+            namespace,
+            name,
+            version,
+            key,
+            build,
+            |value| {
+                let cloned = value.clone();
+                Some(move || disk_cache::encode_serde(&cloned).ok())
+            },
+            |payload| disk_cache::decode_serde(payload),
+        )
+    }
+
+    pub fn cached_serde_arc_lazy<T: Serialize + DeserializeOwned + Send + Sync + 'static>(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u32,
+        key: Digest,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+    ) -> io::Result<Arc<T>> {
+        self.cached_bytes_lazy(
+            namespace,
+            name,
+            version,
+            key,
+            |layers| build(layers).map(Arc::new),
+            |value| {
+                let shared = Arc::clone(value);
+                Some(move || disk_cache::encode_serde(&*shared).ok())
+            },
+            |payload| disk_cache::decode_serde::<T>(payload).map(Arc::new),
         )
     }
 
@@ -53,14 +113,17 @@ impl ResolvedLayers {
         encode: impl FnOnce(&T) -> Option<Vec<u8>>,
         decode: impl FnOnce(&[u8]) -> Option<T>,
     ) -> io::Result<T> {
+        let Some(path) = self.cache_entry_path_for(namespace, name, key) else {
+            return build(self);
+        };
         if let Some(value) =
-            self.cached_entry(namespace, name, version, key, |bytes, at| decode(&bytes[at..]))
+            self.cached_entry_at(&path, version, key, |bytes, at| decode(&bytes[at..]))
         {
             return Ok(value);
         }
         let (value, witnesses) = self.witnessed(build);
         let value = value?;
-        if let Some(path) = self.cache_entry_path(namespace, name)
+        if !crate::stop::requested()
             && let Some(payload) = encode(&value)
         {
             disk_cache::write_witnessed(path, version, key, &witnesses, &payload);
@@ -68,12 +131,59 @@ impl ResolvedLayers {
         Ok(value)
     }
 
+    pub fn cached_bytes_lazy<T, F>(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u32,
+        key: Digest,
+        build: impl FnOnce(&Self) -> io::Result<T>,
+        encode: impl FnOnce(&T) -> Option<F>,
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> io::Result<T>
+    where
+        F: FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    {
+        let Some(path) = self.cache_entry_path_for(namespace, name, key) else {
+            return build(self);
+        };
+        if let Some(value) =
+            self.cached_entry_at(&path, version, key, |bytes, at| decode(&bytes[at..]))
+        {
+            return Ok(value);
+        }
+        let (value, witnesses) = self.witnessed(build);
+        let value = value?;
+        if !crate::stop::requested()
+            && let Some(job) = encode(&value)
+        {
+            disk_cache::write_witnessed_lazy(path, version, key, witnesses, job);
+        }
+        Ok(value)
+    }
+
+    pub fn cache_entry_path_for(&self, namespace: &str, name: &str, key: Digest) -> Option<PathBuf> {
+        (self.context != [0; 32])
+            .then(|| self.cache_dir())
+            .flatten()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| {
+                let tag = u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8]));
+                let scoped = format!("{name}-{tag:016x}");
+                disk_cache::entry_path(&dir, namespace, &scoped)
+            })
+    }
+
     pub fn cache_entry_path(&self, namespace: &str, name: &str) -> Option<PathBuf> {
         (self.context != [0; 32])
             .then(|| self.cache_dir())
             .flatten()
             .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| disk_cache::entry_path(&dir, namespace, name))
+            .map(|dir| {
+                let tag = u64::from_le_bytes(self.context[..8].try_into().unwrap_or([0; 8]));
+                let scoped = format!("{name}-{tag:016x}");
+                disk_cache::entry_path(&dir, namespace, &scoped)
+            })
     }
 
     pub fn cached_entry<T>(
@@ -94,9 +204,10 @@ impl ResolvedLayers {
         key: Digest,
         decode: impl FnOnce(&Arc<Vec<u8>>, usize) -> Option<T>,
     ) -> Option<T> {
-        let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key)?;
+        let tracing = self.tracing_reads();
+        let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key, tracing)?;
         let value = decode(&bytes, at)?;
-        if self.tracing_reads() {
+        if tracing {
             for witness in witnesses.0 {
                 self.trace_read(
                     &witness.path,

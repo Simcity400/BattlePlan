@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
@@ -94,6 +94,96 @@ impl<T> BlockLru<T> {
     }
 }
 
+enum InFlightError {
+    Refused(io::ErrorKind, recording_format::Refused),
+    Io(io::ErrorKind, String),
+}
+
+impl InFlightError {
+    fn from_io(err: &io::Error) -> Self {
+        if let Some(refused) = err.get_ref().and_then(|inner| inner.downcast_ref::<recording_format::Refused>()) {
+            Self::Refused(err.kind(), refused.clone())
+        } else {
+            Self::Io(err.kind(), err.to_string())
+        }
+    }
+
+    fn to_io(&self) -> io::Error {
+        match self {
+            Self::Refused(kind, refused) => io::Error::new(*kind, refused.clone()),
+            Self::Io(kind, msg) => io::Error::new(*kind, msg.clone()),
+        }
+    }
+}
+
+struct InFlight<T> {
+    done: Mutex<Option<Result<Arc<T>, InFlightError>>>,
+    signal: Condvar,
+}
+
+struct SingleFlight<T> {
+    active: Mutex<HashMap<BlockKey, Arc<InFlight<T>>>>,
+}
+
+impl<T> Default for SingleFlight<T> {
+    fn default() -> Self {
+        Self { active: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl<T> SingleFlight<T> {
+    fn run(&self, key: BlockKey, make: impl FnOnce() -> io::Result<Arc<T>>) -> io::Result<Arc<T>> {
+        let (slot, leader) = {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = active.get(&key) {
+                (Arc::clone(existing), false)
+            } else {
+                let slot = Arc::new(InFlight { done: Mutex::new(None), signal: Condvar::new() });
+                active.insert(key, Arc::clone(&slot));
+                (slot, true)
+            }
+        };
+        if !leader {
+            let mut guard = slot.done.lock().unwrap_or_else(PoisonError::into_inner);
+            while guard.is_none() {
+                guard = slot.signal.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+            return match guard.as_ref().expect("in-flight result") {
+                Ok(val) => Ok(Arc::clone(val)),
+                Err(err) => Err(err.to_io()),
+            };
+        }
+        struct Cleanup<'a, T>(&'a SingleFlight<T>, BlockKey, Arc<InFlight<T>>, bool);
+        impl<T> Drop for Cleanup<'_, T> {
+            fn drop(&mut self) {
+                if !self.3 {
+                    let mut done = self.2.done.lock().unwrap_or_else(PoisonError::into_inner);
+                    if done.is_none() {
+                        *done = Some(Err(InFlightError::Io(io::ErrorKind::Other, "in-flight block load cancelled".to_owned())));
+                    }
+                    self.2.signal.notify_all();
+                    drop(done);
+                    self.0.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.1);
+                }
+            }
+        }
+        let mut guard = Cleanup(self, key, Arc::clone(&slot), false);
+        let result = make();
+        let stored = match &result {
+            Ok(val) => Ok(Arc::clone(val)),
+            Err(err) => Err(InFlightError::from_io(err)),
+        };
+        {
+            let mut done = slot.done.lock().unwrap_or_else(PoisonError::into_inner);
+            *done = Some(stored);
+            slot.signal.notify_all();
+        }
+        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+        guard.3 = true;
+        result
+    }
+}
+
 pub(crate) struct File {
     file: Arc<RecordingFile>,
     revision: Revision,
@@ -101,7 +191,9 @@ pub(crate) struct File {
     dirs: Vec<RunDir>,
     facts: Facts,
     log_blocks: Mutex<BlockLru<recording_format::LogRows>>,
+    log_blocks_flight: SingleFlight<recording_format::LogRows>,
     amendments: Mutex<BlockLru<recording_format::Amendments>>,
+    amendments_flight: SingleFlight<recording_format::Amendments>,
     release_gen: AtomicU64,
 }
 
@@ -404,7 +496,9 @@ impl File {
             dirs,
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
+            log_blocks_flight: SingleFlight::default(),
             amendments: Mutex::new(BlockLru::default()),
+            amendments_flight: SingleFlight::default(),
             release_gen: AtomicU64::new(0),
         })
     }
@@ -433,7 +527,9 @@ impl File {
             dirs,
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
+            log_blocks_flight: SingleFlight::default(),
             amendments: Mutex::new(BlockLru::default()),
+            amendments_flight: SingleFlight::default(),
             release_gen: AtomicU64::new(0),
         })
     }
@@ -453,27 +549,120 @@ impl File {
         self.runs[at].table(table).ok_or_else(|| io::Error::other(format!("session {} holds no table {table:?}", run.0)))
     }
 
-    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
-        let mut out = Vec::with_capacity(wanted.len());
-        for block in wanted {
-            let key = (run, table, block.extent.offset);
-            let gen_before = self.release_gen.load(Ordering::Acquire);
-            let cached = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key);
-            let rows = match cached {
-                Some(rows) => rows,
-                None => {
-                    let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
-                    let size = log_rows_bytes(&rows);
-                    let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
-                    if self.release_gen.load(Ordering::Acquire) == gen_before {
-                        cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
-                    }
-                    rows
-                }
-            };
-            out.push(rows);
+    fn load_log_block(&self, run: RunId, table: TableId, block: &LogBlockEntry) -> io::Result<Arc<recording_format::LogRows>> {
+        let key = (run, table, block.extent.offset);
+        let gen_before = self.release_gen.load(Ordering::Acquire);
+        if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+            return Ok(rows);
         }
-        Ok(out)
+        self.log_blocks_flight.run(key, || {
+            if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+                return Ok(rows);
+            }
+            let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
+            let size = log_rows_bytes(&rows);
+            let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.release_gen.load(Ordering::Acquire) == gen_before {
+                cache.insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
+            }
+            Ok(rows)
+        })
+    }
+
+    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut slots: Vec<Option<Arc<recording_format::LogRows>>> = Vec::with_capacity(wanted.len());
+        let mut missing: Vec<(usize, &LogBlockEntry)> = Vec::new();
+        {
+            let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            for (i, &block) in wanted.iter().enumerate() {
+                if let Some(rows) = cache.get((run, table, block.extent.offset)) {
+                    slots.push(Some(rows));
+                } else {
+                    slots.push(None);
+                    missing.push((i, block));
+                }
+            }
+        }
+        if missing.len() >= 2 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(missing.len());
+            let chunk = missing.len().div_ceil(threads);
+            let loaded: Vec<io::Result<Vec<(usize, Arc<recording_format::LogRows>)>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = missing
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            let mut part = Vec::with_capacity(slice.len());
+                            for &(idx, block) in slice {
+                                part.push((idx, self.load_log_block(run, table, block)?));
+                            }
+                            Ok(part)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("log block worker panicked")).collect()
+            });
+            for part in loaded {
+                for (idx, rows) in part? {
+                    slots[idx] = Some(rows);
+                }
+            }
+        } else {
+            for (idx, block) in missing {
+                slots[idx] = Some(self.load_log_block(run, table, block)?);
+            }
+        }
+        Ok(slots.into_iter().map(|s| s.expect("every requested log block loaded")).collect())
+    }
+
+    fn amendments_blocks(&self, run: RunId, table: TableId, wanted: &[&AmendEntry], column_kinds: &[ColumnKind]) -> io::Result<Vec<Arc<recording_format::Amendments>>> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut slots: Vec<Option<Arc<recording_format::Amendments>>> = Vec::with_capacity(wanted.len());
+        let mut missing: Vec<(usize, &AmendEntry)> = Vec::new();
+        {
+            let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
+            for (i, &entry) in wanted.iter().enumerate() {
+                if let Some(decoded) = cache.get((run, table, entry.extent.offset)) {
+                    slots.push(Some(decoded));
+                } else {
+                    slots.push(None);
+                    missing.push((i, entry));
+                }
+            }
+        }
+        if missing.len() >= 2 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(missing.len());
+            let chunk = missing.len().div_ceil(threads);
+            let loaded: Vec<io::Result<Vec<(usize, Arc<recording_format::Amendments>)>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = missing
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            let mut part = Vec::with_capacity(slice.len());
+                            for &(idx, entry) in slice {
+                                part.push((idx, self.amendments_block(run, table, entry, column_kinds)?));
+                            }
+                            Ok(part)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("amendments block worker panicked")).collect()
+            });
+            for part in loaded {
+                for (idx, decoded) in part? {
+                    slots[idx] = Some(decoded);
+                }
+            }
+        } else {
+            for (idx, entry) in missing {
+                slots[idx] = Some(self.amendments_block(run, table, entry, column_kinds)?);
+            }
+        }
+        Ok(slots.into_iter().map(|s| s.expect("every requested amendments block loaded")).collect())
     }
 
     fn amendments_block(&self, run: RunId, table: TableId, entry: &AmendEntry, column_kinds: &[ColumnKind]) -> io::Result<Arc<recording_format::Amendments>> {
@@ -482,13 +671,195 @@ impl File {
         if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return Ok(decoded);
         }
-        let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
-        let size = amendments_bytes(&decoded);
-        let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.release_gen.load(Ordering::Acquire) == gen_before {
-            cache.insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
+        self.amendments_flight.run(key, || {
+            if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+                return Ok(decoded);
+            }
+            let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
+            let size = amendments_bytes(&decoded);
+            let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.release_gen.load(Ordering::Acquire) == gen_before {
+                cache.insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
+            }
+            Ok(decoded)
+        })
+    }
+
+    fn log_through_selected(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        let (_, held) = self.table(run, table)?;
+        let kinds = &self.info(run, table)?.kinds;
+        let columns = kinds.len();
+        if rows.start >= rows.end {
+            return Ok((Vec::new(), Vec::new(), columns));
         }
-        Ok(decoded)
+        let wanted_field: Option<Vec<bool>> = fields.map(|selected| {
+            let mut mask = vec![false; columns];
+            for &field in selected {
+                if let Some(slot) = mask.get_mut(usize::from(field)) {
+                    *slot = true;
+                }
+            }
+            mask
+        });
+        let wanted: Vec<&LogBlockEntry> = held
+            .log_blocks
+            .iter()
+            .filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start && block.first <= through)
+            .collect();
+        let cap: usize = wanted
+            .iter()
+            .map(|block| {
+                let start = block.first_row.max(rows.start);
+                let end = (block.first_row + u64::from(block.rows)).min(rows.end);
+                usize::try_from(end.saturating_sub(start)).unwrap_or(0)
+            })
+            .sum();
+        let mut out_rows = Vec::with_capacity(cap);
+        let mut out_cells = Vec::with_capacity(cap.saturating_mul(columns));
+        for decoded in self.blocks(run, table, &wanted)? {
+            for at in 0..decoded.rows() {
+                let row = decoded.first_row + at as u64;
+                if !rows.contains(&row) || decoded.born[at] > through {
+                    continue;
+                }
+                out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
+                for (field, &kind) in kinds.iter().enumerate() {
+                    if wanted_field.as_ref().is_some_and(|mask| !mask[field]) {
+                        out_cells.push(Cell::Absent);
+                        continue;
+                    }
+                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
+                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
+                }
+            }
+        }
+        if out_rows.is_empty() || held.amendments.is_empty() {
+            return Ok((out_rows, out_cells, columns));
+        }
+        let first_row = out_rows[0].row;
+        let last_row = out_rows[out_rows.len() - 1].row;
+        let contiguous = out_rows.len() as u64 == (last_row - first_row + 1);
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
+        let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
+        let amend_entries: Vec<&AmendEntry> = held
+            .amendments
+            .iter()
+            .rev()
+            .filter(|entry| entry.first <= through && entry.low <= last_row && entry.high >= first_row)
+            .collect();
+        for decoded in self.amendments_blocks(run, table, &amend_entries, &column_kinds)? {
+            let end = decoded.through(through);
+            for at in (0..end).rev() {
+                let field = decoded.fields[at];
+                if wanted_field.as_ref().is_some_and(|mask| !mask.get(usize::from(field)).copied().unwrap_or(false)) {
+                    continue;
+                }
+                let row = decoded.rows[at];
+                if row < first_row || row > last_row {
+                    continue;
+                }
+                let index = if contiguous {
+                    (row - first_row) as usize
+                } else {
+                    match out_rows.binary_search_by_key(&row, |held| held.row) {
+                        Ok(index) => index,
+                        Err(_) => continue,
+                    }
+                };
+                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
+                if field < 64 {
+                    let bit = 1u64 << field;
+                    if seen_low[index] & bit != 0 {
+                        continue;
+                    }
+                    seen_low[index] |= bit;
+                } else if !seen_high.insert((index, field)) {
+                    continue;
+                }
+                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
+            }
+        }
+        Ok((out_rows, out_cells, columns))
+    }
+
+    fn log_through_rows_exact(&self, run: RunId, table: TableId, rows: &[u64], through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        let (_, held) = self.table(run, table)?;
+        let kinds = &self.info(run, table)?.kinds;
+        let columns = kinds.len();
+        if rows.is_empty() {
+            return Ok((Vec::new(), Vec::new(), columns));
+        }
+        let wanted: Vec<&LogBlockEntry> = held
+            .log_blocks
+            .iter()
+            .filter(|block| {
+                if block.first > through {
+                    return false;
+                }
+                let end = block.first_row + u64::from(block.rows);
+                let pos = rows.partition_point(|&r| r < block.first_row);
+                pos < rows.len() && rows[pos] < end
+            })
+            .collect();
+        let mut out_rows = Vec::with_capacity(rows.len());
+        let mut out_cells = Vec::with_capacity(rows.len().saturating_mul(columns));
+        for decoded in self.blocks(run, table, &wanted)? {
+            let block_start = decoded.first_row;
+            let block_end = block_start + decoded.rows() as u64;
+            let mut pos = rows.partition_point(|&r| r < block_start);
+            while pos < rows.len() && rows[pos] < block_end {
+                let row = rows[pos];
+                pos += 1;
+                let at = (row - block_start) as usize;
+                if decoded.born[at] > through {
+                    continue;
+                }
+                out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
+                for (field, &kind) in kinds.iter().enumerate() {
+                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
+                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
+                }
+            }
+        }
+        if out_rows.is_empty() || held.amendments.is_empty() {
+            return Ok((out_rows, out_cells, columns));
+        }
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
+        let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
+        let amend_entries: Vec<&AmendEntry> = held
+            .amendments
+            .iter()
+            .rev()
+            .filter(|entry| {
+                if entry.first > through {
+                    return false;
+                }
+                let pos = out_rows.partition_point(|r| r.row < entry.low);
+                pos < out_rows.len() && out_rows[pos].row <= entry.high
+            })
+            .collect();
+        for decoded in self.amendments_blocks(run, table, &amend_entries, &column_kinds)? {
+            let end = decoded.through(through);
+            for at in (0..end).rev() {
+                let row = decoded.rows[at];
+                let Ok(index) = out_rows.binary_search_by_key(&row, |held| held.row) else { continue };
+                let field = decoded.fields[at];
+                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
+                if field < 64 {
+                    let bit = 1u64 << field;
+                    if seen_low[index] & bit != 0 {
+                        continue;
+                    }
+                    seen_low[index] |= bit;
+                } else if !seen_high.insert((index, field)) {
+                    continue;
+                }
+                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
+            }
+        }
+        Ok((out_rows, out_cells, columns))
     }
 }
 
@@ -681,12 +1052,49 @@ impl recording_format::EpochSink for Sink {
         if self.convert.bulk(&epoch.snapshot.words) {
             match optional(self.convert.kind) {
                 true => epoch.snapshot.extend_numbers(states, numbers, optional_word, optional_missing),
-                false => epoch.snapshot.extend_numbers(states, numbers, plain_word, plain_missing),
+                false => epoch.snapshot.extend_plain_numbers(states, numbers, plain_word, plain_missing),
             }
+            return Ok(());
+        }
+        if self.convert.alive && !matches!(epoch.snapshot.words, Words::Var(_)) {
+            let run_first = self.convert.run_first;
+            for (&state, &number) in states.iter().zip(numbers) {
+                if state == VALUE && Birth::from_number(number, run_first).is_none() {
+                    return Err(format_damage(damaged(format!("an alive value ({number}) names no birth"))));
+                }
+            }
+            epoch.snapshot.extend_plain_numbers(
+                states,
+                numbers,
+                |number| if number == 0 { u64::from(run_first as u32) } else { u64::from((i64::from(run_first) + number - 1) as i32 as u32) },
+                plain_missing,
+            );
             return Ok(());
         }
         for (&state, &number) in states.iter().zip(numbers) {
             self.convert.plane(&mut epoch.snapshot, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        if matches!(epoch.snapshot.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
+            epoch.snapshot.extend_bytes_bulk(states, indices, heap, spans, plain_missing);
+            return Ok(());
+        }
+        for (at, (&state, &idx)) in states.iter().zip(indices).enumerate() {
+            let cell = match state {
+                VALUE => {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    recording_format::Cell::Value(recording_format::Value::Bytes(&heap[off as usize..(off + len) as usize]))
+                }
+                MISSING => recording_format::Cell::Missing(recording_format::cell::reason_of(idx)),
+                UNRECORDED => recording_format::Cell::Unrecorded,
+                _ => recording_format::Cell::Absent,
+            };
+            self.convert.plane(&mut epoch.snapshot, cell).map_err(format_damage)?;
+            let _ = at;
         }
         Ok(())
     }
@@ -728,6 +1136,18 @@ impl recording_format::EpochSink for SkipSnapshot {
     }
 
     fn snapshot(&mut self, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, _count: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, _states: &[u8], _numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_bytes(&mut self, _states: &[u8], _indices: &[i64], _heap: &[u8], _spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
         Ok(())
     }
 
@@ -794,14 +1214,57 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         if self.convert.bulk(&self.plane.words) {
             match optional(self.convert.kind) {
                 true => self.plane.extend_numbers(states, numbers, optional_word, optional_missing),
-                false => self.plane.extend_numbers(states, numbers, plain_word, plain_missing),
+                false => self.plane.extend_plain_numbers(states, numbers, plain_word, plain_missing),
             }
+            return Ok(());
+        }
+        if self.convert.alive && !matches!(self.plane.words, Words::Var(_)) {
+            let run_first = self.convert.run_first;
+            for (&state, &number) in states.iter().zip(numbers) {
+                if state == VALUE && Birth::from_number(number, run_first).is_none() {
+                    return Err(format_damage(damaged(format!("an alive value ({number}) names no birth"))));
+                }
+            }
+            self.plane.extend_plain_numbers(
+                states,
+                numbers,
+                |number| if number == 0 { u64::from(run_first as u32) } else { u64::from((i64::from(run_first) + number - 1) as i32 as u32) },
+                plain_missing,
+            );
             return Ok(());
         }
         for (&state, &number) in states.iter().zip(numbers) {
             self.convert.plane(self.plane, recording_format::number_cell(state, number)).map_err(format_damage)?;
         }
         Ok(())
+    }
+
+    fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        if matches!(self.plane.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
+            self.plane.extend_bytes_bulk(states, indices, heap, spans, plain_missing);
+            return Ok(());
+        }
+        for (&state, &idx) in states.iter().zip(indices) {
+            let cell = match state {
+                VALUE => {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    recording_format::Cell::Value(recording_format::Value::Bytes(&heap[off as usize..(off + len) as usize]))
+                }
+                MISSING => recording_format::Cell::Missing(recording_format::cell::reason_of(idx)),
+                UNRECORDED => recording_format::Cell::Unrecorded,
+                _ => recording_format::Cell::Absent,
+            };
+            self.convert.plane(self.plane, cell).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn snapshot_bytes_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        if matches!(self.plane.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
+            self.plane.extend_bytes_bulk_owned(states, indices, heap, spans, plain_missing);
+            return Ok(());
+        }
+        self.snapshot_bytes(&states, indices, &heap, spans)
     }
 
     fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
@@ -816,6 +1279,36 @@ impl recording_format::EpochSink for PlaneSink<'_> {
                 Ok(())
             }
         }
+    }
+
+    fn number_deltas(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], deltas: &[i64]) -> Result<(), recording_format::Refused> {
+        if self.convert.bulk(&self.plane.words) && !optional(self.convert.kind) && !self.plane.recording_events() && self.undo.is_none() {
+            self.plane.put_number_deltas(ordinals, states, deltas, plain_missing);
+            return Ok(());
+        }
+        let mut at = 0;
+        let mut delta = deltas.iter();
+        let mut values = Vec::new();
+        for &(hour, held) in groups {
+            values.clear();
+            let mut last: Option<(u32, u8, i64)> = None;
+            for (&ordinal, &state) in ordinals[at..at + held].iter().zip(&states[at..at + held]) {
+                let raw = if state <= MISSING { delta.next().copied().unwrap_or(0) } else { 0 };
+                let previous = match last {
+                    Some((key, status, value)) if key == ordinal => (status == VALUE).then_some(value),
+                    _ => self.plane.prior_number(ordinal as usize),
+                };
+                let number = match (state == VALUE, previous) {
+                    (true, Some(previous)) => previous.wrapping_add(raw),
+                    _ => raw,
+                };
+                last = Some((ordinal, state, number));
+                values.push(number);
+            }
+            self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values)?;
+            at += held;
+        }
+        Ok(())
     }
 
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
@@ -1049,7 +1542,38 @@ impl Source for File {
         epochs.extend(held.recent.iter().filter(|entry| year_of(dir.start.first, entry.first) == year).cloned());
         epochs.sort_by_key(|entry| entry.first);
         epochs.dedup_by_key(|entry| entry.first);
+        epochs.shrink_to_fit();
         Ok(YearPage { epochs })
+    }
+
+    fn latest_year_at(&self, run: RunId, column: ColumnId, max_year: u32) -> Option<u32> {
+        let Ok((dir, table)) = self.table(run, column.table) else {
+            return Some(max_year);
+        };
+        let Some(at) = table.spec.column(column.field) else {
+            return match self.info(run, column.table) {
+                Ok(info) if info.kind(column.field).is_some() => Some(0),
+                _ => Some(max_year),
+            };
+        };
+        let held = &table.columns[at];
+        let mut best: Option<u32> = None;
+        let top = (max_year as usize).min(held.years.len().saturating_sub(1));
+        if !held.years.is_empty() {
+            for y in (0..=top).rev() {
+                if held.years[y].is_some() {
+                    best = Some(y as u32);
+                    break;
+                }
+            }
+        }
+        for entry in &held.recent {
+            let y = year_of(dir.start.first, entry.first);
+            if y <= max_year && best.is_none_or(|b| y > b) {
+                best = Some(y);
+            }
+        }
+        best
     }
 
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
@@ -1121,7 +1645,7 @@ impl Source for File {
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
         let (_, held) = self.table(run, table)?;
-        Ok(self.file.keys(held)?.keys().to_vec())
+        Ok(self.file.keys(held)?.into_keys())
     }
 
     fn lexicon(&self, run: RunId) -> io::Result<Lexicon> {
@@ -1170,85 +1694,15 @@ impl Source for File {
     }
 
     fn log_through(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
-        let (_, held) = self.table(run, table)?;
-        let kinds = &self.info(run, table)?.kinds;
-        let columns = kinds.len();
-        if rows.start >= rows.end {
-            return Ok((Vec::new(), Vec::new(), columns));
-        }
-        let wanted: Vec<&LogBlockEntry> = held
-            .log_blocks
-            .iter()
-            .filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start && block.first <= through)
-            .collect();
-        let cap: usize = wanted
-            .iter()
-            .map(|block| {
-                let start = block.first_row.max(rows.start);
-                let end = (block.first_row + u64::from(block.rows)).min(rows.end);
-                usize::try_from(end.saturating_sub(start)).unwrap_or(0)
-            })
-            .sum();
-        let mut out_rows = Vec::with_capacity(cap);
-        let mut out_cells = Vec::with_capacity(cap.saturating_mul(columns));
-        for decoded in self.blocks(run, table, &wanted)? {
-            for at in 0..decoded.rows() {
-                let row = decoded.first_row + at as u64;
-                if !rows.contains(&row) || decoded.born[at] > through {
-                    continue;
-                }
-                out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
-                for (field, &kind) in kinds.iter().enumerate() {
-                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
-                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
-                }
-            }
-        }
-        if out_rows.is_empty() || held.amendments.is_empty() {
-            return Ok((out_rows, out_cells, columns));
-        }
-        let first_row = out_rows[0].row;
-        let last_row = out_rows[out_rows.len() - 1].row;
-        let contiguous = out_rows.len() as u64 == (last_row - first_row + 1);
-        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
-        let mut seen_low: Vec<u64> = vec![0u64; out_rows.len()];
-        let mut seen_high: std::collections::HashSet<(usize, u16)> = std::collections::HashSet::new();
-        for entry in held
-            .amendments
-            .iter()
-            .rev()
-            .filter(|entry| entry.first <= through && entry.low <= last_row && entry.high >= first_row)
-        {
-            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
-            let end = decoded.through(through);
-            for at in (0..end).rev() {
-                let row = decoded.rows[at];
-                if row < first_row || row > last_row {
-                    continue;
-                }
-                let index = if contiguous {
-                    (row - first_row) as usize
-                } else {
-                    match out_rows.binary_search_by_key(&row, |held| held.row) {
-                        Ok(index) => index,
-                        Err(_) => continue,
-                    }
-                };
-                let field = decoded.fields[at];
-                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
-                if field < 64 {
-                    let bit = 1u64 << field;
-                    if seen_low[index] & bit != 0 {
-                        continue;
-                    }
-                    seen_low[index] |= bit;
-                } else if !seen_high.insert((index, field)) {
-                    continue;
-                }
-                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
-            }
-        }
-        Ok((out_rows, out_cells, columns))
+        self.log_through_selected(run, table, rows, through, None)
+    }
+
+    fn log_through_fields(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: &[u16]) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        self.log_through_selected(run, table, rows, through, Some(fields))
+    }
+
+    fn log_through_rows(&self, run: RunId, table: TableId, rows: &[u64], through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        self.log_through_rows_exact(run, table, rows, through)
     }
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {

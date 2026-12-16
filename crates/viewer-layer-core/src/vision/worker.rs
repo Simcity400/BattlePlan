@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     mem,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{self, Receiver, Sender},
     },
     time::Instant,
@@ -55,6 +55,7 @@ struct Made {
     worker_ns: u64,
     global: Option<Global>,
     rebuilds: [u64; 4],
+    controllers_whole: Option<Vec<(u32, u32)>>,
     controllers: Vec<(u32, Option<u32>)>,
     notes: Option<Notes>,
 }
@@ -72,7 +73,7 @@ struct Work {
     reread: bool,
     rebuilds: [u64; 4],
     reported: ([u64; 2], [u64; 4]),
-    controllers: BTreeMap<u32, u32>,
+    controllers: Vec<u32>,
     controllers_dirty: BTreeSet<u32>,
     controllers_all: bool,
     columns: Columns,
@@ -101,7 +102,7 @@ impl Work {
             reread: true,
             rebuilds: [0; 4],
             reported: ([0; 2], [0; 4]),
-            controllers: BTreeMap::new(),
+            controllers: Vec::new(),
             controllers_dirty: BTreeSet::new(),
             controllers_all: true,
             columns,
@@ -187,6 +188,7 @@ impl Work {
             worker_ns: 0,
             global: None,
             rebuilds: [0; 4],
+            controllers_whole: None,
             controllers: Vec::new(),
             notes: None,
         }
@@ -218,32 +220,71 @@ impl Work {
         changed
     }
 
-    fn settle_controllers(&mut self) -> Vec<(u32, Option<u32>)> {
-        let ids: Vec<u32> = if mem::take(&mut self.controllers_all) {
-            let mut ids: BTreeSet<u32> = self.controllers.keys().copied().collect();
-            if let Some(rows) = self.tables.get(TableId::Provinces) {
-                ids.extend(rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32));
-            }
-            self.controllers_dirty.clear();
-            ids.into_iter().collect()
-        } else {
-            mem::take(&mut self.controllers_dirty).into_iter().collect()
-        };
+    fn settle_controllers(&mut self) -> (Option<Vec<(u32, u32)>>, Vec<(u32, Option<u32>)>) {
+        const NONE: u32 = u32::MAX;
         let rows = self.tables.get(TableId::Provinces).filter(|rows| rows.complete());
+        if mem::take(&mut self.controllers_all) {
+            self.controllers_dirty.clear();
+            let mut max_prov = self.controllers.len();
+            let mut whole = Vec::new();
+            if let Some(rows) = rows {
+                whole.reserve(rows.slots());
+                for slot in rows.rows() {
+                    if let (Some(key), Some(raw)) = (rows.key(slot), rows.number(self.columns.controller, slot).value())
+                        && let Some(&controller) = self.global.links.get(&raw)
+                    {
+                        let p = key as u32;
+                        if (p as usize) >= max_prov {
+                            max_prov = p as usize + 1;
+                        }
+                        whole.push((p, controller));
+                    }
+                }
+            }
+            if self.fresh {
+                self.controllers.clear();
+                self.controllers.resize(max_prov, NONE);
+                for &(p, controller) in &whole {
+                    self.controllers[p as usize] = controller;
+                }
+                return (Some(whole), Vec::new());
+            }
+            let mut next = vec![NONE; max_prov];
+            for &(p, controller) in &whole {
+                next[p as usize] = controller;
+            }
+            let mut changed = Vec::new();
+            let old_len = self.controllers.len();
+            for p in 0..max_prov {
+                let old = if p < old_len { self.controllers[p] } else { NONE };
+                let cur = next[p];
+                if old != cur {
+                    changed.push((p as u32, (cur != NONE).then_some(cur)));
+                }
+            }
+            self.controllers = next;
+            return (None, changed);
+        }
+        let ids: Vec<u32> = mem::take(&mut self.controllers_dirty).into_iter().collect();
         let mut changed = Vec::new();
         for province in ids {
             let controller = rows
                 .and_then(|rows| rows.slot(u128::from(province)).and_then(|slot| rows.number(self.columns.controller, slot).value()))
                 .and_then(|raw| self.global.links.get(&raw).copied());
-            let old = match controller {
-                Some(slot) => self.controllers.insert(province, slot),
-                None => self.controllers.remove(&province),
-            };
-            if old != controller {
+            let idx = province as usize;
+            let old = self.controllers.get(idx).copied().unwrap_or(NONE);
+            let cur = controller.unwrap_or(NONE);
+            if old != cur {
+                if cur != NONE && idx >= self.controllers.len() {
+                    self.controllers.resize(idx + 1, NONE);
+                }
+                if idx < self.controllers.len() {
+                    self.controllers[idx] = cur;
+                }
                 changed.push((province, controller));
             }
         }
-        changed
+        (None, changed)
     }
 
     fn notes(&self, content: &Content, gap: Option<&'static str>) -> Notes {
@@ -289,7 +330,7 @@ impl Work {
         let frame = self.frame;
         let fresh = self.fresh;
         let global = self.reread(content);
-        let controllers = self.settle_controllers();
+        let (controllers_whole, controllers) = self.settle_controllers();
         self.fold.settle(content, &self.global, &self.columns, &self.tables, frame);
         let changed = std::mem::take(&mut self.fold.changed);
         let sight = self.fold.sight();
@@ -298,10 +339,7 @@ impl Work {
             crate::layers::Change::Whole => None,
             crate::layers::Change::Marked(marked) => Some(marked),
         };
-        let whole = (self.fresh || marked.is_none()).then(|| {
-            let bytes = self.fold.province_bytes();
-            (bytes.keys().copied().collect(), bytes.values().copied().collect())
-        });
+        let whole = (self.fresh || marked.is_none()).then(|| self.fold.province_bytes_vecs());
         self.fresh = false;
         let bytes = match marked.filter(|_| whole.is_none()) {
             None => Vec::new(),
@@ -330,6 +368,7 @@ impl Work {
             worker_ns: started.elapsed().as_nanos() as u64,
             global,
             rebuilds: mem::take(&mut self.rebuilds),
+            controllers_whole,
             controllers,
             notes,
         };
@@ -338,9 +377,23 @@ impl Work {
     }
 }
 
-fn shapes(columns: &Columns) -> Vec<Shape> {
+fn shapes_for(columns: &Columns, fog: bool) -> Vec<Shape> {
     use TableId as T;
     let shape = Shape::new;
+    if !fog {
+        return vec![
+            shape(T::CountryLinks, &[columns.link_slot.column], &[]),
+            shape(T::Countries, &[columns.country_slot.column], &[]).with_texts(&[columns.country_tag.column]),
+            shape(T::LocalPlayer, &[columns.player_country.column, columns.player_observer.column], &[]),
+            shape(T::WarRelations, &[], &[]),
+            shape(T::Subjects, &[], &[]),
+            shape(T::RelationLinks, &[columns.relation_links.column], &[]),
+            shape(T::CountryVisibility, &[columns.unit_modifier.column], &[]),
+            shape(T::SimulationFeatures, &[columns.dlc_mask.column], &[]),
+            shape(T::Provinces, &[columns.controller.column], &[]),
+            shape(T::FactionMembers, &[columns.faction.column], &[]),
+        ];
+    }
     vec![
         shape(T::CountryLinks, &[columns.link_slot.column], &[]),
         shape(T::Countries, &[columns.country_slot.column], &[]).with_texts(&[columns.country_tag.column]),
@@ -383,12 +436,15 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
     while let Ok(job) = jobs.recv() {
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         while let Some(job) = queue.pop_front() {
+            let mut old_work: Option<Work> = None;
             let product = match job {
                 Job::Reset { epoch: next, tables, status_only, kinds, columns, choice, stamp, answers } => {
                     epoch = next;
-                    let work = work.insert(Work::new(*tables, status_only, kinds, columns, choice));
-                    (work.stamp, work.answered) = (stamp, answers);
-                    work.make(&content, epoch)
+                    let mut next_work = Work::new(*tables, status_only, kinds, columns, choice);
+                    (next_work.stamp, next_work.answered) = (stamp, answers);
+                    let product = next_work.make(&content, epoch);
+                    old_work = work.replace(next_work);
+                    product
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some(work) = &mut work else { continue };
@@ -405,14 +461,15 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
             if made.send(product).is_err() {
                 return;
             }
+            drop(old_work);
         }
     }
 }
 
 pub(super) struct Folder {
     content: Arc<Content>,
-    jobs: Option<Sender<Job>>,
-    made: Option<viewer_runtime::landed::Receiver<Made>>,
+    jobs: Mutex<Option<Sender<Job>>>,
+    made: Mutex<Option<viewer_runtime::landed::Receiver<Made>>>,
     shapes: Vec<Shape>,
     epoch: u64,
     fed: Fed<Made>,
@@ -434,6 +491,7 @@ pub(super) struct Folder {
     worker_runs: u64,
     global: Option<Global>,
     rebuilds: [u64; 4],
+    controllers_whole: Option<Vec<(u32, u32)>>,
     controllers: Vec<(u32, Option<u32>)>,
     notes: Notes,
 }
@@ -442,8 +500,8 @@ impl Folder {
     pub(super) fn new(content: Arc<Content>) -> Self {
         Self {
             content,
-            jobs: None,
-            made: None,
+            jobs: Mutex::new(None),
+            made: Mutex::new(None),
             shapes: Vec::new(),
             epoch: 0,
             fed: Fed::default(),
@@ -465,13 +523,14 @@ impl Folder {
             worker_runs: 0,
             global: None,
             rebuilds: [0; 4],
+            controllers_whole: None,
             controllers: Vec::new(),
             notes: Notes::default(),
         }
     }
 
     pub(super) fn reset(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice) {
-        if self.jobs.is_none() {
+        if self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).is_none() {
             let (jobs, receive) = mpsc::channel();
             let (send, made) = viewer_runtime::landed::channel();
             let (content, due) = (Arc::clone(&self.content), self.fed.due());
@@ -479,29 +538,30 @@ impl Folder {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(content, receive, send, due)
             }).is_ok() {
-                (self.jobs, self.made) = (Some(jobs), Some(made));
+                *self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(jobs);
+                *self.made.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(made);
             }
         }
-        self.shapes = shapes(columns);
+        self.shapes = shapes_for(columns, choice.fog);
         self.epoch += 1;
         self.fed.compose(self.shapes.first().and_then(|shape| mirrors.get(shape.table)).and_then(|mirror| mirror.head()));
         (self.asked, self.arrived, self.answered, self.asked_at) = (0, 0, 0, None);
-        (self.global, self.controllers) = (None, Vec::new());
+        (self.global, self.controllers_whole, self.controllers) = (None, None, Vec::new());
         self.kept.clear();
         self.start(mirrors, columns, choice, None);
     }
 
-    fn start(&self, mirrors: &Mirrors, columns: &Columns, choice: &Choice, stamp: Option<Hour>) {
+    fn start(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice, stamp: Option<Hour>) {
         let tables = Box::new(Tables::from_mirrors(mirrors, &self.shapes));
         let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
         let kinds = self.shapes.iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
-        if let Some(jobs) = &self.jobs {
+        if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
             let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, status_only, kinds, columns: *columns, choice: choice.clone(), stamp, answers: self.asked });
         }
     }
 
     pub(super) fn restart(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice) {
-        if self.jobs.is_none() {
+        if self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).is_none() {
             return;
         }
         if self.asked == self.answered {
@@ -509,9 +569,10 @@ impl Folder {
         }
         self.asked += 1;
         self.epoch += 1;
+        self.shapes = shapes_for(columns, choice.fog);
         self.fed.restart();
         self.start(mirrors, columns, choice, self.fed.applied_hour());
-        if let Some(jobs) = &self.jobs {
+        if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
             for step in &self.kept {
                 let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
             }
@@ -525,7 +586,7 @@ impl Folder {
     }
 
     pub(super) fn hand(&mut self, steps: &[Arc<Step>]) {
-        let Some(jobs) = &self.jobs else { return };
+        let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() else { return };
         let through = self.fed.through();
         for step in self.fed.hand(steps) {
             let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
@@ -551,7 +612,7 @@ impl Folder {
     }
 
     pub(super) fn exchange(&mut self, wait: bool) {
-        if let Some(receive) = &self.made {
+        if let Some(receive) = self.made.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() {
             loop {
                 let caught_up = self.fed.arrived() && self.arrived >= self.asked;
                 let made = if wait && !caught_up { receive.recv().ok() } else { receive.try_recv().ok() };
@@ -607,6 +668,10 @@ impl Folder {
         if made.global.is_some() {
             self.global = made.global;
         }
+        if let Some(whole) = made.controllers_whole {
+            self.controllers_whole = Some(whole);
+            self.controllers.clear();
+        }
         self.controllers.extend(made.controllers);
         if let Some(notes) = made.notes {
             self.notes = notes;
@@ -623,6 +688,10 @@ impl Folder {
         self.worker_held = made.held;
         self.worker_ns += made.worker_ns;
         self.worker_runs += 1;
+    }
+
+    pub(super) fn take_controllers_whole(&mut self) -> Option<Vec<(u32, u32)>> {
+        self.controllers_whole.take()
     }
 
     pub(super) fn take_controllers(&mut self) -> Vec<(u32, Option<u32>)> {
@@ -708,7 +777,7 @@ impl Folder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Work, global, kind, shapes};
+    use super::{Work, global, kind, shapes_for};
     use crate::{owned::{Standing, Tables}, vision::Vision};
     use crate::test_support::vision_recording;
     use replay_data::rows::TableId;
@@ -724,12 +793,12 @@ mod tests {
             }
             let columns = layer.any().downcast_ref::<Vision>().unwrap().columns.unwrap();
             let work = |choice: Choice, native: u128| {
-                let mut tables = Tables::from_mirrors(mirrors, &shapes(&columns));
+                let mut tables = Tables::from_mirrors(mirrors, &shapes_for(&columns, true));
                 let countries = tables.get_mut(TableId::Countries).unwrap();
                 let row = countries.slot(native).expect("the country's row");
                 countries.unname(columns.country_tag, row, 77);
                 let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
-                let kinds = shapes(&columns).iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
+                let kinds = shapes_for(&columns, true).iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
                 Work::new(tables, status_only, kinds, columns, choice)
             };
             let made = work(Choice::default(), 101).make(&content, 1);

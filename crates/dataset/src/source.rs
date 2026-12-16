@@ -7,86 +7,256 @@ use replay_columnar::store::{Store, TableState, TableView, Value};
 use replay_data::rows::TableId;
 use widget_data::model::{CodecError, Reader, Writer};
 
+pub trait DirectTable: Sync {
+    fn table(&self) -> TableId;
+    fn status(&self) -> Status;
+    fn reason(&self) -> Option<&str>;
+    fn columns(&self) -> &[usize];
+    fn kinds(&self) -> &[Kind];
+    fn sampled(&self) -> Option<i32> {
+        None
+    }
+    fn rows(&self) -> Vec<(u32, u128)>;
+    fn slot(&self, key: u128) -> Option<u32>;
+    fn key(&self, slot: u32) -> Option<u128>;
+    fn read_row(&self, slot: u32) -> bool;
+    fn number(&self, column: usize, slot: u32) -> Option<i64>;
+    fn recorded(&self, column: usize, slot: u32) -> bool;
+    fn text(&self, column: usize, slot: u32) -> Option<&[u8]>;
+    fn list(&self, column: usize, slot: u32) -> Option<&[u8]>;
+    fn find_text_icase_keys(&self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
+        let mut out = Vec::new();
+        for (slot, key) in self.rows() {
+            if let Some(bytes) = self.text(column, slot) {
+                let c_bytes = match bytes.iter().position(|&b| b == 0) {
+                    Some(z) => &bytes[..z],
+                    None => bytes,
+                };
+                if targets.iter().any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t)) {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct Source<'a> {
-    pub(crate) input: &'a StoreInput,
-    pub(crate) store: &'a Store,
+pub(crate) enum Source<'a> {
+    Store {
+        input: &'a StoreInput,
+        store: &'a Store,
+    },
+    Direct(&'a dyn DirectTable),
 }
 
 impl<'a> Source<'a> {
     pub(crate) fn table(self) -> TableId {
-        self.input.table
-    }
-
-    pub(crate) fn status(self) -> Status {
-        self.store.table_state(self.input.index).map_or(Status::NotRecorded, TableState::status)
-    }
-
-    pub(crate) fn anew(self) -> bool {
-        self.input.anew
-    }
-
-    pub(crate) fn resumed(self) -> bool {
-        self.input.resumed
-    }
-
-    pub(crate) fn is_log(self) -> bool {
-        self.input.log.is_some()
-    }
-
-    pub(crate) fn inserted(self) -> &'a [u32] {
-        &self.input.inserted
-    }
-
-    pub(crate) fn deleted(self) -> &'a [(u32, u128)] {
-        &self.input.deleted
-    }
-
-    pub(crate) fn written(self) -> (&'a [Vec<u32>], &'a [usize]) {
-        (&self.input.written, &self.input.columns)
-    }
-
-    pub(crate) fn columns(self) -> &'a [usize] {
-        &self.input.columns
-    }
-
-    pub(crate) fn sampled(self) -> Option<i32> {
-        self.store.table_state(self.input.index).and_then(TableState::sampled_at)
-    }
-
-    pub(crate) fn witnessed(self) -> &'a [u32] {
-        &self.input.witnessed
-    }
-
-    pub(crate) fn view(self) -> TableView<'a> {
-        match &self.input.log {
-            Some(log) => TableView::new(&log.cells, self.store.kinds(self.input.index), self.store.strings()),
-            None => self.store.view(self.input.index),
+        match self {
+            Self::Store { input, .. } => input.table,
+            Self::Direct(d) => d.table(),
         }
     }
 
-    pub(crate) fn read_rows(self) -> Option<&'a [u32]> {
-        match &self.input.log {
-            Some(log) => matches!(self.status(), Status::Truncated { .. }).then_some(log.view.as_slice()),
-            None => self.store.table_state(self.input.index).and_then(TableState::view),
+    pub(crate) fn status(self) -> Status {
+        match self {
+            Self::Store { input, store } => store.table_state(input.index).map_or(Status::NotRecorded, TableState::status),
+            Self::Direct(d) => d.status(),
+        }
+    }
+
+    pub(crate) fn anew(self) -> bool {
+        match self {
+            Self::Store { input, .. } => input.anew,
+            Self::Direct(_) => true,
+        }
+    }
+
+    pub(crate) fn resumed(self) -> bool {
+        match self {
+            Self::Store { input, .. } => input.resumed,
+            Self::Direct(_) => false,
+        }
+    }
+
+    pub(crate) fn is_log(self) -> bool {
+        match self {
+            Self::Store { input, .. } => input.log.is_some(),
+            Self::Direct(_) => false,
+        }
+    }
+
+    pub(crate) fn inserted(self) -> &'a [u32] {
+        match self {
+            Self::Store { input, .. } => &input.inserted,
+            Self::Direct(_) => &[],
+        }
+    }
+
+    pub(crate) fn deleted(self) -> &'a [(u32, u128)] {
+        match self {
+            Self::Store { input, .. } => &input.deleted,
+            Self::Direct(_) => &[],
+        }
+    }
+
+    pub(crate) fn written(self) -> (&'a [Vec<u32>], &'a [usize]) {
+        match self {
+            Self::Store { input, .. } => (&input.written, &input.columns),
+            Self::Direct(d) => (&[], d.columns()),
+        }
+    }
+
+    pub(crate) fn columns(self) -> &'a [usize] {
+        match self {
+            Self::Store { input, .. } => &input.columns,
+            Self::Direct(d) => d.columns(),
+        }
+    }
+
+    pub(crate) fn sampled(self) -> Option<i32> {
+        match self {
+            Self::Store { input, store } => store.table_state(input.index).and_then(TableState::sampled_at),
+            Self::Direct(d) => d.sampled(),
+        }
+    }
+
+    pub(crate) fn witnessed(self) -> &'a [u32] {
+        match self {
+            Self::Store { input, .. } => &input.witnessed,
+            Self::Direct(_) => &[],
+        }
+    }
+
+    fn view(self) -> Option<TableView<'a>> {
+        match self {
+            Self::Store { input, store } => Some(match &input.log {
+                Some(log) => TableView::new(&log.cells, store.kinds(input.index), store.strings()),
+                None => store.view(input.index),
+            }),
+            Self::Direct(_) => None,
+        }
+    }
+
+    pub(crate) fn rows(self) -> Vec<(u32, u128)> {
+        match self {
+            Self::Store { .. } => {
+                let view = self.view().expect("store view");
+                view.rows().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
+            }
+            Self::Direct(d) => d.rows(),
+        }
+    }
+
+    pub(crate) fn key(self, slot: u32) -> Option<u128> {
+        match self {
+            Self::Store { .. } => self.view().expect("store view").key(slot),
+            Self::Direct(d) => d.key(slot),
+        }
+    }
+
+    pub(crate) fn witnessed_row(self, slot: u32) -> bool {
+        match self {
+            Self::Store { input, store } => match self.status() {
+                Status::Complete => self.view().expect("store view").key(slot).is_some(),
+                Status::Truncated { .. } => {
+                    let read_rows = match &input.log {
+                        Some(log) => Some(log.view.as_slice()),
+                        None => store.table_state(input.index).and_then(TableState::view),
+                    };
+                    read_rows.is_some_and(|rows| rows.binary_search(&slot).is_ok())
+                }
+                Status::NotRecorded | Status::Unavailable { .. } => false,
+            },
+            Self::Direct(d) => match d.status() {
+                Status::Complete => d.key(slot).is_some(),
+                Status::Truncated { .. } => d.read_row(slot),
+                Status::NotRecorded | Status::Unavailable { .. } => false,
+            },
         }
     }
 
     pub(crate) fn reason(self) -> Option<&'a str> {
-        match self.status() {
-            Status::Unavailable { reason } => Some(self.store.strings().get(reason).and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("A table's reason is not text")),
-            _ => None,
+        match self {
+            Self::Store { store, .. } => match self.status() {
+                Status::Unavailable { reason } => Some(store.strings().get(reason).and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("A table's reason is not text")),
+                _ => None,
+            },
+            Self::Direct(d) => d.reason(),
         }
     }
 
     pub(crate) fn slot(self, key: u128) -> Option<u32> {
-        self.view().slot(key)
+        match self {
+            Self::Store { .. } => self.view().expect("store view").slot(key),
+            Self::Direct(d) => d.slot(key),
+        }
     }
 
     pub(crate) fn kinds(self) -> &'a [Kind] {
-        self.store.kinds(self.input.index)
+        match self {
+            Self::Store { input, store } => store.kinds(input.index),
+            Self::Direct(d) => d.kinds(),
+        }
     }
 
+    pub(crate) fn number(self, column: usize, slot: u32) -> Option<i64> {
+        match self {
+            Self::Store { .. } => self.view().expect("store view").number(column, slot),
+            Self::Direct(d) => d.number(column, slot),
+        }
+    }
+
+    pub(crate) fn recorded(self, column: usize, slot: u32) -> bool {
+        match self {
+            Self::Store { .. } => {
+                let view = self.view().expect("store view");
+                view.key(slot).is_some() && view.recorded(column, slot)
+            }
+            Self::Direct(d) => d.recorded(column, slot),
+        }
+    }
+
+    pub(crate) fn text(self, column: usize, slot: u32) -> Option<&'a [u8]> {
+        match self {
+            Self::Store { .. } => {
+                let view = self.view().expect("store view");
+                view.text(column, slot).and_then(|id| view.string(id))
+            }
+            Self::Direct(d) => d.text(column, slot),
+        }
+    }
+
+    pub(crate) fn list(self, column: usize, slot: u32) -> Option<&'a [u8]> {
+        match self {
+            Self::Store { .. } => self.view().expect("store view").list(column, slot),
+            Self::Direct(d) => d.list(column, slot),
+        }
+    }
+
+    pub(crate) fn find_text_icase_keys(self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
+        match self {
+            Self::Store { .. } => {
+                let view = self.view().expect("store view");
+                let mut out = Vec::new();
+                for slot in view.rows() {
+                    if let Some(bytes) = view.text(column, slot).and_then(|id| view.string(id)) {
+                        let c_bytes = match bytes.iter().position(|&b| b == 0) {
+                            Some(z) => &bytes[..z],
+                            None => bytes,
+                        };
+                        if targets.iter().any(|t| c_bytes.len() == t.len() && c_bytes.eq_ignore_ascii_case(t))
+                            && let Some(key) = view.key(slot)
+                        {
+                            out.push(key);
+                        }
+                    }
+                }
+                out
+            }
+            Self::Direct(d) => d.find_text_icase_keys(column, targets),
+        }
+    }
 }
 
 struct LogMirror {
@@ -264,7 +434,7 @@ impl StoreInputs {
 
     pub fn statuses(&self, store: &Store, out: &mut [Option<Status>]) {
         for (held, input) in out.iter_mut().zip(&self.inputs) {
-            *held = Some(Source { input, store }.status());
+            *held = Some(Source::Store { input, store }.status());
         }
     }
 

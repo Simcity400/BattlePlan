@@ -51,6 +51,62 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         Ok(Self::read_files(files(layers)?, terrain, &|_| None, names))
     }
 
+    pub fn load_detached_cached(
+        layers: &ResolvedLayers,
+        terrain_key: u64,
+        terrain: &dyn Fn(&str) -> Option<String>,
+    ) -> io::Result<Self> {
+        let key_bytes = terrain_key.to_le_bytes();
+        let cache_name = format!("unit_leaders_detached-{terrain_key:016x}");
+        let cached = layers.product("unit leaders detached", 1, &key_bytes, |layers| {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("key-names");
+            hasher.update_str(&cache_name);
+            hasher.update_u32(1);
+            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+            layers.cached_serde_lazy("key-names", &cache_name, 1, hasher.finish(), |layers| {
+                let loaded = Self::load_detached(layers, terrain)?;
+                Ok((loaded.traits, loaded.skills))
+            })
+        })?;
+        let (traits, skills) = cached.as_ref().clone();
+        Ok(Self {
+            traits,
+            skills,
+            misreads: Vec::new(),
+            files: Vec::new(),
+            names: Arc::default(),
+        })
+    }
+
+    pub fn load_detached(
+        layers: &ResolvedLayers,
+        terrain: &dyn Fn(&str) -> Option<String>,
+    ) -> io::Result<Self> {
+        let loaded_files = files(layers)?;
+        let (mut fast, failed_indices) = Self::read_files_per_file(&loaded_files, terrain, &|_| None, None, None);
+        if failed_indices.is_empty() {
+            fast.detach_sources();
+            return Ok(fast);
+        }
+        if let Ok(trig) = layers.trigger_key_names() {
+            let (mut mid, mid_failed) = Self::read_files_per_file(&loaded_files, terrain, &|_| None, Some(&trig), Some(&failed_indices));
+            if mid_failed.is_empty() {
+                mid.detach_sources();
+                return Ok(mid);
+            }
+            let names = layers.key_names()?;
+            let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
+            full.detach_sources();
+            return Ok(full);
+        }
+        let names = layers.key_names()?;
+        let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
+        full.detach_sources();
+        Ok(full)
+    }
+
     pub fn reread(&self, terrain: &dyn Fn(&str) -> Option<String>, registry: Registry<'_>) -> Self {
         Self::read_files(self.files.clone(), terrain, registry, self.names.clone())
     }
@@ -78,17 +134,31 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
     ) -> Self {
         let files: Vec<(String, content_reader_layers::content::Bytes)> = files.into_iter()
             .map(|(path, bytes)| (path, bytes.into())).collect();
-        let mut leaders = Self {
-            names,
-            ..Self::default()
-        };
-        for (path, bytes) in &files {
+        let (mut leaders, _) = Self::read_files_opt(&files, terrain, registry, Some(&names));
+        leaders.names = names;
+        leaders.files = files;
+        leaders
+    }
+
+    fn read_files_per_file(
+        files: &[(String, content_reader_layers::content::Bytes)],
+        terrain: &dyn Fn(&str) -> Option<String>,
+        registry: Registry<'_>,
+        names: Option<&content_reader_script::key_names::KeyNames>,
+        _only: Option<&[usize]>,
+    ) -> (Self, Vec<usize>) {
+        let mut leaders = Self::default();
+        for (path, bytes) in files {
             leaders.traits.register(bytes, path);
         }
         let mut adjusters = BTreeMap::new();
+        let mut failed_indices = Vec::new();
         let mut gaps = Vec::new();
-        for (path, bytes) in &files {
-            gaps.extend(leaders.read(bytes, path, terrain, registry, &mut adjusters));
+        for (idx, (path, bytes)) in files.iter().enumerate() {
+            if let Some(gap) = leaders.read(bytes, path, terrain, registry, names, &mut adjusters) {
+                failed_indices.push(idx);
+                gaps.push(gap);
+            }
         }
         for reason in gaps {
             for effects in leaders.traits.traits.values_mut() {
@@ -99,8 +169,35 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             leaders.skills.refuse(reason.clone());
             leaders.traits.unsupported.push(reason);
         }
-        leaders.files = files;
-        leaders
+        (leaders, failed_indices)
+    }
+
+    fn read_files_opt(
+        files: &[(String, content_reader_layers::content::Bytes)],
+        terrain: &dyn Fn(&str) -> Option<String>,
+        registry: Registry<'_>,
+        names: Option<&content_reader_script::key_names::KeyNames>,
+    ) -> (Self, bool) {
+        let mut leaders = Self::default();
+        for (path, bytes) in files {
+            leaders.traits.register(bytes, path);
+        }
+        let mut adjusters = BTreeMap::new();
+        let mut gaps = Vec::new();
+        for (path, bytes) in files {
+            gaps.extend(leaders.read(bytes, path, terrain, registry, names, &mut adjusters));
+        }
+        let had_gaps = !gaps.is_empty();
+        for reason in gaps {
+            for effects in leaders.traits.traits.values_mut() {
+                if !effects.unsupported.contains(&reason) {
+                    effects.unsupported.push(reason.clone());
+                }
+            }
+            leaders.skills.refuse(reason.clone());
+            leaders.traits.unsupported.push(reason);
+        }
+        (leaders, had_gaps)
     }
 
     fn read(
@@ -109,6 +206,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         path: &str,
         terrain: &dyn Fn(&str) -> Option<String>,
         registry: Registry<'_>,
+        names: Option<&content_reader_script::key_names::KeyNames>,
         adjusters: &mut BTreeMap<usize, Vec<String>>,
     ) -> Option<String> {
         let mut schema = Schema {
@@ -129,7 +227,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             bytes,
             native::Mode::KeepMark,
             native::Top::File(Node::Top),
-            Some(&self.names),
+            names,
             &mut |node, field| schema.shape(node, field),
         );
         let Schema {
@@ -228,13 +326,15 @@ impl Leaders<String> {
 }
 
 fn files(layers: &ResolvedLayers) -> io::Result<Vec<(String, content_reader_layers::content::Bytes)>> {
-    script_files::paths(layers, DIRECTORY, Some(".txt"))?
+    let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+    let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+    let contents: Vec<content_reader_layers::content::Bytes> =
+        layers.scan_paths(&raw_paths, |bytes| content_reader_layers::content::Bytes::from(bytes.to_vec()))?;
+    Ok(paths
         .into_iter()
-        .map(|path| {
-            let bytes = path.read(layers)?;
-            Ok((path.to_string(), bytes))
-        })
-        .collect()
+        .zip(contents)
+        .map(|(path, bytes)| (path.to_string(), bytes))
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -626,6 +726,19 @@ impl Traits {
         let Some(name) = self.spelling(token)? else {
             return Ok(None);
         };
+        if tag.is_empty() {
+            return Ok(Some(name.to_owned()));
+        }
+        let needed = tag.len() + 1 + name.len();
+        if needed <= 192 {
+            let mut buf = [0u8; 192];
+            buf[..tag.len()].copy_from_slice(tag.as_bytes());
+            buf[tag.len()] = b'_';
+            buf[tag.len() + 1..needed].copy_from_slice(name.as_bytes());
+            if let Ok(own) = std::str::from_utf8(&buf[..needed]) {
+                return Ok(Some(if defines(own) { own.to_owned() } else { name.to_owned() }));
+            }
+        }
         let own = format!("{tag}_{name}");
         Ok(Some(if defines(&own) { own } else { name.to_owned() }))
     }
@@ -646,8 +759,8 @@ impl Traits {
 
     pub fn registered(layers: &ResolvedLayers) -> io::Result<Self> {
         layers
-            .retained_product("registered unit leader traits", 1, &[], |layers| {
-                layers.cached_content(
+            .retained_recorded_product("registered unit leader traits", 1, &[], |layers| {
+                layers.cached_recorded_content(
                     "combat",
                     "unit_leader_traits",
                     1,

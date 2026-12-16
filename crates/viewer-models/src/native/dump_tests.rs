@@ -236,6 +236,7 @@ fn fixture() -> (TestDir, ModelLibrary, usize) {
             convoy_radius: None,
             attachments: 0,
             cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+            pick_shape: None,
         });
         library.rigs.push(Arc::new(Rig {
             nodes: vec![entity_animation::Node {

@@ -404,7 +404,7 @@ fn p2_join_keeps_the_native_range_boundary_and_null_home_base_hub_guard() {
     let check = |frame: &DecodedFrame, bases: &BTreeSet<u32>| {
         let mut hour = hour(frame, &anchors, &native, countries);
         hour.topology = Ok((&graph, &geometry));
-        hour.ports = Ok(ports.clone());
+        hour.ports = Ok(ports.clone()).into();
         hour.bases = Ok(bases.clone());
         hour.active(11, 2)
     };

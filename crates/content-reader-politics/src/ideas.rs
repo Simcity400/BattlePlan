@@ -1183,6 +1183,176 @@ fn scan_group_identities(input: &[u8], names: &KeyNames) -> Vec<Vec<u8>> {
     ids
 }
 
+fn encode_static_ideas(ideas: &StaticIdeas) -> Option<Vec<u8>> {
+    use content_reader_layers::kept::{put_bytes, put_texts};
+    if ideas.coverage.any_gap().is_some() || ideas.tags.cut.is_some() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(ideas.by_token.len() * 64);
+    out.extend((ideas.tags.categories.len() as u64).to_le_bytes());
+    for cat in &ideas.tags.categories {
+        put_bytes(&mut out, cat.name.as_bytes());
+        put_texts(&mut out, &cat.slots);
+        put_texts(&mut out, &cat.character_slots);
+        match &cat.kind {
+            Some(kind) => { out.push(1); put_bytes(&mut out, kind.as_bytes()); }
+            None => out.push(0),
+        }
+        out.push((u8::from(cat.hidden)) | (u8::from(cat.politics_tab) << 1));
+        out.extend(cat.ledger.to_le_bytes());
+        match cat.cost {
+            Some(v) => { out.push(1); out.extend(v.to_le_bytes()); }
+            None => out.push(0),
+        }
+        match cat.removal_cost {
+            Some(v) => { out.push(1); out.extend(v.to_le_bytes()); }
+            None => out.push(0),
+        }
+    }
+    out.extend((ideas.groups.len() as u64).to_le_bytes());
+    for group in &ideas.groups {
+        put_bytes(&mut out, group.as_bytes());
+    }
+    out.extend((ideas.by_token.len() as u64).to_le_bytes());
+    for (key, idea) in &ideas.by_token {
+        match key {
+            Some(bytes) => { out.push(1); put_bytes(&mut out, bytes); }
+            None => out.push(0),
+        }
+        put_bytes(&mut out, idea.token.as_bytes());
+        out.extend(idea.group.to_le_bytes());
+        match &idea.name {
+            Some(name) => { out.push(1); put_bytes(&mut out, name.as_bytes()); }
+            None => out.push(0),
+        }
+        match &idea.picture {
+            Some(pic) => { out.push(1); put_bytes(&mut out, pic.as_bytes()); }
+            None => out.push(0),
+        }
+        out.push((u8::from(idea.law)) | (u8::from(idea.designer) << 1));
+        out.extend(idea.level.to_le_bytes());
+        out.extend(idea.position.to_le_bytes());
+        out.extend(idea.index.to_le_bytes());
+        out.extend(idea.first_file.to_le_bytes());
+    }
+    Some(out)
+}
+
+fn decode_static_ideas(bytes: &[u8]) -> Option<StaticIdeas> {
+    use content_reader_layers::kept::Input;
+    let mut input = Input::new(bytes, 0);
+    let cat_count = usize::try_from(input.u64().ok()?).ok()?;
+    let mut categories = Vec::with_capacity(cat_count);
+    for _ in 0..cat_count {
+        let name = input.text().ok()?;
+        let slots = input.texts().ok()?;
+        let character_slots = input.texts().ok()?;
+        let kind = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(input.text().ok()?),
+            _ => return None,
+        };
+        let flags = input.take(1).ok()?[0];
+        let ledger = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        let cost = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(f64::from_le_bytes(input.take(8).ok()?.try_into().ok()?)),
+            _ => return None,
+        };
+        let removal_cost = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(f64::from_le_bytes(input.take(8).ok()?.try_into().ok()?)),
+            _ => return None,
+        };
+        categories.push(IdeaCategory {
+            name,
+            slots,
+            character_slots,
+            kind,
+            hidden: flags & 1 != 0,
+            politics_tab: flags & 2 != 0,
+            ledger,
+            cost,
+            removal_cost,
+        });
+    }
+    let group_count = usize::try_from(input.u64().ok()?).ok()?;
+    let mut groups: Vec<Box<str>> = Vec::with_capacity(group_count);
+    for _ in 0..group_count {
+        groups.push(input.text().ok()?.into_boxed_str());
+    }
+    let token_count = usize::try_from(input.u64().ok()?).ok()?;
+    let mut by_token = Vec::with_capacity(token_count);
+    for _ in 0..token_count {
+        let key = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(Box::<[u8]>::from(input.bytes().ok()?)),
+            _ => return None,
+        };
+        let token = input.text().ok()?.into_boxed_str();
+        let group = u16::from_le_bytes(input.take(2).ok()?.try_into().ok()?);
+        let name = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(input.text().ok()?.into_boxed_str()),
+            _ => return None,
+        };
+        let picture = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(input.text().ok()?.into_boxed_str()),
+            _ => return None,
+        };
+        let flags = input.take(1).ok()?[0];
+        let level = i32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        let position = i32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        let index = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        let first_file = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        by_token.push((
+            key,
+            StaticIdea {
+                token,
+                group,
+                name,
+                picture,
+                law: flags & 1 != 0,
+                designer: flags & 2 != 0,
+                level,
+                position,
+                index,
+                first_file,
+            },
+        ));
+    }
+    if input.at() != bytes.len() {
+        return None;
+    }
+    Some(StaticIdeas {
+        tags: IdeaTags { categories, cut: None },
+        groups,
+        by_token,
+        coverage: Coverage::default(),
+    })
+}
+
+pub fn read_static(layers: &ResolvedLayers, officers: &[String]) -> io::Result<StaticIdeas> {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("static_ideas/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_bytes(&officer_key(officers));
+    let key = hasher.finish();
+    layers.cached_bytes(
+        "politics",
+        "static_ideas",
+        1,
+        key,
+        |layers| {
+            let (ideas, _, _) = read(layers, officers)?;
+            Ok(ideas.to_static_lookup())
+        },
+        encode_static_ideas,
+        decode_static_ideas,
+    )
+}
+
 pub fn read(
     layers: &ResolvedLayers,
     officers: &[String],

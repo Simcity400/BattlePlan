@@ -32,7 +32,7 @@ pub fn prepare(hour: &Hour<'_>, mission_owner: u32, out: &mut Prepared) -> Fact<
         .require("NavalMissionCountries.escort_tree")?
         .as_ref()
         .ok_or("escort modifier source tree was refused at capture")?;
-    let definitions = hour.definitions.as_ref().map_err(Clone::clone)?;
+    let definitions = hour.definitions()?;
     let definition = definitions
         .get(&keys::CONVOY_ESCORT_EFFICIENCY)
         .ok_or("escort modifier definition is unavailable")?;

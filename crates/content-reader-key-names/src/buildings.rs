@@ -233,7 +233,7 @@ fn parse_with_registry(
     resources: Option<&[crate::resources::Resource]>,
     names: &KeyNames,
 ) -> io::Result<Buildings> {
-    let mut buildings = parse_declarations(input, resources, names)?;
+    let mut buildings = parse_declarations(input, resources, Some(names))?;
     resolve(&mut buildings);
     Ok(buildings)
 }
@@ -257,7 +257,7 @@ enum Node {
 fn parse_declarations(
     input: &[u8],
     resources: Option<&[crate::resources::Resource]>,
-    names: &KeyNames,
+    names: Option<&KeyNames>,
 ) -> io::Result<Buildings> {
     use Node::*;
     let mut undecided = Vec::new();
@@ -266,7 +266,7 @@ fn parse_declarations(
         input,
         native::Mode::KeepMark,
         native::Top::File(File),
-        Some(names),
+        names,
         &mut |node, field| {
             match (node, field.keyword().as_deref()) {
                 (File, Some(b"buildings")) => Shape::Object(Buildings),
@@ -790,12 +790,193 @@ fn resolve(buildings: &mut Buildings) {
         .collect();
 }
 
+pub fn read_factory_flags(layers: &ResolvedLayers) -> io::Result<Option<Vec<(String, FactoryFlags)>>> {
+    let cached = layers.product("building factory flags", 2, &[], |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("key-names");
+        hasher.update_str("building_factory_flags");
+        hasher.update_u32(2);
+        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+        layers.cached_serde_lazy("key-names", "building_factory_flags", 2, hasher.finish(), |layers| {
+            if !layers.paths()?.any(is_building_file) {
+                return Err(invalid("no common/buildings file declares any building"));
+            }
+            let paths = content_reader_layers::script_files::database_paths(layers, BUILDINGS)?;
+            let mut order: Vec<String> = Vec::new();
+            let mut flags_map: BTreeMap<String, FactoryFlags> = BTreeMap::new();
+            let mut ambiguous: BTreeSet<String> = BTreeSet::new();
+            for path in paths {
+                let input = path.read(layers)?;
+                let document = native::read(
+                    &input,
+                    native::Mode::SkipMark,
+                    native::Top::File(0u8),
+                    None,
+                    &mut |node, field| match (node, field.keyword().as_deref()) {
+                        (0, Some(b"buildings")) => Shape::Object(1),
+                        (1, _) => Shape::Object(2),
+                        (
+                            2,
+                            Some(
+                                b"military_production"
+                                | b"naval_production"
+                                | b"general_production"
+                                | b"rocket_production",
+                            ),
+                        ) => Shape::One,
+                        _ => Shape::Skip,
+                    },
+                );
+                if !document.misreads.is_empty() {
+                    return Ok(None);
+                }
+                for block in document.items.iter().filter(|item| item.keyword_is("buildings")) {
+                    let Some(entries) = block.value.items() else { continue };
+                    for entry in entries {
+                        let name = key_str(entry, "building name")
+                            .map_err(|error| invalid(format!("{path}: {error}")))?
+                            .to_owned();
+                        let mut flags = FactoryFlags::default();
+                        if let Some(fields) = entry.value.items() {
+                            for field in fields {
+                                let bytes = field.value.scalar().unwrap_or_default();
+                                if bytes.starts_with(b"@") {
+                                    return Ok(None);
+                                }
+                                match field.keyword().map(|k| k.folded()).as_deref() {
+                                    Some(b"military_production") => integer(bytes, &mut flags.military_production),
+                                    Some(b"naval_production") => integer(bytes, &mut flags.naval_production),
+                                    Some(b"general_production") => integer(bytes, &mut flags.general_production),
+                                    Some(b"rocket_production") => integer(bytes, &mut flags.rocket_production),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if !flags_map.contains_key(&name) {
+                            order.push(name.clone());
+                        }
+                        if flags_map.insert(name.clone(), flags).is_some_and(|earlier| earlier != flags) {
+                            ambiguous.insert(name);
+                        }
+                    }
+                }
+            }
+            let out: Vec<(String, FactoryFlags)> = order
+                .into_iter()
+                .filter(|token| !ambiguous.contains(token))
+                .filter_map(|token| {
+                    let flags = *flags_map.get(&token)?;
+                    (flags.military() || flags.naval() || flags.civilian()).then_some((token, flags))
+                })
+                .collect();
+            Ok(Some(out))
+        })
+    })?;
+    Ok((*cached).clone())
+}
+
+pub(crate) fn read_trigger_info(
+    layers: &ResolvedLayers,
+) -> io::Result<Option<BTreeMap<Vec<u8>, Option<bool>>>> {
+    let paths = content_reader_layers::script_files::database_paths(layers, BUILDINGS)?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut out: BTreeMap<Vec<u8>, Option<bool>> = BTreeMap::new();
+    for path in paths {
+        let input = path.read(layers)?;
+        let document = native::read(
+            &input,
+            native::Mode::SkipMark,
+            native::Top::File(0u8),
+            None,
+            &mut |node, field| match (node, field.keyword().as_deref()) {
+                (0, Some(b"buildings")) => Shape::Object(1),
+                (1, _) => Shape::Object(2),
+                (2, Some(b"level_cap")) => Shape::Object(3),
+                (3, Some(b"province_max")) => Shape::One,
+                _ => Shape::Skip,
+            },
+        );
+        if !document.misreads.is_empty() || document.unsettled.is_some() {
+            return Ok(None);
+        }
+        for block in document.items.iter().filter(|item| item.keyword_is("buildings")) {
+            let Some(entries) = block.value.items() else { continue };
+            for entry in entries {
+                let name = key_str(entry, "building name")
+                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+                let mut province_max: Option<i32> = None;
+                if let Some(fields) = entry.value.items() {
+                    for field in fields {
+                        if field.keyword_is("level_cap")
+                            && let Some(cap_fields) = field.value.items()
+                        {
+                            for cap in cap_fields {
+                                if cap.keyword_is("province_max") {
+                                    let bytes = cap.value.scalar().unwrap_or_default();
+                                    if bytes.starts_with(b"@") {
+                                        return Ok(None);
+                                    }
+                                    integer(bytes, province_max.get_or_insert(0));
+                                }
+                            }
+                        }
+                    }
+                }
+                let provincial = province_max.is_some_and(|v| v > 0);
+                let key = name.as_bytes().to_ascii_lowercase();
+                out.entry(key)
+                    .and_modify(|known| {
+                        if *known != Some(provincial) {
+                            *known = None;
+                        }
+                    })
+                    .or_insert(Some(provincial));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
-    layers.key_name_products()?.buildings.as_ref().map(|buildings| buildings.as_ref().clone())
+    let direct = layers.product("building types direct", 1, &[], |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("key-names");
+        hasher.update_str("buildings_direct");
+        hasher.update_u32(1);
+        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+        layers.cached_serde_lazy("key-names", "buildings_direct", 1, hasher.finish(), |layers| {
+            if !layers.paths()?.any(is_building_file) {
+                return Err(invalid("no common/buildings file declares any building"));
+            }
+            match read_with_opt(layers, None) {
+                Ok(buildings) => Ok(Some(buildings)),
+                Err(_) => Ok(None),
+            }
+        })
+    })?;
+    if let Some(buildings) = direct.as_ref() {
+        return Ok(buildings.clone());
+    }
+    layers
+        .key_name_products()?
+        .buildings
+        .as_ref()
+        .map(|buildings| buildings.as_ref().clone())
         .ok_or_else(|| invalid("no common/buildings file declares any building"))
 }
 
 pub(crate) fn read_with(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Buildings> {
+    read_with_opt(layers, Some(names))
+}
+
+fn read_with_opt(layers: &ResolvedLayers, names: Option<&KeyNames>) -> io::Result<Buildings> {
     let paths = content_reader_layers::script_files::database_paths(layers, BUILDINGS)?;
     let (resources, warnings) = crate::resources::read(layers)?;
     if !warnings.is_empty() {

@@ -4,6 +4,7 @@ use replay_data::rows::LexicalTokenRow;
 use std::collections::BTreeMap;
 
 const EMPTY: u32 = u32::MAX;
+const BUCKETS: usize = 16;
 
 #[cfg(test)]
 thread_local! {
@@ -16,10 +17,45 @@ struct Slot {
     row: u32,
 }
 
-pub(super) struct Folds {
+struct Bucket {
     slots: Box<[Slot]>,
     shift: u32,
     ambiguous: BTreeMap<u32, u32>,
+}
+
+impl Bucket {
+    fn find(&self, rows: &[LexicalTokenRow], hash: u32, mixed: u64, literal: &[u8]) -> Result<u32, usize> {
+        let mask = self.slots.len() - 1;
+        let mut slot = ((mixed << 4) >> self.shift) as usize & mask;
+        loop {
+            let entry = self.slots[slot];
+            if entry.row == EMPTY {
+                return Err(slot);
+            }
+            if entry.hash == hash
+                && rows[entry.row as usize].literal.eq_ignore_ascii_case(literal)
+            {
+                return Ok(entry.row);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, rows: &[LexicalTokenRow], at: u32, hash: u32, mixed: u64) {
+        let literal = &rows[at as usize].literal;
+        match self.find(rows, hash, mixed, literal) {
+            Ok(first) => {
+                self.ambiguous.insert(first, at);
+            }
+            Err(slot) => {
+                self.slots[slot] = Slot { hash, row: at };
+            }
+        }
+    }
+}
+
+pub(super) struct Folds {
+    buckets: [Bucket; BUCKETS],
 }
 
 fn several(literal: &[u8]) -> Failure {
@@ -29,6 +65,7 @@ fn several(literal: &[u8]) -> Failure {
     ))
 }
 
+#[inline]
 fn hash(literal: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &byte in literal {
@@ -37,54 +74,87 @@ fn hash(literal: &[u8]) -> u64 {
     hash
 }
 
+#[inline]
+fn mix(h: u64) -> u64 {
+    h.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
 impl Folds {
     pub(super) fn read(rows: &[LexicalTokenRow]) -> Self {
         #[cfg(test)]
         BUILDS.with(|builds| builds.set(builds.get() + 1));
-        let slots = (rows.len() * 2).max(2).next_power_of_two();
-        let mut folds = Self {
-            slots: vec![Slot { hash: 0, row: EMPTY }; slots].into_boxed_slice(),
-            shift: 64 - slots.trailing_zeros(),
-            ambiguous: BTreeMap::new(),
-        };
-        for (at, row) in rows.iter().enumerate() {
-            let hash = hash(&row.literal);
-            match folds.find(rows, hash, &row.literal) {
-                Ok(first) => {
-                    folds.ambiguous.insert(first, at as u32);
+        if rows.len() < 4096 {
+            let mut per_bucket: [Vec<(u32, u32, u64)>; BUCKETS] = std::array::from_fn(|_| Vec::new());
+            for (at, row) in rows.iter().enumerate() {
+                let h = hash(&row.literal);
+                let m = mix(h);
+                per_bucket[(m >> 60) as usize].push((at as u32, h as u32, m));
+            }
+            let buckets = std::array::from_fn(|b| {
+                let items = &per_bucket[b];
+                let slots = (items.len() * 2).max(2).next_power_of_two();
+                let mut bucket = Bucket {
+                    slots: vec![Slot { hash: 0, row: EMPTY }; slots].into_boxed_slice(),
+                    shift: 64 - slots.trailing_zeros(),
+                    ambiguous: BTreeMap::new(),
+                };
+                for &(at, h32, m) in items {
+                    bucket.insert(rows, at, h32, m);
                 }
-                Err(slot) => {
-                    folds.slots[slot] = Slot { hash: hash as u32, row: at as u32 };
+                bucket
+            });
+            return Self { buckets };
+        }
+        let chunk_len = rows.len().div_ceil(12).max(2048);
+        let chunks: Vec<(usize, &[LexicalTokenRow])> = rows
+            .chunks(chunk_len)
+            .enumerate()
+            .map(|(i, s)| (i * chunk_len, s))
+            .collect();
+        let hashed_parts: Vec<[Vec<(u32, u32, u64)>; BUCKETS]> =
+            content_reader_layers::parallel::map(&chunks, |&(base, slice)| {
+                let cap = (slice.len() / BUCKETS).saturating_add(16);
+                let mut local: [Vec<(u32, u32, u64)>; BUCKETS] =
+                    std::array::from_fn(|_| Vec::with_capacity(cap));
+                for (offset, row) in slice.iter().enumerate() {
+                    let h = hash(&row.literal);
+                    let m = mix(h);
+                    local[(m >> 60) as usize].push(((base + offset) as u32, h as u32, m));
+                }
+                local
+            });
+        let bucket_ids: [usize; BUCKETS] = std::array::from_fn(|i| i);
+        let built: Vec<Bucket> = content_reader_layers::parallel::map(&bucket_ids, |&b| {
+            let count: usize = hashed_parts.iter().map(|p| p[b].len()).sum();
+            let slots = (count * 2).max(2).next_power_of_two();
+            let mut bucket = Bucket {
+                slots: vec![Slot { hash: 0, row: EMPTY }; slots].into_boxed_slice(),
+                shift: 64 - slots.trailing_zeros(),
+                ambiguous: BTreeMap::new(),
+            };
+            for part in &hashed_parts {
+                for &(at, h32, m) in &part[b] {
+                    bucket.insert(rows, at, h32, m);
                 }
             }
+            bucket
+        });
+        let mut iter = built.into_iter();
+        Self {
+            buckets: std::array::from_fn(|_| iter.next().expect("all buckets built")),
         }
-        folds
     }
 
     pub(super) fn get(&self, rows: &[LexicalTokenRow], name: &[u8]) -> Result<Option<u32>, Failure> {
-        let Ok(at) = self.find(rows, hash(name), name) else {
+        let h = hash(name);
+        let m = mix(h);
+        let bucket = &self.buckets[(m >> 60) as usize];
+        let Ok(at) = bucket.find(rows, h as u32, m, name) else {
             return Ok(None);
         };
-        match self.ambiguous.get(&at) {
+        match bucket.ambiguous.get(&at) {
             Some(&last) => Err(several(&rows[last as usize].literal)),
             None => Ok(Some(rows[at as usize].token)),
-        }
-    }
-
-    fn find(&self, rows: &[LexicalTokenRow], hash: u64, literal: &[u8]) -> Result<u32, usize> {
-        let mask = self.slots.len() - 1;
-        let mut slot = (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize;
-        loop {
-            let entry = self.slots[slot];
-            if entry.row == EMPTY {
-                return Err(slot);
-            }
-            if entry.hash == hash as u32
-                && rows[entry.row as usize].literal.eq_ignore_ascii_case(literal)
-            {
-                return Ok(entry.row);
-            }
-            slot = (slot + 1) & mask;
         }
     }
 }

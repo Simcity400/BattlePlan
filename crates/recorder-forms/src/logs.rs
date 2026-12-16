@@ -97,6 +97,20 @@ pub fn index_of(bytes: &[u8]) -> Result<Vec<(u8, u64)>, CodecError> {
     r.list(|r| Ok((r.u8()?, r.u64()?)))
 }
 
+pub fn index_matches(bytes: &[u8], mut pred: impl FnMut(u8, u64) -> bool) -> Result<bool, CodecError> {
+    let mut r = Reader::new(bytes);
+    let len = usize::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    let mut matched = false;
+    for _ in 0..len {
+        let col = r.u8()?;
+        let val = r.u64()?;
+        if !matched && pred(col, val) {
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
 pub fn fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
     let mut next = 0u16;
     descriptor

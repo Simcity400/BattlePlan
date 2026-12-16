@@ -1342,6 +1342,7 @@ impl PreviewKey {
 
 pub(crate) struct PreviewSession {
     key: PreviewKey,
+    generation: u64,
     recipe: Recipe,
     plan: FramePlan,
     painter: Painter,
@@ -1379,7 +1380,7 @@ impl PreviewSession {
         let run = Run { recipe: &recipe, reader: &reader, device: &device, text: Arc::clone(&text), art: art.clone(), published: &published, worker: None, control, work };
         let painter = Painter::new_with_usage(&run, &frame_plan, wgpu::TextureUsages::TEXTURE_BINDING)?;
         let swap = RenderTarget::new(&device.device, recipe.size, device.format, wgpu::TextureUsages::TEXTURE_BINDING).map_err(|error| format!("{error:?}"))?;
-        Ok(Self { key, recipe, plan: frame_plan, painter, swap, reader, device, text, art, published, counts, output_seconds })
+        Ok(Self { key, generation: work.generation, recipe, plan: frame_plan, painter, swap, reader, device, text, art, published, counts, output_seconds })
     }
 
     pub(crate) fn matches(&self, key: &PreviewKey) -> bool {
@@ -1398,6 +1399,7 @@ impl PreviewSession {
     }
 
     pub(crate) fn render(&mut self, hour: i32, work: Work, control: &Control) -> Result<PreviewTexture, String> {
+        let work = Work { job: work.job, generation: self.generation };
         let frame = self.plan.preview_frame(PreviewTarget::AxisHour(hour), work).map_err(|error| error.to_string())?;
         let run = Run {
             recipe: &self.recipe,

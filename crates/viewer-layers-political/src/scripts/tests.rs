@@ -519,7 +519,7 @@ fn a_campaign_worker_raid_refusal_keeps_the_resolved_viewing_country() {
         viewer: None, campaign: true, independent: false,
     };
     let mut worker = super::Evaluating::default();
-    let product = worker.evaluate(&job, &mut Vec::new()).unwrap();
+    let product = worker.evaluate(&job, &mut Vec::new(), &mut Vec::new()).unwrap();
     let icons = product.raids.unwrap();
     assert!(icons.drawable_at(RECORDING.branch, job.frame.hour, viewer));
     assert!(icons.report.warnings().iter().any(|why| why.contains("state rows withheld")));
@@ -581,10 +581,10 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
         }
 
         let mut worker = super::Evaluating::default();
-        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new())).expect("the bounded worker's rows cover its result");
+        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new(), &mut Vec::new())).expect("the bounded worker's rows cover its result");
         assert!(!product.complete && product.music_evaluated);
         assert_eq!(product.raids.as_ref().unwrap().report.cycle, (100, 101));
-        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
+        send.send(super::Done { product: Some(product), missed_raids: Vec::new(), missed_music: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
         scripts.join(&mirrors, &upstream, Settling::step()).unwrap();
         let icons = scripts.raids(RECORDING.branch, ours).unwrap();
         let at = if policy.may_lag() { first } else { fixture.hour };
@@ -596,8 +596,8 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
                 break job;
             }
         };
-        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new())).unwrap();
-        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
+        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new(), &mut Vec::new())).unwrap();
+        send.send(super::Done { product: Some(product), missed_raids: Vec::new(), missed_music: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
         scripts.join(&mirrors, &upstream, bounded).unwrap();
         assert_eq!(scripts.stats().waited, waited + 1);
         assert_eq!(scripts.product().unwrap().hour, fixture.hour);
@@ -705,7 +705,7 @@ fn a_failed_campaign_worker_keeps_naming_its_refusal_before_first_presentation()
     let mut worker = super::Evaluating::default();
     worker.failed(&job);
     Arc::get_mut(&mut job.frame).unwrap().hour = 2;
-    let product = worker.evaluate(&job, &mut Vec::new()).unwrap();
+    let product = worker.evaluate(&job, &mut Vec::new(), &mut Vec::new()).unwrap();
     let icons = product.raids.unwrap();
     assert!(icons.drawable_at(RECORDING.branch, 2, viewer));
     assert!(icons.report.warnings().iter().any(|why| why.contains("worker failed during this seek")));

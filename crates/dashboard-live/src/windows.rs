@@ -152,6 +152,63 @@ impl ShutStore {
         Ok(ClosedBuckets::from_slices(slices))
     }
 
+    fn coarsen_from(&mut self, src: &ShutStore, src_shift: u32, dst_shift: u32, branch_first: i32) {
+        if dst_shift <= src_shift || src.coverage.is_empty() {
+            return;
+        }
+        let d = dst_shift - src_shift;
+        let fine_branch_first = bucket_of(branch_first, src_shift);
+        let Some((&first_fine, _)) = src.coverage.first_key_value() else { return };
+        let Some((&last_fine, _)) = src.coverage.last_key_value() else { return };
+        let first_coarse = first_fine >> d;
+        let last_coarse = last_fine >> d;
+        let mut runs: Vec<Range<i64>> = Vec::new();
+        let mut run_start: Option<i64> = None;
+        for coarse in first_coarse..=last_coarse {
+            if self.coverage.contains_key(&coarse) {
+                if let Some(s) = run_start.take() {
+                    runs.push(s..coarse);
+                }
+                continue;
+            }
+            let fine_lo = (coarse << d).max(fine_branch_first);
+            let fine_hi = (coarse + 1) << d;
+            let expected = (fine_hi - fine_lo) as usize;
+            let mut sum = Coverage::default();
+            let mut count = 0usize;
+            for (_, cov) in src.coverage.range(fine_lo..fine_hi) {
+                sum.hours += cov.hours;
+                sum.recorded += cov.recorded;
+                sum.unrecorded += cov.unrecorded;
+                sum.gap += cov.gap;
+                count += 1;
+            }
+            if count == expected {
+                self.coverage.insert(coarse, sum);
+                if run_start.is_none() {
+                    run_start = Some(coarse);
+                }
+            } else if let Some(s) = run_start.take() {
+                runs.push(s..coarse);
+            }
+        }
+        if let Some(s) = run_start {
+            runs.push(s..last_coarse + 1);
+        }
+        if runs.is_empty() {
+            return;
+        }
+        let src_chunks: Vec<(i64, Arc<ClosedChunk>)> = src.chunks.iter().map(|(&k, v)| (k, Arc::clone(v))).collect();
+        for range in runs {
+            for (first, chunk) in ClosedChunk::coarsen(&src_chunks, src_shift, dst_shift, branch_first, range, true) {
+                if !chunk.is_empty() {
+                    self.chunks.insert(first, chunk);
+                }
+            }
+        }
+        self.compact_small_runs();
+    }
+
     fn stats(&self) -> (usize, usize, usize) {
         let buckets = self.coverage.len();
         let entries: usize = self.chunks.values().map(|c| c.runs_count()).sum();
@@ -190,6 +247,10 @@ impl StockMemory {
 }
 
 impl Stock {
+    pub fn coarsen_from(&mut self, src: &Stock, src_shift: u32, dst_shift: u32, branch_first: i32) {
+        self.shut.coarsen_from(&src.shut, src_shift, dst_shift, branch_first);
+    }
+
     pub fn drop_active_state(&mut self) {
         self.open = None;
         self.kept.clear();

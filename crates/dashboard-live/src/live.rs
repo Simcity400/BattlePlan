@@ -152,8 +152,8 @@ pub struct Live {
     series: SeriesOf,
     windows: Mutex<Vec<((Instance, u32), Stock)>>,
     spans: Mutex<Vec<((Revision, Instance, i32), (Arc<views::Window>, recorder_forms::windows::HistoryCursor))>>,
-    logs: Mutex<Vec<((Revision, Instance, Scope), recorder_forms::windows::LogCursor)>>,
-    raw_logs: Mutex<Vec<((Revision, Instance, Scope), crate::reader_windows::RawLogCursor)>>,
+    logs: Mutex<Vec<((Revision, Instance, Option<views::LogAsk>), recorder_forms::windows::LogCursor)>>,
+    raw_logs: Mutex<Vec<((Revision, Instance, Option<views::LogAsk>), crate::reader_windows::RawLogCursor)>>,
 }
 
 impl Live {
@@ -185,9 +185,18 @@ impl Live {
         self.on.scoped(|| self.on.answer(asks, generation, deadline, self.registered).into_iter().zip(asks).map(|((answer, _), ask)| given::table(&ask.instance, answer)).collect())
     }
 
-    fn take_stock(&self, instance: &Instance, shift: u32, _span_first: i32) -> Stock {
+    fn take_stock(&self, instance: &Instance, shift: u32, span_first: i32) -> Stock {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default()
+        let mut stock = held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default();
+        if let Some((_, src_shift, src)) = held
+            .iter()
+            .filter(|((kept, at), _)| kept == instance && *at < shift)
+            .max_by_key(|((_, at), _)| *at)
+            .map(|((kept, at), s)| (kept, *at, s))
+        {
+            stock.coarsen_from(src, src_shift, shift, span_first);
+        }
+        stock
     }
 
     pub fn kept_held(&self) -> usize {
@@ -346,15 +355,15 @@ impl Live {
                         charted
                     }
                     Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let mut scope = ask.scope.clone();
-                        if let Some(log) = scope.log.as_mut().filter(|log| log.feed_kinds.is_some() || !log.sift.is_plain()) {
+                        let mut log_key = ask.scope.log.clone();
+                        if let Some(log) = log_key.as_mut().filter(|log| log.feed_kinds.is_some() || !log.sift.is_plain()) {
                             log.offset = 0;
                         }
-                        let cacheable = scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let cacheable = log_key.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {
                             let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
-                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == scope).map(|at| logs.remove(at).1)
+                            logs.iter().position(|((_, inst, lk), _)| *inst == ask.instance && *lk == log_key).map(|at| logs.remove(at).1)
                         } else {
                             None
                         };
@@ -363,8 +372,8 @@ impl Live {
                             Ok((charted, cursor)) => {
                                 if cacheable {
                                     let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == scope));
-                                    logs.push(((ask.at.revision, ask.instance.clone(), scope), cursor));
+                                    logs.retain(|((rev, inst, lk), _)| *rev == ask.at.revision && !(*inst == ask.instance && *lk == log_key));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), cursor));
                                     if logs.len() > LOGS_KEPT {
                                         logs.remove(0);
                                     }
@@ -374,18 +383,19 @@ impl Live {
                             Err(err) => {
                                 if let Some(prev) = prev {
                                     let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.push(((ask.at.revision, ask.instance.clone(), scope), prev));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), prev));
                                 }
                                 Err(err)
                             }
                         }
                     }),
                     Windowed::Raw(registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let cacheable = ask.scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let log_key = ask.scope.log.clone();
+                        let cacheable = log_key.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {
                             let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
-                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                            logs.iter().position(|((_, inst, lk), _)| *inst == ask.instance && *lk == log_key).map(|at| logs.remove(at).1)
                         } else {
                             None
                         };
@@ -394,8 +404,8 @@ impl Live {
                             Ok((charted, cursor)) => {
                                 if cacheable {
                                     let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
-                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                    logs.retain(|((rev, inst, lk), _)| *rev == ask.at.revision && !(*inst == ask.instance && *lk == log_key));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), cursor));
                                     if logs.len() > LOGS_KEPT {
                                         logs.remove(0);
                                     }
@@ -405,7 +415,7 @@ impl Live {
                             Err(err) => {
                                 if let Some(prev) = prev {
                                     let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), prev));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), log_key), prev));
                                 }
                                 Err(err)
                             }
@@ -461,12 +471,58 @@ impl Live {
                     slice: charted.slice,
                 })
         };
-        let distinct = asks.len() > 1 && (0..asks.len()).all(|i| asks[..i].iter().all(|prev| prev.instance != asks[i].instance));
-        if distinct {
-            on.reader().spread(asks.to_vec(), |ask| on.scoped(|| eval(&ask)))
-        } else {
-            asks.iter().map(eval).collect()
+        if asks.len() <= 1 {
+            return asks.iter().map(eval).collect();
         }
+        let mut groups: Vec<(Instance, Vec<usize>)> = Vec::new();
+        for (idx, ask) in asks.iter().enumerate() {
+            if let Some((_, indices)) = groups.iter_mut().find(|(inst, _)| *inst == ask.instance) {
+                indices.push(idx);
+            } else {
+                groups.push((ask.instance.clone(), vec![idx]));
+            }
+        }
+        let group_results: Vec<Vec<(usize, Result<WindowAnswer, Refusal>)>> = if groups.len() > 1 {
+            on.reader().spread(groups, |(_, indices)| {
+                on.scoped(|| {
+                    let mut done: Vec<(usize, Result<WindowAnswer, Refusal>)> = Vec::with_capacity(indices.len());
+                    for idx in indices {
+                        let ask = &asks[idx];
+                        let dup = done.iter().find(|&&(prev_idx, _)| asks[prev_idx].at == ask.at && asks[prev_idx].scope == ask.scope);
+                        let res = match dup {
+                            Some((_, prev)) => prev.clone(),
+                            None => eval(ask),
+                        };
+                        done.push((idx, res));
+                    }
+                    done
+                })
+            })
+        } else {
+            groups
+                .into_iter()
+                .map(|(_, indices)| {
+                    let mut done: Vec<(usize, Result<WindowAnswer, Refusal>)> = Vec::with_capacity(indices.len());
+                    for idx in indices {
+                        let ask = &asks[idx];
+                        let dup = done.iter().find(|&&(prev_idx, _)| asks[prev_idx].at == ask.at && asks[prev_idx].scope == ask.scope);
+                        let res = match dup {
+                            Some((_, prev)) => prev.clone(),
+                            None => eval(ask),
+                        };
+                        done.push((idx, res));
+                    }
+                    done
+                })
+                .collect()
+        };
+        let mut out: Vec<Option<Result<WindowAnswer, Refusal>>> = (0..asks.len()).map(|_| None).collect();
+        for group in group_results {
+            for (idx, res) in group {
+                out[idx] = Some(res);
+            }
+        }
+        out.into_iter().map(|opt| opt.unwrap_or(Err(Refusal::Cancelled))).collect()
     }
 
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
@@ -522,27 +578,28 @@ impl Live {
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
             if windowed.len() > 1 {
-                let mut groups: Vec<(Instance, Vec<&(Instance, Request)>)> = Vec::new();
+                let mut groups: Vec<(Instance, Scope, Vec<&(Instance, Request)>)> = Vec::new();
                 for item in windowed {
-                    if let Some(group) = groups.iter_mut().find(|(inst, _)| inst == &item.0) {
-                        group.1.push(item);
+                    let Some(scope) = item.1.window.clone().filter(|_| wanted.wants(&item.1)) else { continue };
+                    if let Some(group) = groups.iter_mut().find(|(inst, held_scope, _)| inst == &item.0 && *held_scope == scope) {
+                        group.2.push(item);
                     } else {
-                        groups.push((item.0.clone(), vec![item]));
+                        groups.push((item.0.clone(), scope, vec![item]));
                     }
                 }
-                let results = self.on.reader().spread(groups, |(_, items)| {
-                    let mut local = Vec::with_capacity(items.len());
-                    for (instance, request) in items {
-                        if cancel_gen.load() != expected {
-                            break;
-                        }
-                        let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                        let answer = self.windowed_for(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen, expected).remove(0);
-                        if let Some(found) = windowed_found(instance, answer, request.hour) {
-                            local.push(Delivery { request: request.clone(), found });
-                        }
+                let results = self.on.reader().spread(groups, |(instance, scope, items)| {
+                    if cancel_gen.load() != expected {
+                        return Vec::new();
                     }
-                    local
+                    let answer = self.windowed_for(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen, expected).remove(0);
+                    let Some(found) = windowed_found(&instance, answer, items[0].1.hour) else {
+                        return Vec::new();
+                    };
+                    items
+                        .into_iter()
+                        .filter(|(_, request)| wanted.wants(request))
+                        .map(|(_, request)| Delivery { request: request.clone(), found: found.clone() })
+                        .collect()
                 });
                 for local in results {
                     out.extend(local);

@@ -24,7 +24,7 @@ const STEP_JOIN: Duration = Duration::ZERO;
 
 const LOOK: Duration = Duration::from_millis(2);
 
-const UNIT_COUNTERS: &[TableId] = &[
+const LAND_UNIT_COUNTERS: &[TableId] = &[
     TableId::DivisionStatus,
     TableId::DivisionPanelStats,
     TableId::DivisionModelInputs,
@@ -41,13 +41,19 @@ const UNIT_COUNTERS: &[TableId] = &[
     TableId::ArmyOrderPlans,
     TableId::ArmyOrders,
     TableId::RailCooldowns,
-    TableId::RailwayGunCounterInputs,
-    TableId::ProvinceUnitOrder,
     TableId::CountryUnitSpeedEntries,
     TableId::MovementStateTerms,
     TableId::CoreSupplyAccess,
     TableId::RailEdges,
     TableId::RiverRelations,
+];
+
+const GUN_COUNTERS: &[TableId] = &[TableId::RailwayGunCounterInputs];
+
+const NAVAL_MARKER_TABLES: &[TableId] = &[
+    TableId::NavalCombatDetails,
+    TableId::NavalCombatShips,
+    TableId::NavalCombatParticipants,
 ];
 
 const LAND_COMBATS: &[TableId] = &[TableId::LandCombatDivisions, TableId::LandCombatSides, TableId::LandCombatDetails];
@@ -58,7 +64,6 @@ const AIR_LOOKUPS: &[TableId] = &[TableId::AirCountryRelations];
 const NAVAL_MISSIONS: &[TableId] = &[
     TableId::NavalMissionLedgers,
     TableId::NavalMissionTaskForces,
-    TableId::NavalDominanceTaskForceRanges,
     TableId::SliceReads,
     TableId::WeatherProvinces,
 ];
@@ -152,9 +157,44 @@ fn overlay_learned() -> Vec<TableId> {
     lock(&OVERLAY_LEARNED).clone()
 }
 
+const TOOLTIP_ONLY_TABLES: &[TableId] = &[
+    TableId::DivisionStatus,
+    TableId::DivisionPanelStats,
+    TableId::OrdersGroupCounterInputs,
+    TableId::DivisionTemplateIcons,
+    TableId::MovementStateTerms,
+    TableId::CoreSupplyAccess,
+    TableId::CountryUnitSpeedEntries,
+    TableId::RiverRelations,
+    TableId::DivisionTransportSpeeds,
+    TableId::LeaderPortraitPaths,
+    TableId::RailCooldowns,
+    TableId::RailEdges,
+    TableId::WeatherProvinces,
+    TableId::WeatherRegions,
+    TableId::RaidAirScores,
+    TableId::NavalCombatDetails,
+    TableId::NavalCombatShips,
+];
+
+fn is_conditional_family_table(table: TableId) -> bool {
+    LAND_UNIT_COUNTERS.contains(&table)
+        || GUN_COUNTERS.contains(&table)
+        || LAND_COMBATS.contains(&table)
+        || BASE_ICONS.contains(&table)
+        || AIR_LOOKUPS.contains(&table)
+        || NAVAL_MARKER_TABLES.contains(&table)
+        || NAVAL_MISSIONS.contains(&table)
+        || NAVAL_LOOKUPS.contains(&table)
+        || NAVAL_DEFERRED_BY_KEY.contains(&table)
+        || AIR_DEFERRED_BY_KEY.contains(&table)
+        || ALWAYS_DEFERRED_BY_KEY.contains(&table)
+        || TOOLTIP_ONLY_TABLES.contains(&table)
+}
+
 fn remember_overlay_learned(missed: &[TableId]) {
     let mut held = lock(&OVERLAY_LEARNED);
-    held.extend(missed.iter().copied());
+    held.extend(missed.iter().copied().filter(|&t| !is_conditional_family_table(t)));
     held.sort_unstable_by_key(|table| table.index());
     held.dedup();
 }
@@ -164,25 +204,34 @@ pub fn overlay_tables() -> Vec<TableId> {
 }
 
 pub fn tables_shown(shown: Shown) -> Vec<TableId> {
+    tables_shown_for(shown, true, Kinds::default())
+}
+
+fn tables_shown_for(shown: Shown, operatives: bool, left_out: Kinds) -> Vec<TableId> {
     let family = |held: bool, tables: &'static [TableId]| held.then_some(tables).unwrap_or_default();
     let mut tables: Vec<TableId> = OVERLAY
         .iter()
         .chain(viewer_foundation::perspective::VISION_TABLES)
-        .chain(crate::layer_sources::intel_icons::TABLES)
-        .chain(family(shown.units, UNIT_COUNTERS))
-        .chain(family(shown.land_combats, LAND_COMBATS))
+        .chain(family(operatives, crate::layer_sources::intel_icons::TABLES))
+        .chain(family(shown.units && !left_out.has(Kinds::LAND), LAND_UNIT_COUNTERS))
+        .chain(family(shown.units && !left_out.has(Kinds::GUNS), GUN_COUNTERS))
+        .chain(family(shown.units || shown.bases, &[TableId::ProvinceUnitOrder][..]))
+        .chain(family(shown.land_combats && !left_out.has(Kinds::LAND_MARKERS), LAND_COMBATS))
         .chain(family(shown.naval_missions, NAVAL_MISSIONS))
         .chain(family(shown.naval_missions, NAVAL_LOOKUPS))
-        .chain(family(shown.bases, BASE_ICONS))
-        .chain(family(shown.bases, AIR_LOOKUPS))
+        .chain(family(shown.bases && !left_out.has(Kinds::BASES), BASE_ICONS))
+        .chain(family(shown.bases && !left_out.has(Kinds::BASES), AIR_LOOKUPS))
         .copied()
         .collect();
+    if left_out.has(Kinds::NAVAL_MARKERS) {
+        tables.retain(|table| !NAVAL_MARKER_TABLES.contains(table));
+    }
     tables.sort_unstable_by_key(|table| table.index());
     tables.dedup();
     tables
 }
 
-const DEFERRED_BY_KEY: &[TableId] = &[
+const ALWAYS_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::Characters,
     TableId::ProvinceBuildings,
     TableId::ScriptVariables,
@@ -196,33 +245,51 @@ const DEFERRED_BY_KEY: &[TableId] = &[
     TableId::StateResistance,
     TableId::RaidAirSites,
     TableId::RaidAirScores,
+    TableId::RaidCountryInputs,
     TableId::RaidEquipment,
     TableId::RaidSpeedInputs,
     TableId::WeatherRegions,
+    TableId::CountryGameScoreInputs,
+    TableId::Capitulation,
+    TableId::LexicalTokens,
+];
+
+const NAVAL_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::Ships,
     TableId::ShipModels,
     TableId::TaskForces,
+    TableId::TaskForceCounterInputs,
     TableId::TaskForceMissions,
+    TableId::TaskForceMapMotion,
+    TableId::Fleets,
     TableId::FleetCounterInputs,
     TableId::NavalBases,
     TableId::NavalRepairBases,
+    TableId::NavalRepairQueue,
+    TableId::NavalCombats,
+    TableId::NavalCombatDetails,
+    TableId::NavalCombatShips,
+    TableId::NavalCombatTransfers,
+    TableId::NavalProvinceCombats,
+    TableId::NavalResults,
+    TableId::NavalResultMembers,
+    TableId::NavalResultCountries,
+    TableId::NavalTransferUnits,
+    TableId::NavalAccidentReports,
+];
+
+const AIR_DEFERRED_BY_KEY: &[TableId] = &[
     TableId::AirBases,
     TableId::AirBaseRegistrations,
     TableId::AirWings,
     TableId::AirReferenceWitnesses,
+    TableId::AirRegionalMissions,
     TableId::AceRangeInputs,
-    TableId::LexicalTokens,
 ];
 
 const BASE_DEFERRED_EXTRAS: &[TableId] = &[
     TableId::CountryCivilWars,
     TableId::CountryWars,
-    TableId::RailwayGunCounterInputs,
-    TableId::OrdersGroupCounterInputs,
-    TableId::LeaderPortraitPaths,
-    TableId::ProvinceUnitOrder,
-    TableId::LandCombatSides,
-    TableId::NavalCombatParticipants,
     TableId::NavalMissionLedgers,
 ];
 
@@ -233,24 +300,193 @@ fn declared_at(shown: Shown) -> Vec<TableId> {
     tables
 }
 
-fn declared_for(shown: Shown, by_key: bool, left_radar: bool) -> Vec<TableId> {
-    let mut tables = tables_shown(shown);
+const WEATHER_PROVINCE_CLOCK: u64 =
+    replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
+        "clock.local_hour",
+        "clock.night_factor",
+        "clock.source",
+        "display",
+        "snow",
+        "permanent_snow",
+    ]);
+
+const WEATHER_PROVINCE_TOOLTIPS: u64 =
+    WEATHER_PROVINCE_CLOCK
+        | replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
+            "modifiers",
+            "daylight",
+        ]);
+
+const LEXICAL_TOKEN_LITERAL: u64 =
+    replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+
+const RAILWAY_GUN_HOSTILITY: u64 =
+    replay_data::rows::mask::<replay_data::rows::RailwayGunCounterInputRow>(&[
+        "ordinary_path",
+        "logical_owner",
+        "province",
+    ]);
+
+const NAVAL_MISSION_TF_RAIDING_COLS: u64 =
+    replay_data::rows::mask::<replay_data::rows::NavalMissionTaskForceRow>(&[
+        "raiding_region",
+        "raiding_targets",
+    ]);
+
+fn overlay_need(
+    table: TableId,
+    weather_wide: bool,
+    tooltips: bool,
+    left_out: Kinds,
+    modifier_narrow: bool,
+    naval_tf_narrow: bool,
+) -> RowNeed {
+    if table == TableId::WeatherProvinces && !weather_wide {
+        RowNeed::columns(
+            table,
+            if tooltips {
+                WEATHER_PROVINCE_TOOLTIPS
+            } else {
+                WEATHER_PROVINCE_CLOCK
+            },
+        )
+    } else if table == TableId::LexicalTokens {
+        RowNeed::columns(table, LEXICAL_TOKEN_LITERAL)
+    } else if table == TableId::VariantDefinitions {
+        const VARIANT_OVERLAY_COLS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+            "equipment_token",
+            "creator_link",
+            "origin_link",
+            "append_variant_name",
+            "obsolete",
+            "classifier_flags",
+            "mission_mask",
+            "display_name",
+            "variant_name",
+            "explicit_entity",
+            "archetype_token",
+        ]);
+        RowNeed::columns(table, VARIANT_OVERLAY_COLS)
+    } else if table == TableId::NavalCombatShips {
+        const NAVAL_COMBAT_SHIP_OVERLAY_COLS: u64 =
+            replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
+                "ship",
+                "state",
+                "member_source",
+                "group_index",
+                "member_index",
+                "live_ship",
+                "live_convoy",
+                "strength",
+                "maximum_hit_points",
+                "formation_flags",
+                "detection_state",
+            ]);
+        RowNeed::columns(table, NAVAL_COMBAT_SHIP_OVERLAY_COLS)
+    } else if table == TableId::Clock {
+        const CLOCK_OVERLAY_COLS: u64 =
+            replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed", "seed"]);
+        RowNeed::columns(table, CLOCK_OVERLAY_COLS)
+    } else if table == TableId::ModifierDefinitions && modifier_narrow {
+        const MODIFIER_OVERLAY_COLS: u64 =
+            replay_data::rows::mask::<replay_data::rows::ModifierDefinitionRow>(&[
+                "token",
+                "postfix_key",
+                "flags",
+                "category_mask",
+                "feature_selector",
+                "precision",
+                "eligibility",
+            ]);
+        RowNeed::columns(table, MODIFIER_OVERLAY_COLS)
+    } else if table == TableId::RailwayGunCounterInputs && left_out.has(Kinds::GUNS) {
+        RowNeed::columns(table, RAILWAY_GUN_HOSTILITY)
+    } else if table == TableId::NavalMissionTaskForces && naval_tf_narrow {
+        RowNeed::columns(table, NAVAL_MISSION_TF_RAIDING_COLS)
+    } else {
+        RowNeed::every(table)
+    }
+}
+
+fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds) -> Vec<TableId> {
+    let mut tables = tables_shown_for(shown, operatives, left_out);
     tables.extend(BASE_DEFERRED_EXTRAS.iter().copied());
+    if shown.naval_missions && !left_out.has(Kinds::NAVAL_MARKERS) {
+        tables.push(TableId::NavalCombatParticipants);
+    }
     if shown.naval_missions {
         tables.extend(NAVAL_LOOKUPS.iter().copied());
+        tables.extend([
+            TableId::NavalCombatDetails,
+            TableId::NavalCombatShips,
+            TableId::NavalMissionTaskForces,
+            TableId::LexicalTokens,
+        ]);
+        if !left_out.has(Kinds::NAVAL_MARKERS) {
+            tables.push(TableId::NavalCombatParticipants);
+        }
+    }
+    if shown.units || shown.bases || shown.naval_missions {
+        tables.extend([
+            TableId::OrdersGroupCounterInputs,
+            TableId::LeaderPortraitPaths,
+            TableId::LandCombats,
+        ]);
     }
     if shown.bases {
         tables.extend(AIR_LOOKUPS.iter().copied());
+        tables.extend(AIR_DEFERRED_BY_KEY.iter().copied());
+        tables.extend([
+            TableId::FacilityMapFlags,
+            TableId::ProvinceBuildings,
+            TableId::StateCores,
+            TableId::LexicalTokens,
+        ]);
     }
     if left_radar {
         tables.retain(|&table| table != TableId::RadarCoverage);
     }
-    if by_key && !shown.units && !shown.bases && !shown.naval_missions {
-        tables.retain(|table| !DEFERRED_BY_KEY.contains(table));
-        if !shown.land_combats {
+    if by_key {
+        tables.retain(|table| {
+            !ALWAYS_DEFERRED_BY_KEY.contains(table)
+                || (shown.bases && matches!(table, TableId::ProvinceBuildings | TableId::StateCores | TableId::LexicalTokens))
+                || (shown.naval_missions && *table == TableId::LexicalTokens)
+        });
+        if !shown.naval_missions && !shown.units {
+            tables.retain(|table| !NAVAL_DEFERRED_BY_KEY.contains(table));
+        } else if left_out.has(Kinds::NAVAL_MARKERS) {
+            tables.retain(|table| {
+                !matches!(
+                    table,
+                    TableId::NavalCombatParticipants
+                        | TableId::NavalCombatTransfers
+                        | TableId::NavalResults
+                        | TableId::NavalResultMembers
+                        | TableId::NavalResultCountries
+                        | TableId::NavalTransferUnits
+                        | TableId::NavalAccidentReports
+                ) && (shown.naval_missions || !matches!(table, TableId::NavalCombatDetails | TableId::NavalCombatShips))
+            });
+        }
+        if !shown.bases {
+            tables.retain(|table| !AIR_DEFERRED_BY_KEY.contains(table));
+        } else if left_out.has(Kinds::BASES) && left_out.has(Kinds::AIR_MISSIONS) {
+            tables.retain(|table| {
+                !matches!(
+                    table,
+                    TableId::AirBaseRegistrations
+                        | TableId::AirReferenceWitnesses
+                        | TableId::AirRegionalMissions
+                        | TableId::AceRangeInputs
+                )
+            });
+        }
+        if !shown.land_combats && !shown.units && !shown.bases && !shown.naval_missions {
             tables.retain(|&table| table != TableId::LandCombats);
         }
     }
+    tables.sort_unstable_by_key(|table| table.index());
+    tables.dedup();
     tables
 }
 
@@ -265,8 +501,8 @@ pub struct Ask {
 }
 
 impl Ask {
-    fn need(&self, defines: &viewer_counter_kit::CounterDefines) -> Need {
-        Need { air_missions: false, by_key: self.camera.free().is_none(), shown: self.shown(defines) }
+    fn need(&self, defines: &viewer_counter_kit::CounterDefines, hovers: bool) -> Need {
+        Need { air_missions: false, by_key: self.camera.free().is_none(), shown: self.shown(defines), hovers }
     }
 
     pub fn shown(&self, defines: &viewer_counter_kit::CounterDefines) -> Shown {
@@ -383,8 +619,6 @@ struct Tabled {
     left_out: Kinds,
     labels: bool,
     need: Need,
-    raids: Option<usize>,
-    raid_admission: RaidAdmission,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -847,6 +1081,16 @@ impl Overlay {
         self.offered.as_ref().is_some_and(|offered| offered != &Offered::of(layers, branch))
     }
 
+    pub fn offered_tables_stale(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
+        self.offered.as_ref().is_some_and(|offered| {
+            let now = Offered::of(layers, branch);
+            offered.published != now.published
+                || offered.draws != now.draws
+                || offered.left != now.left
+                || offered.labels != now.labels
+        })
+    }
+
     pub fn tables(&self) -> Option<&Arc<OverlayTables>> {
         self.tables.as_ref()
     }
@@ -979,24 +1223,45 @@ impl Overlay {
         let tables = self.content.tables;
         store.use_columns(TableId::VariantDefinitions);
         let initial_learned = overlay_learned();
-        let mut initial_declared = overlay_tables();
-        initial_declared.extend(BASE_DEFERRED_EXTRAS.iter().copied());
+        let initial_wide = false;
+        let (initial_shown, initial_by_key) = self.ask.as_ref().map_or((Shown::EVERY, false), |ask| {
+            let need = ask.need(&self.content.counters.defines, has_interactive_target(&ask.view));
+            (need.shown, need.by_key)
+        });
+        let initial_tooltips = false;
+        let mut initial_declared = declared_for(initial_shown, initial_by_key, false, false, Kinds::default());
         initial_declared.extend(initial_learned.iter().copied());
         initial_declared.sort_unstable_by_key(|table| table.index());
         initial_declared.dedup();
-        let initial_needs: Vec<RowNeed> = initial_declared.iter().copied().map(RowNeed::every).collect();
+        let initial_modifier_narrow = initial_by_key && !initial_learned.contains(&TableId::ModifierDefinitions);
+        let initial_naval_tf_narrow = !initial_shown.naval_missions && !initial_learned.contains(&TableId::NavalMissionTaskForces);
+        let initial_needs: Vec<RowNeed> = initial_declared
+            .iter()
+            .copied()
+            .map(|table| overlay_need(table, initial_wide, initial_tooltips, Kinds::default(), initial_modifier_narrow, initial_naval_tf_narrow))
+            .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
+        rows.set_lagging(true);
         let maker = Maker {
             content: Arc::clone(&self.content),
             shared: Arc::clone(&self.shared),
             rows: Arc::clone(&rows),
             declared: initial_declared,
             learned: initial_learned,
-            shown: Shown::EVERY,
-            by_key: false,
+            hover_learned: Vec::new(),
+            weather_wide: initial_wide,
+            weather_tooltips: initial_tooltips,
+            hover_weather_wide: false,
+            hover_weather_tooltips: false,
+            interactive: false,
+            shown: initial_shown,
+            by_key: initial_by_key,
             left_radar: false,
+            operatives: false,
+            declared_left_out: Kinds::default(),
             tables: None,
             tabled: None,
+            tabled_raids: None,
             tabled_count: 0,
             published_tables: None,
             laying: None,
@@ -1192,17 +1457,39 @@ enum TablesBuilt {
     Refused,
 }
 
+fn has_interactive_target(view: &CounterView) -> bool {
+    !view.selected.is_empty()
+        || !view.air_selected.is_empty()
+        || !view.air_bases.is_empty()
+        || !view.fleets_selected.is_empty()
+        || view.hovered.is_some()
+        || view.pressed.is_some()
+        || view.plate_hovered.is_some()
+        || view.raid_details.is_some()
+        || view.raid_hovered.is_some()
+        || view.pointed_province.is_some()
+}
+
 struct Maker {
     content: Arc<Content>,
     shared: Arc<Shared>,
     rows: Arc<views::Reader>,
     declared: Vec<TableId>,
     learned: Vec<TableId>,
+    hover_learned: Vec<TableId>,
+    weather_wide: bool,
+    weather_tooltips: bool,
+    hover_weather_wide: bool,
+    hover_weather_tooltips: bool,
+    interactive: bool,
     shown: Shown,
     by_key: bool,
     left_radar: bool,
+    operatives: bool,
+    declared_left_out: Kinds,
     tables: Option<OverlayTables>,
     tabled: Option<Tabled>,
+    tabled_raids: Option<(Option<usize>, RaidAdmission)>,
     tabled_count: u64,
     published_tables: Option<(u64, u64, Hour, Choice)>,
     laying: Option<(usize, Arc<Presentation>)>,
@@ -1237,7 +1524,7 @@ impl Maker {
 
     fn cycle(&mut self, mut want: Wanted) {
         if self.carried.take(&mut want) {
-            (self.tables, self.tabled, self.laid, self.published_tables) = (None, None, None, None);
+            (self.tables, self.tabled, self.tabled_raids, self.laid, self.published_tables) = (None, None, None, None, None);
         }
         let mut loading = Vec::new();
         let made = self.make(&want, &mut loading);
@@ -1262,8 +1549,14 @@ impl Maker {
 
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
         let _stage = viewer_runtime::load_record::stage("overlay.make");
-        let need = want.ask.need(&self.content.counters.defines);
-        self.declare(need.shown, need.by_key, want.left.radar);
+        let interactive = has_interactive_target(&want.ask.view);
+        let need = want.ask.need(&self.content.counters.defines, interactive);
+        let published_kinds = want.published.kinds();
+        let effective_left_out = Kinds::ALL
+            .into_iter()
+            .filter(|&kind| self.left_out.has(kind) || (want.draws.has(kind) && published_kinds.has(kind)))
+            .fold(Kinds::default(), Kinds::with);
+        self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, effective_left_out, interactive);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
@@ -1276,16 +1569,27 @@ impl Maker {
             perspective: want.perspective.clone(),
             vision: Arc::as_ptr(&want.vision) as usize,
             engaged: want.engaged.as_deref().is_some_and(|index| index.covers(rows.branch, rows.hour)),
-            left_out: self.left_out,
+            left_out: effective_left_out,
             labels: want.labels,
-            need: want.ask.need(&self.content.counters.defines),
-            raids: want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
-            raid_admission: want.raid_admission,
+            need,
         };
+        let raids_key = (
+            want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
+            want.raid_admission,
+        );
         let status = if self.tabled.as_ref() == Some(&tabled) {
+            if self.tabled_raids != Some(raids_key) {
+                if let Some(tables) = self.tables.as_mut() {
+                    let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
+                    let next = want.raid_admission.carry(raids, rows.branch, rows.hour, tables.ours());
+                    tables.set_raids(next);
+                    self.tabled_count += 1;
+                }
+                self.tabled_raids = Some(raids_key);
+            }
             TablesBuilt::Ready
         } else {
-            self.make_tables(want, &rows, &tabled, loading)
+            self.make_tables(want, &rows, &tabled, raids_key, loading)
         };
         match status {
             TablesBuilt::Ready if self.tables.is_some() => {}
@@ -1364,32 +1668,118 @@ impl Maker {
         format!("{held}, {} made for it, {} tables read, {} declared", self.rows.published(), self.rows.reads(), self.declared.len())
     }
 
-    fn learn(&mut self, missed: &[TableId]) {
-        remember_overlay_learned(missed);
-        let before = self.learned.len();
-        self.learned.extend(missed.iter().copied());
-        self.learned.sort_unstable_by_key(|table| table.index());
-        self.learned.dedup();
-        if self.learned.len() != before {
-            self.declare_now(self.shown, self.by_key, self.left_radar);
+    fn learn(&mut self, missed: &[TableId], hover: bool) {
+        let already_weather = self.declared.contains(&TableId::WeatherProvinces);
+        let was_wide = self.weather_wide || self.hover_weather_wide;
+        let was_tooltips = self.weather_tooltips || self.hover_weather_tooltips;
+        if already_weather && missed.contains(&TableId::WeatherProvinces) {
+            if hover {
+                if !was_tooltips {
+                    self.hover_weather_tooltips = true;
+                } else {
+                    self.hover_weather_wide = true;
+                }
+            } else if !self.weather_tooltips {
+                self.weather_tooltips = true;
+            } else {
+                self.weather_wide = true;
+            }
+        }
+        if !hover {
+            remember_overlay_learned(missed);
+        }
+        let now_wide = self.weather_wide || self.hover_weather_wide;
+        let now_tooltips = self.weather_tooltips || self.hover_weather_tooltips;
+        let already_declared_miss = missed.iter().any(|t| self.declared.contains(t));
+        let target = if hover { &mut self.hover_learned } else { &mut self.learned };
+        let before = target.len();
+        target.extend(missed.iter().copied());
+        target.sort_unstable_by_key(|table| table.index());
+        target.dedup();
+        if target.len() != before || now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
+            if now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
+                self.declared.clear();
+            }
+            self.declare_now(self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out, false);
         }
     }
 
-    fn declare(&mut self, shown: Shown, by_key: bool, left_radar: bool) {
-        if (self.shown, self.by_key, self.left_radar) != (shown, by_key, left_radar) {
-            self.declare_now(shown, by_key, left_radar);
+    fn declare(&mut self, shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds, interactive: bool) {
+        let drop_hover = !interactive
+            && (!self.hover_learned.is_empty() || self.hover_weather_tooltips || self.hover_weather_wide);
+        if (self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out, self.interactive)
+            != (shown, by_key, left_radar, operatives, left_out, interactive)
+            || drop_hover
+        {
+            let prune = left_out != self.declared_left_out || shown != self.shown;
+            if drop_hover {
+                self.hover_learned.clear();
+                self.hover_weather_tooltips = false;
+                self.hover_weather_wide = false;
+                self.declared.clear();
+            }
+            self.interactive = interactive;
+            self.declare_now(shown, by_key, left_radar, operatives, left_out, prune);
         }
     }
 
-    fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool) {
-        let mut tables = declared_for(shown, by_key, left_radar);
+    fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool, operatives: bool, left_out: Kinds, prune: bool) {
+        if prune {
+            let no_land = !shown.units || left_out.has(Kinds::LAND);
+            let no_guns = !shown.units || left_out.has(Kinds::GUNS);
+            let no_land_markers = !shown.land_combats || left_out.has(Kinds::LAND_MARKERS);
+            let no_bases = !shown.bases || left_out.has(Kinds::BASES);
+            let no_naval_markers = left_out.has(Kinds::NAVAL_MARKERS);
+            let no_naval = !shown.naval_missions && !shown.units;
+            if no_land && self.weather_tooltips {
+                self.weather_tooltips = false;
+                self.declared.clear();
+            }
+            self.learned.retain(|&t| {
+                !(no_land && (LAND_UNIT_COUNTERS.contains(&t) || ALWAYS_DEFERRED_BY_KEY.contains(&t) || TOOLTIP_ONLY_TABLES.contains(&t)))
+                    && !(no_guns && GUN_COUNTERS.contains(&t))
+                    && !(no_land_markers && LAND_COMBATS.contains(&t))
+                    && !(no_bases && (BASE_ICONS.contains(&t) || AIR_LOOKUPS.contains(&t) || AIR_DEFERRED_BY_KEY.contains(&t)))
+                    && !(no_naval_markers && (NAVAL_MARKER_TABLES.contains(&t) || NAVAL_DEFERRED_BY_KEY.contains(&t)))
+                    && !(no_naval && (NAVAL_MISSIONS.contains(&t) || NAVAL_LOOKUPS.contains(&t) || NAVAL_DEFERRED_BY_KEY.contains(&t)))
+            });
+        }
+        let mut tables = declared_for(shown, by_key, left_radar, operatives, left_out);
+        if left_out.has(Kinds::GUNS) && shown.units && !tables.contains(&TableId::RailwayGunCounterInputs) {
+            tables.push(TableId::RailwayGunCounterInputs);
+        }
         tables.extend(self.learned.iter().copied());
+        tables.extend(self.hover_learned.iter().copied());
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
-        (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
-        if self.declared != tables {
+        let prev_left_out = self.declared_left_out;
+        (self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out) = (shown, by_key, left_radar, operatives, left_out);
+        let tooltips = self.weather_tooltips || self.hover_weather_tooltips;
+        if self.declared != tables || prev_left_out != left_out {
+            let weather_wide = self.weather_wide || self.hover_weather_wide;
+            let guns_learned = self.learned.contains(&TableId::RailwayGunCounterInputs)
+                || self.hover_learned.contains(&TableId::RailwayGunCounterInputs);
+            let effective_left_for_guns = if guns_learned {
+                Kinds::ALL
+                    .into_iter()
+                    .filter(|&k| k != Kinds::GUNS && left_out.has(k))
+                    .fold(Kinds::default(), Kinds::with)
+            } else {
+                left_out
+            };
+            let modifier_narrow = by_key
+                && !self.learned.contains(&TableId::ModifierDefinitions)
+                && !self.hover_learned.contains(&TableId::ModifierDefinitions);
+            let naval_tf_narrow = !shown.naval_missions
+                && !self.learned.contains(&TableId::NavalMissionTaskForces)
+                && !self.hover_learned.contains(&TableId::NavalMissionTaskForces);
+            let needs: Vec<RowNeed> = tables
+                .iter()
+                .copied()
+                .map(|table| overlay_need(table, weather_wide, tooltips, effective_left_for_guns, modifier_narrow, naval_tf_narrow))
+                .collect();
             let held = lock(&self.shared.held);
-            self.rows.declare_only(&tables);
+            self.rows.declare_only_needs(&needs);
             self.declared = tables;
             drop(held);
             self.shared.signal.notify_all();
@@ -1405,7 +1795,7 @@ impl Maker {
         held.stop || held.want.as_ref().is_some_and(|newer| newer.generation != want.generation || newer.stamp > want.stamp)
     }
 
-    fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, loading: &mut Vec<String>) -> TablesBuilt {
+    fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, raids_key: (Option<usize>, RaidAdmission), loading: &mut Vec<String>) -> TablesBuilt {
         let at = crate::document::Hour::new(&self.content, rows, 0.0).with_air_rosters(Some(Arc::clone(&want.ask.rosters)));
         let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
         let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
@@ -1414,7 +1804,7 @@ impl Maker {
             at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, want.raid_admission, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
         });
         if !missed.is_empty() {
-            self.learn(&missed);
+            self.learn(&missed, false);
             if want.whole {
                 loading.push(format!("The overlay's tables at hour {} read tables its rows do not hold: {missed:?}", rows.hour));
             }
@@ -1424,6 +1814,7 @@ impl Maker {
             Ok(tables) => {
                 self.tables = Some(tables);
                 self.tabled = Some(tabled.clone());
+                self.tabled_raids = Some(raids_key);
                 self.tabled_count += 1;
                 viewer_runtime::view_record::add("overlay", "tables_built", 1);
                 TablesBuilt::Ready
@@ -1489,7 +1880,7 @@ impl Maker {
         let made = at.prepare_overlay_at(ask.camera, ask.pixels, ask.ui_scale, tables, &view, &read);
         let missed = read.missed();
         if !missed.is_empty() {
-            self.learn(&missed);
+            self.learn(&missed, has_interactive_target(&want.ask.view));
             self.laid = None;
             viewer_runtime::redraws::note("missed.full", 1);
             return LayOutcome::MissingTables(missed);
@@ -1680,6 +2071,10 @@ impl Overlaying<Products> for Overlay {
         Overlay::offered_stale(self, layers, branch)
     }
 
+    fn offered_tables_stale(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
+        Overlay::offered_tables_stale(self, layers, branch)
+    }
+
     fn exact_products_match(&self, layers: LayerParts<'_>, branch: Option<BranchId>) -> bool {
         if layers.registered::<viewer_layers_political::scripts::Scripts>().is_none() {
             return true;
@@ -1833,7 +2228,7 @@ mod tests {
             let (_, radar) = replay_frame::frame::discovering(|| radar_symbols::Field::read(&frame, 2, heights(), &centers));
             let read: Vec<(&str, Vec<TableId>)> = [("intel icons", intel), ("air orders", orders), ("air ranges", ranges), ("radar", radar)].into_iter().filter(|(_, read)| !read.is_empty()).collect();
             assert!(read.is_empty(), "with {shown:?} the overlay reads tables it did not declare: {read:?}");
-            let keyed = frame_with(&declared_for(shown, true, false));
+            let keyed = frame_with(&declared_for(shown, true, false, true, Kinds::default()));
             let (_, missed) = replay_frame::frame::discovering(|| intel_icons::icons(&assets, &raids, &keyed, 2, &localisation, "english"));
             assert!(missed.is_empty(), "with {shown:?} and no independent intel layer, keyed overlays need {missed:?}");
         }

@@ -404,6 +404,21 @@ impl Plane {
         }
     }
 
+    pub fn put_number_deltas(&mut self, ordinals: &[u32], states: &[u8], deltas: &[i64], missing: impl Fn(u8, i64) -> Option<u32>) {
+        if let Some(top) = ordinals.iter().copied().max() {
+            self.grow(top as usize + 1);
+        }
+        self.touched.note(ordinals);
+        let Plane { words, states: to_states, reasons, .. } = self;
+        match words {
+            Words::One(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u8), |d| d as u8, &missing),
+            Words::Two(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u16), |d| d as u16, &missing),
+            Words::Four(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u32), |d| d as u32, &missing),
+            Words::Eight(to) => put_deltas_fixed(to, to_states, reasons, ordinals, states, deltas, |prev, d| prev.wrapping_add(d as u64), |d| d as u64, &missing),
+            Words::Var(_) => {}
+        }
+    }
+
     pub fn assign(&mut self, from: &Plane) {
         #[cfg(test)]
         crate::counts::reset();
@@ -471,6 +486,79 @@ impl Plane {
         }
     }
 
+    pub fn extend_plain_numbers(&mut self, states: &[u8], numbers: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        let start = self.states.len();
+        self.states.extend_from_slice(states);
+        self.words.extend(numbers, word);
+        if states.iter().all(|&state| state == VALUE) {
+            return;
+        }
+        for (at, (&state, &number)) in states.iter().zip(numbers).enumerate() {
+            if state != VALUE {
+                if let Some(reason) = missing(state, number) {
+                    self.states[start + at] = MISSING;
+                    self.words.set(start + at, 0);
+                    self.set_reason((start + at) as u32, reason);
+                } else if number != 0 {
+                    self.words.set(start + at, 0);
+                }
+            }
+        }
+    }
+
+    pub fn extend_bytes_bulk(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)], missing: impl Fn(u8, i64) -> Option<u32>) {
+        let start = self.states.len();
+        let heap_base = self.heap.len() as u64;
+        self.heap.extend_from_slice(heap);
+        self.states.extend_from_slice(states);
+        if let Words::Var(dst) = &mut self.words {
+            dst.reserve(states.len());
+            let mut missing_reasons: Vec<(u32, u32)> = Vec::new();
+            for (at, (&state, &idx)) in states.iter().zip(indices).enumerate() {
+                if state == VALUE {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    dst.push(Span { at: heap_base + u64::from(off), len });
+                } else {
+                    dst.push(Span { at: 0, len: 0 });
+                    if let Some(reason) = missing(state, idx) {
+                        missing_reasons.push(((start + at) as u32, reason));
+                    }
+                }
+            }
+            for (ord, reason) in missing_reasons {
+                self.set_reason(ord, reason);
+            }
+        }
+    }
+
+    pub fn extend_bytes_bulk_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)], missing: impl Fn(u8, i64) -> Option<u32>) {
+        if !self.states.is_empty() || !self.heap.is_empty() {
+            self.extend_bytes_bulk(&states, indices, &heap, spans, missing);
+            return;
+        }
+        self.heap = heap;
+        self.states = states;
+        if let Words::Var(dst) = &mut self.words {
+            let n = self.states.len();
+            dst.reserve(n);
+            let mut missing_reasons: Vec<(u32, u32)> = Vec::new();
+            for (at, (&state, &idx)) in self.states.iter().zip(indices).enumerate() {
+                if state == VALUE {
+                    let (off, len) = spans.get(idx as usize).copied().unwrap_or((0, 0));
+                    dst.push(Span { at: u64::from(off), len });
+                } else {
+                    dst.push(Span { at: 0, len: 0 });
+                    if let Some(reason) = missing(state, idx) {
+                        missing_reasons.push((at as u32, reason));
+                    }
+                }
+            }
+            for (ord, reason) in missing_reasons {
+                self.set_reason(ord, reason);
+            }
+        }
+    }
+
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         let span = Span { at: self.heap.len() as u64, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) };
         self.heap.extend_from_slice(bytes);
@@ -501,6 +589,12 @@ impl Plane {
         self.garbage += held.len as usize;
         spans[ordinal] = Span { at: self.heap.len() as u64, len };
         self.heap.extend_from_slice(bytes);
+        if self.heap.len() > (COMPACT_FLOOR << 2) && self.garbage * 3 > self.heap.len() * 2 {
+            self.compact();
+        }
+    }
+
+    pub(crate) fn compact_if_bloated(&mut self) {
         if self.heap.len() > COMPACT_FLOOR && self.garbage * 2 > self.heap.len() {
             self.compact();
         }
@@ -827,6 +921,41 @@ fn put_fixed<T: Copy>(
                 if before == MISSING {
                     clear_reason(reasons, ordinal);
                 }
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "the plane's three parts, a change run's delta parts and width ops, split so each is borrowed once")]
+fn put_deltas_fixed<T: Copy>(
+    to: &mut [T],
+    to_states: &mut [u8],
+    reasons: &mut Vec<(u32, u32)>,
+    ordinals: &[u32],
+    states: &[u8],
+    deltas: &[i64],
+    add: impl Fn(T, i64) -> T,
+    from: impl Fn(i64) -> T,
+    missing: impl Fn(u8, i64) -> Option<u32>,
+) {
+    let mut delta = deltas.iter();
+    for (&ordinal, &state) in ordinals.iter().zip(states) {
+        let at = ordinal as usize;
+        let raw = if state <= MISSING { delta.next().copied().unwrap_or(0) } else { 0 };
+        let before = to_states[at];
+        if state == VALUE {
+            to[at] = if before == VALUE { add(to[at], raw) } else { from(raw) };
+            to_states[at] = VALUE;
+            if before == MISSING {
+                clear_reason(reasons, ordinal);
+            }
+        } else if let Some(reason) = missing(state, raw) {
+            to_states[at] = MISSING;
+            set_reason(reasons, ordinal, reason);
+        } else {
+            to_states[at] = state;
+            if before == MISSING {
+                clear_reason(reasons, ordinal);
             }
         }
     }

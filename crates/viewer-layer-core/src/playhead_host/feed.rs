@@ -542,7 +542,9 @@ impl ReaderFeed {
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {
             if self.tables.hour() == Some(head) {
-                if let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref()) {
+                if playing
+                    && let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref())
+                {
                     let essential_decl = self.essential_declared(scope.essential);
                     ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                 }
@@ -556,7 +558,7 @@ impl ReaderFeed {
                     if self.deferred_cooldown > 0 {
                         self.deferred_cooldown -= 1;
                     }
-                    if let Some(ahead) = self.ahead.as_ref() {
+                    if playing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
@@ -564,8 +566,92 @@ impl ReaderFeed {
                 }
             }
         }
-        if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
-            match engaged.fill(self.tables.reader(), self.tables.line(), self.branch, head, &self.generation, deadline) {
+        let can_use_ahead = !sought
+            && playing
+            && scope.is_some()
+            && shown.is_some_and(|from| from < head)
+            && self.ahead.is_some();
+        if can_use_ahead {
+            if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
+                match engaged.fill(self.tables.reader(), self.tables.line(), self.branch, head, &self.generation, deadline) {
+                    Ok(()) => self.engaged_at = Some(head),
+                    Err(Unread::NotReady) => {
+                        return Ok(Fed::Late);
+                    }
+                    Err(unread) => return Err(unreadable(head, &unread)),
+                }
+            }
+            if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
+                let require_snapshot = self.tables.uniform_hour(scope.essential) != Some(from);
+                let essential_decl = self.essential_declared(scope.essential);
+                let (rev, line_id) = (self.tables.reader().revision(), self.tables.line().id);
+                if let Some(prepared) = ahead.take(rev, line_id, from, head, stride, &essential_decl, &moving_list, require_snapshot, deadline) {
+                    let mut steps = Vec::with_capacity(prepared.len() + 1);
+                    let mut reset = BTreeSet::new();
+                    let mut moved = MovedHours::default();
+                    let mut missing_moved = false;
+                    self.tables.lend(mirrors);
+                    for item in prepared {
+                        self.tables.apply_prepared(item.to, &item.step, item.resets, notes, &item.tables);
+                        reset.extend(item.reset_indices);
+                        match item.moved {
+                            Some(part) => moved.extend(&part),
+                            None => missing_moved = true,
+                        }
+                        steps.push(item.step);
+                    }
+                    let mut behind = self.tables.behind();
+                    self.tables.lend(mirrors);
+                    if missing_moved
+                        && let Some((layers, reads, ready)) = moving
+                        && let Ok(fallback) = super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline)
+                    {
+                        moved = fallback;
+                    }
+                    #[cfg(test)]
+                    {
+                        self.ahead_hits += 1;
+                    }
+                    if let Some(ahead) = self.ahead.as_ref() {
+                        ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list, false);
+                    }
+                    let mut widened = BTreeSet::new();
+                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
+                    return Ok(Fed::Took {
+                        steps,
+                        epoch,
+                        reset: Some(reset.into_iter().collect()),
+                        widened: widened.into_iter().collect(),
+                        moved,
+                        behind: behind.into_iter().collect(),
+                        essential_behind: false,
+                        sought: false,
+                    });
+                }
+            }
+        }
+        let only = scope.as_ref().map(|scope| scope.essential);
+        self.tables.lend(mirrors);
+        let (engaged_res, moved) = if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
+            let reader = self.tables.reader().clone();
+            let line = self.tables.line().clone();
+            let branch = self.branch;
+            let generation = &self.generation;
+            let tables = &mut self.tables;
+            std::thread::scope(|s| {
+                let handle = job_priority::spawn_in(s, move || {
+                    engaged.fill(&reader, &line, branch, head, generation, deadline)
+                });
+                let moved = tables.advance_with(head, generation, deadline, notes, only, &moving_list, sought);
+                let engaged_res = handle.join().expect("engaged fill thread");
+                (Some(engaged_res), moved)
+            })
+        } else {
+            (None, self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought))
+        };
+        self.tables.lend(mirrors);
+        if let Some(engaged_res) = engaged_res {
+            match engaged_res {
                 Ok(()) => self.engaged_at = Some(head),
                 Err(Unread::NotReady) => {
                     return Ok(Fed::Late);
@@ -573,58 +659,6 @@ impl ReaderFeed {
                 Err(unread) => return Err(unreadable(head, &unread)),
             }
         }
-        if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
-            let require_snapshot = self.tables.uniform_hour(scope.essential) != Some(from);
-            let essential_decl = self.essential_declared(scope.essential);
-            let (rev, line_id) = (self.tables.reader().revision(), self.tables.line().id);
-            if let Some(prepared) = ahead.take(rev, line_id, from, head, stride, &essential_decl, &moving_list, require_snapshot, deadline) {
-                let mut steps = Vec::with_capacity(prepared.len() + 1);
-                let mut reset = BTreeSet::new();
-                let mut moved = MovedHours::default();
-                let mut missing_moved = false;
-                self.tables.lend(mirrors);
-                for item in prepared {
-                    self.tables.apply_prepared(item.to, &item.step, item.resets, notes, &item.tables);
-                    reset.extend(item.reset_indices);
-                    match item.moved {
-                        Some(part) => moved.extend(&part),
-                        None => missing_moved = true,
-                    }
-                    steps.push(item.step);
-                }
-                let mut behind = self.tables.behind();
-                self.tables.lend(mirrors);
-                if missing_moved
-                    && let Some((layers, reads, ready)) = moving
-                    && let Ok(fallback) = super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline)
-                {
-                    moved = fallback;
-                }
-                #[cfg(test)]
-                {
-                    self.ahead_hits += 1;
-                }
-                if let Some(ahead) = self.ahead.as_ref() {
-                    ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list, false);
-                }
-                let mut widened = BTreeSet::new();
-                self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
-                return Ok(Fed::Took {
-                    steps,
-                    epoch,
-                    reset: Some(reset.into_iter().collect()),
-                    widened: widened.into_iter().collect(),
-                    moved,
-                    behind: behind.into_iter().collect(),
-                    essential_behind: false,
-                    sought: false,
-                });
-            }
-        }
-        let only = scope.as_ref().map(|scope| scope.essential);
-        self.tables.lend(mirrors);
-        let moved = self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought);
-        self.tables.lend(mirrors);
         #[cfg(test)]
         {
             self.sync_reads += 1;
@@ -657,7 +691,7 @@ impl ReaderFeed {
             }
             Moved::Same => {
                 if let Some(scope) = scope.as_ref() {
-                    if let Some(ahead) = self.ahead.as_ref() {
+                    if playing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
@@ -685,7 +719,9 @@ impl ReaderFeed {
                 let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
                 let same = shown == Some(head) && !sought;
                 let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
-                if let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref()) {
+                if !sought
+                    && let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref())
+                {
                     let essential_decl = self.essential_declared(scope.essential);
                     ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                 }
@@ -718,7 +754,9 @@ impl ReaderFeed {
                     }
                 };
                 let mut steps = vec![step];
-                if let Some(scope) = scope.as_ref().filter(|_| !essential_behind) {
+                if !sought
+                    && let Some(scope) = scope.as_ref().filter(|_| !essential_behind)
+                {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);

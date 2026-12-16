@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::batch::{Ctx, Placed, Scope, filter, has_values};
+use rayon::prelude::*;
+
+use crate::batch::{Ctx, EntryRef, Placed, Scope, filter, has_values};
 use crate::plane::{Plane, VALUE};
 use crate::reader::unreadable;
 use crate::source::{Chunks, Epoch, RunInfo, TableInfo};
@@ -106,11 +108,16 @@ pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Resul
 pub struct TableMaskChanges {
     branch: replay_frame::BranchId,
     changes: [Option<u64>; replay_frame::rows::TABLE_COUNT],
+    sampled: [Option<crate::Sampled>; replay_frame::rows::TABLE_COUNT],
 }
 
 impl TableMaskChanges {
     fn all(branch: replay_frame::BranchId) -> Self {
-        Self { branch, changes: [None; replay_frame::rows::TABLE_COUNT] }
+        Self {
+            branch,
+            changes: [None; replay_frame::rows::TABLE_COUNT],
+            sampled: [None; replay_frame::rows::TABLE_COUNT],
+        }
     }
 
     pub fn branch(&self) -> replay_frame::BranchId {
@@ -120,12 +127,16 @@ impl TableMaskChanges {
     pub fn changed_fields(&self, table: replay_frame::rows::TableId) -> Option<u64> {
         self.changes[table.index()]
     }
+
+    pub fn sampled(&self, table: replay_frame::rows::TableId) -> Option<crate::Sampled> {
+        self.sampled[table.index()]
+    }
 }
 
 pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64)]) -> Result<TableMaskChanges, Refusal> {
     let placed = ctx.place(to)?;
     let branch = placed.line.branch;
-    if from.revision != to.revision || from.line != to.line || from.hour > to.hour {
+    if from.revision != to.revision || from.line != to.line {
         return Ok(TableMaskChanges::all(branch));
     }
     let Ok(before) = ctx.place(from) else {
@@ -134,7 +145,7 @@ pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64
     if before.index != placed.index {
         return Ok(TableMaskChanges::all(branch));
     }
-    let (low, high) = (from.hour, to.hour);
+    let (low, high, _) = ordered(from.hour, to.hour);
     let run = placed.stretch.run;
     let mut out = TableMaskChanges::all(branch);
     for &(table, mask) in watched {
@@ -182,6 +193,7 @@ pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64
             }
         }
         out.changes[recorded.index()] = Some(changed);
+        out.sampled[recorded.index()] = crate::reads::column_sampled(ctx, run, info, to.hour, placed.stretch.first);
     }
     Ok(out)
 }
@@ -237,16 +249,41 @@ pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Move
     }
     let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
     let keys = ctx.keys(run, column.table)?;
-    let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, low)?;
-    let mut start = epoch.changes.through(low);
-    if (epoch.last >= high || entry.last >= held.last) && epoch.changes.hours.get(start).is_none_or(|&hour| hour > high) {
+    let mut entries: Vec<EntryRef> = Vec::new();
+    let mut entry = ctx.entry(held, info, column, low)?;
+    loop {
+        let last = entry.last;
+        entries.push(entry);
+        if last >= high || last >= held.last {
+            break;
+        }
+        entry = ctx.entry(held, info, column, last + 1)?;
+        if entry.first > high {
+            break;
+        }
+    }
+    const EPOCH_WAVE: usize = 16;
+    let first_epoch = ctx.epoch(run, column, &entries[0])?;
+    let start = first_epoch.changes.through(low);
+    if entries.len() == 1 && first_epoch.changes.hours.get(start).is_none_or(|&hour| hour > high) {
         return Ok(Moves::Set(set));
     }
     let mut now = Plane::new(kind);
-    now.assign(&epoch.snapshot);
-    now.apply(&epoch.changes, 0..start);
-    loop {
-        for change in start..epoch.changes.len() {
+    now.assign(&first_epoch.snapshot);
+    now.apply(&first_epoch.changes, 0..start);
+    let mut apply_epoch = |epoch: &Epoch, start_at: usize, is_first: bool| {
+        if !is_first {
+            for ordinal in 0..now.len().max(epoch.snapshot.len()) {
+                let cell = epoch.snapshot.cell(ordinal);
+                if cell != now.cell(ordinal)
+                    && let Some(key) = keys.key(ordinal)
+                {
+                    set.push((epoch.first, key, cell.into_owned()));
+                }
+            }
+            now.assign(&epoch.snapshot);
+        }
+        for change in start_at..epoch.changes.len() {
             let hour = epoch.changes.hours[change];
             if hour > high {
                 break;
@@ -261,24 +298,24 @@ pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Move
             }
             now.apply(&epoch.changes, change..change + 1);
         }
-        if epoch.last >= high || entry.last >= held.last {
-            break;
-        }
-        entry = ctx.entry(held, info, column, entry.last + 1)?;
-        epoch = ctx.epoch(run, column, &entry)?;
-        if epoch.first > high {
-            break;
-        }
-        for ordinal in 0..now.len().max(epoch.snapshot.len()) {
-            let cell = epoch.snapshot.cell(ordinal);
-            if cell != now.cell(ordinal)
-                && let Some(key) = keys.key(ordinal)
-            {
-                set.push((epoch.first, key, cell.into_owned()));
+    };
+    apply_epoch(&first_epoch, start, true);
+    drop(first_epoch);
+    let rest = &entries[1..];
+    for wave in rest.chunks(EPOCH_WAVE) {
+        let epochs: Vec<Arc<Epoch>> = if ctx.inner.threads.spread(wave.len(), ctx.inner.inline) {
+            ctx.inner
+                .threads
+                .run(|| wave.par_iter().with_max_len(1).map(|entry| ctx.epoch(run, column, entry)).collect::<Result<Vec<_>, _>>())?
+        } else {
+            wave.iter().map(|entry| ctx.epoch(run, column, entry)).collect::<Result<Vec<_>, _>>()?
+        };
+        for epoch in epochs {
+            if epoch.first > high {
+                break;
             }
+            apply_epoch(&epoch, 0, false);
         }
-        now.assign(&epoch.snapshot);
-        start = 0;
     }
     Ok(Moves::Set(set))
 }

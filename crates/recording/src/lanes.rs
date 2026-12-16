@@ -127,7 +127,7 @@ impl Buffer {
                 }
                 applied = Some(target - self.cursor);
             } else if self.epoch == Some(first) && !self.decoding && target <= self.cursor && self.undo.valid && self.undo.len() == self.cursor {
-                plane.track(None);
+                plane.track(from);
                 plane.track_events(None);
                 plane.revert(&mut self.undo, target);
                 applied = Some(self.cursor - target);
@@ -153,7 +153,7 @@ impl Buffer {
             self.cursor = target;
             Ok(())
         } else if self.epoch == Some(first) && self.decoding && hour < self.hour && self.undo.valid {
-            plane.track(None);
+            plane.track(from);
             plane.track_events(None);
             let undone = plane.revert_to_hour(&mut self.undo, hour);
             if undone > 0 {
@@ -209,6 +209,7 @@ impl Buffer {
             })
         };
         work.count(rebuilt, applied.unwrap_or_else(|| plane.touched()), plane);
+        plane.compact_if_bloated();
         match moved {
             Ok(()) => {
                 if self.decoding {

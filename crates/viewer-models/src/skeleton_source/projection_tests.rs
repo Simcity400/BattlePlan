@@ -247,6 +247,7 @@ fn expected_add(
         convoy_radius: None,
         attachments: usize::from(name == "cavalry"),
         cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+        pick_shape: None,
     });
     if name == "fallen" {
         *library

@@ -16,7 +16,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 mod at_hour;
 
 pub use at_hour::{Marks, Names, Touched, Visited};
-pub(crate) use at_hour::MirrorTexts;
+pub(crate) use at_hour::{MirrorTexts, PendingFill};
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
@@ -133,6 +133,16 @@ enum Cells {
 }
 
 impl Cells {
+    fn empty_like(&self) -> Self {
+        match self {
+            Self::W1(_) => Self::W1(Vec::new()),
+            Self::W2(_) => Self::W2(Vec::new()),
+            Self::W4(_) => Self::W4(Vec::new()),
+            Self::W8(_) => Self::W8(Vec::new()),
+            Self::Lists(_) => Self::Lists(Vec::new()),
+        }
+    }
+
     fn new(kind: Kind) -> Self {
         match kind {
             Kind::U8 | Kind::I8 | Kind::Bool => Self::W1(Vec::new()),
@@ -279,6 +289,10 @@ struct Column {
 }
 
 impl Column {
+    fn empty_like(&self) -> Self {
+        Self { index: self.index, named: self.named, cells: self.cells.empty_like(), missing: None, unrecorded: None, lists: 0 }
+    }
+
     fn new(index: usize, kind: Kind) -> Self {
         Self { index, named: kind == Kind::Bytes, cells: Cells::new(kind), missing: None, unrecorded: None, lists: 0 }
     }
@@ -488,6 +502,56 @@ pub struct Mirror {
 }
 
 impl Mirror {
+    pub(crate) fn clone_for_patch(&self) -> Self {
+        Self {
+            table: self.table,
+            columns: self.columns.clone(),
+            position: self.position.clone(),
+            watched: self.watched.clone(),
+            live: self.live.clone(),
+            keys: self.keys.clone(),
+            index: OnceLock::new(),
+            text: self.text,
+            texts: self.texts.clone(),
+            status: self.status,
+            reason: self.reason.clone(),
+            capture: self.capture,
+            format: self.format,
+            head: self.head,
+            gap: self.gap,
+            refused: self.refused,
+            #[cfg(any(test, feature = "test-support"))]
+            moved: self.moved,
+            listed: self.listed.clone(),
+            rows_from: self.rows_from,
+        }
+    }
+
+    pub(crate) fn empty_like(&self) -> Self {
+        Self {
+            table: self.table,
+            columns: self.columns.iter().map(Column::empty_like).collect(),
+            position: self.position.clone(),
+            watched: self.watched.clone(),
+            live: Bits::default(),
+            keys: self.keys.as_ref().map(|_| Vec::new()),
+            index: OnceLock::new(),
+            text: self.text,
+            texts: MirrorTexts::default(),
+            status: (Status::NotRecorded, None),
+            reason: None,
+            capture: self.capture,
+            format: self.format,
+            head: None,
+            gap: false,
+            refused: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            moved: 0,
+            listed: self.listed.as_ref().map(|_| HashMap::default()),
+            rows_from: None,
+        }
+    }
+
     pub fn rebuild(lane: &Lane, columns: &[usize]) -> Self {
         let cells = lane.cells();
         let kinds: Vec<Kind> = cells.columns().iter().map(|column| column.kind()).collect();
@@ -730,11 +794,27 @@ impl Mirror {
         self.live.0.len() * 64
     }
 
+    pub fn live_count(&self) -> usize {
+        self.live.count()
+    }
+
+    pub(crate) fn text_pages_id(&self) -> usize {
+        self.texts.first_page_id()
+    }
+
+    pub(crate) fn columns_count(&self) -> usize {
+        self.columns.len()
+    }
+
     #[inline]
     pub fn live(&self, slot: u32) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         probe::read();
         self.live.get(slot as usize)
+    }
+
+    pub(crate) fn live_words(&self) -> &[u64] {
+        &self.live.0
     }
 
     pub fn rows(&self) -> impl Iterator<Item = u32> + '_ {
@@ -1101,7 +1181,7 @@ pub struct Split {
 
 #[derive(Clone, Debug, Default)]
 pub struct Mirrors {
-    tables: Vec<Option<Box<Mirror>>>,
+    tables: Vec<Option<Arc<Mirror>>>,
     epoch: u64,
 }
 
@@ -1118,8 +1198,20 @@ impl Mirrors {
         self.tables.get(table.index()).and_then(Option::as_deref)
     }
 
+    pub fn get_arc(&self, table: TableId) -> Option<Arc<Mirror>> {
+        self.tables.get(table.index()).and_then(|slot| slot.as_ref().map(Arc::clone))
+    }
+
     pub(crate) fn get_mut(&mut self, table: TableId) -> Option<&mut Mirror> {
-        self.tables.get_mut(table.index()).and_then(Option::as_deref_mut)
+        self.tables.get_mut(table.index()).and_then(|slot| slot.as_mut().map(Arc::make_mut))
+    }
+
+    pub fn insert_arc(&mut self, mirror: Arc<Mirror>) -> Option<Arc<Mirror>> {
+        let at = mirror.table;
+        if self.tables.len() <= at {
+            self.tables.resize_with(at + 1, || None);
+        }
+        self.tables[at].replace(mirror)
     }
 
     pub fn insert(&mut self, mirror: Box<Mirror>) -> Option<Box<Mirror>> {
@@ -1127,7 +1219,9 @@ impl Mirrors {
         if self.tables.len() <= at {
             self.tables.resize_with(at + 1, || None);
         }
-        self.tables[at].replace(mirror)
+        self.tables[at]
+            .replace(Arc::from(*mirror))
+            .and_then(|prev| Arc::try_unwrap(prev).ok().map(Box::new))
     }
 
     pub(crate) fn reseat(&mut self, rebuilt: Box<Mirror>) -> (bool, Option<Box<Mirror>>) {
@@ -1138,7 +1232,45 @@ impl Mirrors {
     }
 
     pub fn remove(&mut self, table: usize) -> Option<Box<Mirror>> {
-        self.tables.get_mut(table).and_then(Option::take)
+        self.tables
+            .get_mut(table)
+            .and_then(Option::take)
+            .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| (*shared).clone())))
+    }
+
+    pub fn drop_table(&mut self, table: usize) -> Option<Box<Mirror>> {
+        self.tables
+            .get_mut(table)
+            .and_then(Option::take)
+            .and_then(|prev| Arc::try_unwrap(prev).ok().map(Box::new))
+    }
+
+    pub(crate) fn take_for_fill(&mut self, table: usize) -> Option<Box<Mirror>> {
+        self.take_for_fill_with(table, |_| false)
+    }
+
+    pub(crate) fn take_for_fill_with(&mut self, table: usize, can_patch: impl FnOnce(&Mirror) -> bool) -> Option<Box<Mirror>> {
+        self.take_for_fill_with_prev(table, can_patch).map(|(mirror, _)| mirror)
+    }
+
+    pub(crate) fn take_for_fill_with_prev(
+        &mut self,
+        table: usize,
+        can_patch: impl FnOnce(&Mirror) -> bool,
+    ) -> Option<(Box<Mirror>, Option<Arc<Mirror>>)> {
+        self.tables
+            .get_mut(table)
+            .and_then(Option::take)
+            .map(|prev| match Arc::try_unwrap(prev) {
+                Ok(owned) => (Box::new(owned), None),
+                Err(shared) => {
+                    if can_patch(&shared) {
+                        (Box::new(shared.clone_for_patch()), None)
+                    } else {
+                        (Box::new(shared.empty_like()), Some(shared))
+                    }
+                }
+            })
     }
 
     pub fn apply(&mut self, step: &Step) {
@@ -1156,13 +1288,14 @@ impl Mirrors {
     fn applying(&mut self, step: &Step, kept: &[usize], mut spent: Option<(&mut Vec<(u64, u64)>, &mut Split)>, notes: &mut dyn Notes) {
         self.epoch = step.epoch();
         if step.gap() {
-            self.tables.iter_mut().flatten().for_each(|mirror| mirror.gap = true);
+            self.tables.iter_mut().flatten().for_each(|mirror| Arc::make_mut(mirror).gap = true);
             notes.gap();
             return;
         }
         let mut mark = replay_frame::cpu::thread_cycles();
         for changes in step.tables().iter().filter(|changes| !kept.contains(&changes.table())) {
-            if let Some(Some(mirror)) = self.tables.get_mut(changes.table()) {
+            if let Some(Some(mirror_arc)) = self.tables.get_mut(changes.table()) {
+                let mirror = Arc::make_mut(mirror_arc);
                 let started = std::time::Instant::now();
                 let before = (mirror.status(), mirror.gap, changes.status().and_then(|_| mirror.reason.clone()));
                 let awake = notes.awake(changes.table());
