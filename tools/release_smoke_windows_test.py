@@ -92,22 +92,28 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         self.assertIn("W11 (battleplan-cli.exe): PE subsystem is gui, expected cui", problems, "a windowed CLI returns before its work is done")
         self.assertIn("W11 (battleplan-cli.exe): missing embedded RT_VERSION resource", problems)
 
-    def test_wrong_product_name_in_w1_version_resource_fails_when_required(self):
-        bad_prebuilt = helpers.create_synthetic_prebuilt(self.root / "bad-bin", "0.1.2", "Nightly")
-        bad_w1 = (bad_prebuilt / "battleplan.exe").read_bytes()
-        (self.stage / "battleplan.exe").write_bytes(bad_w1)
-        for entry in self.manifest["entries"]:
-            if entry["id"] == "W1":
-                entry["size"] = len(bad_w1)
-                entry["sha256"] = rpw.sha256_bytes(bad_w1)
-        _, problems = rsw.verify_directory_layout(
-            self.stage,
-            self.manifest,
-            self.spec,
-            is_extracted_installer=False,
-            require_resources=True,
+    def test_wrong_name_in_w1_version_resource_fails_when_required(self):
+        cases = (
+            ("ProductName", {"label": "Nightly"}),
+            ("FileDescription", {"label": "Alpha", "app_description": "Campaign replays and analytics"}),
         )
-        self.assertTrue(any("ProductName" in p for p in problems), problems)
+        for key, build in cases:
+            with self.subTest(key):
+                bad_prebuilt = helpers.create_synthetic_prebuilt(self.root / f"bad-{key}", "0.1.2", build["label"], app_description=build.get("app_description"))
+                bad_w1 = (bad_prebuilt / "battleplan.exe").read_bytes()
+                (self.stage / "battleplan.exe").write_bytes(bad_w1)
+                for entry in self.manifest["entries"]:
+                    if entry["id"] == "W1":
+                        entry["size"] = len(bad_w1)
+                        entry["sha256"] = rpw.sha256_bytes(bad_w1)
+                _, problems = rsw.verify_directory_layout(
+                    self.stage,
+                    self.manifest,
+                    self.spec,
+                    is_extracted_installer=False,
+                    require_resources=True,
+                )
+                self.assertTrue(any(f"RT_VERSION {key}" in p for p in problems), problems)
 
     def test_disposable_install_script_has_valid_powershell_syntax(self):
         scripts = [
