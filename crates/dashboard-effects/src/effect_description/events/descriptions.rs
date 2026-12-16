@@ -33,6 +33,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
             return Ok(String::new());
         };
@@ -72,6 +73,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
             return Ok(String::new());
         };
@@ -114,6 +116,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(name) = database.category(item.value.scalar().unwrap_or_default())? else {
             return Ok(String::new());
         };
@@ -142,6 +145,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
             return self.char_native_line(
                 b"EFFECT_UNLOCK_DECISION",
@@ -304,6 +308,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
             return Ok(String::new());
         };
@@ -399,6 +404,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .decisions
             .ok_or_else(|| self.content_gap("decisions"))?;
+        self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(definition) = database.decision(item.value.scalar().unwrap_or_default())? else {
             return Ok(String::new());
         };
@@ -733,6 +739,7 @@ impl Renderer<'_, '_, '_> {
                     .token(token)
                     .map_err(|why| why.to_string())?
                     .ok_or("lexical tokens lacks MIO policy spelling")?;
+                self.withheld("industrial organisations", spelling)?;
                 Some(
                     self.context
                         .content

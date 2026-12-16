@@ -1712,7 +1712,7 @@ mod definitions {
             reason: "a mod was mounted out of its expected priority order".into(),
             launcher: Default::default(),
             memory: Default::default(),
-            unproven: Default::default(),
+            loaded: Default::default(),
         };
         let mut content = Vec::new();
         later.identity.encode(&mut content).unwrap();

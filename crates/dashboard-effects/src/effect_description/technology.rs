@@ -475,6 +475,7 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
     ) -> Result<Option<(&content_reader_military::technology::Definition, Option<i32>)>, String> {
         let catalog = self.technology_catalog()?;
+        self.withheld("technologies", operand)?;
         if let Some(template) = catalog.get(operand)? {
             return Ok(Some((template, None)));
         }
@@ -711,6 +712,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
+        self.withheld("doctrines", operand)?;
         database
             .name(kind, operand)?
             .map(|name| self.localised(&name.value, &[], scopes, false))
@@ -814,6 +816,7 @@ impl Renderer<'_, '_, '_> {
                     .content
                     .doctrines
                     .ok_or_else(|| self.content_gap("doctrines"))?;
+                self.withheld("doctrines", operand)?;
                 database
                     .folder_exact(operand)?
                     .map(|folder| self.localised(&folder.name, &[], scopes, false))
@@ -979,6 +982,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
+        self.withheld("doctrines", value)?;
         let folder = database.folder(value)?.ok_or_else(|| {
             format!(
                 "doctrine folder {} is absent",
@@ -1015,6 +1019,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
+        self.withheld("doctrines", folder)?;
         let folder = database
             .folder_exact(folder)?
             .ok_or("mastery folder is absent")?;

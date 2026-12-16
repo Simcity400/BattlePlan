@@ -547,6 +547,7 @@ impl Renderer<'_, '_, '_> {
                 .ok_or("project programs lacks roster program configuration")?;
             let name = std::str::from_utf8(&row.building)
                 .map_err(|_| "program building token is not UTF-8")?;
+            self.withheld("buildings", name)?;
             let building = buildings
                 .by_token(name)
                 .map_err(|why| why.to_string())?
@@ -615,6 +616,7 @@ impl Renderer<'_, '_, '_> {
                             .content
                             .equipment
                             .ok_or_else(|| self.content_gap("equipment"))?;
+                        self.withheld("equipment", token)?;
                         match equipment.get(token) {
                             Some(index) => &equipment.equipment[index].name,
                             None => continue,
@@ -626,6 +628,7 @@ impl Renderer<'_, '_, '_> {
                             .content
                             .equipment
                             .ok_or_else(|| self.content_gap("equipment"))?;
+                        self.withheld("equipment", token)?;
                         let Some(name) = equipment.module(token) else {
                             continue;
                         };

@@ -3358,14 +3358,16 @@ fn session_discarded(directory: &Path) -> bool {
     read_status(&directory.join("completed.json")).is_some_and(|value| value["discarded"] == true)
 }
 
-fn content_unproven(session: &Path) -> Option<Option<replay_data::identity::Roster>> {
+fn content_loaded(session: &Path) -> Option<Option<replay_data::identity::Loaded>> {
+    use replay_data::identity::{Loaded, Roster};
     let content = read_status(&session.join("content.json"))?;
     let verification = &content["verification"];
     let ids = |key: &str| -> Vec<String> {
         verification[key].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect()
     };
+    let roster = |kind: &str| Roster { dlc: ids(&format!("{kind}_dlc")), mods: ids(&format!("{kind}_mods")) };
     match verification["state"].as_str()? {
-        "partial" => Some(Some(replay_data::identity::Roster { dlc: ids("unproven_dlc"), mods: ids("unproven_mods") })),
+        "partial" => Some(Some(Loaded { unproven: roster("unproven"), absent: roster("absent"), order: roster("order") })),
         "unchecked" => None,
         _ => Some(None),
     }
@@ -3375,11 +3377,11 @@ const NO_CONTENT_VERDICT: &str = "the collector's verdict on the loaded content 
 
 fn naming_layers(layers: &content_reader_layers::ResolvedLayers, session: &Path, waiting: impl Fn() -> bool) -> Result<content_reader_layers::ResolvedLayers, String> {
     loop {
-        match content_unproven(session) {
-            Some(Some(unproven)) => {
+        match content_loaded(session) {
+            Some(Some(loaded)) => {
                 return layers
-                    .with_unproven(&unproven, content_reader_layers::content::UNPROVEN_LAYER)
-                    .map_err(|error| format!("the content the game did not prove cannot be set aside: {error}"));
+                    .as_loaded(&loaded)
+                    .map_err(|error| format!("the content cannot be resolved as the game loaded it: {error}"));
             }
             Some(None) => return Ok(layers.clone()),
             None if !waiting() => return Err(NO_CONTENT_VERDICT.to_owned()),
@@ -5599,13 +5601,13 @@ impl WaitingNames {
                 session.display()
             )
         })?;
-        match content_unproven(session) {
-            Some(Some(unproven)) => {
+        match content_loaded(session) {
+            Some(Some(loaded)) => {
                 identity.verification = replay_data::identity::Verification::Partial {
                     reason: content_reader_layers::content::UNPROVEN_LAYER.to_owned(),
                     launcher: identity.roster(),
                     memory: identity.roster(),
-                    unproven,
+                    loaded,
                 };
             }
             Some(None) => {}
@@ -5618,7 +5620,7 @@ impl WaitingNames {
             .map_err(String::clone);
         let at = match self.stacks.iter().position(|known| {
             known.identity.same_content(&identity)
-                && known.identity.verification.unproven() == identity.verification.unproven()
+                && known.identity.verification.loaded() == identity.verification.loaded()
                 && known.installation == installation
         }) {
             Some(at) => at,

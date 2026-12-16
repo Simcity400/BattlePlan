@@ -98,13 +98,15 @@ impl IdentityCodec for Identity {
                 reason,
                 launcher,
                 memory,
-                unproven,
+                loaded,
             } => {
                 out.push(3);
                 put_string(out, reason)?;
                 encode_roster(launcher, out)?;
                 encode_roster(memory, out)?;
-                encode_roster(unproven, out)?;
+                encode_roster(&loaded.unproven, out)?;
+                encode_roster(&loaded.absent, out)?;
+                encode_roster(&loaded.order, out)?;
             }
         }
         Ok(())
@@ -157,7 +159,11 @@ impl IdentityCodec for Identity {
                 reason: decoder.string()?,
                 launcher: decode_roster(decoder)?,
                 memory: decode_roster(decoder)?,
-                unproven: decode_roster(decoder)?,
+                loaded: Loaded {
+                    unproven: decode_roster(decoder)?,
+                    absent: decode_roster(decoder)?,
+                    order: decode_roster(decoder)?,
+                },
             },
             _ => return Err(invalid("unknown identity verification tag")),
         };
@@ -385,20 +391,35 @@ mod tests {
         let Verification::Unverified { launcher, memory, .. } = identity.verification.clone() else {
             unreachable!()
         };
-        let unproven = Roster { dlc: Vec::new(), mods: vec![identity.mods[0].id.clone()] };
+        assert!(identity.mods.len() >= 2, "the case needs two mods");
+        let ids: Vec<String> = identity.mods.iter().map(|layer| layer.id.clone()).collect();
         identity.verification = Verification::Partial {
             reason: "mod mounted out of order".into(),
             launcher,
             memory,
-            unproven,
+            loaded: Loaded {
+                unproven: Roster { dlc: Vec::new(), mods: vec![ids[0].clone()] },
+                absent: Roster { dlc: Vec::new(), mods: vec![ids[1].clone()] },
+                order: Roster { dlc: Vec::new(), mods: ids.iter().filter(|id| **id != ids[1]).rev().cloned().collect() },
+            },
         };
+        identity.validate().unwrap();
         let mut bytes = Vec::new();
         identity.encode(&mut bytes).unwrap();
-        assert_eq!(Identity::decode(&mut Decoder::new(&bytes)).unwrap(), identity);
+        assert_eq!(Identity::decode(&mut Decoder::new(&bytes)).unwrap(), identity, "what the game left out and the order it mounted in round-trip");
         assert_ne!(bytes, whole);
-        let Verification::Partial { unproven, .. } = &mut identity.verification else { unreachable!() };
-        unproven.mods = vec!["not-recorded".into()];
+        let held = identity.clone();
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.unproven.mods = vec!["not-recorded".into()];
         assert!(identity.validate().is_err(), "an unproven layer must be one the session recorded");
+        let mut identity = held.clone();
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.order.mods.push(ids[1].clone());
+        assert!(identity.validate().is_err(), "the game's order never names a layer it did not mount");
+        let mut identity = held;
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.absent.mods.push(ids[0].clone());
+        assert!(identity.validate().is_err(), "a layer is either left out by the game or unproven, never both");
     }
 
     #[test]

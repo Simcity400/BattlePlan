@@ -1944,3 +1944,32 @@ fn reads_alongside_reach_this_threads_consumers_once_joined() {
         "{noted:?}"
     );
 }
+
+#[test]
+fn an_effect_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_name() {
+    use content_reader_layers::content::{LayerRole, fixtures::folder_of};
+    let root = std::env::temp_dir().join(format!("bp_effects_withheld_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+        ("common/scripted_effects/base.txt", b"base_effect = { }\nshared_effect = { }"),
+        ("common/opinion_modifiers/base.txt", b"base_trust = { value = 10 }"),
+    ]);
+    vanilla.role = LayerRole::Vanilla;
+    let mut utility = folder_of("utility", &root.join("utility"), &[("common/scripted_effects/utility.txt", b"utility_effect = { }\nshared_effect = { }")]);
+    utility.role = LayerRole::Mod;
+    let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+    assert!(Withheld::read(&layers).is_none(), "content the game proved withholds nothing");
+    let unproven = replay_identity::Loaded {
+        unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+        ..Default::default()
+    };
+    let layers = layers.as_loaded(&unproven).unwrap();
+    let withheld = Withheld::read(&layers).expect("a mod no mount evidence settles reaches the effect catalogues");
+    for key in [&b"utility_effect"[..], b"shared_effect", b"SHARED_EFFECT"] {
+        let why = withheld.key("scripted effects", key).unwrap_err();
+        assert!(why.starts_with("scripted effects: ") && why.contains("utility could change it"), "{why}");
+    }
+    assert_eq!(withheld.key("scripted effects", b"base_effect"), Ok(()), "an effect the mod does not define stays described");
+    assert_eq!(withheld.key("opinion modifiers", b"base_trust"), Ok(()), "a catalogue the mod does not touch stays described");
+    let _ = std::fs::remove_dir_all(&root);
+}

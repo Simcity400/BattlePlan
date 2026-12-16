@@ -29,6 +29,7 @@ pub use generation::{Loading, carry as carry_generation};
 pub mod io_counts;
 mod physfs_zip;
 pub mod proof;
+pub mod reach;
 pub mod visual;
 
 const COVERAGE_ROOTS: [&str; 13] = [
@@ -3040,20 +3041,61 @@ impl ResolvedLayers {
         }
     }
 
-    pub fn with_unproven(&self, unproven: &replay_identity::Roster, reason: &str) -> io::Result<Self> {
-        let mut marked = self.clone();
-        for layer in &mut marked.layers {
-            let named = match layer.role {
-                LayerRole::Dlc => unproven.dlc.contains(&layer.id),
-                LayerRole::Mod => unproven.mods.iter().any(|id| same_mod_id(id, &layer.id)),
-                _ => false,
-            };
-            if named && layer.facts.as_ref().is_none_or(|facts| facts.layer().withheld().is_none()) {
-                layer.unproven = Some(Arc::from(reason));
+    pub fn as_loaded(&self, loaded: &replay_identity::Loaded) -> io::Result<Self> {
+        let mut followed = self.clone();
+        followed.follow(loaded)?;
+        followed.finish()?;
+        Ok(followed)
+    }
+
+    fn follow(&mut self, loaded: &replay_identity::Loaded) -> io::Result<Vec<String>> {
+        let mut notes = Vec::new();
+        let named = |layer: &ResolvedLayer| format!("{} {}", if layer.role == LayerRole::Dlc { "DLC" } else { "mod" }, layer.display_name().unwrap_or(&layer.id));
+        let band = |layer: &ResolvedLayer| match layer.role {
+            LayerRole::Dlc => Some(true),
+            LayerRole::Mod => Some(false),
+            _ => None,
+        };
+        self.layers.retain(|layer| {
+            let absent = band(layer).is_some_and(|dlc| loaded.absent(dlc, &layer.id));
+            if absent {
+                notes.push(format!("{} was not loaded by the game, so its files are left out, as the game left them out", named(layer)));
+            }
+            !absent
+        });
+        for dlc in [true, false] {
+            let order = if dlc { &loaded.order.dlc } else { &loaded.order.mods };
+            if order.is_empty() {
+                continue;
+            }
+            let slots: Vec<usize> = (0..self.layers.len()).filter(|at| band(&self.layers[*at]) == Some(dlc)).collect();
+            let mut ranked = Vec::with_capacity(slots.len());
+            for &at in &slots {
+                let id = &self.layers[at].id;
+                let rank = order.iter().position(|held| if dlc { held == id } else { same_mod_id(held, id) }).ok_or_else(|| {
+                    invalid(format!("the game's mount order does not name {} {id}", if dlc { "DLC" } else { "mod" }))
+                })?;
+                ranked.push((rank, at));
+            }
+            ranked.sort_unstable();
+            let mut taken: Vec<Option<ResolvedLayer>> = std::mem::take(&mut self.layers).into_iter().map(Some).collect();
+            let moved: Vec<ResolvedLayer> = ranked.iter().map(|(_, at)| taken[*at].take().expect("each layer is ranked once")).collect();
+            for (slot, layer) in slots.iter().zip(moved) {
+                taken[*slot] = Some(layer);
+            }
+            self.layers = taken.into_iter().map(|layer| layer.expect("each slot is filled")).collect();
+            if ranked.iter().zip(&slots).any(|((_, from), to)| from != to) {
+                notes.push(format!("{} follow the order the game mounted them in", if dlc { "DLC" } else { "Mods" }));
             }
         }
-        marked.finish()?;
-        Ok(marked)
+        for layer in &mut self.layers {
+            let unproven = band(layer).is_some_and(|dlc| loaded.unproven(dlc, &layer.id));
+            if unproven && layer.facts.as_ref().is_none_or(|facts| facts.layer().withheld().is_none()) {
+                layer.unproven = Some(Arc::from(UNPROVEN_LAYER));
+                notes.push(format!("Game facts that {} carries are withheld: {UNPROVEN_LAYER}", named(layer)));
+            }
+        }
+        Ok(notes)
     }
 
     pub fn release_caches(&self) {
@@ -4317,10 +4359,21 @@ impl ResolvedLayers {
         None
     }
 
+    fn unproven_art(&self, path: &[u8]) -> Option<(usize, String)> {
+        let reach = self.unproven_reach();
+        let (layer, why) = reach.path_layer(path)?;
+        let lower = path.to_ascii_lowercase();
+        let shadowed = self.layers[layer + 1..].iter().any(|above| !self.hides(above, &lower) && above.listed_keys().any(|listed| listed.eq_ignore_ascii_case(path)));
+        (!shadowed).then(|| (layer, format!("its art is withheld: {why}")))
+    }
+
     pub fn art_file_source(&self, relative: &[u8]) -> io::Result<ArtFileSource> {
         let Some(path) = sanitize(relative) else {
             return Ok(ArtFileSource::Missing);
         };
+        if let Some((layer, reason)) = self.unproven_art(&path) {
+            return Ok(ArtFileSource::Unmounted { layer, reason });
+        }
         let hit = self.resolved_file(&path, !self.covered_path(&path))?;
         let answered = hit.as_ref().as_ref().map(|file| {
             file.release_handles();
@@ -4346,6 +4399,9 @@ impl ResolvedLayers {
         let Some(path) = sanitize(relative) else {
             return Ok(ArtFileRead::Missing);
         };
+        if let Some((layer, reason)) = self.unproven_art(&path) {
+            return Ok(ArtFileRead::Unmounted { layer, reason });
+        }
         let hit = self.resolved_file(&path, !self.covered_path(&path))?;
         let _release = hit.as_ref().as_ref().map(ReleaseHandles);
         let answered = hit.as_ref().as_ref().map(|file| file.layer);
@@ -6722,11 +6778,22 @@ pub fn resolve_cancellable(
         Some(identity),
         cancelled,
     )?;
+    let mut layers = content.layers;
+    let mut notes = content.notes;
+    let mut loaded = identity.verification.loaded().cloned().unwrap_or_default();
+    for (index, layer) in layers.layers.iter().enumerate() {
+        if content.withheld.contains_key(&index) {
+            loaded.unproven.dlc.retain(|id| *id != layer.id);
+            loaded.unproven.mods.retain(|id| !same_mod_id(id, &layer.id));
+        }
+    }
+    notes.extend(layers.follow(&loaded)?);
+    layers.finish()?;
     Ok(ResolvedContent {
-        layers: content.layers,
+        layers,
         stats: content.stats,
         changed: content.changed,
-        notes: content.notes,
+        notes,
     })
 }
 
@@ -6775,14 +6842,13 @@ pub fn playback(
     let needs_mods = pack.layers.iter().any(|layer| layer.role == LayerRole::Mod);
     let descriptors = Descriptors::installed(game_dir.as_deref(), user_dir.as_deref(), needs_mods)
         .claiming(identity.mods.iter().map(|recorded| recorded.id.as_str()));
-    let unproven = |recorded: &facts::PackLayer| {
-        identity.verification.unproven().is_some_and(|unproven| match recorded.role {
-            LayerRole::Dlc => unproven.dlc.contains(&recorded.id),
-            LayerRole::Mod => unproven.mods.iter().any(|id| same_mod_id(id, &recorded.id)),
-            _ => false,
-        })
+    let loaded = identity.verification.loaded().cloned().unwrap_or_default();
+    let absent = |recorded: &facts::PackLayer| match recorded.role {
+        LayerRole::Dlc => loaded.absent(true, &recorded.id),
+        LayerRole::Mod => loaded.absent(false, &recorded.id),
+        _ => false,
     };
-    let indexed: Vec<usize> = (0..pack.layers.len()).collect();
+    let indexed: Vec<usize> = (0..pack.layers.len()).filter(|&index| !absent(&pack.layers[index])).collect();
     let built = crate::parallel::map(&indexed, |&index| {
         let recorded = &pack.layers[index];
         let installed = match &game_dir {
@@ -6816,9 +6882,6 @@ pub fn playback(
             art_unmounted: None,
             unproven: None,
         };
-        if recorded.withheld().is_none() && unproven(recorded) {
-            layer.unproven = Some(Arc::from(UNPROVEN_LAYER));
-        }
         let mut local_unshown = None;
         match installed {
             Ok((source, descriptor)) => {
@@ -6861,17 +6924,17 @@ pub fn playback(
                 layer_name(recorded, identity)
             ));
         }
-        if let Some(reason) = layer.unproven.as_deref() {
-            notes.push(format!(
-                "Game facts that {} carries are withheld: {reason}",
-                layer_name(recorded, identity)
-            ));
-        }
         if recorded.role == LayerRole::AboveMods {
             layers.above_mods += 1;
         }
         layers.layers.push(layer);
     }
+    for recorded in &pack.layers {
+        if absent(recorded) {
+            notes.push(format!("{} was not loaded by the game, so its files are left out, as the game left them out", layer_name(recorded, identity)));
+        }
+    }
+    notes.extend(layers.follow(&loaded)?);
     layers.finish()?;
     if !options.cache_dir.as_os_str().is_empty() {
         layers.set_cache_dir(&options.cache_dir);
@@ -7454,7 +7517,7 @@ fn gather_selected(
             .collect::<io::Result<BTreeSet<_>>>()?;
         let mut dlc_layers = BTreeMap::new();
         let mut discovered_order = Vec::new();
-        let mut has_dependencies = false;
+        let mut dependent = Vec::new();
         for path in descriptors {
             let relative = normalize_relative(text_path(
                 path.strip_prefix(&game_dir)
@@ -7472,9 +7535,12 @@ fn gather_selected(
             let (mut layer, document) =
                 descriptor_layer(id.clone(), path, &game_dir, false, None, coverage)
                     .map_err(|error| named_error("DLC", &id, error))?;
-            has_dependencies |= document
+            if document
                 .get(b"dependencies")
-                .is_some_and(|value| value.items().is_none_or(|items| !items.is_empty()));
+                .is_some_and(|value| value.items().is_none_or(|items| !items.is_empty()))
+            {
+                dependent.push(id.clone());
+            }
             layer
                 .inventory()
                 .map_err(|error| named_error("DLC", &id, error))?;
@@ -7514,11 +7580,11 @@ fn gather_selected(
         if !dlc_layers.is_empty() {
             return Err(invalid("DLC mount order omits enabled installed layers"));
         }
-        if has_dependencies && options.dlc_order.is_none() {
-            order_notes.push(OrderNote::whole(
-                "DLC dependencies can change mount order; observed mount order is required"
-                    .to_owned(),
-            ));
+        if !dependent.is_empty() && options.dlc_order.is_none() {
+            order_notes.push(OrderNote {
+                text: format!("DLC {} have dependencies, which can change mount order, so the recording follows the order the game mounted them in", dependent.join(", ")),
+                layers: Some(replay_identity::Roster { dlc: dependent, mods: Vec::new() }),
+            });
         }
         let enabled: Vec<Result<String, String>> = match recorded {
             Some(identity) => recorded_mod_paths(&user_dir, &identity.mods)?,
@@ -7800,23 +7866,6 @@ fn gather_selected(
                 _ => None,
             })
             .collect();
-        if let Some(unproven) = recorded.and_then(|identity| identity.verification.unproven()) {
-            for (index, layer) in layers.layers.iter_mut().enumerate() {
-                let named = match layer.role {
-                    LayerRole::Dlc => unproven.dlc.contains(&layer.id),
-                    LayerRole::Mod => unproven.mods.iter().any(|id| same_mod_id(id, &layer.id)),
-                    _ => false,
-                };
-                if named && !withheld.contains_key(&index) {
-                    layer.unproven = Some(Arc::from(UNPROVEN_LAYER));
-                    notes.push(format!(
-                        "Game facts that {} {} carries are withheld: {UNPROVEN_LAYER}",
-                        if layer.role == LayerRole::Dlc { "DLC" } else { "mod" },
-                        layer.display_name().unwrap_or(&layer.id)
-                    ));
-                }
-            }
-        }
         if recorded.is_some() {
             for (index, reason) in &withheld {
                 let layer = &layers.layers[*index];

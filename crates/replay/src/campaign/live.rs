@@ -574,7 +574,7 @@ pub struct LiveWriter {
     spent: Spent,
     saved: Option<Revision>,
     defined: bool,
-    defined_with: Option<(recording_facts::FactSlice, Option<replay_data::identity::Roster>)>,
+    defined_with: Option<(recording_facts::FactSlice, Option<replay_data::identity::Loaded>)>,
     stale_forms: bool,
     pack: Option<recording_facts::FactSlice>,
     kept: Option<Revision>,
@@ -970,7 +970,7 @@ impl LiveWriter {
                 match self.known.sessions.last() {
                     Some(session) => {
                         self.writers.define_from(&Facts::held(held_pack), &session.identity);
-                        self.defined_with = Some((backing.clone(), session.identity.verification.unproven().cloned()));
+                        self.defined_with = Some((backing.clone(), session.identity.verification.loaded().cloned()));
                     }
                     None => self.writers.define(Definitions::absent("the recording's game facts name no session")),
                 }
@@ -1362,7 +1362,7 @@ impl LiveWriter {
         if self.known.sessions.iter().any(|held| held.id == session.id && *held != session) {
             return Err(invalid("conflicting session context"));
         }
-        let unproven = session.identity.verification.unproven().cloned();
+        let unproven = session.identity.verification.loaded().cloned();
         if let Some((facts, defined)) = &self.defined_with
             && *defined != unproven
         {
@@ -1986,7 +1986,7 @@ impl LiveWriter {
         if !self.defined {
             let _label = label("definitions");
             self.writers.define_from(&Facts::held(Arc::clone(&pack)), &identity);
-            self.defined_with = Some((backing, identity.verification.unproven().cloned()));
+            self.defined_with = Some((backing, identity.verification.loaded().cloned()));
             self.defined = true;
         }
         self.file()?.file().fact(SESSION_FACTS, SESSION_FACTS_FORMAT, &pack)?;

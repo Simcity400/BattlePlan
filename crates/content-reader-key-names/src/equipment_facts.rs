@@ -175,6 +175,7 @@ mod tests {
             let source = Source {
                 layers: &self.layers,
                 withheld: BTreeMap::new(),
+                loaded: Default::default(),
             };
             write(
                 &source,
@@ -311,7 +312,7 @@ mod tests {
             collector_hash: [0; 32],
             verification: replay_identity::Verification::Unchecked,
         };
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let cache = root.join("cache");
         let bytes = write(&source, &identity, Ok(executable), &cache, &|| false, gather).unwrap().0;
         let pack = Arc::new(opened(bytes));
@@ -320,7 +321,7 @@ mod tests {
             reason: "mod utility was mounted out of its expected priority order".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
-            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+            loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = playback(&identity, Ok(Arc::clone(&pack)), &options).unwrap();
@@ -343,14 +344,14 @@ mod tests {
         replacing.replace_paths = vec![b"common/units/equipment".to_vec()];
         let layers = ResolvedLayers::from_test_layers(vec![vanilla, replacing]).unwrap();
         identity.verification = replay_identity::Verification::Unchecked;
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let bytes = write(&source, &identity, Err("no executable here".to_owned()), &options.cache_dir, &|| false, gather).unwrap().0;
         let pack = Arc::new(opened(bytes));
         identity.verification = replay_identity::Verification::Partial {
             reason: "mod utility was not mounted".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
-            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+            loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
         let played = playback(&identity, Ok(Arc::clone(&pack)), &options).unwrap();
         let refused = unproven_unit_definitions(&played.layers).expect("a replaced equipment folder the game did not prove withholds the needs");

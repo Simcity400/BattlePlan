@@ -610,6 +610,7 @@ impl Renderer<'_, '_, '_> {
         {
             return Ok(None);
         }
+        self.withheld("buildings", token)?;
         self.buildings()?
             .by_token(token)
             .map_err(|why| why.to_string())
@@ -685,6 +686,7 @@ impl Renderer<'_, '_, '_> {
     }
 
     fn resource_index(&self, name: &str) -> Result<i32, String> {
+        self.withheld("resources", name)?;
         if !self
             .resources()?
             .iter()

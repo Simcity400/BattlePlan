@@ -102,6 +102,7 @@ fn timed_component_integer(value: i64) -> i32 {
 
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     fn idea(&self, token: &str) -> Result<Option<&'c content_reader_politics::ideas::Idea>, String> {
+        self.withheld("ideas", token)?;
         self.context
             .content
             .ideas
@@ -207,6 +208,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .content
             .ideas
             .ok_or_else(|| self.content_gap("ideas"))?;
+        self.withheld("ideas", &idea.token)?;
         match idea_names::idea_name(
             ideas,
             names,
@@ -923,6 +925,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .content
             .opinion_modifiers
             .ok_or_else(|| self.content_gap("opinion modifiers"))?;
+        self.withheld("opinion modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
             return Ok(String::new());
         };
@@ -972,6 +975,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         &self,
         token: &str,
     ) -> Result<(Option<String>, Modifiers), String> {
+        self.withheld("static modifiers", token)?;
         self.context
             .content
             .static_modifiers
@@ -1025,6 +1029,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .content
             .dynamic_modifiers
             .ok_or_else(|| self.content_gap("dynamic modifiers"))?;
+        self.withheld("dynamic modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
             return Ok(String::new());
         };

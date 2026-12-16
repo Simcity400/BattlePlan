@@ -486,3 +486,50 @@ fn the_campaign_start_is_read_from_the_branchs_first_hour_and_never_guessed_with
     assert_eq!(written(Some(None)), None, "a start the collector refused is not known, and with no defines nothing is guessed");
     assert_eq!(written(None), None, "with no campaign row and no defines, nothing is guessed");
 }
+
+#[test]
+fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_name() {
+    use content_reader_layers::content::{LayerRole, facts, fixtures::folder_of};
+    use replay_data::identity::{Identity, Mod, Roster, Verification};
+    let root = std::env::temp_dir().join(format!("recording_facts_unproven_catalogue_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+        ("common/ideas/base.txt", b"ideas = { country = { base_idea = { } } }"),
+        ("common/decisions/base.txt", b"base_category = { base_decision = { } }"),
+    ]);
+    vanilla.role = LayerRole::Vanilla;
+    let mut utility = folder_of("utility", &root.join("utility"), &[("common/ideas/utility.txt", b"ideas = { country = { utility_idea = { } } }")]);
+    utility.role = LayerRole::Mod;
+    let mut identity = Identity {
+        game_version: "synthetic".into(),
+        exe_hash: [3; 32],
+        exe_size: 1,
+        vanilla_hash: [4; 32],
+        dlc: Vec::new(),
+        mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [5; 32] }],
+        coverage_policy: replay_data::identity::COVERAGE_POLICY_VERSION,
+        language: "l_english".into(),
+        recorder_version: "test".into(),
+        collector_hash: [0; 32],
+        verification: Verification::Unchecked,
+    };
+    let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+    let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Default::default() };
+    let (pack, _) = facts::write(&source, &identity, Err("none".to_owned()), &root.join("cache"), &|| false, |_| Err("none".to_owned())).unwrap();
+    identity.verification = Verification::Partial {
+        reason: "mod utility was not mounted".into(),
+        launcher: identity.roster(),
+        memory: identity.roster(),
+        loaded: replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
+    };
+    let facts = crate::facts(Some((crate::SESSION_FACTS_FORMAT, std::sync::Arc::new(pack))), Some(&identity), None);
+    let refused = facts.definitions.idea("utility_idea").unwrap_err();
+    assert!(refused.contains("Utility") && refused.contains("withheld"), "{refused}");
+    let refused = facts.definitions.idea("country").unwrap_err();
+    assert!(refused.contains("Utility"), "a key the mod's files declare is withheld too: {refused}");
+    let untouched = facts.definitions.decision("base_decision");
+    assert!(untouched.as_ref().err().is_none_or(|why| !why.contains("Utility")), "a catalogue the mod does not touch stays: {untouched:?}");
+    let base = facts.definitions.idea("base_idea");
+    assert!(base.as_ref().err().is_none_or(|why| !why.contains("Utility")), "an entry the mod cannot define stays: {base:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

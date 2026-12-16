@@ -1935,14 +1935,14 @@ mod tests {
             verification: Verification::Unchecked,
         };
         let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility, overhaul]).unwrap();
-        let source = facts::Source { layers: &layers, withheld: Default::default() };
+        let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Default::default() };
         let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
         identity.verification = Verification::Partial {
             reason: "mod utility was not mounted".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
-            unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+            loaded: replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = playback(&identity, Ok(pack), &options).unwrap();

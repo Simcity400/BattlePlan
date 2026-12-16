@@ -182,6 +182,7 @@ impl Renderer<'_, '_, '_> {
             .wargoals
             .or(cached.wargoals.as_ref())
             .ok_or_else(|| self.content_gap("Wargoal definitions"))?;
+        self.withheld("Wargoal definitions", goal.as_bytes())?;
         let Some(definition_name) = database.find(goal.as_bytes())? else {
             return Ok(String::new());
         };
@@ -976,6 +977,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .autonomy_states
             .ok_or_else(|| self.content_gap("autonomy states"))?;
+        self.withheld("autonomy states", &id)?;
         let state = states
             .get(id)
             .map_err(|gap| format!("autonomy state {id}: {gap}"))?;

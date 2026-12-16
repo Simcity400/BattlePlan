@@ -1474,7 +1474,23 @@ impl SpriteSet {
         }
         self.refused_names
             .get(name)
+            .or_else(|| self.refused_names.get(&name.to_ascii_lowercase()))
             .map(|reason| format!("sprite {name} is refused: {reason}"))
+    }
+
+    pub fn withhold(&mut self, catalogue: &content_reader_layers::content::reach::Catalogue) {
+        if catalogue.is_clear() {
+            return;
+        }
+        let names: Vec<String> = self.sprites.iter().map(|(name, _)| name.clone()).collect();
+        for name in names {
+            if let Err(why) = catalogue.key(&name) {
+                self.refused_names.insert(name, why);
+            }
+        }
+        for (key, why) in catalogue.keys() {
+            self.refused_names.entry(key.clone()).or_insert_with(|| format!("{key} is withheld: {why}"));
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -1490,11 +1506,21 @@ impl SpriteSet {
     }
 }
 
+pub const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
+
 pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set", 1, &[], |layers| {
         Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?))
     })?;
-    Ok((*cached).clone())
+    Ok(withheld((*cached).clone(), layers))
+}
+
+fn withheld(mut set: SpriteSet, layers: &ResolvedLayers) -> SpriteSet {
+    let reach = layers.unproven_reach();
+    if !reach.is_empty() {
+        set.withhold(&reach.catalogue(SPRITE_FOLDERS));
+    }
+    set
 }
 
 pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
@@ -1704,7 +1730,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             refused: Vec::new(),
         })
     })?;
-    Ok((*cached).clone())
+    Ok(withheld((*cached).clone(), layers))
 }
 
 #[cfg(test)]
@@ -1892,5 +1918,67 @@ mod tests {
         }
         assert_eq!(first.lookup("GFX_alpha").unwrap().frames, 2);
         assert_eq!(second.lookup("GFX_beta").unwrap().texture.as_deref(), Some("gfx/b.dds"));
+    }
+}
+
+#[cfg(test)]
+mod withheld_tests {
+    use content_reader_layers::content::{ArtFileSource, LayerRole, ResolveOptions, facts, fixtures::folder_of, playback};
+    use replay_identity::{Identity, Mod, Roster, Verification};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_sprite_or_art_a_mod_the_game_did_not_prove_could_override_draws_the_named_placeholder() {
+        content_reader_script::test_game::enter();
+        let root = std::env::temp_dir().join(format!("gfx_unproven_sprites_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[(
+            "interface/base.gfx",
+            b"spriteTypes = { spriteType = { name = \"GFX_base\" texturefile = \"gfx/interface/base.dds\" } spriteType = { name = \"GFX_shared\" texturefile = \"gfx/interface/shared.dds\" } }",
+        )]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of("utility", &root.join("utility"), &[
+            ("interface/utility.gfx", b"spriteTypes = { spriteType = { name = \"GFX_shared\" texturefile = \"gfx/interface/utility.dds\" } }"),
+            ("gfx/interface/base.dds", b"utility art"),
+        ]);
+        utility.role = LayerRole::Mod;
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [6; 32],
+            exe_size: 1,
+            vanilla_hash: [7; 32],
+            dlc: Vec::new(),
+            mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [8; 32] }],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: Verification::Unchecked,
+        };
+        let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+        let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Default::default() };
+        let cache = root.join("cache");
+        let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let pack = Arc::new(facts::Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        identity.verification = Verification::Partial {
+            reason: "mod utility was not mounted".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
+        };
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
+        let played = playback(&identity, Ok(pack), &options).unwrap();
+        let sprites = super::read(&played.layers).unwrap();
+        let refused = sprites.refusal("GFX_shared").expect("a sprite the mod could override is withheld, never the base sprite");
+        assert!(refused.contains("Utility"), "{refused}");
+        assert_eq!(sprites.refusal("GFX_base"), None, "a sprite the mod cannot define stays");
+        let recording = layers
+            .as_loaded(&replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() })
+            .unwrap();
+        match recording.art_file_source(b"gfx/interface/base.dds").unwrap() {
+            ArtFileSource::Unmounted { reason, .. } => assert!(reason.contains("withheld") && reason.contains("utility could change it"), "{reason}"),
+            other => panic!("art the mod could replace is shown: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

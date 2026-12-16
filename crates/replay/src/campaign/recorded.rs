@@ -523,7 +523,7 @@ impl Recorded {
         let (records, runs) = file::read_records(file)?;
         let replay_recording::records::Records { sessions, branches, mut gaps, mut controls, notes, cursors, stops } = records;
         let first = sessions.first().ok_or_else(|| invalid_static("the recording names no session"))?;
-        let identity = first.identity.with_sessions_unproven(sessions.iter().map(|session| &session.identity));
+        let identity = first.identity.with_sessions_loaded(sessions.iter().map(|session| &session.identity));
         let capture_mode = first.capture_mode;
         if sessions.iter().any(|session| session.capture_mode != capture_mode) {
             return Err(invalid_static("the recording's sessions name different capture modes"));
@@ -842,7 +842,7 @@ fn rebuild_temporary(
         src.fact(name)?.map(|(format, bytes)| (format, recording::FactSlice::Bytes(Arc::new(bytes))))
     };
     let sessions = file::read_records(src)?.0.sessions;
-    let identity = sessions.first().map(|first| first.identity.with_sessions_unproven(sessions.iter().map(|session| &session.identity)));
+    let identity = sessions.first().map(|first| first.identity.with_sessions_loaded(sessions.iter().map(|session| &session.identity)));
     let withheld = identity.as_ref().and_then(|first| recording_facts::unverified(first, sessions.iter().map(|session| &session.identity)));
     let facts = recording_facts::facts_from_slice(pack, identity.as_ref(), withheld.as_deref());
     let mut opts = options.clone();

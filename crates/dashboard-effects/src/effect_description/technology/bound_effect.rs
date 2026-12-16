@@ -14,7 +14,10 @@ impl Renderer<'_, '_, '_> {
         let catalog = self.technology_catalog()?;
         let template = match database_index {
             Some(index) => Some(catalog.template(index, token.as_bytes())?.ok_or_else(|| format!("technology {token}: recorded template {index} is absent from the content"))?),
-            None => catalog.get(token.as_bytes())?,
+            None => {
+                self.withheld("technologies", token.as_bytes())?;
+                catalog.get(token.as_bytes())?
+            }
         };
         let Some(template) = template.cloned() else {
             return Ok(String::new());
@@ -242,6 +245,7 @@ impl Renderer<'_, '_, '_> {
                 for (token, level) in &template.buildings {
                     let token = std::str::from_utf8(c_string(token))
                         .map_err(|_| "technology building token is not UTF-8")?;
+                    self.withheld("buildings", token)?;
                     if let Some(building) =
                         database.by_token(token).map_err(|why| why.to_string())?
                     {

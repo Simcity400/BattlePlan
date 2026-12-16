@@ -1078,6 +1078,7 @@ pub struct WriteStats {
 pub struct Source<'a> {
     pub layers: &'a ResolvedLayers,
     pub withheld: BTreeMap<usize, String>,
+    pub loaded: replay_identity::Loaded,
 }
 
 struct Planned<'a> {
@@ -1087,20 +1088,72 @@ struct Planned<'a> {
     sizes: HashMap<LayerPath, u64>,
 }
 
-fn visible_files(planned: &[Planned<'_>], excluded: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+struct GameOrder {
+    priority: Vec<usize>,
+    absent: Vec<bool>,
+    whole: Vec<bool>,
+}
+
+fn game_order(planned: &[Planned<'_>], loaded: &replay_identity::Loaded) -> GameOrder {
+    let band = |plan: &Planned<'_>| match plan.layer.role {
+        LayerRole::Dlc => Some(true),
+        LayerRole::Mod => Some(false),
+        _ => None,
+    };
+    let absent: Vec<bool> = planned.iter().map(|plan| band(plan).is_some_and(|dlc| loaded.absent(dlc, &plan.layer.id))).collect();
+    let mut priority: Vec<usize> = (0..planned.len()).filter(|&position| !absent[position]).collect();
+    for dlc in [true, false] {
+        let order = if dlc { &loaded.order.dlc } else { &loaded.order.mods };
+        if order.is_empty() {
+            continue;
+        }
+        let slots: Vec<usize> = (0..priority.len()).filter(|&at| band(&planned[priority[at]]) == Some(dlc)).collect();
+        let mut ranked: Vec<(usize, usize)> = slots
+            .iter()
+            .map(|&at| {
+                let id = &planned[priority[at]].layer.id;
+                let rank = order.iter().position(|held| if dlc { held == id } else { replay_identity::same_mod_id(held, id) }).unwrap_or(usize::MAX);
+                (rank, priority[at])
+            })
+            .collect();
+        ranked.sort_unstable();
+        for (&slot, (_, position)) in slots.iter().zip(ranked) {
+            priority[slot] = position;
+        }
+    }
+    let mut whole = absent.clone();
+    let expected = (0..planned.len()).filter(|&position| !absent[position]);
+    for (expected, &position) in expected.zip(&priority) {
+        whole[position] |= expected != position;
+    }
+    GameOrder { priority, absent, whole }
+}
+
+fn visible_files(planned: &[Planned<'_>], order: &GameOrder, excluded: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     let mut visible = vec![Vec::new(); planned.len()];
     let mut higher_folder_exact: HashSet<&[u8]> = HashSet::new();
     let mut higher_archive_exact: HashSet<&[u8]> = HashSet::new();
     let mut higher_replaces: Vec<Vec<u8>> = Vec::new();
-    for (position, plan) in planned.iter().enumerate().rev() {
+    for (position, plan) in planned.iter().enumerate() {
+        if order.absent[position] && !excluded(plan.index) {
+            visible[position] = (0..plan.files.len()).collect();
+        }
+    }
+    for &position in order.priority.iter().rev() {
+        let plan = &planned[position];
         if excluded(plan.index) {
             continue;
         }
         let is_archive = matches!(plan.layer.source, LayerSource::Archive(_));
+        let whole = order.whole[position];
         let kept = &mut visible[position];
         kept.reserve(plan.files.len());
         for (file_index, (path, _)) in plan.files.iter().enumerate() {
             let exact = path.as_slice();
+            if whole {
+                kept.push(file_index);
+                continue;
+            }
             if higher_folder_exact.contains(exact)
                 || (is_archive && higher_archive_exact.contains(exact))
             {
@@ -1473,6 +1526,7 @@ fn write_holding(
             .collect();
         planned.push(Planned { layer, index, files, sizes });
     }
+    let order = game_order(&planned, &source.loaded);
     let cache = cache_dir.join("fact-chunks");
     let _ = std::fs::create_dir_all(&cache);
     let mut other_language: HashMap<[u8; 32], bool> = HashMap::new();
@@ -1481,7 +1535,7 @@ fn write_holding(
         source.withheld.get(&index).or_else(|| failed.get(&index)).cloned()
     };
     let (layout, mut spool, streamed) = loop {
-        let visible = visible_files(&planned, |index| excluded(&failed, index).is_some());
+        let visible = visible_files(&planned, &order, |index| excluded(&failed, index).is_some());
         let mut wanted: Vec<(usize, LayerPath, [u8; 32])> = Vec::new();
         let mut seen = BTreeSet::new();
         for (position, indices) in visible.iter().enumerate() {
@@ -1967,6 +2021,7 @@ mod tests {
         let source = Source {
             layers: &layers,
             withheld: BTreeMap::new(),
+            loaded: Default::default(),
         };
         let (bytes, stats) = write(
             &source,
@@ -2003,6 +2058,7 @@ mod tests {
         let withheld_source = Source {
             layers: &layers,
             withheld: BTreeMap::from([(1, "mod withheld".to_owned())]),
+            loaded: Default::default(),
         };
         let (withheld, withheld_stats) = write(
             &withheld_source,
@@ -2108,7 +2164,7 @@ mod tests {
             collector_hash: [0; 32],
             verification: replay_identity::Verification::Unchecked,
         };
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
         let look = root.join("look");
@@ -2192,7 +2248,7 @@ mod tests {
             verification: replay_identity::Verification::Unchecked,
         };
         let layers = ResolvedLayers::from_test_layers(vec![vanilla, recorded_mod]).unwrap();
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         drop(layers);
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
@@ -2274,6 +2330,7 @@ mod tests {
         let source = Source {
             layers: &layers,
             withheld: BTreeMap::new(),
+            loaded: Default::default(),
         };
         let (bytes, stats) = write(
             &source,
@@ -2354,6 +2411,7 @@ mod tests {
         let source = Source {
             layers: &layers,
             withheld: BTreeMap::new(),
+            loaded: Default::default(),
         };
         let (bytes, stats) = write(
             &source,
@@ -2418,14 +2476,14 @@ mod tests {
             verification: replay_identity::Verification::Unchecked,
         };
         let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility, overhaul]).unwrap();
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
         identity.verification = replay_identity::Verification::Partial {
             reason: "mod utility was not mounted".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
-            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+            loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
         identity.validate().unwrap();
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
@@ -2445,6 +2503,75 @@ mod tests {
             "{:?}",
             played.notes
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_layer_the_game_did_not_load_is_left_out_and_layers_follow_the_games_mount_order() {
+        let root = std::env::temp_dir().join(format!("hoi4_facts_as_loaded_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let layer = |id: &str, role, files: &[(&str, &[u8])]| {
+            let mut layer = super::super::fixtures::folder_of(id, &root.join(id), files);
+            layer.role = role;
+            layer
+        };
+        let vanilla = layer("vanilla", LayerRole::Vanilla, &[("common/shared.txt", b"vanilla")]);
+        let utility = layer("utility", LayerRole::Mod, &[("common/shared.txt", b"utility")]);
+        let overhaul = layer("overhaul", LayerRole::Mod, &[("common/shared.txt", b"overhaul"), ("common/overhaul.txt", b"overhaul only")]);
+        let recorded = |layer: &ResolvedLayer, name: &str| replay_identity::Mod {
+            id: layer.id.clone(),
+            display_name: name.into(),
+            declared_version: String::new(),
+            hash: super::super::layer_hash(&layer.hashes).unwrap(),
+        };
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [4; 32],
+            exe_size: 1,
+            vanilla_hash: super::super::layer_hash(&vanilla.hashes).unwrap(),
+            dlc: Vec::new(),
+            mods: vec![recorded(&utility, "Utility"), recorded(&overhaul, "Overhaul")],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility, overhaul]).unwrap();
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+        let mods = |ids: &[&str]| replay_identity::Roster { dlc: Vec::new(), mods: ids.iter().map(|id| (*id).to_owned()).collect() };
+        let mut as_loaded = |loaded: replay_identity::Loaded| {
+            let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: loaded.clone() };
+            let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+            let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+            identity.verification = replay_identity::Verification::Partial {
+                reason: "the game loaded its content another way than the launcher listed".into(),
+                launcher: identity.roster(),
+                memory: identity.roster(),
+                loaded,
+            };
+            identity.validate().unwrap();
+            super::super::playback(&identity, Ok(opened), &options).unwrap()
+        };
+
+        let played = as_loaded(replay_identity::Loaded { absent: mods(&["overhaul"]), ..Default::default() });
+        assert_eq!(played.layers.read("common/shared.txt").unwrap(), b"utility", "without the mod the game left out, the value is the game's own, never withheld");
+        let missing = played.layers.read("common/overhaul.txt").unwrap_err().to_string();
+        assert!(!missing.contains("withheld"), "a file of a mod the game did not load is simply not there: {missing}");
+        assert!(played.layers.unproven_paths().is_empty());
+        assert!(played.notes.iter().any(|note| note.contains("mod Overhaul was not loaded by the game")), "{:?}", played.notes);
+
+        let played = as_loaded(replay_identity::Loaded { order: mods(&["overhaul", "utility"]), ..Default::default() });
+        assert_eq!(played.layers.read("common/shared.txt").unwrap(), b"utility", "the mod the game mounted last answers, as in the game");
+        assert_eq!(played.layers.read("common/overhaul.txt").unwrap(), b"overhaul only");
+        assert!(played.layers.unproven_paths().is_empty(), "the game's order settles it, so nothing is withheld");
+        assert!(played.notes.iter().any(|note| note.contains("Mods follow the order the game mounted them in")), "{:?}", played.notes);
+
+        let split = as_loaded(replay_identity::Loaded { unproven: mods(&["overhaul"]), ..Default::default() });
+        let refused = split.layers.read("common/shared.txt").unwrap_err().to_string();
+        assert!(refused.contains("did not prove"), "a mod no mount evidence settles withholds what it could override: {refused}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2478,14 +2605,14 @@ mod tests {
             verification: replay_identity::Verification::Unchecked,
         };
         let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
         identity.verification = replay_identity::Verification::Partial {
             reason: "mod utility was not mounted".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
-            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+            loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
         let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = super::super::playback(&identity, Ok(opened), &options).unwrap();
@@ -2563,7 +2690,7 @@ mod tests {
             collector_hash: [0; 32],
             verification: replay_identity::Verification::Unchecked,
         };
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let mut bytes = Vec::new();
         let stats = write_holding(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned()), CHUNK_BYTES, &mut bytes).unwrap();
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
@@ -2606,7 +2733,7 @@ mod tests {
             collector_hash: [0; 32],
             verification: replay_identity::Verification::Unchecked,
         };
-        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
         let shared_bytes: Arc<dyn PackSource> = Arc::new(bytes);
         let key = (0x51A2_ED01usize, 0u64, stats.pack_bytes);

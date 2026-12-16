@@ -2,7 +2,7 @@
 use engine_allocation as allocation;
 use engine_dlc::cdlc_manager::{self, Folders, MountDifference, mount_difference, mount_folder, mount_notation};
 use engine_native_memory::{Memory, capture_text::Owned, walk::Outcome};
-use replay_data::{identity::Identity, identity::Roster as IdentityRoster, identity::Verification};
+use replay_data::{identity::Identity, identity::Loaded, identity::Roster as IdentityRoster, identity::Verification};
 use serde::{
     Serialize, Serializer,
     ser::{SerializeMap, SerializeSeq},
@@ -236,7 +236,7 @@ impl Roster {
             )?,
         };
         let mut layered = String::new();
-        let mut unproven = IdentityRoster::default();
+        let mut loaded = Loaded::default();
         if mod_descriptors.len() != launcher.mods.len() {
             add_reason(
                 &mut reasons,
@@ -259,7 +259,6 @@ impl Roster {
             &memory.dlc,
             &mut reasons,
             &mut layered,
-            &mut unproven.dlc,
         )?;
         membership(
             "mod",
@@ -268,7 +267,6 @@ impl Roster {
             &memory.mods,
             &mut reasons,
             &mut layered,
-            &mut unproven.mods,
         )?;
         let observed = &pass.mounts[..pass.mount_outcome.len()];
         let differing = differing_mounts(observed, expected_mounts, mount_layers)?;
@@ -283,23 +281,32 @@ impl Roster {
                 ),
             )?;
         }
-        for (layer, missing) in differing.layers {
-            let (kind, id, list) = match layer {
-                MountLayer::Dlc(id) => ("DLC", id, &mut unproven.dlc),
-                MountLayer::Mod(id) => ("mod", id, &mut unproven.mods),
-            };
+        for (layer, missing) in &differing.layers {
+            let (kind, id) = layer.named();
             add_reason(
                 &mut layered,
                 format_args!(
                     "{kind} {id} {}",
-                    if missing {
-                        "was not mounted"
+                    if *missing {
+                        "was not loaded by the game, so the recording leaves its files out as the game did"
                     } else {
-                        "was mounted out of its expected priority order"
+                        "was mounted in another order than its descriptors give, so the recording follows the game's order"
                     }
                 ),
             )?;
-            push_unique(list, id)?;
+            if *missing {
+                push_unique(loaded.absent.list(layer), id)?;
+            }
+        }
+        if differing.layers.iter().any(|(_, missing)| !missing) {
+            for layer in &differing.order {
+                push_unique(loaded.order.list(layer), layer.named().1)?;
+            }
+        }
+        for (layer, why) in &differing.unsettled {
+            let (kind, id) = layer.named();
+            add_reason(&mut layered, format_args!("{kind} {id} is withheld: {why}"))?;
+            push_unique(loaded.unproven.list(layer), id)?;
         }
         for note in content_order_notes {
             if note.whole {
@@ -310,16 +317,6 @@ impl Roster {
                 continue;
             }
             add_reason(&mut layered, format_args!("{}", note.text))?;
-            for id in &note.dlc {
-                if launcher.dlc.contains(id) {
-                    push_unique(&mut unproven.dlc, id)?;
-                }
-            }
-            for id in &note.mods {
-                if launcher.mods.contains(id) {
-                    push_unique(&mut unproven.mods, id)?;
-                }
-            }
         }
         if reasons.is_empty() && layered.is_empty() {
             memory.dlc = copy_strings(&launcher.dlc)?;
@@ -331,7 +328,7 @@ impl Roster {
                 reason: layered,
                 launcher,
                 memory,
-                unproven,
+                loaded,
             };
             Ok(())
         } else {
@@ -409,7 +406,6 @@ fn membership(
     game: &[String],
     reasons: &mut String,
     layered: &mut String,
-    unproven: &mut Vec<String>,
 ) -> io::Result<()> {
     if let Some(id) = launcher
         .iter()
@@ -436,16 +432,9 @@ fn membership(
     add_reason(
         if attributable { layered } else { reasons },
         format_args!(
-            "launcher and in-memory {kind} membership differ (launcher only: {launcher_only}; game only: {game_only})"
+            "launcher and in-memory {kind} membership differ (launcher only: {launcher_only}; game only: {game_only}); the game's mounts decide which files it used"
         ),
     )?;
-    if attributable {
-        for (id, layer) in launcher.iter().zip(layer_ids) {
-            if !game.contains(id) {
-                push_unique(unproven, layer)?;
-            }
-        }
-    }
     Ok(())
 }
 
@@ -475,10 +464,34 @@ pub struct OrderNote {
     pub mods: Vec<String>,
 }
 
+impl MountLayer {
+    fn named(&self) -> (&'static str, &str) {
+        match self {
+            Self::Dlc(id) => ("DLC", id),
+            Self::Mod(id) => ("mod", id),
+        }
+    }
+}
+
+trait Listed {
+    fn list(&mut self, layer: &MountLayer) -> &mut Vec<String>;
+}
+
+impl Listed for IdentityRoster {
+    fn list(&mut self, layer: &MountLayer) -> &mut Vec<String> {
+        match layer {
+            MountLayer::Dlc(_) => &mut self.dlc,
+            MountLayer::Mod(_) => &mut self.mods,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Differing<'a> {
     whole: Option<String>,
     layers: Vec<(&'a MountLayer, bool)>,
+    order: Vec<&'a MountLayer>,
+    unsettled: Vec<(&'a MountLayer, String)>,
 }
 
 fn differing_mounts<'a>(
@@ -609,6 +622,36 @@ fn differing_mounts<'a>(
         }
         lowest = Some(lowest.map_or(at, |lowest| lowest.min(at)));
     }
+    allocation::reserve(&mut differing.order, expected.len())?;
+    let mut mods_below: Vec<&MountLayer> = allocation::vec(expected.len())?;
+    for &at in matched.iter().rev().flatten() {
+        let Some(layer) = &layers[at] else { continue };
+        differing.order.push(layer);
+        match layer {
+            MountLayer::Mod(_) => mods_below.push(layer),
+            MountLayer::Dlc(_) if !mods_below.is_empty() => {
+                let mut why = String::new();
+                add_reason(&mut why, format_args!("the game mounted it above mods, an order a recording keeps DLC below mods and cannot follow"))?;
+                allocation::reserve(&mut differing.unsettled, 1 + mods_below.len())?;
+                differing.unsettled.push((layer, why));
+                for below in mods_below.drain(..) {
+                    let mut why = String::new();
+                    add_reason(&mut why, format_args!("the game mounted a DLC above it, an order a recording cannot follow"))?;
+                    differing.unsettled.push((below, why));
+                }
+            }
+            MountLayer::Dlc(_) => {}
+        }
+    }
+    for (position, found) in candidates.iter().enumerate() {
+        let Some(at) = matched[position] else { continue };
+        if found.len() > 1 && out_of_order[at] && let Some(layer) = &layers[at] {
+            let mut why = String::new();
+            add_reason(&mut why, format_args!("the game mounted one folder that {} layers share, so which of them it placed where is not known", found.len()))?;
+            allocation::reserve(&mut differing.unsettled, 1)?;
+            differing.unsettled.push((layer, why));
+        }
+    }
     allocation::reserve(&mut differing.layers, expected.len())?;
     for at in 0..expected.len() {
         let missing = !taken[at];
@@ -624,6 +667,8 @@ fn differing_mounts<'a>(
                     whole(format_args!("mount {}, highest priority first, was mounted out of its expected priority order", at + 1))?
                 };
                 differing.layers.clear();
+                differing.order.clear();
+                differing.unsettled.clear();
                 return Ok(differing);
             }
         }
@@ -796,10 +841,14 @@ impl Serialize for Verified<'_> {
                 map.serialize_entry("reason", reason)?;
                 "unverified"
             }
-            Verification::Partial { reason, unproven, .. } => {
+            Verification::Partial { reason, loaded, .. } => {
                 map.serialize_entry("reason", reason)?;
-                map.serialize_entry("unproven_dlc", &unproven.dlc)?;
-                map.serialize_entry("unproven_mods", &unproven.mods)?;
+                map.serialize_entry("unproven_dlc", &loaded.unproven.dlc)?;
+                map.serialize_entry("unproven_mods", &loaded.unproven.mods)?;
+                map.serialize_entry("absent_dlc", &loaded.absent.dlc)?;
+                map.serialize_entry("absent_mods", &loaded.absent.mods)?;
+                map.serialize_entry("order_dlc", &loaded.order.dlc)?;
+                map.serialize_entry("order_mods", &loaded.order.mods)?;
                 "partial"
             }
         };
@@ -1069,11 +1118,11 @@ mod tests {
         vec![OrderNote { text: text.into(), whole: true, ..OrderNote::default() }]
     }
 
-    fn partial(identity: &Identity) -> (&str, &IdentityRoster) {
-        let Verification::Partial { reason, unproven, .. } = &identity.verification else {
+    fn partial(identity: &Identity) -> (&str, &Loaded) {
+        let Verification::Partial { reason, loaded, .. } = &identity.verification else {
             panic!("expected a partial verification, got {:?}", identity.verification)
         };
-        (reason, unproven)
+        (reason, loaded)
     }
 
     fn check(roster: &Roster, identity: &mut Identity, note: Option<&str>) -> Result<(), String> {
@@ -1106,9 +1155,10 @@ mod tests {
         value.dlc.reverse();
         check(&roster, &mut value, None).unwrap();
         value.validate().unwrap();
-        let (reason, unproven) = partial(&value);
-        assert!(reason.contains("DLC dlc_b was mounted out of its expected priority order"), "{reason}");
-        assert_eq!(unproven.dlc, ["dlc_a", "dlc_b"]);
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("DLC dlc_b was mounted in another order than its descriptors give, so the recording follows the game's order"), "{reason}");
+        assert_eq!(loaded.order.dlc, ["dlc_a", "dlc_b"], "the game's own mount order, lowest priority first");
+        assert_eq!((&loaded.unproven, &loaded.absent), (&IdentityRoster::default(), &IdentityRoster::default()), "the mounts settle the order, so nothing is withheld");
     }
 
     fn excluded(roster: &mut Roster, filters: &[&[u8]]) {
@@ -1155,15 +1205,16 @@ mod tests {
         mounted(&mut roster, &["dlc_a"]);
         let mut value = identity(&["dlc_a", "dlc_b"]);
         check(&roster, &mut value, None).unwrap();
-        let (reason, unproven) = partial(&value);
+        let (reason, loaded) = partial(&value);
         assert!(
             reason.contains(
                 "launcher and in-memory DLC membership differ (launcher only: dlc_b; game only: none)"
             ),
             "{reason}"
         );
-        assert!(reason.contains("DLC dlc_b was not mounted"), "{reason}");
-        assert_eq!(unproven.dlc, ["dlc_b"]);
+        assert!(reason.contains("DLC dlc_b was not loaded by the game, so the recording leaves its files out as the game did"), "{reason}");
+        assert_eq!(loaded.absent.dlc, ["dlc_b"], "the game provably did not use its files");
+        assert!(loaded.unproven.dlc.is_empty(), "values without it are the game's own, so nothing is withheld");
         value.validate().unwrap();
 
         let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_c/c.dlc"]);
@@ -1183,14 +1234,14 @@ mod tests {
         mounted(&mut roster, &["dlc_a", "dlc_b"]);
         let mut value = identity(&["dlc_a", "dlc_b"]);
         check(&roster, &mut value, None).unwrap();
-        let (reason, unproven) = partial(&value);
+        let (reason, loaded) = partial(&value);
         assert!(
             reason.contains(
                 "launcher and in-memory DLC membership differ (launcher only: dlc_b; game only: none)"
             ),
             "{reason}"
         );
-        assert_eq!(unproven.dlc, ["dlc_b"]);
+        assert_eq!(*loaded, Loaded::default(), "the game mounted its files, so they count and nothing is withheld");
         value.validate().unwrap();
     }
 
@@ -1344,11 +1395,11 @@ mod tests {
             .verify(&mut value, &swapped, &layers, &files, &[])
             .unwrap();
         value.validate().unwrap();
-        let (reason, unproven) = partial(&value);
-        assert!(reason.contains("mod 42 was mounted out of its expected priority order"), "{reason}");
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("mod 42 was mounted in another order than its descriptors give"), "{reason}");
         assert!(!reason.contains("C:/mods"), "{reason}");
-        assert_eq!(unproven.mods, ["42", "base.mod"]);
-        assert!(unproven.dlc.is_empty());
+        assert_eq!(loaded.order.mods, ["42", "base.mod"], "the recording follows the game's order");
+        assert_eq!(loaded.unproven, IdentityRoster::default());
         let diagnostics =
             serde_json::to_value(roster.diagnostics(&swapped, &value.verification)).unwrap();
         let difference = &diagnostics["mount_difference"];
@@ -1393,16 +1444,16 @@ mod tests {
         let (roster, mut value) = modded(&["C:/mods/top", "C:/mods/base", "F:/game"]);
         roster.verify(&mut value, &expected, &layers, &files, &[]).unwrap();
         value.validate().unwrap();
-        let (reason, unproven) = partial(&value);
-        assert!(reason.contains("mod middle was not mounted"), "{reason}");
-        assert_eq!(unproven.mods, ["middle"]);
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("mod middle was not loaded by the game"), "{reason}");
+        assert_eq!((loaded.absent.mods.as_slice(), loaded.unproven.mods.as_slice()), (&["middle".to_owned()][..], &[][..]));
 
         let (roster, mut value) = modded(&mounts);
         let note = OrderNote { text: "enabled mods share a display name".into(), mods: vec!["top".into()], ..OrderNote::default() };
         roster.verify(&mut value, &expected, &layers, &files, &[note]).unwrap();
-        let (reason, unproven) = partial(&value);
+        let (reason, loaded) = partial(&value);
         assert!(reason.contains("share a display name"), "{reason}");
-        assert_eq!(unproven.mods, ["top"]);
+        assert_eq!(*loaded, Loaded::default(), "the mounts show where the game put the mod, so a descriptor oddity withholds nothing");
 
         let (roster, mut value) = modded(&["C:/mods/top", "D:/unnamed/middle.zip", "C:/mods/base", "F:/game"]);
         let mut either = expected.clone();
@@ -1424,8 +1475,17 @@ mod tests {
 
         let (roster, mut value) = modded(&["C:/mods/middle", "C:/mods/shared", "F:/game"]);
         roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
-        let (_, unproven) = partial(&value);
-        assert_eq!(unproven.mods, ["top"], "a missing copy of a shared folder implicates no mod mounted in order");
+        let (_, loaded) = partial(&value);
+        assert_eq!(loaded.absent.mods, ["top"], "a missing copy of a shared folder implicates no mod mounted in order");
+        assert!(loaded.unproven.mods.is_empty());
+
+        let (roster, mut value) = modded(&["C:/mods/middle", "C:/mods/shared", "C:/mods/shared", "F:/game"]);
+        roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert_eq!(loaded.unproven.mods, ["base", "top"], "a reordered folder two mods share leaves which one the game placed where unknown");
+        assert!(reason.contains("mod base is withheld: the game mounted one folder that 2 layers share"), "{reason}");
+        assert!(loaded.absent.mods.is_empty());
 
         let (roster, mut value) = modded(&["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"]);
         let mut unknown = expected.clone();
