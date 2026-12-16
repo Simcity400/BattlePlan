@@ -34,7 +34,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &HOLDERS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::Hour,
+    seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(HolderHistory::new(Arc::clone(&facts.tenures), Arc::clone(&facts.identities))),
 };
@@ -198,9 +198,5 @@ impl Fold for HolderHistory {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
-    }
-
-    fn direct_snapshot(&self) -> bool {
-        true
     }
 }
