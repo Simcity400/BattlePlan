@@ -204,6 +204,7 @@ impl Renderer<'_, '_, '_> {
         }
         let database = self.units_equipment()?;
         let mut cached = None;
+        let mut selected = b"".as_slice();
         let mut input = b"".as_slice();
         let mut queued = false;
         for field in fields {
@@ -213,6 +214,7 @@ impl Renderer<'_, '_, '_> {
                 )?);
             if !content_reader_parser::tokens::Token::c_str(value).is_rejected() {
                 cached = database.get(value);
+                selected = value;
             }
             if cached.is_none() {
                 input = value;
@@ -237,7 +239,12 @@ impl Renderer<'_, '_, '_> {
             cached = database.get(literal);
         }
         match cached {
-            Some(index) => self.withheld("equipment", &database.equipment[index].name)?,
+            Some(index) => {
+                if !selected.is_empty() && !selected.starts_with(b"var:") {
+                    self.withheld("equipment", selected)?;
+                }
+                self.withheld("equipment", &database.equipment[index].name)?;
+            }
             None if !input.starts_with(b"var:") => self.withheld("equipment", input)?,
             None => {}
         }
