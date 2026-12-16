@@ -189,12 +189,8 @@ fn subunit_cost_keys(memory: &impl Memory, base: usize) -> Result<Vec<u32>, &'st
     keys.dedup();
     Ok(keys)
 }
-fn module_cost_keys(
-    memory: &impl Memory,
-    base: usize,
-    keys: &mut Vec<u32>,
-) -> Result<(), &'static str> {
-    use engine_native_parts::{cequipment_database as database, cequipment_module as module};
+fn equipment_database(memory: &impl Memory, base: usize) -> Result<usize, &'static str> {
+    use engine_native_parts::cequipment_database as database;
     let pointer = engine_sites::at(base, database::SINGLETON_RVA)
         .and_then(|at| engine_native_memory::read::<u64>(memory, at))
         .and_then(|at| usize::try_from(at).ok())
@@ -205,6 +201,58 @@ fn module_cost_keys(
     if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable) {
         return Err("design equipment database identity mismatch");
     }
+    Ok(pointer)
+}
+fn archetype_cost_keys(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    keys: &mut Vec<u32>,
+) -> Result<(), &'static str> {
+    use engine_native_parts::{cequipment_database as database, cequipment_type as equipment_type};
+    let archetypes = pointer
+        .checked_add(database::ARCHETYPES)
+        .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, database::ARCHETYPE_STRIDE))
+        .filter(|archetypes| archetypes.count > 0)
+        .ok_or("design equipment archetype list invalid")?;
+    let vtable = engine_sites::at(base, equipment_type::VTABLE_RVA)
+        .ok_or("design equipment type vtable address overflow")? as u64;
+    engine_allocation::reserve(keys, archetypes.count as usize)
+        .map_err(|_| "design context allocation failed")?;
+    engine_native_memory::cpdx_array::pointers(
+        memory,
+        archetypes,
+        "design equipment archetype entry unreadable",
+        |_, pointer| {
+            if pointer == 0 {
+                return Err("design equipment archetype entry null");
+            }
+            let field = |offset: usize| {
+                pointer
+                    .checked_add(engine_sites::after_strength(offset))
+                    .ok_or("design equipment archetype address overflow")
+            };
+            if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable)
+                || engine_native_memory::read::<u8>(memory, field(equipment_type::IS_ARCHETYPE)?) != Some(1)
+            {
+                return Err("design equipment archetype identity mismatch");
+            }
+            let key = engine_native_memory::read::<u32>(memory, field(equipment_type::DESIGN_COST_MODIFIER)?)
+                .ok_or("design equipment archetype cost modifier unreadable")?;
+            if key != 0 {
+                keys.push(key);
+            }
+            Ok(())
+        },
+    )
+}
+fn module_cost_keys(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    keys: &mut Vec<u32>,
+) -> Result<(), &'static str> {
+    use engine_native_parts::{cequipment_database as database, cequipment_module as module};
     let definitions = pointer
         .checked_add(database::MODULE_DEFINITIONS)
         .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, 8))
@@ -240,7 +288,9 @@ fn module_cost_keys(
 }
 fn census_content(memory: &impl Memory, base: usize) -> Result<Vec<u32>, &'static str> {
     let mut keys = subunit_cost_keys(memory, base)?;
-    module_cost_keys(memory, base, &mut keys)?;
+    let database = equipment_database(memory, base)?;
+    module_cost_keys(memory, base, database, &mut keys)?;
+    archetype_cost_keys(memory, base, database, &mut keys)?;
     keys.sort_unstable();
     keys.dedup();
     Ok(keys)
@@ -1740,14 +1790,16 @@ mod tests {
     }
 
     #[test]
-    fn every_country_records_its_brigade_height_and_each_non_zero_sub_unit_and_module_design_cost_factor() {
-        use engine_native_parts::{cequipment_database, cequipment_module, csub_unit_definition as definition};
+    fn every_country_records_its_brigade_height_and_each_non_zero_sub_unit_module_and_archetype_design_cost_factor() {
+        use engine_native_parts::{cequipment_database, cequipment_module, cequipment_type, csub_unit_definition as definition};
         const DATABASE: usize = 0x16000;
         const GLOBALS: usize = 0x16100;
         const UNITS: [(usize, u32, u32); 3] = [(0x17000, 7, 3), (0x18000, 0, 9), (0x19000, 8, 4)];
         const EQUIPMENT: usize = 0x20000;
         const MODULE_LIST: usize = 0x20100;
         const MODULES: [(usize, u32); 3] = [(0x21000, 5), (0x22000, 3), (0x23000, 6)];
+        const ARCHETYPE_LIST: usize = 0x20200;
+        const ARCHETYPES: [(usize, u32); 3] = [(0x24800, 11), (0x25000, 0), (0x25800, 12)];
         struct Units<'a>(&'a World);
         impl Memory for Units<'_> {
             fn copy(&self, address: usize, output: &mut [u8]) -> bool {
@@ -1769,12 +1821,14 @@ mod tests {
         };
         let accumulator = 0x3000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
         put(&mut bytes, accumulator, &0x13500_u64.to_le_bytes());
-        put(&mut bytes, accumulator + 8, &2_u32.to_le_bytes());
-        put(&mut bytes, accumulator + 12, &2_u32.to_le_bytes());
+        put(&mut bytes, accumulator + 8, &3_u32.to_le_bytes());
+        put(&mut bytes, accumulator + 12, &3_u32.to_le_bytes());
         put(&mut bytes, 0x13500, &3_u32.to_le_bytes());
         put(&mut bytes, 0x13508, &(-20_000_i64).to_le_bytes());
-        put(&mut bytes, 0x13510, &rows::DesignCountryModifierRow::BRIGADE_HEIGHT.to_le_bytes());
-        put(&mut bytes, 0x13518, &100_000_i64.to_le_bytes());
+        put(&mut bytes, 0x13510, &11_u32.to_le_bytes());
+        put(&mut bytes, 0x13518, &(-35_000_i64).to_le_bytes());
+        put(&mut bytes, 0x13520, &rows::DesignCountryModifierRow::BRIGADE_HEIGHT.to_le_bytes());
+        put(&mut bytes, 0x13528, &100_000_i64.to_le_bytes());
         put(&mut bytes, DATABASE + definition::DATABASE_VECTOR, &(GLOBALS as u64).to_le_bytes());
         put(&mut bytes, DATABASE + definition::DATABASE_VECTOR + 8, &4_u32.to_le_bytes());
         put(&mut bytes, DATABASE + definition::DATABASE_VECTOR + 12, &4_u32.to_le_bytes());
@@ -1795,6 +1849,15 @@ mod tests {
             put(&mut bytes, at, &(cequipment_module::VTABLE_RVA.0 as u64).to_le_bytes());
             put(&mut bytes, at + cequipment_module::DESIGN_COST_MODIFIER, &key.to_le_bytes());
         }
+        put(&mut bytes, EQUIPMENT + cequipment_database::ARCHETYPES, &(ARCHETYPE_LIST as u64).to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::ARCHETYPES + 8, &3_u32.to_le_bytes());
+        put(&mut bytes, EQUIPMENT + cequipment_database::ARCHETYPES + 12, &3_u32.to_le_bytes());
+        for (index, (at, key)) in ARCHETYPES.into_iter().enumerate() {
+            put(&mut bytes, ARCHETYPE_LIST + index * cequipment_database::ARCHETYPE_STRIDE, &(at as u64).to_le_bytes());
+            put(&mut bytes, at, &(cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(&mut bytes, at + cequipment_type::IS_ARCHETYPE, &[1]);
+            put(&mut bytes, at + cequipment_type::DESIGN_COST_MODIFIER, &key.to_le_bytes());
+        }
         let world = World {
             bytes,
             reads: Cell::new(0),
@@ -1805,8 +1868,8 @@ mod tests {
         let first_census = world.reads.get();
         assert_eq!(
             cache.division.keys,
-            [3, 4, 5, 6, rows::DesignCountryModifierRow::BRIGADE_HEIGHT],
-            "the brigade height, the edit cost key of every sub-unit a template can hold (a plane's has no group) and the design cost key of every equipment module, whether or not a design fits it"
+            [3, 4, 5, 6, 11, 12, rows::DesignCountryModifierRow::BRIGADE_HEIGHT],
+            "the brigade height, the edit cost key of every sub-unit a template can hold (a plane's has no group), the design cost key of every equipment module and of every archetype that has one, whether or not a design fits or is of it"
         );
         assert!(cache.countries[&2].is_empty(), "the census is held once, not as a demand per country and key");
         assert_eq!(cache.division.countries, [2], "every country, AI or not");
@@ -1823,12 +1886,13 @@ mod tests {
         };
         let recorded = vec![
             (2, 3, Some(-20_000), 0),
+            (2, 11, Some(-35_000), 0),
             (2, rows::DesignCountryModifierRow::BRIGADE_HEIGHT, Some(100_000), 0),
         ];
         assert_eq!(
             shown(&mut cache),
             recorded,
-            "a zero edit cost factor is implied by the brigade height row, never written"
+            "a zero cost factor is implied by the brigade height row, never written; the archetype's factor is held though the country has no design of it"
         );
         cache.replace(70, 2, vec![4]).unwrap();
         assert_eq!(shown(&mut cache), recorded, "a design that also demands a sub-unit key leaves its zero implied");

@@ -1607,11 +1607,18 @@ fn the_save_button_reads_the_games_label_with_the_branchs_experience_and_what_th
     let lexical = vec![
         LexicalTokenRow { token: 50, literal: b"equipment_upgrade_xp_cost".to_vec() },
         LexicalTokenRow { token: 51, literal: b"module_ship_torpedo_1_design_cost_factor".to_vec() },
+        LexicalTokenRow { token: 52, literal: b"test_glider_design_cost_factor".to_vec() },
+        LexicalTokenRow { token: 53, literal: b"test_kite_design_cost_factor".to_vec() },
     ];
     let frame = frame_with(vec![
         (
             TableId::ModifierDefinitions,
-            TableView::Complete(TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 0x1d7, token: 50, ..Default::default() }, ModifierDefinitionRow { index: 0x700, token: 51, ..Default::default() }])),
+            TableView::Complete(TableRows::ModifierDefinitions(vec![
+                ModifierDefinitionRow { index: 0x1d7, token: 50, ..Default::default() },
+                ModifierDefinitionRow { index: 0x700, token: 51, ..Default::default() },
+                ModifierDefinitionRow { index: 0x701, token: 52, ..Default::default() },
+                ModifierDefinitionRow { index: 0x702, token: 53, ..Default::default() },
+            ])),
         ),
         (
             TableId::DesignCountryModifiers,
@@ -1619,6 +1626,7 @@ fn the_save_button_reads_the_games_label_with_the_branchs_experience_and_what_th
                 DesignCountryModifierRow { country: 7, modifier: 0x1d7, value: Some(-20_000), failure: 0 },
                 DesignCountryModifierRow { country: 9, modifier: 0x1d7, value: Some(0), failure: 0 },
                 DesignCountryModifierRow { country: 9, modifier: DesignCountryModifierRow::BRIGADE_HEIGHT, value: Some(0), failure: 0 },
+                DesignCountryModifierRow { country: 9, modifier: 0x702, value: Some(-15_000), failure: 0 },
             ])),
         ),
         (
@@ -1631,6 +1639,14 @@ fn the_save_button_reads_the_games_label_with_the_branchs_experience_and_what_th
     assert_eq!(country_modifier(&frame, &lexical, 9, "module_ship_torpedo_1_design_cost_factor", true), Ok(0), "a module factor the census leaves out beside the country's brigade height row is zero");
     assert!(country_modifier(&frame, &lexical, 9, "naval_equipment_upgrade_xp_cost", true).is_err_and(|why| why.contains("do not name")));
     assert_eq!(ModuleFactors { frame: &frame, lexical: &lexical, country: 9 }.of("ship_torpedo_1"), Ok(0), "the picker reads each module's factor the same way");
+    let layers = ResolvedLayers::from_folders(&[]).unwrap();
+    let facts = |country: u32| RecordedSaveFacts { frame: &frame, lexical: &lexical, layers: &layers, country, equipment: [None, None] };
+    assert_eq!(edit::SaveFacts::archetype_factor(&facts(9), "test_glider"), Ok(0), "a design changed to a type the country has never designed takes that archetype's factor from the census: zero beside the brigade height row");
+    assert_eq!(edit::SaveFacts::archetype_factor(&facts(9), "test_kite"), Ok(-15_000), "a written archetype factor is read as recorded");
+    assert!(
+        edit::SaveFacts::archetype_factor(&facts(7), "test_glider").is_err_and(|why| why.contains("does not hold")),
+        "without the country's census row an archetype factor the recording lacks is named, never zero"
+    );
     assert!(country_modifier(&frame, &lexical, 7, "naval_equipment_upgrade_xp_cost", false).is_err_and(|why| why.contains("do not name")));
     assert_eq!(template_discount(&frame, 7, [Some(41), Some(40)]), Ok(30_000), "the largest discount of a template naming the design's type or its archetype");
     assert_eq!(template_discount(&frame, 7, [Some(42), Some(43)]), Ok(0), "no template, no discount");

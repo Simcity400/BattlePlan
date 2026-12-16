@@ -4322,6 +4322,10 @@ fn module_factor_name(module: &str) -> String {
     format!("module_{module}_design_cost_factor")
 }
 
+fn archetype_factor_name(archetype: &str) -> String {
+    format!("{archetype}_design_cost_factor")
+}
+
 #[derive(Clone, Copy)]
 struct ModuleFactors<'f> {
     frame: &'f DecodedFrame,
@@ -4375,6 +4379,10 @@ impl edit::SaveFacts for RecordedSaveFacts<'_> {
 
     fn module_factor(&self, module: &str) -> Result<i64, String> {
         ModuleFactors { frame: self.frame, lexical: self.lexical, country: self.country }.of(module)
+    }
+
+    fn archetype_factor(&self, archetype: &str) -> Result<i64, String> {
+        country_modifier(self.frame, self.lexical, self.country, &archetype_factor_name(archetype), true)
     }
 
     fn discount(&self) -> Result<i64, String> {

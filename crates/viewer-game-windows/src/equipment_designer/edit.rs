@@ -393,6 +393,7 @@ pub trait SaveFacts {
     fn rules(&self) -> Result<(ModuleXpRules, UpgradeXpRules), String>;
     fn modifier(&self, name: &str) -> Result<i64, String>;
     fn module_factor(&self, module: &str) -> Result<i64, String>;
+    fn archetype_factor(&self, archetype: &str) -> Result<i64, String>;
     fn discount(&self) -> Result<i64, String>;
 }
 
@@ -437,7 +438,6 @@ pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts) -> Result<i64, Stri
         let source = source.map(|name| module_named(saving.database, name)).transpose()?;
         modules = modules.wrapping_add(module_rules.slot(target, source, true, factor)?);
     }
-    let archetype = format!("{}_design_cost_factor", saving.archetype);
     let upgrades = upgrade_xp(saving, facts, &upgrade_rules, &levels)?;
     let slots = if saving.licensed { modules.wrapping_mul(upgrade_rules.licensed_factor) / 100_000 } else { modules }.max(0);
     if upgrades.wrapping_add(slots) == 0 {
@@ -453,7 +453,7 @@ pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts) -> Result<i64, Stri
         None
     };
     let family = family.map(|family| facts.modifier(branch_design_cost(family))).transpose()?.unwrap_or(0);
-    Ok(module_save_xp(upgrades, modules, saving.licensed, upgrade_rules.licensed_factor, facts.modifier(COMMON_DESIGN_COST)?, family, facts.modifier(&archetype)?, facts.discount()?))
+    Ok(module_save_xp(upgrades, modules, saving.licensed, upgrade_rules.licensed_factor, facts.modifier(COMMON_DESIGN_COST)?, family, facts.archetype_factor(saving.archetype)?, facts.discount()?))
 }
 
 fn changed_levels<'a>(saving: &Saving<'a>) -> Result<Vec<(&'a str, u8, u8)>, String> {
@@ -484,8 +484,7 @@ fn upgrade_xp(saving: &Saving<'_>, facts: &dyn SaveFacts, rules: &UpgradeXpRules
         None => UpgradeCurrency::Land,
         Some((key, _, _)) => saving.database.upgrade_design(key).ok_or_else(|| format!("Upgrade {key} is not in the recorded content"))?.currency,
     };
-    let archetype = format!("{}_design_cost_factor", saving.archetype);
-    Ok(rules.finish(raw, facts.modifier(COMMON_DESIGN_COST)?, facts.modifier(branch_design_cost(currency))?, facts.modifier(&archetype)?, saving.licensed))
+    Ok(rules.finish(raw, facts.modifier(COMMON_DESIGN_COST)?, facts.modifier(branch_design_cost(currency))?, facts.archetype_factor(saving.archetype)?, saving.licensed))
 }
 
 pub fn upgrade_save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts, dlc_mask: Result<u32, String>) -> Result<i64, String> {
@@ -1156,6 +1155,10 @@ mod tests {
 
         fn module_factor(&self, module: &str) -> Result<i64, String> {
             self.modifier(&format!("module_{module}_design_cost_factor"))
+        }
+
+        fn archetype_factor(&self, archetype: &str) -> Result<i64, String> {
+            self.modifier(&format!("{archetype}_design_cost_factor"))
         }
 
         fn discount(&self) -> Result<i64, String> {
