@@ -15,7 +15,7 @@ fn look(options: &Options) -> Look {
 }
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
-    let mut lines = Lines::of(options, beside).choosing(options.rows(crate::faction_strength_race::FACTIONS.name));
+    let mut lines = Lines::of(options, beside).choosing(options.rows(crate::faction_strength_race::FACTIONS.name)).painted_by(widget_data::series::faction_paint);
     if let Some(Side::Read(names)) = beside.of(&FACTION_NAMES) {
         lines.labels = Labels::read(names);
     }

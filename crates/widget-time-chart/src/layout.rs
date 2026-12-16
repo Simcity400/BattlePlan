@@ -1172,7 +1172,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let lead = st.plot_pad_top;
     let labels_name = spec.end_labels && in_view && spec.months.is_none();
-    let series_legend = spec.legend || !labels_name || keys.iter().any(|k| model.hidden(k));
+    let page = widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
+    let ends_early = |k: &RowKey| model.role(k) != Role::Tail && seen_in(model, k, form, window) && !seen_in(model, k, form, (window.1, window.1));
+    let series_legend = spec.legend || !labels_name || keys.iter().any(|k| model.hidden(k)) || (page && form == Form::Lines && keys.iter().any(ends_early));
     let shows_legend = stacked.interactive() && (series_legend || !pattern_key.is_empty());
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let listed: Vec<RowKey> = if shows_legend && series_legend { model.listed().filter(|k| model.role(k) != Role::Part && (form == Form::Lines || model.role(k) == Role::Ceiling || model.hidden(k) || drawn_in(model, k, window))).cloned().collect() } else { Vec::new() };

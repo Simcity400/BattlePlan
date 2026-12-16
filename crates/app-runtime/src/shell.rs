@@ -4861,6 +4861,7 @@ impl Shell {
             rects.insert(expansion.placement, layout);
             if let Some((_, band)) = &companion {
                 rects.insert(crate::dashboard::COMPANION, *band);
+                self.dashboard.share_grow(expansion.placement, crate::dashboard::COMPANION);
             }
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
@@ -4994,6 +4995,7 @@ impl Shell {
             }
             if let Some(presentation) = presentations.get_mut(&crate::dashboard::COMPANION) {
                 presentation.pane = true;
+                presentation.icon = None;
                 presentation.expand = None;
                 presentation.expand_key = None;
                 presentation.views = None;

@@ -503,6 +503,20 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
 }
 
+pub fn wrapped_sub_lines(sub: &Formatted, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
+    let st = &cx.styles.card;
+    if sub.look.is_missing() || !sub.drawn.contains(' ') || width <= 0.0 || cx.text.width(&sub.drawn, &cx.ty(st.sub_font)) <= width {
+        return None;
+    }
+    let lines = cx.wrap_clamped(&sub.drawn, st.sub_font, width, st.note_max_lines_count as usize);
+    (lines.len() > 1).then_some(lines)
+}
+
+pub fn sub_room(geo: &Geo, meter: bool, art: bool, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    (title_width(geo, meter, cx) - if art { st.sub_flag_w + st.sub_flag_gap } else { 0.0 }).max(0.0)
+}
+
 pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
     let st = &cx.styles.card;
     if title.look.is_missing() || !title.drawn.contains(' ') {
@@ -622,7 +636,11 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let note = i.tip.filter(|_| geo.notes).map(|n| text_of(n, "Description")).filter(|n| !n.look.is_missing());
     let note_lines = note.as_ref().map(|n| note_lines(n, title_width(geo, has_meter, cx), cx)).unwrap_or_default();
     let note_h = if note_lines.is_empty() { 0.0 } else { note_height(note.as_ref().expect("lines come from a note"), title_width(geo, has_meter, cx), cx) };
-    let height = slot.height - note_h;
+    let sub_lh = cx.ty(st.sub_font).line_height;
+    let alone = i.place.filter(|_| geo.place).is_none();
+    let sub_wrap = i.sub.filter(|_| geo.notes && geo.subs && alone).and_then(|s| wrapped_sub_lines(&text_of(s, "Detail"), sub_room(geo, has_meter, i.sub_art.is_some(), cx), cx));
+    let sub_more = sub_wrap.as_ref().map_or(0.0, |l| (l.len() - 1) as f32 * sub_lh);
+    let height = slot.height - note_h - sub_more;
     let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
     let stacked = has_meter && geo.stacked;
@@ -702,7 +720,6 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let title_fmt = text_of(i.title, "Name");
     let sy = if let Some(lines) = wrapped_title_lines(&title_fmt, font, tw, cx).filter(|_| geo.size > Size::Compressed) {
         let title_lh = cx.ty(font).line_height;
-        let sub_lh = cx.ty(st.sub_font).line_height;
         let n = lines.len();
         let titles_h = n as f32 * title_lh + n.saturating_sub(1) as f32 * st.wrap_line_gap;
         let block_h = if two { titles_h + st.wrap_line_gap + sub_lh } else { titles_h };
@@ -734,16 +751,23 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             (None, Some(p)) => Some((p, Field::Place)),
             (None, None) => None,
         };
-        if let Some((f, field)) = joined {
+        if let (Some(lines), Some((f, _))) = (sub_wrap, &joined) {
+            if lines.last().is_some_and(|line| !line.truncated) {
+                pen.said.shows(Field::Sub.of(), f.drawn.clone());
+            }
+            for (k, line) in lines.into_iter().enumerate() {
+                pen.text(sx, sy + k as f32 * sub_lh, line, sub_ink);
+            }
+            pen.shows(Field::Sub, Shown::of(f.look));
+        } else if let Some((f, field)) = joined {
             let _ = pen.words((sx, x + tw - sx, sy), &f, (st.sub_font, sub_ink), field, false);
             if field == Field::Sub && place_line.is_some() {
                 pen.shows(Field::Place, Shown::Exact);
             }
         }
     }
-    let line_h = cx.ty(st.sub_font).line_height;
     for (k, line) in note_lines.into_iter().enumerate() {
-        pen.text(x, height + f32::midpoint(line_h, 0.0) + k as f32 * line_h, line, cx.ink(st.sub_ink));
+        pen.text(x, height + sub_more + f32::midpoint(sub_lh, 0.0) + k as f32 * sub_lh, line, cx.ink(st.sub_ink));
     }
     pen.divider((slot.x0, slot.x1), slot.height);
     i.unshown.clone_from(&names);

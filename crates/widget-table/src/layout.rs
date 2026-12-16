@@ -221,13 +221,14 @@ pub enum Mark {
     Line { from: Point, to: Point, width: f32, colour: Color },
     Sector { centre: Point, radius: f32, angles: (f32, f32), colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
+    Sliding { origin: Tween<Point>, text: ShapedText, ink: Color },
     Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },
     Shown { field: Field, shown: Shown },
 }
 
 impl Mark {
     pub fn is_text(&self) -> bool {
-        matches!(self, Mark::Text { .. })
+        matches!(self, Mark::Text { .. } | Mark::Sliding { .. })
     }
 
     pub fn is_shown(&self) -> bool {
@@ -446,7 +447,7 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
 }
 
 fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
-    state.choices.visible(model).into_iter().filter_map(|column| {
+    state.choices.visible(model).into_iter().filter(|_| !state.choices.opened).filter_map(|column| {
         let row = model.constant(column)?;
         let facts = crate::facts::compose(model, row, column, None);
         let item = *facts.items().first()?;
@@ -1003,6 +1004,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let mut side_fit = None;
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
+        _ if pane_count > 1 && feed.is_none() && state.choices.opened => true,
         _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
             let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx);
             let whole = heads_whole(model, &beside, sorted, cx);
@@ -1166,9 +1168,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => fitted_foot(model, state, top_n, &fit, &measured),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
+    let across = if stacked { 1 } else { pane_count };
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)),
+        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * across as f32 + gutter * (across - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)).stretching(state.choices.opened && across == 1 && fit.cols.iter().any(|c| c.bars && !c.set && !crate::fit::progress(model, c.column))).scrolling(true),
     };
     let max_scroll_x = Some(fit.content - fit.room).filter(|over| *over >= 1.0).unwrap_or(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);

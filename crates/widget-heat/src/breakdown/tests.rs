@@ -1078,7 +1078,11 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
         let laid = |w: f32, h: f32| laid_from(&steep, w, h);
         let named = |l: &crate::breakdown::BreakdownLayout| l.level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).map(|s| s.name.clone()).collect::<Vec<_>>();
         let wide = laid_from(&even, 1180.0, 620.0);
-        assert_eq!(named(&wide).len(), colours, "{form:?}: expanded names as many parts as the ramp holds apart");
+        assert_eq!(named(&wide).len(), colours, "{form:?}: a wide tile names as many parts as the ramp holds apart");
+        let expanded = crate::breakdown::layout::layout(&even, None, &BreakdownState { every: true, ..BreakdownState::default() }, scene_marks::Rect::new(0.0, 0.0, 1180.0, 620.0), &cx);
+        assert!(named(&expanded).len() > colours, "{form:?}: expanded, parts past the ramp are named in the room rather than lumped into Other: {:?}", named(&expanded));
+        let greys: Vec<_> = expanded.level.parts.iter().filter(|s| s.colour == crate::breakdown::level::Colour::Other && matches!(s.piece, Piece::Row(_))).map(|s| s.shade).collect();
+        assert!(greys.iter().all(Option::is_some) && greys.windows(2).all(|w| w[0] != w[1]), "{form:?}: each part past the ramp takes its own step of grey: {greys:?}");
         for (w, h) in [(390.0, 220.0), (260.0, 150.0)] {
             let tile = laid(w, h);
             let shown = named(&tile);

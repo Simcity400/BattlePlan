@@ -570,7 +570,11 @@ fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>
         (false, false) => base,
     };
     let note = cell(t, i, cols.tip).text().filter(|_| geo.notes).map_or(0.0, |tv| draw::note_height(&text_of(tv, "Description"), width, cx));
-    head + note
+    let alone = !(geo.place && !matches!(cell(t, i, cols.place), Cell::Empty));
+    let room = draw::sub_room(geo, has_meter, !matches!(cell(t, i, cols.sub_art), Cell::Empty), cx);
+    let sub = cell(t, i, cols.sub).text().filter(|_| geo.notes && has_sub && alone).and_then(|tv| draw::wrapped_sub_lines(&text_of(tv, "Detail"), room, cx));
+    let more = sub.map_or(0.0, |lines| (lines.len() - 1) as f32 * cx.ty(st.sub_font).line_height);
+    head + note + more
 }
 
 fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
@@ -926,7 +930,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
     let viewport = body.height().max(0.0);
-    let lanes = column.map_or(st.row_max_width, |w| w + st.column_gap + w);
+    let lanes = column.map_or(st.row_max_width, |_| st.two_column_min + st.column_gap + st.two_column_min);
     let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);
     let extent = if column.is_some() {
         end + st.pad_bottom
