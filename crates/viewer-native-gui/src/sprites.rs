@@ -1594,7 +1594,7 @@ impl SpritePass {
             self.logged.clear();
             uploads.reset();
             let before = uploads.written_bytes();
-            let reused = if keeps.is_none()
+            let (reused, reused_count) = if keeps.is_none()
                 && current
                 && !self.recording
                 && self.lazy.version() == self.prepared_lazy_version
@@ -1610,17 +1610,17 @@ impl SpritePass {
                     .as_ref()
                     .expect("checked retained")
                     .windows_slice();
-                let mut by_key: HashMap<(WindowKey, WindowStamp), (u32, u32, [i32; 2])> =
+                let mut by_key: HashMap<(WindowKey, u64), (u32, u32, [i32; 2])> =
                     HashMap::with_capacity(prev_windows.len());
                 for w in prev_windows {
-                    by_key.insert((w.key, w.stamp), (w.first, w.count, w.shift));
+                    by_key.insert((w.key, w.stamp.painting), (w.first, w.count, w.shift));
                 }
                 let mut out: Vec<Option<(shader_pipeline::gpu::batch::Data, bool)>> =
                     vec![None; batch.quads.len()];
-                let mut any = false;
+                let mut count = 0usize;
                 for now in batch.windows() {
                     if let Some(&(prev_first, prev_count, prev_shift)) =
-                        by_key.get(&(now.key, now.stamp))
+                        by_key.get(&(now.key, now.stamp.painting))
                         && prev_count == now.count
                     {
                         let shifted = now.shift != prev_shift;
@@ -1634,15 +1634,15 @@ impl SpritePass {
                                     && let Some(data) = self.prepared_packets[pi].take()
                                 {
                                     out[ni] = Some((data, shifted));
-                                    any = true;
+                                    count += 1;
                                 }
                             }
                         }
                     }
                 }
-                any.then_some(out)
+                ((count > 0).then_some(out), count)
             } else {
-                None
+                (None, 0)
             };
             let su_inner = self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, reused, already_sorted);
             self.note_waiting(arena);
@@ -1667,7 +1667,7 @@ impl SpritePass {
                 let tot = t0.elapsed().as_secs_f64() * 1000.0;
                 if tot >= 2.0 {
                     eprintln!(
-                        "[PROF sprite-up] {:.1}ms (chk={:.1} dyn+mov={:.1} ord={:.1} warm={:.1} emit={:.1} batch={:.1} flush={:.1} ret={:.1}) q={} kept={}",
+                        "[PROF sprite-up] {:.1}ms (chk={:.1} dyn+mov={:.1} ord={:.1} warm={:.1} emit={:.1} batch={:.1} flush={:.1} ret={:.1}) q={} kept={} reused={}",
                         tot,
                         t1.duration_since(t0).as_secs_f64() * 1000.0,
                         t2.duration_since(t1).as_secs_f64() * 1000.0,
@@ -1676,6 +1676,7 @@ impl SpritePass {
                         tr.elapsed().as_secs_f64() * 1000.0,
                         batch.quads.len(),
                         moved.is_some(),
+                        reused_count,
                     );
                 }
             }

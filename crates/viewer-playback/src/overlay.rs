@@ -455,9 +455,34 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
         });
         if !shown.naval_missions && !shown.units {
             tables.retain(|table| !NAVAL_DEFERRED_BY_KEY.contains(table));
+        } else if !shown.naval_missions && left_out.has(Kinds::NAVAL_MARKERS) {
+            tables.retain(|table| {
+                !matches!(
+                    table,
+                    TableId::NavalCombatDetails
+                        | TableId::NavalCombatShips
+                        | TableId::NavalCombatTransfers
+                        | TableId::NavalProvinceCombats
+                        | TableId::NavalResults
+                        | TableId::NavalResultMembers
+                        | TableId::NavalResultCountries
+                        | TableId::NavalTransferUnits
+                        | TableId::NavalAccidentReports
+                )
+            });
         }
         if !shown.bases {
             tables.retain(|table| !AIR_DEFERRED_BY_KEY.contains(table));
+        } else if !shown.naval_missions && left_out.has(Kinds::BASES) && left_out.has(Kinds::AIR_MISSIONS) {
+            tables.retain(|table| {
+                !matches!(
+                    table,
+                    TableId::AirBaseRegistrations
+                        | TableId::AirReferenceWitnesses
+                        | TableId::AirRegionalMissions
+                        | TableId::AceRangeInputs
+                )
+            });
         }
         if !shown.land_combats && !shown.units && !shown.bases && !shown.naval_missions {
             tables.retain(|&table| table != TableId::LandCombats);
