@@ -104,9 +104,11 @@ struct Config {
     idle_event: String,
     cancel_file: PathBuf,
     #[serde(default)]
-    content_order_note: Option<String>,
+    content_order_notes: Vec<collector_metadata::roster::OrderNote>,
     #[serde(default)]
     expected_mounts: Vec<String>,
+    #[serde(default)]
+    mount_layers: Vec<Option<collector_metadata::roster::MountLayer>>,
     #[serde(default)]
     mod_descriptors: Vec<String>,
     #[serde(default)]
@@ -4461,8 +4463,9 @@ fn verify_content_roster(
         let verification = roster.verify(
             &mut session.identity,
             &config.expected_mounts,
+            &config.mount_layers,
             &config.mod_descriptors,
-            config.content_order_note.as_deref(),
+            &config.content_order_notes,
         );
         let diagnostic =
             roster.diagnostics(&config.expected_mounts, &session.identity.verification);

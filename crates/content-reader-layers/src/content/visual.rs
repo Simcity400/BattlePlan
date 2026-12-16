@@ -422,40 +422,38 @@ fn ordered(
         let Some(document) = candidate.document.take() else {
             continue;
         };
-        match native_mod_order(
-            vec![(candidate.request.clone(), (), document.clone())],
+        let alone = native_mod_order(
+            vec![Ordered { descriptor: candidate.request.clone(), document: Some(document.clone()), value: (), withheld: None }],
             &mut Vec::new(),
-        ) {
-            Ok(_) => chosen.push((candidate.request.clone(), candidate, document)),
-            Err(error) => warnings.push(not_shown(&candidate.item.name, &candidate.item.id, &error.to_string())),
+        );
+        match alone.into_iter().find_map(|ordered| ordered.withheld) {
+            None => chosen.push(Ordered { descriptor: candidate.request.clone(), document: Some(document), value: candidate, withheld: None }),
+            Some(error) => warnings.push(not_shown(&candidate.item.name, &candidate.item.id, &error)),
         }
     }
-    match native_mod_order(chosen, &mut Vec::new()) {
-        Ok(order) => {
-            let mut names = BTreeSet::new();
-            order
-                .into_iter()
-                .map(|(_, candidate, _)| candidate)
-                .filter(|candidate| {
-                    let first = names.insert(candidate.item.name.clone());
-                    if !first {
-                        warnings.push(not_shown(
-                            &candidate.item.name,
-                            &candidate.item.id,
-                            "another selected mod has that name, and the game mounts one mod of a name",
-                        ));
-                    }
-                    first
-                })
-                .collect()
-        }
-        Err(error) => {
-            warnings.push(format!(
-                "Visual mods are not shown: the engine cannot order this selection ({error})."
-            ));
-            Vec::new()
-        }
+    let order = native_mod_order(chosen, &mut Vec::new());
+    if let Some(error) = order.iter().find_map(|ordered| ordered.withheld.clone()) {
+        warnings.push(format!(
+            "Visual mods are not shown: the engine cannot order this selection ({error})."
+        ));
+        return Vec::new();
     }
+    let mut names = BTreeSet::new();
+    order
+        .into_iter()
+        .map(|ordered| ordered.value)
+        .filter(|candidate| {
+            let first = names.insert(candidate.item.name.clone());
+            if !first {
+                warnings.push(not_shown(
+                    &candidate.item.name,
+                    &candidate.item.id,
+                    "another selected mod has that name, and the game mounts one mod of a name",
+                ));
+            }
+            first
+        })
+        .collect()
 }
 
 pub const ANOTHER_MAP: &str = "it is made for a different map than this campaign";

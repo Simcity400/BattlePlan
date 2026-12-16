@@ -278,6 +278,10 @@ fn search_path_inner<M: Memory, T>(
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
 
+pub fn same_mount_path(observed: &[u8], expected: &str) -> bool {
+    same_mount(observed, expected).is_ok()
+}
+
 pub fn mounts_match<T: Value>(observed: &[T], expected: &[String]) -> bool {
     mount_difference(observed, expected).is_none()
 }

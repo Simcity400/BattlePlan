@@ -2268,8 +2268,16 @@ pub(crate) fn capture(
     if let Some(unsaved) = &content.stats.cache_unsaved {
         println!("Content hash cache was not saved: {unsaved}");
     }
-    if let Some(note) = &content.order_note {
+    if let Some(note) = content.order_note() {
         println!("Content order is unverified: {note}");
+    }
+    for (index, reason) in &content.withheld {
+        let layer = &content.layers.layers[*index];
+        println!(
+            "Mod {} is recorded without its game facts, which are withheld: {}",
+            layer.display_name().unwrap_or(&layer.id),
+            content.withheld_causes.get(index).unwrap_or(reason)
+        );
     }
     let (directory, session, events, config, game_facts) = match taken {
         Some((orphan, events)) => {
@@ -2361,7 +2369,7 @@ pub(crate) fn capture(
             let scripted_maps = scripted_map_demand::read(&content.layers, &content.language)
                 .map_err(|error| format!("scripted map capture demand: {error}"))?;
             create_failure_witness(&directory, session.id, session.process_start_time)?;
-            let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_note":content.order_note,"expected_mounts":expected_mounts,"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
+            let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_notes":order_notes(&content),"expected_mounts":expected_mounts,"mount_layers":mount_layers(&content),"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
             let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
@@ -4226,6 +4234,38 @@ impl<'a> FinalizationProgress<'a> {
             );
         }
     }
+}
+
+fn order_notes(content: &GatheredContent) -> Value {
+    let withheld = content.withheld.iter().map(|(index, reason)| {
+        let layer = &content.layers.layers[*index];
+        json!({
+            "text": format!("mod {} is recorded without its game facts: {reason}", layer.display_name().unwrap_or(&layer.id)),
+            "mods": [layer.id],
+        })
+    });
+    content
+        .order_notes
+        .iter()
+        .map(|note| match &note.layers {
+            None => json!({"text": note.text, "whole": true}),
+            Some(layers) => json!({"text": note.text, "dlc": layers.dlc, "mods": layers.mods}),
+        })
+        .chain(withheld)
+        .collect()
+}
+
+fn mount_layers(content: &GatheredContent) -> Value {
+    use content_reader_layers::content::MountLayer;
+    content
+        .mount_layers
+        .iter()
+        .map(|layer| match layer {
+            Some(MountLayer::Dlc(id)) => json!({"dlc": id}),
+            Some(MountLayer::Mod(id)) => json!({"mod": id}),
+            None => Value::Null,
+        })
+        .collect()
 }
 
 const CONTENT_REFUSED: &str = "content verification failed";

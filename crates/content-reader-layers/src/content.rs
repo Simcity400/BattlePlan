@@ -1094,14 +1094,55 @@ pub struct GatheredContent {
     pub language: String,
     pub layers: ResolvedLayers,
     pub stats: HashStats,
-    pub order_note: Option<String>,
+    pub order_notes: Vec<OrderNote>,
     pub expected_mounts: Vec<String>,
+    pub mount_layers: Vec<Option<MountLayer>>,
     pub mod_descriptors: Vec<String>,
+    pub withheld: BTreeMap<usize, String>,
+    pub withheld_causes: BTreeMap<usize, String>,
     pub changed: Vec<ChangedLayer>,
     pub notes: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderNote {
+    pub text: String,
+    pub layers: Option<replay_identity::Roster>,
+}
+
+impl OrderNote {
+    fn whole(text: String) -> Self {
+        Self { text, layers: None }
+    }
+
+    fn naming_none(text: String) -> Self {
+        Self { text, layers: Some(replay_identity::Roster::default()) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MountLayer {
+    Dlc(String),
+    Mod(String),
+}
+
+const UNPROVEN_LAYER: &str = "the game did not prove it loaded this layer as the recording expected";
+
 impl GatheredContent {
+    pub fn order_note(&self) -> Option<String> {
+        (!self.order_notes.is_empty()).then(|| {
+            self.order_notes.iter().map(|note| note.text.as_str()).collect::<Vec<_>>().join("; ")
+        })
+    }
+
+    pub fn unproven_note(&self) -> Option<String> {
+        let withheld = self.withheld.iter().map(|(index, reason)| {
+            format!("mod {} is withheld: {reason}", self.layers.layers[*index].id)
+        });
+        let notes: Vec<String> = self.order_note().into_iter().chain(withheld).collect();
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
+
     pub fn identity(
         &self,
         game_version: String,
@@ -1503,10 +1544,7 @@ fn descriptor_layer(
         )?),
         (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop, remote, Location::Archive)?),
         _ => {
-            return Err(invalid(format!(
-                "{} must declare exactly one of path or archive",
-                path.display()
-            )));
+            return Err(invalid("its descriptor must declare exactly one of path or archive"));
         }
     };
     let replace_paths = document
@@ -6124,82 +6162,196 @@ fn mod_id(document: &Document, descriptor: &Path) -> io::Result<String> {
         ))
 }
 
-fn native_mod_order<T>(
-    selected: Vec<(String, T, Document)>,
-    notes: &mut Vec<String>,
-) -> io::Result<Vec<(String, T, Document)>> {
+pub(super) struct Ordered<T> {
+    pub(super) descriptor: String,
+    pub(super) document: Option<Document>,
+    pub(super) value: T,
+    pub(super) withheld: Option<String>,
+}
+
+impl<T> Ordered<T> {
+    fn withhold(&mut self, reason: String) {
+        self.withheld.get_or_insert(reason);
+    }
+}
+
+pub(super) fn native_mod_order<T>(mut selected: Vec<Ordered<T>>, shared_names: &mut Vec<(String, Vec<String>)>) -> Vec<Ordered<T>> {
     const MOD_WEIGHT: i64 = 10_000;
-    let mut names = Vec::new();
-    let mut dependencies = Vec::new();
-    for (path, _, document) in &selected {
-        let name = required(document, b"name").map_err(|error| named_error("Mod", path, error))?;
+    let mut names = Vec::with_capacity(selected.len());
+    let mut dependencies = Vec::with_capacity(selected.len());
+    for entry in &mut selected {
         let mut listed = Vec::new();
-        for value in document.get_all(b"dependencies") {
-            let items = value
-                .items()
-                .ok_or_else(|| invalid(format!("Mod {path}: dependencies is not a list")))?;
-            for item in items {
-                match (&item.key, item.value.scalar_str()) {
-                    (None, Some(dependency)) => listed.push(dependency.to_owned()),
-                    _ => {
-                        return Err(invalid(format!(
-                            "Mod {path}: dependencies lists something other than a name"
-                        )));
+        let mut refusals = Vec::new();
+        let name = match &entry.document {
+            Some(document) => {
+                let mut refusal = None;
+                for value in document.get_all(b"dependencies") {
+                    let Some(items) = value.items() else {
+                        refusal.get_or_insert("dependencies is not a list");
+                        continue;
+                    };
+                    for item in items {
+                        match (&item.key, item.value.scalar_str()) {
+                            (None, Some(dependency)) => listed.push(dependency.to_owned()),
+                            _ => {
+                                refusal.get_or_insert("dependencies lists something other than a name");
+                            }
+                        }
+                    }
+                }
+                if let Some(refusal) = refusal {
+                    refusals.push(format!("Mod {}: {refusal}", entry.descriptor));
+                }
+                match required(document, b"name") {
+                    Ok(name) => Some(name),
+                    Err(error) => {
+                        refusals.push(named_error("Mod", &entry.descriptor, error).to_string());
+                        None
                     }
                 }
             }
+            None => None,
+        };
+        for refusal in refusals {
+            entry.withhold(refusal);
         }
         names.push(name);
         dependencies.push(listed);
     }
     let mut by_name = BTreeMap::<&str, Vec<usize>>::new();
     for (index, name) in names.iter().enumerate() {
-        by_name.entry(name).or_default().push(index);
+        if let Some(name) = name {
+            by_name.entry(name).or_default().push(index);
+        }
     }
     for (name, indices) in &by_name {
         if indices.len() > 1 {
-            notes.push(format!(
-                "enabled mods {} share the display name {name:?}; the engine mounts only one",
-                indices
-                    .iter()
-                    .map(|&index| selected[index].0.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            let descriptors: Vec<String> = indices.iter().map(|&index| selected[index].descriptor.clone()).collect();
+            shared_names.push((
+                format!("enabled mods {} share the display name {name:?}; the engine mounts only one", descriptors.join(", ")),
+                descriptors,
             ));
         }
     }
-    let count = i64::try_from(selected.len()).map_err(|_| invalid("too many enabled mods"))?;
+    let count = i64::try_from(selected.len()).unwrap_or(i64::MAX);
+    let depends_on = |dependent: usize| {
+        dependencies[dependent]
+            .iter()
+            .flat_map(|dependency| by_name.get(dependency.as_str()).into_iter().flatten().copied())
+    };
+    let mut cut = vec![false; selected.len()];
+    for start in 0..selected.len() {
+        let mut seen = vec![false; selected.len()];
+        let mut stack: Vec<usize> = depends_on(start).collect();
+        while let Some(at) = stack.pop() {
+            if at == start {
+                cut[start] = true;
+                break;
+            }
+            if !std::mem::replace(&mut seen[at], true) {
+                stack.extend(depends_on(at));
+            }
+        }
+    }
     let mut weights = vec![MOD_WEIGHT; selected.len()];
     let mut changed = true;
     while changed {
         changed = false;
-        for (dependent, listed) in dependencies.iter().enumerate() {
+        for dependent in (0..selected.len()).filter(|&dependent| !cut[dependent]) {
             let weight = weights[dependent];
-            for dependency in listed {
-                for &index in by_name.get(dependency.as_str()).into_iter().flatten() {
-                    if weight <= weights[index] {
-                        weights[index] -= 1;
-                        changed = true;
-                    }
+            for index in depends_on(dependent) {
+                if weight <= weights[index] && weights[index] > (MOD_WEIGHT - count).max(0) {
+                    weights[index] -= 1;
+                    changed = true;
                 }
             }
         }
-        if let Some(index) = weights
-            .iter()
-            .position(|&weight| weight <= (MOD_WEIGHT - count).max(0))
-        {
-            return Err(invalid(format!(
-                "Mod {}: dependency cycle or chain the engine cannot order",
-                selected[index].0
-            )));
+    }
+    for (index, cut) in cut.iter().enumerate() {
+        if *cut {
+            let descriptor = selected[index].descriptor.clone();
+            selected[index].withhold(format!("Mod {descriptor}: dependency cycle or chain the engine cannot order"));
         }
     }
+    drop(by_name);
     let mut weighted = weights.into_iter().zip(selected).collect::<Vec<_>>();
-    weighted.sort_by(|(left, (left_path, ..)), (right, (right_path, ..))| {
+    weighted.sort_by(|(left, left_mod), (right, right_mod)| {
         left.cmp(right)
-            .then_with(|| left_path.as_bytes().cmp(right_path.as_bytes()))
+            .then_with(|| left_mod.descriptor.as_bytes().cmp(right_mod.descriptor.as_bytes()))
     });
-    Ok(weighted.into_iter().map(|(_, entry)| entry).collect())
+    weighted.into_iter().map(|(_, entry)| entry).collect()
+}
+
+fn portable_reason(reason: &str, roots: &[(&Path, &str)]) -> String {
+    let mut portable = reason.replace(r"\\?\", "");
+    for (root, name) in roots {
+        let text = root.display().to_string();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        for spelling in [text.to_owned(), text.replace('\\', "/")] {
+            if !spelling.is_empty() {
+                portable = portable.replace(&spelling, name);
+            }
+        }
+    }
+    let bytes = portable.as_bytes();
+    let machine_path = portable.contains(r"\\")
+        || portable.contains("//")
+        || bytes.windows(3).any(|window| window[0].is_ascii_alphabetic() && window[1] == b':' && matches!(window[2], b'/' | b'\\'));
+    if machine_path {
+        "its descriptor or files cannot be read as the game reads them; the recorder's log names the cause".to_owned()
+    } else {
+        portable
+    }
+}
+
+fn withheld_layer(
+    role: LayerRole,
+    id: String,
+    display_name: String,
+    replace_paths: Vec<LayerPath>,
+    reason: &str,
+    coverage: CoveragePolicy,
+    missing: PathBuf,
+) -> ResolvedLayer {
+    let mut layer = ResolvedLayer {
+        content_digest: [0; 32],
+        inventory_witnesses: Default::default(),
+        inventory_paths: Default::default(),
+        coverage,
+        role,
+        facts: None,
+        id,
+        source: LayerSource::Folder(missing),
+        descriptor: None,
+        replace_paths,
+        files: Default::default(),
+        lookup: Default::default(),
+        hashes: Default::default(),
+        archive_stamp: None,
+        descriptor_hash: None,
+        overlay: None,
+        display_name: Some(display_name),
+        art_unmounted: Some(reason.to_owned()),
+    };
+    withhold(&mut layer, reason);
+    layer
+}
+
+fn withhold(layer: &mut ResolvedLayer, reason: &str) {
+    let recorded = layer.facts.as_ref().map(Facts::layer);
+    let pack = facts::Pack::withheld_layer(
+        facts::PackLayer {
+            role: layer.role,
+            id: layer.id.clone(),
+            archive: recorded.map_or(matches!(layer.source, LayerSource::Archive(_)), |recorded| recorded.archive),
+            hash: recorded.map_or(replay_identity::WITHHELD_LAYER_HASH, |recorded| recorded.hash),
+            replace_paths: layer.replace_paths.clone(),
+            dlc_name: recorded.and_then(|recorded| recorded.dlc_name.clone()),
+            facts: facts::LayerFacts::Withheld(String::new()),
+        },
+        reason,
+    );
+    layer.facts = Some(Facts { pack: Arc::new(pack), layer: 0 });
 }
 
 fn named_error(kind: &str, id: &str, error: io::Error) -> io::Error {
@@ -6254,12 +6406,25 @@ fn listed_mod_descriptor(name: &str) -> bool {
     name.ends_with(".mod")
 }
 
-fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<String>> {
+fn names_workshop_item(document: &Document, id: &str) -> bool {
+    [b"path".as_slice(), b"archive"].into_iter().any(|key| {
+        scalar(document, key).ok().flatten().is_some_and(|value| {
+            let parts = windows_parts(&value);
+            parts.windows(4).any(|window| {
+                window[0].eq_ignore_ascii_case("workshop")
+                    && window[1].eq_ignore_ascii_case("content")
+                    && same_mod_id(window[3], id)
+            })
+        })
+    })
+}
+
+fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Result<String, String>>> {
     if recorded.is_empty() {
         return Ok(Vec::new());
     }
     let directory = user_dir.join("mod");
-    let mut candidates = Vec::new();
+    let mut candidates: BTreeMap<String, Vec<(PathBuf, bool)>> = BTreeMap::new();
     if directory.try_exists()? {
         for entry in directory_entries(&directory)? {
             let path = entry.path();
@@ -6268,27 +6433,47 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Strin
             {
                 continue;
             }
-            let id = match read_document(&path).and_then(|document| mod_id(&document, &path)) {
+            let document = read_document(&path);
+            let id = match document.as_ref().map_err(|_| ()).and_then(|document| mod_id(document, &path).map_err(|_| ())) {
                 Ok(id) => id,
-                Err(_) => text_path(Path::new(entry.file_name().as_os_str()))?.to_owned(),
+                Err(()) => text_path(Path::new(entry.file_name().as_os_str()))?.to_owned(),
             };
-            candidates.push((id, path));
+            let workshop = document.is_ok_and(|document| names_workshop_item(&document, &id));
+            candidates.entry(mod_id_key(&id).to_owned()).or_default().push((path, workshop));
         }
     }
-    select_recorded_paths(
-        "Mod",
-        recorded.iter().map(|layer| layer.id.as_str()),
-        candidates,
-        mod_id_key,
-    )?
-    .into_iter()
-    .map(|path| {
-        normalize_relative(text_path(
-            path.strip_prefix(user_dir)
-                .map_err(|_| invalid("mod descriptor escaped user folder"))?,
-        )?)
-    })
-    .collect()
+    recorded
+        .iter()
+        .map(|layer| {
+            if layer.hash == replay_identity::WITHHELD_LAYER_HASH {
+                return Ok(Err("the recording withheld its game facts".to_owned()));
+            }
+            let found = candidates.remove(mod_id_key(&layer.id)).unwrap_or_default();
+            let path = match found.as_slice() {
+                [(path, _)] => path.clone(),
+                [] => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("Mod {}: recorded layer is missing", layer.id),
+                    ));
+                }
+                several => match several.iter().filter(|(_, workshop)| *workshop).collect::<Vec<_>>().as_slice() {
+                    [(path, _)] => path.clone(),
+                    _ => {
+                        return Ok(Err(format!(
+                            "Mod {}: multiple installed descriptors match the recorded id",
+                            layer.id
+                        )));
+                    }
+                },
+            };
+            normalize_relative(text_path(
+                path.strip_prefix(user_dir)
+                    .map_err(|_| invalid("mod descriptor escaped user folder"))?,
+            )?)
+            .map(Ok)
+        })
+        .collect()
 }
 
 fn check_hash(
@@ -6458,6 +6643,13 @@ pub fn playback(
     };
     let needs_mods = pack.layers.iter().any(|layer| layer.role == LayerRole::Mod);
     let descriptors = Descriptors::installed(game_dir.as_deref(), user_dir.as_deref(), needs_mods);
+    let unproven = |recorded: &facts::PackLayer| {
+        identity.verification.unproven().is_some_and(|unproven| match recorded.role {
+            LayerRole::Dlc => unproven.dlc.contains(&recorded.id),
+            LayerRole::Mod => unproven.mods.iter().any(|id| same_mod_id(id, &recorded.id)),
+            _ => false,
+        })
+    };
     let indexed: Vec<usize> = (0..pack.layers.len()).collect();
     let built = crate::parallel::map(&indexed, |&index| {
         let recorded = &pack.layers[index];
@@ -6491,6 +6683,9 @@ pub fn playback(
             display_name: Some(layer_display_name(recorded, identity)),
             art_unmounted: None,
         };
+        if recorded.withheld().is_none() && unproven(recorded) {
+            withhold(&mut layer, UNPROVEN_LAYER);
+        }
         let mut local_unshown = None;
         match installed {
             Ok((source, descriptor)) => {
@@ -6527,7 +6722,7 @@ pub fn playback(
         if let Some(why) = local_unshown {
             unshown.push(why);
         }
-        if let Some(reason) = recorded.withheld() {
+        if let Some(reason) = layer.facts.as_ref().and_then(|facts| facts.layer().withheld()) {
             notes.push(format!(
                 "Game facts of {} are withheld: {reason}",
                 layer_name(recorded, identity)
@@ -6867,21 +7062,31 @@ impl Descriptors {
             })
             .collect();
         match matched.as_slice() {
-            [candidate] => {
-                if let Some(problem) = &candidate.item.problem {
-                    return Err(problem.clone());
-                }
-                let source = candidate
-                    .source
-                    .clone()
-                    .ok_or_else(|| "not installed".to_owned())?;
-                let descriptor = (!candidate.descriptor.as_os_str().is_empty())
-                    .then(|| candidate.descriptor.clone());
-                Ok((source, descriptor))
-            }
+            [candidate] => Self::installed_candidate(candidate),
             [] => Err("not installed".to_owned()),
-            _ => Err("several installed descriptors have its id".to_owned()),
+            several => match several
+                .iter()
+                .filter(|candidate| candidate.workshop_item.as_deref().is_some_and(|item| same_mod_id(item, id)))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [candidate] => Self::installed_candidate(candidate),
+                _ => Err("several installed descriptors have its id".to_owned()),
+            },
         }
+    }
+
+    fn installed_candidate(candidate: &visual::Candidate) -> Result<(LayerSource, Option<PathBuf>), String> {
+        if let Some(problem) = &candidate.item.problem {
+            return Err(problem.clone());
+        }
+        let source = candidate
+            .source
+            .clone()
+            .ok_or_else(|| "not installed".to_owned())?;
+        let descriptor = (!candidate.descriptor.as_os_str().is_empty())
+            .then(|| candidate.descriptor.clone());
+        Ok((source, descriptor))
     }
 }
 
@@ -6941,7 +7146,7 @@ fn gather_selected(
     let (launcher, language) = if let Some(identity) = recorded {
         (
             LauncherState {
-                enabled_mods: recorded_mod_paths(&user_dir, &identity.mods)?,
+                enabled_mods: Vec::new(),
                 disabled_dlcs: Vec::new(),
             },
             identity.language.clone(),
@@ -7035,7 +7240,7 @@ fn gather_selected(
             )?;
             user_layer.inventory()?;
             if !user_layer.files.is_empty() {
-                order_notes.push(format!("The game's mounted user directory contains {} covered files outside the declared content layers", user_layer.files.len()));
+                order_notes.push(OrderNote::whole(format!("The game's mounted user directory contains {} covered files outside the declared content layers", user_layer.files.len())));
                 user_layer.hash(&mut cache, &mut stats)?;
             }
             layers.layers.push(user_layer);
@@ -7148,79 +7353,196 @@ fn gather_selected(
             return Err(invalid("DLC mount order omits enabled installed layers"));
         }
         if has_dependencies && options.dlc_order.is_none() {
-            order_notes.push(
+            order_notes.push(OrderNote::whole(
                 "DLC dependencies can change mount order; observed mount order is required"
                     .to_owned(),
-            );
+            ));
         }
+        let enabled: Vec<Result<String, String>> = match recorded {
+            Some(identity) => recorded_mod_paths(&user_dir, &identity.mods)?,
+            None => launcher.enabled_mods.into_iter().map(Ok).collect(),
+        };
         let mut selected = Vec::new();
-        for (index, descriptor) in launcher.enabled_mods.into_iter().enumerate() {
-            let descriptor = normalize_relative(&descriptor)?;
+        for (index, descriptor) in enabled.into_iter().enumerate() {
+            let descriptor = match descriptor {
+                Ok(descriptor) => descriptor,
+                Err(reason) => {
+                    selected.push(Ordered { descriptor: String::new(), document: None, value: None, withheld: Some(reason) });
+                    continue;
+                }
+            };
+            let Ok(descriptor) = normalize_relative(&descriptor) else {
+                order_notes.push(OrderNote::naming_none(format!(
+                    "enabled mod descriptor {descriptor:?} is not a path in mod/, where the game lists mods, so the game does not mount it"
+                )));
+                continue;
+            };
             if !descriptor.split_once('/').is_some_and(|(folder, file)| {
                 folder.eq_ignore_ascii_case("mod") && !file.contains('/')
             }) {
-                order_notes.push(format!(
+                order_notes.push(OrderNote::naming_none(format!(
                     "enabled mod descriptor {descriptor} is not directly in mod/, where the game lists mods, so the game does not mount it"
-                ));
+                )));
                 continue;
             }
             if !listed_mod_descriptor(&descriptor) {
-                order_notes.push(format!(
+                order_notes.push(OrderNote::naming_none(format!(
                     "enabled mod descriptor {descriptor} does not end in .mod, the suffix the game lists mods by, so the game does not mount it"
-                ));
+                )));
                 continue;
             }
             let path = user_dir.join(&descriptor);
             let requested_id = recorded
                 .map(|identity| identity.mods[index].id.as_str())
                 .unwrap_or(&descriptor);
-            let (layer, document) =
-                descriptor_layer(String::new(), path, &user_dir, true, workshop.as_deref(), coverage)
-                    .map_err(|error| named_error("Mod", requested_id, error))?;
-            selected.push((descriptor, layer, document));
+            selected.push(
+                match descriptor_layer(String::new(), path.clone(), &user_dir, true, workshop.as_deref(), coverage) {
+                    Ok((layer, document)) => Ordered { descriptor, document: Some(document), value: Some(layer), withheld: None },
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                    Err(error) => Ordered {
+                        withheld: Some(named_error("Mod", requested_id, error).to_string()),
+                        descriptor,
+                        document: read_document(&path).ok(),
+                        value: None,
+                    },
+                },
+            );
         }
+        let mut shared_names = Vec::new();
         if recorded.is_none() {
-            selected = native_mod_order(selected, &mut order_notes)?;
+            selected = native_mod_order(selected, &mut shared_names);
         }
-        let order_note = (!order_notes.is_empty()).then(|| order_notes.join("; "));
         let mut mods = Vec::new();
         let mut mod_ids = BTreeSet::new();
         let mut mod_descriptors = Vec::new();
-        for (index, (descriptor, mut layer, document)) in selected.into_iter().enumerate() {
-            let id = mod_id(&document, Path::new(&descriptor))?;
+        let mut withheld = BTreeMap::new();
+        let mut withheld_causes = BTreeMap::new();
+        let mut unmounted = BTreeMap::new();
+        let missing = options.cache_dir.join("art-not-installed");
+        let mut ids_of = BTreeMap::new();
+        for (index, enabled) in selected.into_iter().enumerate() {
+            let Ordered { descriptor, document, value: layer, withheld: mut reason } = enabled;
             let file = Path::new(&descriptor)
                 .file_name()
-                .ok_or_else(|| invalid(format!("Mod {id}: descriptor has no file name")))?;
-            mod_descriptors.push(text_path(Path::new(file))?.to_owned());
-            if !mod_ids.insert(mod_id_key(&id).to_owned()) {
-                return Err(invalid(format!("duplicate enabled mod id: {id}")));
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            let recorded_mod = recorded.map(|identity| &identity.mods[index]);
+            if let (Some(expected), Some(document), None) = (recorded_mod, &document, &reason)
+                && let Ok(found) = mod_id(document, Path::new(&descriptor))
+                && !same_mod_id(&found, &expected.id)
+            {
+                return Err(invalid(format!(
+                    "Mod {}: descriptor id changed during resolution to {found}",
+                    expected.id
+                )));
             }
-            let display_name = required(&document, b"name")?;
-            let declared_version = scalar(&document, b"version")?.unwrap_or_default();
-            layer.id = id.clone();
-            layer
-                .inventory()
-                .map_err(|error| named_error("Mod", &id, error))?;
-            let hash = layer
-                .hash(&mut cache, &mut stats)
-                .map_err(|error| named_error("Mod", &id, error))?;
-            if let Some(identity) = recorded {
-                let expected = &identity.mods[index];
-                if !same_mod_id(&id, &expected.id) {
-                    return Err(invalid(format!(
-                        "Mod {}: descriptor id changed during resolution to {id}",
-                        expected.id
-                    )));
+            let id = match (recorded_mod, &document) {
+                (Some(expected), _) => expected.id.clone(),
+                (None, Some(document)) => mod_id(document, Path::new(&descriptor)).unwrap_or_else(|error| {
+                    reason.get_or_insert_with(|| error.to_string());
+                    file.clone()
+                }),
+                (None, None) => file.clone(),
+            };
+            let id = if mod_ids.insert(mod_id_key(&id).to_owned()) {
+                id
+            } else {
+                reason.get_or_insert_with(|| format!("another enabled mod already has its id {id}"));
+                let mut unique = file.clone();
+                let mut suffix = index;
+                while !mod_ids.insert(mod_id_key(&unique).to_owned()) {
+                    unique = format!("{file}#{suffix}");
+                    suffix += 1;
                 }
-                check_hash(&mut changed, "Mod", &id, hash, expected.hash);
-            }
-            layers.layers.push(layer);
+                unique
+            };
+            ids_of.insert(descriptor, id.clone());
+            mod_descriptors.push(file.clone());
+            let display_name = match (recorded_mod, &document) {
+                (Some(expected), _) => expected.display_name.clone(),
+                (None, Some(document)) => required(document, b"name").unwrap_or_else(|error| {
+                    reason.get_or_insert_with(|| error.to_string());
+                    file.clone()
+                }),
+                (None, None) => file,
+            };
+            let declared_version = match (recorded_mod, &document) {
+                (Some(expected), _) => expected.declared_version.clone(),
+                (None, Some(document)) => scalar(document, b"version").unwrap_or_else(|error| {
+                    reason.get_or_insert_with(|| error.to_string());
+                    None
+                }).unwrap_or_default(),
+                (None, None) => String::new(),
+            };
+            let mut layer = layer;
+            let hash = match (&reason, &mut layer) {
+                (None, Some(layer)) => {
+                    layer.id = id.clone();
+                    let hashed = layer
+                        .inventory()
+                        .and_then(|()| layer.hash(&mut cache, &mut stats))
+                        .map_err(|error| named_error("Mod", &id, error));
+                    match hashed {
+                        Ok(hash) => Some(hash),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                        Err(error) => {
+                            reason = Some(error.to_string());
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let hash = match (hash, reason) {
+                (Some(hash), None) => {
+                    if let Some(expected) = recorded_mod {
+                        check_hash(&mut changed, "Mod", &id, hash, expected.hash);
+                    }
+                    layers.layers.push(layer.expect("a hashed mod has its layer"));
+                    hash
+                }
+                (_, reason) => {
+                    let cause = reason.unwrap_or_else(|| "its content could not be read".to_owned());
+                    let reason = portable_reason(
+                        &cause,
+                        &[(user_dir.as_path(), "the user folder"), (game_dir.as_path(), "the game folder"), (options.cache_dir.as_path(), "the cache folder")]
+                            .into_iter()
+                            .chain(workshop.as_deref().map(|root| (root, "the Workshop folder")))
+                            .collect::<Vec<_>>(),
+                    );
+                    let (mount, replace_paths) = match &layer {
+                        Some(layer) => {
+                            let (LayerSource::Folder(path) | LayerSource::Archive(path)) = &layer.source;
+                            (path.to_str().unwrap_or_default().to_owned(), layer.replace_paths.clone())
+                        }
+                        None => (String::new(), Vec::new()),
+                    };
+                    unmounted.insert(layers.layers.len(), mount);
+                    withheld_causes.insert(layers.layers.len(), cause);
+                    withheld.insert(layers.layers.len(), reason.clone());
+                    layers.layers.push(withheld_layer(
+                        LayerRole::Mod,
+                        id.clone(),
+                        display_name.clone(),
+                        replace_paths,
+                        &reason,
+                        coverage,
+                        missing.clone(),
+                    ));
+                    replay_identity::WITHHELD_LAYER_HASH
+                }
+            };
             mods.push(Mod {
                 id,
                 display_name,
                 declared_version,
                 hash,
             });
+        }
+        for (text, descriptors) in shared_names {
+            let mods = descriptors.iter().filter_map(|descriptor| ids_of.get(descriptor).cloned()).collect();
+            order_notes.push(OrderNote { text, layers: Some(replay_identity::Roster { dlc: Vec::new(), mods }) });
         }
         let tweaker_folder = game_dir.join("tweakergui_assets");
         let tweaker_archive = game_dir.join("tweakergui_assets.zip");
@@ -7259,14 +7581,48 @@ fn gather_selected(
         let expected_mounts = layers
             .layers
             .iter()
+            .enumerate()
             .rev()
-            .map(|layer| {
+            .map(|(index, layer)| {
+                if let Some(mount) = unmounted.get(&index) {
+                    return Ok(mount.clone());
+                }
                 let path = match &layer.source {
                     LayerSource::Folder(path) | LayerSource::Archive(path) => path,
                 };
                 text_path(path).map(str::to_owned)
             })
             .collect::<io::Result<Vec<_>>>()?;
+        let mount_layers = layers
+            .layers
+            .iter()
+            .rev()
+            .map(|layer| match layer.role {
+                LayerRole::Dlc => Some(MountLayer::Dlc(layer.id.clone())),
+                LayerRole::Mod => Some(MountLayer::Mod(layer.id.clone())),
+                _ => None,
+            })
+            .collect();
+        if let Some(unproven) = recorded.and_then(|identity| identity.verification.unproven()) {
+            for (index, layer) in layers.layers.iter_mut().enumerate() {
+                let named = match layer.role {
+                    LayerRole::Dlc => unproven.dlc.contains(&layer.id),
+                    LayerRole::Mod => unproven.mods.iter().any(|id| same_mod_id(id, &layer.id)),
+                    _ => false,
+                };
+                if named && !withheld.contains_key(&index) {
+                    let reason = UNPROVEN_LAYER.to_owned();
+                    withhold(layer, &reason);
+                    withheld.insert(index, reason);
+                }
+            }
+        }
+        if recorded.is_some() {
+            for (index, reason) in &withheld {
+                let layer = &layers.layers[*index];
+                notes.push(format!("Game facts of {} {} are withheld: {reason}", if layer.role == LayerRole::Dlc { "DLC" } else { "mod" }, layer.display_name().unwrap_or(&layer.id)));
+            }
+        }
         layers.finish()?;
     for layer in &mut layers.layers {
         layer.release_files();
@@ -7278,9 +7634,12 @@ fn gather_selected(
             language,
             layers,
             stats,
-            order_note,
+            order_notes,
             expected_mounts,
+            mount_layers,
             mod_descriptors,
+            withheld,
+            withheld_causes,
             changed,
             notes,
         })

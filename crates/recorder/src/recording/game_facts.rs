@@ -3,6 +3,7 @@ use content_reader_layers::{LayerRole, content::{GatheredContent, facts}, disk_c
 use replay_data::identity::Identity;
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -116,8 +117,11 @@ fn changed_layers(
     let changed = |kind: &str, id: &str, now: [u8; 32], then: [u8; 32]| {
         (now != then).then(|| format!("{kind} {id} changed since the session began"))
     };
-    let mut withheld = BTreeMap::new();
+    let mut withheld = content.withheld.clone();
     for (index, layer) in content.layers.layers.iter().enumerate() {
+        if withheld.contains_key(&index) {
+            continue;
+        }
         let why = match layer.role {
             LayerRole::Dlc => content
                 .dlc
@@ -181,31 +185,52 @@ fn pack(
     let cached = facts_cache_path(cache, identity, &executable);
     let key = disk_cache::Digest(layers.context_digest());
     let staged = file.with_extension("bin.tmp");
-    let publish = |bytes: &[u8]| {
-        std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, file))
+    let stage = |fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<bool>| -> std::io::Result<bool> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&staged)?);
+        let kept = fill(&mut out)?;
+        drop(out.into_inner().map_err(std::io::IntoInnerError::into_error)?);
+        if !kept {
+            let _ = std::fs::remove_file(&staged);
+        }
+        Ok(kept)
     };
+    let publish = || std::fs::rename(&staged, file);
     if withheld.is_empty()
-        && let Some(size) = disk_cache::read_verified_with(&cached, FACTS_CACHE_VERSION, key, |bytes| {
-            replay::campaign::session_facts_for(bytes, identity)?;
-            publish(bytes).ok()?;
-            Some(bytes.len())
+        && let Ok(true) = stage(&mut |out| {
+            Ok(disk_cache::copy_verified(&cached, FACTS_CACHE_VERSION, key, out).ok().flatten().is_some())
         })
     {
-        return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+        let held = std::fs::File::open(&staged)
+            .ok()
+            .and_then(|mut held| replay::campaign::session_facts_place(&mut held, identity).ok())
+            .flatten();
+        if held.is_some() && publish().is_ok() {
+            let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
+            return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+        }
+        let _ = std::fs::remove_file(&staged);
     }
     let source = facts::Source { layers, withheld };
-    let (pack, stats) = facts::write(&source, identity, executable, cache, &|| {
-        cancelled.load(Ordering::Acquire)
-    }, content_reader_key_names::equipment_facts::gather)
-    .map_err(|error| error.to_string())?;
-    let bytes =
-        replay::campaign::encode_session_facts(identity, &pack).map_err(|e| e.to_string())?;
-    drop(pack);
-    publish(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+    let head = replay::campaign::session_facts_head(identity).map_err(|e| e.to_string())?;
+    let mut executable = Some(executable);
+    let mut written = None;
+    stage(&mut |out| {
+        out.write_all(&head)?;
+        let executable = executable.take().unwrap_or_else(|| Err("the executable's tables were already packed".to_owned()));
+        written = Some(facts::write_to(&source, identity, executable, cache, &|| {
+            cancelled.load(Ordering::Acquire)
+        }, content_reader_key_names::equipment_facts::gather, out)?);
+        Ok(true)
+    })
+    .and_then(|_| publish())
+    .map_err(|error| {
+        let _ = std::fs::remove_file(&staged);
+        format!("{}: {error}", file.display())
+    })?;
+    let stats = written.ok_or("the game facts were not written")?;
     if source.withheld.is_empty() && stats.withheld_layers == 0 {
-        let _ = disk_cache::write_verified(&cached, FACTS_CACHE_VERSION, key, &bytes);
+        let _ = disk_cache::write_verified_file(&cached, FACTS_CACHE_VERSION, key, file);
     }
-    drop(bytes);
     engine_allocation::collect();
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
@@ -301,6 +326,30 @@ mod tests {
         let length = bytes.len() as u64;
         let pack = facts::Pack::open(Arc::new(bytes), 0, length).unwrap();
         assert!(pack.layers.iter().find(|layer| layer.role == LayerRole::Mod).unwrap().archive);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_session_records_a_mod_it_cannot_prove_as_withheld_by_name() {
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-unprovable-mod");
+        let options = mod_stack(&root);
+        fs::write(
+            options.user_dir.join("dlc_load.json"),
+            r#"{"enabled_mods":["mod/changed.mod","mod/split.mod"],"disabled_dlcs":[]}"#,
+        )
+        .unwrap();
+        fs::write(options.user_dir.join("mod/split.mod"), r#"name="Split" path="split" archive="split.zip""#).unwrap();
+        fs::create_dir_all(options.user_dir.join("split/common")).unwrap();
+        fs::write(options.user_dir.join("split/common/split.txt"), "split").unwrap();
+        let (pack, _) = new_session(&options, "unprovable");
+        let length = pack.len() as u64;
+        let pack = facts::Pack::open(Arc::new(pack), 0, length).unwrap();
+        let mods: Vec<_> = pack.layers.iter().filter(|layer| layer.role == LayerRole::Mod).collect();
+        assert_eq!(mods.iter().map(|layer| layer.id.as_str()).collect::<Vec<_>>(), ["changed.mod", "split.mod"]);
+        assert_eq!(mods[0].withheld(), None, "the provable mod keeps its facts");
+        let reason = mods[1].withheld().expect("the unprovable mod is withheld by name");
+        assert!(reason.contains("Mod mod/split.mod") && reason.contains("exactly one of path or archive"), "{reason}");
+        assert!(!reason.contains(&*root.to_string_lossy()), "a recording names no machine path: {reason}");
         fs::remove_dir_all(root).unwrap();
     }
 

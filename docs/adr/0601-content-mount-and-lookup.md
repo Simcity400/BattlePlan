@@ -4,7 +4,7 @@ How mod layers are discovered and mounted over the recorded stack, how archive m
 
 ## Mount visual mods over the recording's presentation, never its rules or map
 
-Discover locally installed mod descriptors and Workshop items in the game's Steam library. Deduplicate a Workshop item represented by a user descriptor and aliases pointing at the same source. The Workshop directory or its own archive supplies the content even when its descriptor names an old path. Discovery is read-only and reports each unreadable candidate so one bad entry cannot hide the rest.
+Discover locally installed mod descriptors and Workshop items in the game's Steam library. Deduplicate a Workshop item represented by a user descriptor and aliases pointing at the same source. When a local copy shares a recorded mod's id, the Workshop item that id names supplies its art. The Workshop directory or its own archive supplies the content even when its descriptor names an old path. Discovery is read-only and reports each unreadable candidate so one bad entry cannot hide the rest.
 
 Mount chosen mods in native dependency and descriptor order, above the recorded layers and below built-in layers mounted above mods. A recorded mod chosen again retains its verification. The game mounts one mod per display name, so reject a colliding selection by name and keep mounting usable selections. Inventory and lookup can share the underlying layers, but changed selections need fresh memoization. A selection revision covers the visible paths with their spelling, metadata and mounting failures. If it changes during mounting, remount against the new revision before publishing the result.
 

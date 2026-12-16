@@ -58,7 +58,73 @@ pub enum Verification {
         launcher: Roster,
         memory: Roster,
     },
+    Partial {
+        reason: String,
+        launcher: Roster,
+        memory: Roster,
+        unproven: Roster,
+    },
 }
+
+impl Verification {
+    pub fn unproven(&self) -> Option<&Roster> {
+        match self {
+            Self::Partial { unproven, .. } => Some(unproven),
+            _ => None,
+        }
+    }
+
+    pub fn whole_stack_reason(&self) -> Option<&str> {
+        match self {
+            Self::Verified { .. } | Self::Partial { .. } => None,
+            Self::Unverified { reason, .. } => Some(reason),
+            Self::Unchecked => Some("the collector did not verify the loaded content roster"),
+        }
+    }
+}
+
+impl Identity {
+    pub fn with_sessions_unproven<'a>(&self, sessions: impl IntoIterator<Item = &'a Identity>) -> Self {
+        let mut merged = self.clone();
+        for session in sessions {
+            let Verification::Partial { reason, unproven, launcher, memory } = &session.verification else {
+                continue;
+            };
+            let dlc = unproven.dlc.iter().filter(|id| self.dlc.iter().any(|layer| layer.id == **id));
+            let mods = unproven.mods.iter().filter(|id| self.mods.iter().any(|layer| same_mod_id(&layer.id, id)));
+            match &mut merged.verification {
+                Verification::Partial { reason: held, unproven: held_unproven, .. } => {
+                    if !held.split("; ").any(|part| part == reason) {
+                        held.push_str("; ");
+                        held.push_str(reason);
+                    }
+                    for id in dlc {
+                        if !held_unproven.dlc.contains(id) {
+                            held_unproven.dlc.push(id.clone());
+                        }
+                    }
+                    for id in mods {
+                        if !held_unproven.mods.iter().any(|held| same_mod_id(held, id)) {
+                            held_unproven.mods.push(id.clone());
+                        }
+                    }
+                }
+                Verification::Verified { .. } => {
+                    merged.verification = Verification::Partial {
+                        reason: reason.clone(),
+                        launcher: launcher.clone(),
+                        memory: memory.clone(),
+                        unproven: Roster { dlc: dlc.cloned().collect(), mods: mods.cloned().collect() },
+                    };
+                }
+                Verification::Unverified { .. } | Verification::Unchecked => {}
+            }
+        }
+        merged
+    }
+}
+
+pub const WITHHELD_LAYER_HASH: [u8; 32] = *b"withheld: content not hashed\0\0\0\0";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -296,6 +362,17 @@ impl Identity {
                 launcher: launcher.try_clone()?,
                 memory: memory.try_clone()?,
             },
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                unproven,
+            } => Verification::Partial {
+                reason: allocation::string(reason)?,
+                launcher: launcher.try_clone()?,
+                memory: memory.try_clone()?,
+                unproven: unproven.try_clone()?,
+            },
         };
         Ok(Self {
             game_version: allocation::string(&self.game_version)?,
@@ -346,6 +423,19 @@ impl Identity {
                     bytes,
                     allocation::add(launcher.encoded_bytes()?, memory.encoded_bytes()?)?,
                 )?;
+            }
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                unproven,
+            } => {
+                bytes = allocation::add(bytes, string_bytes(reason)?)?;
+                bytes = allocation::add(
+                    bytes,
+                    allocation::add(launcher.encoded_bytes()?, memory.encoded_bytes()?)?,
+                )?;
+                bytes = allocation::add(bytes, unproven.encoded_bytes()?)?;
             }
         }
         Ok(bytes)
@@ -401,6 +491,25 @@ impl Identity {
                 nonempty(reason, "unverified reason")?;
                 launcher.validate()?;
                 memory.validate()?;
+            }
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                unproven,
+            } => {
+                nonempty(reason, "partial verification reason")?;
+                launcher.validate()?;
+                memory.validate()?;
+                unproven.validate()?;
+                if unproven.dlc.iter().any(|id| !self.dlc.iter().any(|layer| layer.id == *id))
+                    || unproven
+                        .mods
+                        .iter()
+                        .any(|id| !self.mods.iter().any(|layer| same_mod_id(&layer.id, id)))
+                {
+                    return Err(invalid("an unproven content layer is not one of the session's layers"));
+                }
             }
         }
         Ok(())

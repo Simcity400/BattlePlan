@@ -2463,33 +2463,39 @@ fn short_name_enumeration_propagates_unexpected_win32_errors() {
     );
 }
 
-fn mod_order(mods: &[(&str, &str)]) -> (io::Result<Vec<String>>, Vec<String>) {
+fn mod_order(mods: &[(&str, &str)]) -> (Vec<String>, Vec<String>, BTreeMap<String, String>) {
     let mut notes = Vec::new();
     let selected = mods
         .iter()
-        .map(|(path, text)| {
-            (
-                path.to_string(),
-                (),
-                parser::parse(text.as_bytes()).unwrap(),
-            )
+        .map(|(path, text)| Ordered {
+            descriptor: path.to_string(),
+            document: Some(parser::parse(text.as_bytes()).unwrap()),
+            value: (),
+            withheld: None,
         })
         .collect();
-    let order = native_mod_order(selected, &mut notes)
-        .map(|mods| mods.into_iter().map(|(path, ..)| path).collect());
-    (order, notes)
+    let ordered = native_mod_order(selected, &mut notes);
+    let withheld = ordered
+        .iter()
+        .filter_map(|ordered| Some((ordered.descriptor.clone(), ordered.withheld.clone()?)))
+        .collect();
+    (
+        ordered.into_iter().map(|ordered| ordered.descriptor).collect(),
+        notes.into_iter().map(|(note, _)| note).collect(),
+        withheld,
+    )
 }
 
 #[test]
 fn mods_mount_in_the_engines_dependency_then_path_order() {
-    let (order, notes) = mod_order(&[
+    let (order, notes, withheld) = mod_order(&[
         ("mod/b.mod", r#"name="B""#),
         ("mod/a.mod", r#"name="A" dependencies={}"#),
         ("mod/B.mod", r#"name="C""#),
     ]);
-    assert_eq!(order.unwrap(), ["mod/B.mod", "mod/a.mod", "mod/b.mod"]);
-    assert!(notes.is_empty());
-    let (order, _) = mod_order(&[
+    assert_eq!(order, ["mod/B.mod", "mod/a.mod", "mod/b.mod"]);
+    assert!(notes.is_empty() && withheld.is_empty());
+    let (order, _, _) = mod_order(&[
         (
             "mod/a.mod",
             r#"name="Top" dependencies={"Absent"} dependencies={"Left" "Right"}"#,
@@ -2500,7 +2506,7 @@ fn mods_mount_in_the_engines_dependency_then_path_order() {
         ("mod/0.mod", r#"name="Alone""#),
     ]);
     assert_eq!(
-        order.unwrap(),
+        order,
         [
             "mod/d.mod",
             "mod/b.mod",
@@ -2538,7 +2544,7 @@ fn a_new_recording_takes_the_engine_mod_order_and_a_replay_keeps_it() {
         dlc_order: None,
     })
     .unwrap();
-    assert_eq!(gathered.order_note, None);
+    assert_eq!(gathered.order_note(), None);
     assert_eq!(gathered.mod_descriptors, ["b_base.mod", "a_top.mod"]);
     assert_eq!(gathered.layers.read("common/file.txt").unwrap(), b"top");
     let identity = gathered
@@ -2722,7 +2728,7 @@ fn nested_dlc_resolves_where_it_was_gathered_and_nested_mods_are_left_out() {
     assert!(gathered.mods.is_empty());
     assert!(gathered.mod_descriptors.is_empty());
     assert_eq!(gathered.layers.read("common/file.txt").unwrap(), b"DLC");
-    let note = gathered.order_note.unwrap_or_default();
+    let note = gathered.order_note().unwrap_or_default();
     assert!(
         note.contains("enabled mod descriptor mod/nested/a.mod is not directly in mod/"),
         "{note}"
@@ -2761,7 +2767,7 @@ fn a_mod_descriptor_is_listed_by_its_exact_suffix() {
     .unwrap();
     assert!(gathered.mods.is_empty());
     assert_eq!(gathered.layers.read("common/file.txt").unwrap(), b"vanilla");
-    let note = gathered.order_note.unwrap_or_default();
+    let note = gathered.order_note().unwrap_or_default();
     assert!(
         note.contains("enabled mod descriptor mod/upper.MOD does not end in .mod"),
         "{note}"
@@ -2781,19 +2787,19 @@ fn a_mod_descriptor_is_listed_by_its_exact_suffix() {
     );
     assert_eq!(
         recorded_mod_paths(&user_dir, &[recorded("8")]).unwrap(),
-        ["mod/lower.mod"]
+        [Ok("mod/lower.mod".to_owned())]
     );
     assert_eq!(
         recorded_mod_paths(&user_dir, &[recorded("0008")]).unwrap(),
-        ["mod/lower.mod"],
+        [Ok("mod/lower.mod".to_owned())],
         "a recorded id is a number"
     );
     fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
-fn mod_forms_the_engine_cannot_order_are_named() {
-    let (_, notes) = mod_order(&[
+fn mod_forms_the_engine_cannot_order_withhold_only_those_mods() {
+    let (_, notes, _) = mod_order(&[
         ("mod/a.mod", r#"name="Same""#),
         ("mod/b.mod", r#"name="Same""#),
     ]);
@@ -2828,9 +2834,19 @@ fn mod_forms_the_engine_cannot_order_are_named() {
             "Mod mod/a.mod: descriptor lacks name",
         ),
     ] {
-        let error = mod_order(mods).0.unwrap_err().to_string();
+        let (order, _, withheld) = mod_order(mods);
+        assert_eq!(order.len(), mods.len(), "every enabled mod keeps its layer");
+        let error = &withheld["mod/a.mod"];
         assert!(error.contains(refusal), "{error}");
     }
+    let (order, _, withheld) = mod_order(&[
+        ("mod/a.mod", r#"name="A" dependencies={"B"}"#),
+        ("mod/b.mod", r#"name="B" dependencies={"A"}"#),
+        ("mod/c.mod", r#"name="C" dependencies={"D"}"#),
+        ("mod/d.mod", r#"name="D""#),
+    ]);
+    assert_eq!(withheld.keys().collect::<Vec<_>>(), ["mod/a.mod", "mod/b.mod"]);
+    assert!(order.iter().position(|path| path == "mod/d.mod") < order.iter().position(|path| path == "mod/c.mod"));
 }
 
 #[cfg(feature = "test-support")]
@@ -3968,4 +3984,124 @@ fn uncovered_art_lookup_scans_each_layer_once() {
         ),
         "after counts (folder_opens, archive_opens, archive_mounts)"
     );
+}
+
+#[test]
+fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered() {
+    let root = std::env::temp_dir().join(format!("hoi4_unprovable_mods_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let write = |path: &str, bytes: &[u8]| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    write("game/hoi4.exe", b"synthetic executable");
+    write("game/common/file.txt", b"vanilla");
+    fs::create_dir_all(root.join("game/dlc")).unwrap();
+    write("user/settings.txt", b"language=l_english");
+    write(
+        "user/dlc_load.json",
+        br#"{"enabled_mods":["mod/both.mod","mod/keyed.mod","mod/root.mod","mod/version.mod","mod/z_good.mod","mod/unnamed.mod"],"disabled_dlcs":[]}"#,
+    );
+    write("user/mod/both.mod", br#"name="Both" path="layers/both" archive="both.zip""#);
+    write("user/mod/keyed.mod", br#"name="Keyed" path="layers/keyed" dependencies={ x = y }"#);
+    write("user/mod/root.mod", br#"name="Root" path="layers/root" replace_path="/""#);
+    write("user/mod/version.mod", b"name=\"Version\" path=\"layers/version\" version=\"\xff\"");
+    write("user/mod/unnamed.mod", br#"path="layers/unnamed""#);
+    write("user/mod/z_good.mod", br#"name="Good" remote_file_id="77" path="layers/good""#);
+    for folder in ["both", "keyed", "root", "version", "unnamed"] {
+        write(&format!("user/layers/{folder}/common/{folder}.txt"), folder.as_bytes());
+    }
+    write("user/layers/good/common/good.txt", b"good");
+    let options = GatherOptions {
+        game_dir: root.join("game"),
+        user_dir: root.join("user"),
+        cache_dir: root.join("cache"),
+        dlc_order: None,
+    };
+    let gathered = gather(&options).expect("one unprovable mod must not refuse the session");
+    let ids: Vec<_> = gathered.mods.iter().map(|layer| layer.id.as_str()).collect();
+    assert_eq!(ids, ["both.mod", "keyed.mod", "root.mod", "unnamed.mod", "version.mod", "77"]);
+    assert_eq!(gathered.mod_descriptors, ["both.mod", "keyed.mod", "root.mod", "unnamed.mod", "version.mod", "z_good.mod"]);
+    let withheld: BTreeMap<&str, &str> = gathered
+        .withheld
+        .iter()
+        .map(|(index, reason)| (gathered.layers.layers[*index].id.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(withheld.keys().copied().collect::<Vec<_>>(), ["both.mod", "keyed.mod", "root.mod", "unnamed.mod", "version.mod"]);
+    assert!(withheld["both.mod"].contains("exactly one of path or archive"), "{withheld:?}");
+    assert!(withheld["keyed.mod"].contains("other than a name"), "{withheld:?}");
+    assert!(withheld["root.mod"].contains("unsafe layer path"), "{withheld:?}");
+    assert!(withheld["version.mod"].contains("version"), "{withheld:?}");
+    assert!(withheld["unnamed.mod"].contains("lacks name"), "{withheld:?}");
+    for layer in &gathered.mods {
+        assert_eq!(layer.hash == replay_identity::WITHHELD_LAYER_HASH, layer.id != "77", "{}", layer.id);
+    }
+    assert_eq!(gathered.mods[0].display_name, "Both");
+    assert_eq!(gathered.mods[3].display_name, "unnamed.mod");
+    assert_eq!(gathered.layers.read("common/good.txt").unwrap(), b"good");
+    let refused = gathered.layers.read("common/file.txt").unwrap_err().to_string();
+    assert!(refused.contains("version.mod") && refused.contains("withheld"), "{refused}");
+    let identity = gathered
+        .identity("build".into(), Sha256::digest(b"synthetic executable").into(), 20, "test".into(), [0; 32])
+        .unwrap();
+    let resolved = resolve(
+        &identity,
+        &ResolveOptions { game_dir: options.game_dir.clone(), user_dir: options.user_dir.clone(), cache_dir: options.cache_dir },
+    )
+    .expect("a recording with a withheld mod resolves");
+    assert!(resolved.changed.is_empty(), "{:?}", resolved.changed);
+    assert_eq!(resolved.layers.read("common/good.txt").unwrap(), b"good");
+    let refused = resolved.layers.read("common/file.txt").unwrap_err().to_string();
+    assert!(refused.contains("withheld"), "{refused}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_local_copy_of_a_workshop_mod_leaves_the_workshop_item_its_id_names() {
+    let root = std::env::temp_dir().join(format!("hoi4_workshop_copy_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("steamapps/common/game/hoi4.exe", "synthetic executable");
+    write("steamapps/common/game/common/file.txt", "vanilla");
+    fs::create_dir_all(root.join("steamapps/common/game/dlc")).unwrap();
+    let item = root.join("steamapps/workshop/content/394360/2777392649");
+    write("steamapps/workshop/content/394360/2777392649/descriptor.mod", "name=\"Item\"\nremote_file_id=\"2777392649\"\n");
+    write("steamapps/workshop/content/394360/2777392649/common/file.txt", "workshop");
+    write("user/settings.txt", "language=l_english");
+    write("user/dlc_load.json", r#"{"enabled_mods":["mod/ugc_2777392649.mod"],"disabled_dlcs":[]}"#);
+    let item_path = fs::canonicalize(&item).unwrap().display().to_string();
+    let item_path = item_path.strip_prefix(r"\\?\").unwrap_or(&item_path).replace('\\', "/");
+    write(
+        "user/mod/ugc_2777392649.mod",
+        &format!("name=\"Item\"\nremote_file_id=\"2777392649\"\npath=\"{item_path}\"\n"),
+    );
+    write("user/mod/copy.mod", "name=\"Item copy\"\nremote_file_id=\"2777392649\"\npath=\"layers/copy\"\n");
+    write("user/layers/copy/common/file.txt", "copy");
+    let (game_dir, user_dir, cache_dir) = (root.join("steamapps/common/game"), root.join("user"), root.join("cache"));
+    let identity = gather(&GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: cache_dir.clone(), dlc_order: None })
+        .unwrap()
+        .identity("build".into(), Sha256::digest(b"synthetic executable").into(), 20, "test".into(), [0; 32])
+        .unwrap();
+    let options = ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir };
+    let resolved = resolve(&identity, &options).expect("the Workshop item the id names is the recorded mod");
+    assert!(resolved.changed.is_empty(), "{:?}", resolved.changed);
+    assert_eq!(resolved.layers.read("common/file.txt").unwrap(), b"workshop");
+    let installed = Descriptors::installed(Some(&fs::canonicalize(&game_dir).unwrap()), Some(&fs::canonicalize(&user_dir).unwrap()), true);
+    let (source, _) = installed.find_mod("2777392649").expect("the Workshop item supplies the art");
+    let (LayerSource::Folder(found) | LayerSource::Archive(found)) = source;
+    assert_eq!(found, fs::canonicalize(&item).unwrap());
+
+    fs::remove_file(root.join("user/mod/ugc_2777392649.mod")).unwrap();
+    fs::remove_dir_all(root.join("steamapps/workshop")).unwrap();
+    write("user/mod/second.mod", "name=\"Item second\"\nremote_file_id=\"2777392649\"\npath=\"layers/second\"\n");
+    write("user/layers/second/common/file.txt", "second");
+    let resolved = resolve(&identity, &options).expect("an ambiguous mod refuses only itself");
+    let refused = resolved.layers.read("common/file.txt").unwrap_err().to_string();
+    assert!(refused.contains("2777392649") && refused.contains("multiple installed descriptors"), "{refused}");
+    fs::remove_dir_all(&root).unwrap();
 }
