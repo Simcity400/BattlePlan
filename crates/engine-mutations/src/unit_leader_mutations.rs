@@ -12,8 +12,10 @@ const TRAIT_PROGRESS_PRUNE_RVA: Rva = Rva(0xc786e0);
 const TRAIT_FACTOR_SET_RVA: Rva = Rva(0xc647e0);
 const TRAIT_FACTOR_REMOVE_RVA: Rva = Rva(0xc790e0);
 const TRAIT_PROGRESS_COMPLETE_RVA: Rva = Rva(0xc743b0);
+const DEPLOYMENT_PAYMENT_RVA: Rva = Rva(0xc7_5fe0);
+const DEPLOYMENT_PAYMENT_REFRESH_RVA: Rva = Rva(0xc7_8cc0);
 
-pub const MUTATIONS: [MutationSite; 32] = [
+pub const MUTATIONS: [MutationSite; 34] = [
     site("formation", Rva(0xc7_cea0)),
     site("skill", Rva(0xc7_d870)),
     site("category", Rva(0xc7_62e0)),
@@ -49,10 +51,13 @@ pub const MUTATIONS: [MutationSite; 32] = [
     site("trait_progress_complete", TRAIT_PROGRESS_COMPLETE_RVA),
     site("trait_factor_set", TRAIT_FACTOR_SET_RVA),
     site("trait_factor_remove", TRAIT_FACTOR_REMOVE_RVA),
+    site("deployment_payment", DEPLOYMENT_PAYMENT_RVA),
+    site("deployment_payment_refresh", DEPLOYMENT_PAYMENT_REFRESH_RVA),
 ];
 
 pub const EXILE_GENERATION: usize = 15;
 pub const EXILE_REMOVAL: usize = 16;
+pub const DEPLOYMENT_PAYMENTS: [usize; 2] = [32, 33];
 
 const fn site(name: &'static str, rva: Rva) -> MutationSite {
     MutationSite { name, rva }

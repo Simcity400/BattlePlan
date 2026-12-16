@@ -659,6 +659,40 @@ fn a_notified_leader_is_read_again() {
     assert!(!LEADERS.poisoned());
 }
 
+#[test]
+fn each_headquarters_payment_writer_rereads_its_carried_leader() {
+    let _globals = crate::extended::characters::test_globals();
+    static WATCHES: Watches = Watches::new();
+    static DOMAIN: Isolated = Isolated::new();
+    static LEADERS: LeaderWatches = LeaderWatches::new();
+    let mut world = world();
+    let leader = World::unit(5).unwrap();
+    let paid = leader + carmy_leader::DEPLOYMENT_COMMAND_POWER_COST;
+    world.patch(leader + cunit_leader::CATEGORY, &0_i32.to_le_bytes());
+    world.patch(paid, &1_500_000_i64.to_le_bytes());
+    WATCHES.enable(world.characters);
+    DOMAIN.enable();
+    LEADERS.enable(world.characters);
+    let mut job = unit_job(&WATCHES, &DOMAIN, &LEADERS);
+    settle_roster(&mut job, &world);
+    let mut held = roster_hour(&mut job, &world).units();
+    assert_eq!(held, walked(&world).tables()[3]);
+    for (site, payment) in engine_mutations::unit_leader_mutations::DEPLOYMENT_PAYMENTS
+        .into_iter()
+        .zip([2_500_000_i64, 0])
+    {
+        world.patch(paid, &payment.to_le_bytes());
+        drop(LEADERS.notify(leader, site));
+        let hour = roster_hour(&mut job, &world).units();
+        assert_eq!(hour, walked(&world).tables()[3], "the new payment is recorded");
+        assert_ne!(hour, held, "a carried leader cannot keep the old payment");
+        let counts = job.unit_carry.counts();
+        assert_eq!((counts.reused, counts.read), (leaders(&world) - 1, 1));
+        held = hour;
+    }
+    assert!(!LEADERS.poisoned());
+}
+
 fn census_job(
     watches: &'static Watches,
     domain: &'static dyn RosterDomain,
