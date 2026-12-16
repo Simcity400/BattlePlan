@@ -1551,10 +1551,7 @@ impl Maker {
             .filter(|&kind| self.left_out.has(kind) || (want.draws.has(kind) && published_kinds.has(kind)))
             .fold(Kinds::default(), Kinds::with);
         self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, effective_left_out, interactive);
-        let prof_ov = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_ov0 = prof_ov.then(Instant::now);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
-        let t_ov1 = prof_ov.then(Instant::now);
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
         timeline::mark(self.marks, Mark::BuildBegan);
@@ -1599,39 +1596,13 @@ impl Maker {
                 return Err(Gave::Refused(format!("the overlay's tables at hour {} were not made", rows.hour)));
             }
         }
-        let t_ov2 = prof_ov.then(Instant::now);
         note_us("overlay.tables_us", built);
         self.publish_tables(want, stands);
         if !want.lay {
-            if let (Some(t0), Some(t1), Some(t2)) = (t_ov0, t_ov1, t_ov2) {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 3.0 {
-                    eprintln!(
-                        "[PROF overlay-make] {:.1}ms (rows={:.1} tables={:.1} lay=0.0) lay=false h={}",
-                        tot,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        t2.duration_since(t1).as_secs_f64() * 1000.0,
-                        rows.hour,
-                    );
-                }
-            }
             timeline::mark(self.marks, Mark::BuildEnded);
             return Ok((stands, None));
         }
         let made = self.lay(want, &rows, stands, seek);
-        if let (Some(t0), Some(t1), Some(t2)) = (t_ov0, t_ov1, t_ov2) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 3.0 {
-                eprintln!(
-                    "[PROF overlay-make] {:.1}ms (rows={:.1} tables={:.1} lay={:.1}) lay=true h={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t2.elapsed().as_secs_f64() * 1000.0,
-                    rows.hour,
-                );
-            }
-        }
         timeline::mark(self.marks, Mark::BuildEnded);
         Ok((stands, Some(made)))
     }
@@ -1713,9 +1684,6 @@ impl Maker {
         }
         let now_wide = self.weather_wide || self.hover_weather_wide;
         let now_tooltips = self.weather_tooltips || self.hover_weather_tooltips;
-        if (now_wide != was_wide || now_tooltips != was_tooltips) && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!("[PROF overlay-weather-wide] missed={missed:?} hover={hover} tooltips={now_tooltips} wide={now_wide} shown={:?} by_key={}", self.shown, self.by_key);
-        }
         let already_declared_miss = missed.iter().any(|t| self.declared.contains(t));
         let target = if hover { &mut self.hover_learned } else { &mut self.learned };
         let before = target.len();
@@ -1723,9 +1691,6 @@ impl Maker {
         target.sort_unstable_by_key(|table| table.index());
         target.dedup();
         if target.len() != before || now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
-            if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-                eprintln!("[PROF overlay-learn] missed={missed:?} hover={hover} before={before} after={}", target.len());
-            }
             if now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
                 self.declared.clear();
             }
@@ -1785,12 +1750,6 @@ impl Maker {
         (self.shown, self.by_key, self.left_radar, self.operatives, self.declared_left_out) = (shown, by_key, left_radar, operatives, left_out);
         let tooltips = self.weather_tooltips || self.hover_weather_tooltips;
         if self.declared != tables || prev_left_out != left_out {
-            if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && tables.len() > 60 {
-                eprintln!(
-                    "[PROF overlay-decl] n={} interactive={} shown={:?} by_key={} left_out={:?} learned={} hover={} ({:?})",
-                    tables.len(), self.interactive, shown, by_key, left_out, self.learned.len(), self.hover_learned.len(), self.learned,
-                );
-            }
             let weather_wide = self.weather_wide || self.hover_weather_wide;
             let guns_learned = self.learned.contains(&TableId::RailwayGunCounterInputs)
                 || self.hover_learned.contains(&TableId::RailwayGunCounterInputs);
@@ -1833,9 +1792,7 @@ impl Maker {
     fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, raids_key: (Option<usize>, RaidAdmission), loading: &mut Vec<String>) -> TablesBuilt {
         let at = crate::document::Hour::new(&self.content, rows, 0.0).with_air_rosters(Some(Arc::clone(&want.ask.rosters)));
         let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
-        let prof_spans = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_mt = prof_spans.then(Instant::now);
-        let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled() || prof_spans);
+        let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
         let engaged = want.engaged.as_deref();
         let (made, missed) = replay_frame::frame::discovering(|| {
             at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, want.raid_admission, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
@@ -1861,17 +1818,7 @@ impl Maker {
                 TablesBuilt::Refused
             }
         };
-        let records = spans.into_records();
-        if let Some(t) = t_mt {
-            let ms = t.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 2.5 {
-                let mut top: Vec<(&'static str, f64)> = records.iter().filter(|r| r.ms >= 0.4).map(|r| (r.name, (r.ms * 10.0).round() / 10.0)).collect();
-                top.sort_by(|a, b| b.1.total_cmp(&a.1));
-                top.truncate(10);
-                eprintln!("[PROF overlay-tables-spans] {:.1}ms h={} top={:?}", ms, rows.hour, top);
-            }
-        }
-        for part in records {
+        for part in spans.into_records() {
             viewer_runtime::redraws::note(part.name, (part.ms * 1000.0) as u64);
         }
         built

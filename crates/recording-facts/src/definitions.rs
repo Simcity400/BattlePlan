@@ -49,17 +49,10 @@ type Loaded<T> = OnceLock<Result<T, String>>;
 
 fn loaded<'a, T>(from: &dyn Holder, held: &'a Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&'a T, String> {
     held.get_or_init(|| {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let _loading = from.loading_guard();
         let result = load();
         drop(_loading);
         from.release_if_unheld();
-        if let Some(t0) = prof_t0 {
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 5.0 {
-                eprintln!("[PROF def] {:.1}ms type={}", ms, std::any::type_name::<T>());
-            }
-        }
         result
     })
     .as_ref()

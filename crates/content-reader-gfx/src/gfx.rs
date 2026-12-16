@@ -621,7 +621,6 @@ impl LazyInner {
         let slot = self.parsed.get(file_idx).ok_or_else(|| "sprite file index out of bounds".to_owned())?;
         slot.get_or_init(|| {
             let file_path = &self.order[file_idx];
-            let prof_pf = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("lazy_gfx_file/v2");
             hasher.update_fixed(&self.layers.context_digest());
@@ -631,12 +630,6 @@ impl LazyInner {
             if let Some(hit) = self.layers.cached_entry("gfx", &cache_name, 2, key, |bytes, at| {
                 decode_parsed_gfx_file(&bytes[at..])
             }) {
-                if let Some(t) = prof_pf {
-                    let ms = t.elapsed().as_secs_f64() * 1000.0;
-                    if ms >= 2.0 {
-                        eprintln!("[PROF gfx-parse] hit {:.1}ms {}", ms, String::from_utf8_lossy(file_path));
-                    }
-                }
                 return Ok(hit);
             }
             let (built_res, witnesses) = self.layers.witnessed(|layers| -> Result<Arc<ParsedGfxFile>, String> {
@@ -719,12 +712,6 @@ impl LazyInner {
                 && let Some(payload) = encode_parsed_gfx_file(&built)
             {
                 content_reader_layers::disk_cache::write_witnessed(cache_path, 2, key, &witnesses, &payload);
-            }
-            if let Some(t) = prof_pf {
-                let ms = t.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 2.0 {
-                    eprintln!("[PROF gfx-parse] miss {:.1}ms {}", ms, String::from_utf8_lossy(file_path));
-                }
             }
             Ok(built)
         })
@@ -1637,8 +1624,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     if !layers.all_carried() {
         return read(layers);
     }
-    let prof_sl = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-    let sl_t0 = prof_sl.then(std::time::Instant::now);
     let cached = layers.product("sprite set lazy", 1, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("lazy_sprite_index/v3");
@@ -1652,12 +1637,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 })
         {
             let entry_count = data.entry_count();
-            if let Some(t0) = sl_t0 {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 3.0 {
-                    eprintln!("[PROF sprite-lazy] hit {:.1}ms n={}", tot, entry_count);
-                }
-            }
             let chunks = entry_count.div_ceil(DECODE_CHUNK);
             let decoded = (0..chunks).map(|_| OnceLock::new()).collect();
             let parsed = (0..order.len()).map(|_| OnceLock::new()).collect();
@@ -1678,11 +1657,9 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             });
         }
         let order = sprites::gfx_order(layers)?;
-        let sl_t1 = prof_sl.then(std::time::Instant::now);
         if order.len() > u16::MAX as usize {
             return Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?));
         }
-        let sl_t2 = prof_sl.then(std::time::Instant::now);
         let (per_file, witnesses) = if cache_path.is_some() {
             let (scanned_res, witnesses) = layers.witnessed(|layers| {
                 layers.scan_paths(&order, scan_gfx_file)
@@ -1691,7 +1668,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         } else {
             (layers.scan_paths(&order, scan_gfx_file)?, None)
         };
-        let sl_t3 = prof_sl.then(std::time::Instant::now);
         let total_slab: usize = per_file.iter().map(|(s, _, _)| s.len()).sum();
         let total_spans: usize = per_file.iter().map(|(_, sp, _)| sp.len()).sum();
         let mut clean_files = Vec::with_capacity(per_file.len());
@@ -1718,7 +1694,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 }
             }
         }
-        let sl_t4 = prof_sl.then(std::time::Instant::now);
         const GFX_PREFIX: u64 = u64::from_be_bytes(*b"GFX_\0\0\0\0");
         const GFX_MASK: u64 = 0xFFFF_FFFF_0000_0000;
         let cmp_item = |a: &(u64, u64, u32, u32, u16), b: &(u64, u64, u32, u32, u16)| {
@@ -1784,7 +1759,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         } else {
             all.sort_unstable_by(cmp_item);
         }
-        let sl_t5 = prof_sl.then(std::time::Instant::now);
         let mut text = Vec::with_capacity(total_slab);
         let mut entries = Vec::with_capacity(all.len());
         let mut file_indices = Vec::with_capacity(all.len());
@@ -1848,22 +1822,6 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                 witnesses,
                 move || encode_lazy_index(&inner_for_write),
             );
-        }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (sl_t0, sl_t1, sl_t2, sl_t3, sl_t4, sl_t5) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 5.0 {
-                eprintln!(
-                    "[PROF sprite-lazy] miss {:.1}ms (order={:.1} scan={:.1} flat={:.1} sort={:.1} merge+enc={:.1}) files={} n={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t4.duration_since(t3).as_secs_f64() * 1000.0,
-                    t5.duration_since(t4).as_secs_f64() * 1000.0,
-                    t5.elapsed().as_secs_f64() * 1000.0,
-                    inner.order.len(),
-                    inner.data.entry_count(),
-                );
-            }
         }
         Ok(SpriteSet {
             sprites: Declared::Lazy(Lazy(inner)),

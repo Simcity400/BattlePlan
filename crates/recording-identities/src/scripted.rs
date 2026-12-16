@@ -362,18 +362,11 @@ impl<'a> Scripted<'a> {
 fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting) -> Result<&'c ScriptedContent, &'c String> {
     content
         .get_or_init(|| {
-            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let _loading = scripting.content.layers.loading();
             let res = executable_tables::scope(scripting.tables, || {
                 ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone())
             });
             drop(_loading);
-            if let Some(t0) = prof_t0 {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 5.0 {
-                    eprintln!("[PROF scripted] content_of {:.1}ms", ms);
-                }
-            }
             res
         })
         .as_ref()
@@ -458,9 +451,6 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
-    let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-    let t_total = prof.then(std::time::Instant::now);
-    let t_pre = prof.then(std::time::Instant::now);
     if !pre_needed.is_empty() {
         let pre_masked: Vec<(Recorded, u64)> = pre_needed
             .iter()
@@ -473,16 +463,11 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
             return Err(scoped::not_evaluated(key, &error.to_string()));
         }
     }
-    let pre_ms = t_pre.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
-    let mut read_ms = 0.0f64;
-    let mut read_tables: Vec<(Recorded, f64)> = Vec::new();
-    let mut eval_ms = 0.0f64;
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
         let seen_snapshot = &held.seen_fields;
         let mut read = |needed: &[Recorded], frame: &mut DecodedFrame| -> io::Result<()> {
-            let t_r = prof.then(std::time::Instant::now);
             let masked: Vec<(Recorded, u64)> = needed
                 .iter()
                 .map(|&table| (table, mask_for_table(table, seen_snapshot, learned)))
@@ -501,21 +486,10 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                     loaded.push((table, mask));
                 }
             }
-            if let Some(t) = t_r {
-                let dt = t.elapsed().as_secs_f64() * 1000.0;
-                read_ms += dt;
-                for &tbl in needed {
-                    read_tables.push((tbl, (dt * 10.0).round() / 10.0));
-                }
-            }
             Ok(())
         };
         let evaluation = Evaluation { localisation: &scripting.localisation, content, scope, key, text };
-        let t_e = prof.then(std::time::Instant::now);
         let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, evaluation, &mut read));
-        if let Some(t) = t_e {
-            eval_ms += t.elapsed().as_secs_f64() * 1000.0;
-        }
         held.loaded = loaded;
         if !held.loaded.is_empty() {
             held.branch = Some(held.frame.branch);
@@ -536,15 +510,6 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                         return Err(scoped::not_evaluated(key, &error.to_string()));
                     }
                     continue;
-                }
-                if let Some(t0) = t_total {
-                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    if ms >= 10.0 {
-                        eprintln!(
-                            "[PROF scripted-detail] {:.1}ms (pre={:.1}ms eval={:.1}ms read={:.1}ms read_tbls={:?}) key={}",
-                            ms, pre_ms, eval_ms - read_ms, read_ms, read_tables, key
-                        );
-                    }
                 }
                 if let Some(inputs) = inputs {
                     record_seen_inputs(&mut held.seen_fields, &inputs);
@@ -924,7 +889,6 @@ impl ScriptedSource for OnLine {
         let answer = if needed.is_empty() {
             probed
         } else {
-            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner).acquire(revision, hour);
             let out = recording::run_inline(|| {
                 let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -936,12 +900,6 @@ impl ScriptedSource for OnLine {
                 guard.clear();
             } else {
                 guard.post_eval(&slot);
-            }
-            if let Some(t0) = prof_t0 {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 10.0 {
-                    eprintln!("[PROF scripted] expand {:.1}ms h={} key={} needed={:?}", ms, hour, key, needed);
-                }
             }
             out
         };

@@ -385,13 +385,9 @@ impl<'r> Batch<'r> {
                 ctx.locate_resident(&view, need);
             }
         }
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         ctx.locate_rest(&mut s.needs.list);
-        let prof_t1 = prof_t0.map(|_| Instant::now());
         ctx.warm(&mut s.needs.list, &mut s.order);
-        let prof_t2 = prof_t0.map(|_| Instant::now());
         ctx.materialise(&mut s);
-        let prof_t3 = prof_t0.map(|_| Instant::now());
         let later_count = s.planned.iter().filter(|p| matches!(p, Ok(Planned::Later))).count();
         if ctx.inner.threads.spread(later_count, 1) {
             let planned_vec = std::mem::take(&mut s.planned);
@@ -420,22 +416,6 @@ impl<'r> Batch<'r> {
                     other => other,
                 };
                 answers.push(Some(answer));
-            }
-        }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {
-            let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 12.0 {
-                eprintln!(
-                    "[PROF batch] {:.1}ms (loc={:.1} warm={:.1} mat={:.1} ans={:.1}) asks={} needs={} later={}",
-                    total,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                    s.asks.len(),
-                    s.needs.list.len(),
-                    later_count,
-                );
             }
         }
         ctx.prefetch(&s.moved);
@@ -675,11 +655,7 @@ impl<'r> Ctx<'r> {
     }
 
     fn locate_rest(&self, needs: &mut [Need]) {
-        let t_loc_p = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let missing_entries: Vec<usize> = needs.iter().enumerate().filter(|(_, need)| need.entry.is_none()).map(|(at, _)| at).collect();
-        let missing_entries_len = missing_entries.len();
-        let mut prof_pages_decoded = 0usize;
-        let mut prof_pages_fallback = 0usize;
         if !self.inner.threads.spread(missing_entries.len(), self.inner.inline) {
             for at in missing_entries {
                 let need = &mut needs[at];
@@ -767,7 +743,6 @@ impl<'r> Ctx<'r> {
                 });
                 let mut to_cache: Vec<(Item, Held, u64)> = Vec::with_capacity(decoded_pages.len() + decoded_keys.len());
                 if !decoded_pages.is_empty() {
-                    prof_pages_decoded = decoded_pages.len();
                     to_cache.extend(decoded_pages);
                 }
                 if !decoded_keys.is_empty() {
@@ -873,7 +848,6 @@ impl<'r> Ctx<'r> {
                     (entries, pages)
                 };
                 if !all_new_pages.is_empty() {
-                    prof_pages_fallback = all_new_pages.len();
                     self.inner.cache().insert_many(all_new_pages);
                 }
                 for at in still_missing {
@@ -887,28 +861,12 @@ impl<'r> Ctx<'r> {
                 }
             }
         }
-        let t_loc_k = t_loc_p.map(|_| Instant::now());
         let mut missing_keys: Vec<(RunId, TableId)> = needs
             .iter()
             .filter(|need| need.keys.is_none() && matches!(need.entry, Some(Ok(_))))
             .map(|need| (need.run, need.table))
             .collect();
         if missing_keys.is_empty() {
-            if let (Some(tp), Some(tk)) = (t_loc_p, t_loc_k) {
-                let tot = tp.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 2.0 {
-                    eprintln!(
-                        "[PROF batch-loc] {:.1}ms (pages={:.1}[miss={} dec={} fb={}] keys=0.0[n=0] cache={:.1}M/{:.1}M)",
-                        tot,
-                        tk.duration_since(tp).as_secs_f64() * 1000.0,
-                        missing_entries_len,
-                        prof_pages_decoded,
-                        prof_pages_fallback,
-                        self.inner.cache().held() as f64 / (1024.0 * 1024.0),
-                        self.inner.cache().directory() as f64 / (1024.0 * 1024.0),
-                    );
-                }
-            }
             return;
         }
         missing_keys.sort_unstable();
@@ -940,23 +898,6 @@ impl<'r> Ctx<'r> {
                 && let Ok(idx) = resolved.binary_search_by_key(&(need.run, need.table), |&(k, _)| k)
             {
                 need.keys = resolved[idx].1.clone();
-            }
-        }
-        if let (Some(tp), Some(tk)) = (t_loc_p, t_loc_k) {
-            let tot = tp.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 2.0 {
-                eprintln!(
-                    "[PROF batch-loc] {:.1}ms (pages={:.1}[miss={} dec={} fb={}] keys={:.1}[n={}] cache={:.1}M/{:.1}M)",
-                    tot,
-                    tk.duration_since(tp).as_secs_f64() * 1000.0,
-                    missing_entries_len,
-                    prof_pages_decoded,
-                    prof_pages_fallback,
-                    tk.elapsed().as_secs_f64() * 1000.0,
-                    resolved.len(),
-                    self.inner.cache().held() as f64 / (1024.0 * 1024.0),
-                    self.inner.cache().directory() as f64 / (1024.0 * 1024.0),
-                );
             }
         }
     }
@@ -1035,12 +976,8 @@ impl<'r> Ctx<'r> {
                 start = end;
             }
         }
-        let prof_mat = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let mat_t0 = prof_mat.then(Instant::now);
-        let slow_lanes = std::sync::Mutex::new(Vec::<(TableId, ColumnId, f64, u32, u32, usize)>::new());
         let order = &s.order;
         let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
-            let lane_t0 = prof_mat.then(Instant::now);
             lane.served.clear();
             for &at in &order[range.clone()] {
                 let need = &needs[at];
@@ -1060,19 +997,6 @@ impl<'r> Ctx<'r> {
                 let via_cursor = (epoch.is_none() && lane.crossing(entry.first, self.follow)).then(|| self.closing_entry(need, entry.first).map(|entry| entry.first)).flatten();
                 let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, open);
                 lane.served.push(plane);
-            }
-            if let Some(t0) = lane_t0 {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 0.8
-                    && let Some(&first_at) = order[range.clone()].first()
-                {
-                    let n = &needs[first_at];
-                    let (keys, changes, parts) = match &n.entry {
-                        Some(Ok(e)) => (e.keys, e.changes, e.parts.len()),
-                        _ => (0, 0, 0),
-                    };
-                    slow_lanes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((n.table, n.column, ms, keys, changes, parts));
-                }
             }
         };
         if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
@@ -1106,15 +1030,6 @@ impl<'r> Ctx<'r> {
                     },
                 );
             });
-        }
-        if let Some(t0) = mat_t0 {
-            let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if total_ms >= 10.0 {
-                let mut lanes_ms = slow_lanes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-                lanes_ms.sort_by(|a, b| b.2.total_cmp(&a.2));
-                lanes_ms.truncate(8);
-                eprintln!("[PROF batch-mat] {:.1}ms lanes={} top={:?}", total_ms, s.lanes.len(), lanes_ms);
-            }
         }
         for (_, lane, range) in &mut s.lanes {
             for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {

@@ -549,17 +549,12 @@ impl Content {
                 hasher.update_str(name);
             }
         }
-        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_all = prof.then(std::time::Instant::now);
-        let mut built_miss = false;
         let (buckets, pool_count) = layers.cached_bytes_lazy(
             "equipment_graphics",
             "pools_bin",
             1,
             hasher.finish(),
             |layers| {
-                built_miss = true;
-                let t0 = prof.then(std::time::Instant::now);
                 let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
                 let raw_paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
                 enum FastOrSlow {
@@ -585,7 +580,6 @@ impl Content {
                             Err(_) => Ok(FastOrSlow::Retry(content_reader_layers::content::Bytes::from(bytes.to_vec()))),
                         }
                     })?;
-                let t1 = prof.then(std::time::Instant::now);
                 let mut partials: Vec<Option<FastOrSlow>> = Vec::with_capacity(paths.len());
                 let mut retries: Vec<(usize, content_reader_layers::content::Bytes)> = Vec::new();
                 for (idx, item) in first.into_iter().enumerate() {
@@ -597,7 +591,6 @@ impl Content {
                         done => partials.push(Some(done)),
                     }
                 }
-                let retry_count = retries.len();
                 if !retries.is_empty() {
                     let kn = layers.key_names()?;
                     let retried: Vec<io::Result<(usize, Self)>> =
@@ -616,7 +609,6 @@ impl Content {
                         partials[idx] = Some(FastOrSlow::Slow(local));
                     }
                 }
-                let t2 = prof.then(std::time::Instant::now);
                 let mut merged: BTreeMap<Bucket, BTreeMap<String, Vec<Pool>>> = BTreeMap::new();
                 let mut pool_count = 0usize;
                 for part in partials.into_iter().flatten() {
@@ -657,18 +649,6 @@ impl Content {
                         FastOrSlow::Retry(_) => {}
                     }
                 }
-                if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
-                    eprintln!(
-                        "[PROF equip-pools-miss] total={:.1}ms first={:.1}ms retry={:.1}ms(n={}) merge={:.1}ms files={} pools={}",
-                        t0.elapsed().as_secs_f64() * 1000.0,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        t2.duration_since(t1).as_secs_f64() * 1000.0,
-                        retry_count,
-                        t2.elapsed().as_secs_f64() * 1000.0,
-                        paths.len(),
-                        pool_count,
-                    );
-                }
                 Ok((Arc::new(merged), pool_count))
             },
             |(buckets, pool_count)| {
@@ -678,12 +658,6 @@ impl Content {
             },
             |bytes| decode_pools(bytes).map(|(b, n)| (Arc::new(b), n)),
         )?;
-        if let Some(t_all) = t_all {
-            let ms = t_all.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 10.0 {
-                eprintln!("[PROF equip-pools] {:.1}ms miss={}", ms, built_miss);
-            }
-        }
         Ok(Self {
             buckets,
             pool_count,

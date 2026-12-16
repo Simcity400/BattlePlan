@@ -426,7 +426,6 @@ impl Columns {
                 }
                 self.spares.push((prev, Vec::new()));
             }
-            let has_cand = candidate.is_some();
             if let Some(held) = candidate {
                 let old_ptr = (&*held as *const TableView) as usize;
                 let mut cached = self
@@ -448,9 +447,6 @@ impl Columns {
             let mut made = view::Made::default();
             if let Ok(Some(rows)) = view::build_lexical_tokens_parallel(from.0, &mut made) {
                 return (TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)), made, Make::Whole(since.unwrap_err()));
-            }
-            if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-                eprintln!("[PROF lex-miss] has_cand={} spares={} shared_spares={}", has_cand, self.spares.len(), self.spares.iter().filter(|(s, _)| s.is_shared()).count());
             }
             return self.whole(table, columns, since.unwrap_err(), from, order);
         }
@@ -1264,26 +1260,6 @@ impl Store {
                 Some((playhead::Declared { table, columns, keyed: true, passing: false, hourly: false }, exact.contains_key(&table)))
             })
             .collect();
-        if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            let total_cols: usize = result.iter().map(|(d, _)| d.columns.len()).sum();
-            if total_cols >= 400 {
-                let readers = lock(&self.shared.readers);
-                let mut by_reader: Vec<(&'static str, bool, usize, usize)> = readers
-                    .iter()
-                    .filter(|r| r.open)
-                    .map(|r| {
-                        let cols: usize = r.tables.iter().map(|&(t, mask)| {
-                            let w = self.shared.kinds.get(t).map_or(0, Vec::len);
-                            (0..w).filter(|&c| c >= 64 || mask & (1 << c) != 0).count()
-                        }).sum();
-                        (r.name, r.lagging, r.tables.len(), cols)
-                    })
-                    .filter(|&(_, _, _, cols)| cols > 0)
-                    .collect();
-                by_reader.sort_unstable_by(|a, b| b.3.cmp(&a.3));
-                eprintln!("[PROF views-decl] total_cols={} readers={:?}", total_cols, by_reader);
-            }
-        }
         result
     }
 
@@ -2187,7 +2163,6 @@ fn make_next(shared: &Shared, order: &mut Vec<(u128, u32)>) -> bool {
         (at, jobs.queue[at].table, jobs.queue[at].columns, mirrors, stands, origin)
     };
     let mut made = Made::since(origin);
-    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     let failed = catch_unwind(AssertUnwindSafe(|| {
         let _par_guard = view::ParallelViewsGuard::enter();
         if let Some(held) = kept[table].as_ref() {
@@ -2195,12 +2170,6 @@ fn make_next(shared: &Shared, order: &mut Vec<(u128, u32)>) -> bool {
         }
     }))
     .err();
-    if let Some(t0) = prof_t0 {
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if ms >= 5.0 {
-            eprintln!("[PROF view-slow] {:.1}ms table={:?} cols={:#x} slots={}", ms, TableId::ALL[table], columns, mirrors.get(TableId::ALL[table]).map_or(0, Mirror::slots));
-        }
-    }
     #[cfg(test)]
     let after = {
         let refresh = lock(&shared.worker_built).take();
@@ -2473,7 +2442,6 @@ fn reader_keyed_view(
 }
 
 fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[usize], (hour, branch, epoch): (Hour, BranchId, u64), republishing: bool) {
-    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     let (mut order, mut made) = (Vec::new(), Made::default());
     let mut readers = lock(&shared.readers);
     let mut published = false;
@@ -2518,7 +2486,6 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
     }
     to_build.sort_unstable();
     to_build.dedup();
-    let prebuilt_count = to_build.len();
     if to_build.len() >= 2 {
         let mut primary: Vec<(usize, u64)> = Vec::with_capacity(to_build.len());
         let mut subsets: Vec<(usize, u64)> = Vec::new();
@@ -2580,7 +2547,6 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
             }
         }
     }
-    let prof_t1 = prof_t0.map(|_| Instant::now());
     for &place in places {
         let Some(reading) = readers.get(place).filter(|reading| reading.open) else { continue };
         let same_head = reading.stands() == Some((hour, epoch)) && reading.frame().is_some_and(|frame| frame.branch == branch);
@@ -2715,20 +2681,6 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
         }
     }
     drop(readers);
-    if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
-        let total = t0.elapsed().as_secs_f64() * 1000.0;
-        if total >= 5.0 {
-            eprintln!(
-                "[PROF publish] {:.1}ms (par={:.1} rest={:.1}) prebuilt={} places={} h={}",
-                total,
-                t1.duration_since(t0).as_secs_f64() * 1000.0,
-                t1.elapsed().as_secs_f64() * 1000.0,
-                prebuilt_count,
-                places.len(),
-                hour,
-            );
-        }
-    }
     shared.made.notify_all();
     if published {
         if let Some(entry) = shared.origin.entry() {

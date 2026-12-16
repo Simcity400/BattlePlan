@@ -344,7 +344,6 @@ impl Holder for Content {
             return existing.clone();
         }
         heavy.static_ideas.get_or_init(|| {
-            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let _loading = layers.loading();
@@ -358,12 +357,6 @@ impl Holder for Content {
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             drop(_loading);
             self.release_if_unheld(layers);
-            if let Some(t0) = prof_t0 {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 5.0 {
-                    eprintln!("[PROF def] {:.1}ms type=static_ideas", ms);
-                }
-            }
             result
         }).clone()
     }
@@ -371,7 +364,6 @@ impl Holder for Content {
     fn static_characters(&self) -> Result<Arc<StaticCharacters>, String> {
         let heavy = self.heavy();
         heavy.static_characters.get_or_init(|| {
-            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let _loading = layers.loading();
@@ -389,12 +381,6 @@ impl Holder for Content {
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             drop(_loading);
             self.release_if_unheld(layers);
-            if let Some(t0) = prof_t0 {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 5.0 {
-                    eprintln!("[PROF def] {:.1}ms type=static_characters", ms);
-                }
-            }
             result
         }).clone()
     }

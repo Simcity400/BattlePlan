@@ -2760,7 +2760,6 @@ impl Shell {
     }
 
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
-        let prof_f0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         if !input.events.is_empty() {
             self.refresh_idle_since = None;
         }
@@ -2816,10 +2815,8 @@ impl Shell {
         if !self.first_frame_drawn && let Some((_, reader)) = self.country_scope() {
             self.install_prewarmed_art(&reader);
         }
-        let prof_f_intake = prof_f0.map(|_| std::time::Instant::now());
         self.passes.end(Pass::Intake);
         let out = dashboard_base::stamps::first_span("first paint: chrome", || self.chrome_pass(dt, input.focused));
-        let prof_f_chrome = prof_f0.map(|_| std::time::Instant::now());
         self.passes.end(Pass::Chrome);
         self.follow_resources();
         self.follow_game_settings();
@@ -2861,7 +2858,6 @@ impl Shell {
                 }
             }
         }
-        let prof_f_map = prof_f0.map(|_| std::time::Instant::now());
         self.passes.end(Pass::Map);
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
@@ -2960,7 +2956,6 @@ impl Shell {
             let to_next = left.fract();
             self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
-        let prof_f_dash = prof_f0.map(|_| std::time::Instant::now());
         self.details_pass(location);
         if let Some(after) = self.games.due() {
             self.due_for("game window tooltip", after.as_secs_f64());
@@ -2981,32 +2976,12 @@ impl Shell {
         });
         self.usage_pass();
         self.dashboard.raise_previews(&mut self.renderer);
-        let prof_f_paint = prof_f0.map(|_| std::time::Instant::now());
         if let Some(target) = target {
             let map_clip = self.map_clip();
             dashboard_base::stamps::first_span("first paint: draw", || self.draw(target, map_clip, analytics));
         }
-        let prof_f_draw = prof_f0.map(|_| std::time::Instant::now());
         self.restyle();
         self.passes.end(Pass::Draw);
-        if let (Some(f0), Some(fi), Some(fc), Some(fm), Some(fd), Some(fp), Some(fdr)) = (prof_f0, prof_f_intake, prof_f_chrome, prof_f_map, prof_f_dash, prof_f_paint, prof_f_draw) {
-            let total = f0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 20.0 {
-                eprintln!(
-                    "[PROF frame-wall] {:.1}ms (intake={:.1} chrome={:.1} map={:.1} dash={:.1} paint={:.1} draw={:.1} tail={:.1}) loc={:?} first={}",
-                    total,
-                    fi.duration_since(f0).as_secs_f64() * 1000.0,
-                    fc.duration_since(fi).as_secs_f64() * 1000.0,
-                    fm.duration_since(fc).as_secs_f64() * 1000.0,
-                    fd.duration_since(fm).as_secs_f64() * 1000.0,
-                    fp.duration_since(fd).as_secs_f64() * 1000.0,
-                    fdr.duration_since(fp).as_secs_f64() * 1000.0,
-                    fdr.elapsed().as_secs_f64() * 1000.0,
-                    location,
-                    self.first_frame_drawn,
-                );
-            }
-        }
         let frame_cpu_ns = self.passes.frame_ns();
         if target.is_some() {
             self.prewarmed.clear();
@@ -4810,10 +4785,6 @@ impl Shell {
                             Err(why) => next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
                         }));
                         let dur = started.elapsed().as_secs_f64();
-                        if dur >= 0.005 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-                            let names: Vec<String> = next.items.iter().map(|(i, _)| i.to_string()).collect();
-                            eprintln!("[PROF lane] {:.1}ms lane={} h={} pg={} n={} items={:?}", dur * 1000.0, lane_name, next.hour, next.page_gen, names.len(), names);
-                        }
                         {
                             let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                             state.ema_sec = if state.ema_sec == 0.0 { dur } else { state.ema_sec * 0.7 + dur * 0.3 };
@@ -4894,7 +4865,6 @@ impl Shell {
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
-        let prof_d0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let Some((role, recording, branch)) = self
             .app
             .campaigns()
@@ -5183,7 +5153,6 @@ impl Shell {
             }
             self.dashboard.remember(&shown);
         }
-        let prof_d_show = prof_d0.map(|_| std::time::Instant::now());
         self.dashboard.clip_previews(&clips, &mut self.renderer);
         self.sync_dashboard_analytics_updating(role);
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
@@ -5240,7 +5209,6 @@ impl Shell {
             }
             waits.extend(self.compared_asks(&clock));
             let cold_turn = self.dashboard.take_cold_turn();
-            let prof_d_asks = prof_d0.map(|_| std::time::Instant::now());
             if !waits.is_empty() && (self.first_frame_drawn || self.held_pool.is_none() || self.answer_wait.is_some()) {
                 let budget = if !self.first_frame_drawn && self.held_pool.is_none() {
                     self.answer_wait.unwrap_or(std::time::Duration::from_secs(5))
@@ -5262,7 +5230,6 @@ impl Shell {
                     self.answered_in_frame(&waits, budget);
                 }
             }
-            let prof_d_wait = prof_d0.map(|_| std::time::Instant::now());
             {
                 let queue = self.gpu.queue().clone();
                 self.art.register(&mut self.renderer, &queue);
@@ -5280,22 +5247,6 @@ impl Shell {
             };
             let turn = if reduced { (0.0, 0.0) } else { (self.measures.page_turn, self.measures.page_turn_hold) };
             let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut self.renderer);
-            let prof_d_upd = prof_d0.map(|_| std::time::Instant::now());
-            if let (Some(d0), Some(ds), Some(da), Some(dw), Some(du)) = (prof_d0, prof_d_show, prof_d_asks, prof_d_wait, prof_d_upd) {
-                let total = d0.elapsed().as_secs_f64() * 1000.0;
-                if total >= 15.0 {
-                    eprintln!(
-                        "[PROF dash-pass] {:.1}ms (show={:.1} asks={:.1} wait={:.1} upd={:.1}) waits={} pass={}",
-                        total,
-                        ds.duration_since(d0).as_secs_f64() * 1000.0,
-                        da.duration_since(ds).as_secs_f64() * 1000.0,
-                        dw.duration_since(da).as_secs_f64() * 1000.0,
-                        du.duration_since(dw).as_secs_f64() * 1000.0,
-                        waits.len(),
-                        pass,
-                    );
-                }
-            }
             if let Err(why) = updated {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 break;

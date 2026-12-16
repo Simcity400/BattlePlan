@@ -628,10 +628,7 @@ impl PreparedLabels {
             }
             return;
         }
-        let prof_ld = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let ld_t0 = prof_ld.then(std::time::Instant::now);
         let names = self.uncrowded_names(context, pointed, view);
-        let ld_t1 = prof_ld.then(std::time::Instant::now);
         view.pointed = pointed;
         view.named.clear();
         view.named.extend(
@@ -746,7 +743,6 @@ impl PreparedLabels {
                 written.retain(|owner, _| live.contains(owner));
             }
         }
-        let ld_t2 = prof_ld.then(std::time::Instant::now);
         if view.pools[0].quiet() {
             view.report = Arc::new(report);
             return;
@@ -799,20 +795,6 @@ impl PreparedLabels {
             painted.finish();
         }
         view.shown.clone_from(&self.placed);
-        if let (Some(t0), Some(t1), Some(t2)) = (ld_t0, ld_t1, ld_t2) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 1.5 {
-                eprintln!(
-                    "[PROF labels-draw] {:.1}ms (uncrowd={:.1} pools={:.1} paint={:.1}) placed={} dirty={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t2.elapsed().as_secs_f64() * 1000.0,
-                    self.placed.len(),
-                    dirty.iter().filter(|&&d| d).count(),
-                );
-            }
-        }
         view.shown_dirty.clear();
         view.shown_dirty.extend_from_slice(dirty);
         view.projected.clone_from(&self.report);

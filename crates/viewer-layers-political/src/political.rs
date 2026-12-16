@@ -1399,41 +1399,20 @@ impl Layer for Political {
         if self.columns.is_none() {
             return Ok(());
         }
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         self.generation.fetch_add(1, Ordering::AcqRel);
         let marked = self.marked;
-        let did_refresh = self.not_recorded.is_none() && self.count > 0 && self.classes.is_some() && self.core(mirrors).is_ok();
-        if did_refresh {
+        if self.not_recorded.is_none() && self.count > 0 && self.classes.is_some() && self.core(mirrors).is_ok() {
             self.frame += 1;
             self.refresh_all(mirrors);
         } else {
             self.not_recorded = Some("composing".into());
         }
-        let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         self.settle_dirty(mirrors);
-        let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         self.marked = marked;
         (self.voided_from, self.undated_from, self.zone_first) = (None, None, None);
         (self.links_from, self.appearance_reslotted) = (None, false);
         self.clear_inner_diagnostics();
-        let n_chunks = self.pending_chunks.list.len();
-        let edges_ch = self.edges_changed;
         self.prepare();
-        if let (Some(t0), Some(t1), Some(t2)) = (prof_t0, prof_t1, prof_t2) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 8.0 {
-                eprintln!(
-                    "[PROF political-compose] {:.1}ms (refresh={:.1} settle={:.1} prepare={:.1}) did_ref={} edges_ch={} chunks={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t2.elapsed().as_secs_f64() * 1000.0,
-                    did_refresh,
-                    edges_ch,
-                    n_chunks,
-                );
-            }
-        }
         Ok(())
     }
 
@@ -1964,15 +1943,6 @@ impl Installs for Installer {
         let digest_of = self.write(&mut Scene(gpu), picked, through, &mut phases)?;
         let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
         let elapsed_ns = started.elapsed().as_nanos() as u64;
-        if elapsed_ns >= 1_500_000 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!(
-                "[PROF pol-install] {:.1}ms (whole={:.1} upd={:.1} borders={:.1})",
-                elapsed_ns as f64 / 1e6,
-                phases[0] as f64 / 1e6,
-                phases[1] as f64 / 1e6,
-                phases[3] as f64 / 1e6,
-            );
-        }
         self.wrote = Wrote {
             ns: elapsed_ns,
             bytes: written(shader_pipeline::gpu::stats::Count::UploadBytes),
@@ -2038,15 +2008,12 @@ impl Political {
             self.pending_chunks.clear();
             self.prepared_plans = true;
         } else if !self.pending_chunks.is_empty() || self.zone_plan_stale {
-            let prof_p = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-            let pt0 = prof_p.then(std::time::Instant::now);
             if std::mem::take(&mut self.zone_plan_stale) {
                 self.zone_plan = Some(self.zone_plan_of_its_borders(&self.content.meshes));
             }
             if self.classes.is_none() || self.zone_plan.is_none() {
                 return;
             }
-            let pt1 = prof_p.then(std::time::Instant::now);
             let chunks: Vec<usize> = self.pending_chunks.take().into_iter().map(|chunk| chunk as usize).collect();
             let (content, class) = (&self.content, &self.class);
             let meshes = &content.meshes;
@@ -2057,24 +2024,9 @@ impl Political {
                     bucket => BorderClass::ALL.get(bucket as usize).copied(),
                 }
             };
-            let mut pt2 = None;
             if let Some(classes) = &mut self.classes {
                 classes.patch_chunks(meshes, &content.draws, &chunks, patch);
-                pt2 = prof_p.then(std::time::Instant::now);
                 classes.warm_background();
-            }
-            if let (Some(t0), Some(t1), Some(t2)) = (pt0, pt1, pt2) {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 5.0 {
-                    eprintln!(
-                        "[PROF pol-prepare] {:.1}ms (zone={:.1} patch={:.1} warm_bg={:.1}) chunks={}",
-                        tot,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        t2.duration_since(t1).as_secs_f64() * 1000.0,
-                        t2.elapsed().as_secs_f64() * 1000.0,
-                        chunks.len(),
-                    );
-                }
             }
             self.prepared_plans = true;
         }

@@ -327,15 +327,11 @@ impl Work {
 
     fn make(&mut self, content: &Content, epoch: u64) -> Made {
         let started = Instant::now();
-        let prof_v = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let frame = self.frame;
         let fresh = self.fresh;
         let global = self.reread(content);
-        let t_reread = prof_v.then(Instant::now);
         let (controllers_whole, controllers) = self.settle_controllers();
-        let t_ctrl = prof_v.then(Instant::now);
         self.fold.settle(content, &self.global, &self.columns, &self.tables, frame);
-        let t_fold = prof_v.then(Instant::now);
         let changed = std::mem::take(&mut self.fold.changed);
         let sight = self.fold.sight();
         let gap = self.fold.gap(content);
@@ -357,25 +353,6 @@ impl Work {
             self.notes = notes.clone();
             notes
         });
-        if let (Some(tr), Some(tc), Some(tf)) = (t_reread, t_ctrl, t_fold) {
-            let tot = started.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 5.0 {
-                eprintln!(
-                    "[PROF vision-make] {:.1}ms (reread={:.1} ctrl={:.1} fold={:.1}[cut={:.1} src={:.1} prov={:.1} sea={:.1}] tail={:.1}) fog={} fresh={}",
-                    tot,
-                    tr.duration_since(started).as_secs_f64() * 1000.0,
-                    tc.duration_since(tr).as_secs_f64() * 1000.0,
-                    tf.duration_since(tc).as_secs_f64() * 1000.0,
-                    (spent[0] - self.reported.1[0]) as f64 / 1e6,
-                    (spent[1] - self.reported.1[1]) as f64 / 1e6,
-                    (spent[2] - self.reported.1[2]) as f64 / 1e6,
-                    (spent[3] - self.reported.1[3]) as f64 / 1e6,
-                    tf.elapsed().as_secs_f64() * 1000.0,
-                    self.global.fog,
-                    fresh,
-                );
-            }
-        }
         let made = Made {
             epoch,
             stamp: self.stamp,

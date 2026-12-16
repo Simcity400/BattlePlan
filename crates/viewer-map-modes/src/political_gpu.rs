@@ -630,13 +630,10 @@ impl View {
         {
             return Ok(false);
         }
-        let prof_show = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_show0 = prof_show.then(std::time::Instant::now);
         let found = {
             let _span = span("political_find");
             self.base.find(regions, &self.strategic_styles)
         };
-        let t_after_find = prof_show.then(std::time::Instant::now);
         let state = if let Some(state) = found {
             if let Some(spare) = self.spare.take() {
                 self.base.release(spare);
@@ -691,7 +688,6 @@ impl View {
                     && held.contains(&Held::Mode);
             let empty = if need_empty { vec![0; fill.mode.mapping.len()] } else { Vec::new() };
             let empty_layer = Layer::new(gradient::LayerKind::Country, &empty, &blank, &field);
-            let t_before_country = prof_show.then(std::time::Instant::now);
             {
                 let _span = span("political_country");
                 match regions.mode.as_deref() {
@@ -711,7 +707,6 @@ impl View {
                     _ => fill.gpu.update_regions(device, queue, regions)?,
                 }
             }
-            let t_after_country = prof_show.then(std::time::Instant::now);
             {
                 let _span = span("political_mode");
                 match regions.mode.as_ref().and_then(|draw| draw.layer.as_ref()) {
@@ -724,7 +719,6 @@ impl View {
                     _ => {}
                 }
             }
-            let t_after_mode = prof_show.then(std::time::Instant::now);
             let naval_span = span("political_naval");
             let mode = regions
                 .mode
@@ -785,22 +779,6 @@ impl View {
                 fill.naval.update(device, queue, &layer)?;
             }
             drop(naval_span);
-            if let (Some(t0), Some(tf), Some(tbc), Some(tac), Some(tam)) =
-                (t_show0, t_after_find, t_before_country, t_after_country, t_after_mode)
-            {
-                let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if total_ms >= 1.5 {
-                    eprintln!(
-                        "[PROF pol-gpu] {:.1}ms (find={:.1} acq={:.1} country={:.1} mode={:.1} naval={:.1})",
-                        total_ms,
-                        tf.duration_since(t0).as_secs_f64() * 1000.0,
-                        tbc.duration_since(tf).as_secs_f64() * 1000.0,
-                        tac.duration_since(tbc).as_secs_f64() * 1000.0,
-                        tam.duration_since(tac).as_secs_f64() * 1000.0,
-                        tam.elapsed().as_secs_f64() * 1000.0,
-                    );
-                }
-            }
             fill.strategic_styles = Arc::clone(&self.strategic_styles);
             fill.shown = Some(Arc::clone(regions));
             drop(fill);

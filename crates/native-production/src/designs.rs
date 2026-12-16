@@ -553,7 +553,6 @@ impl EquipmentDesigns {
     }
 
     fn rebuild_with_dirty_slots(&mut self, at: &Hour<'_>, dirty_design_slots: Option<std::collections::HashSet<u32>>) {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let holders = at.holders();
         let definitions = at.input(DEFINITIONS);
         let extra = at.input(EXTRA);
@@ -905,17 +904,6 @@ impl EquipmentDesigns {
                     None => dirty_items.push((None, country_slot, variant, slot_row)),
                 }
             }
-            if let Some(t0) = prof_t0 {
-                eprintln!(
-                    "[PROF designs-diff] can_diff=true dirty_slots={} dirty_orgs={} dirty_items={}/{} ms={:.1} h={}",
-                    dirty_slots_set.len(),
-                    dirty_orgs.len(),
-                    dirty_items.len(),
-                    ordered.len(),
-                    t0.elapsed().as_secs_f64() * 1000.0,
-                    at.hour,
-                );
-            }
             if dirty_items.len().saturating_mul(2) < ordered.len().max(64) {
                 for (gone_variant, (old_slot, _)) in old_sigs {
                     self.shown.remove((old_slot, gone_variant));
@@ -1109,21 +1097,9 @@ impl EquipmentDesigns {
             self.row_sigs = new_sigs;
             sigs_populated = true;
         } else {
-            if prof_t0.is_some() {
-                eprintln!(
-                    "[PROF designs-diff] can_diff=false row_sigs={} renamed={} dirty_slots={} stats_same={} cust_same={} h={}",
-                    self.row_sigs.len(),
-                    holders.renamed(),
-                    dirty_design_slots.is_some(),
-                    stats_complete == self.last_stats_complete,
-                    self.customised_err == self.last_customised_err,
-                    at.hour,
-                );
-            }
             self.row_sigs.clear();
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
-        let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         let rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = if ordered.len() >= 128 {
             // Overlap equip_cache, unique_orgs (including scripted MIO names), and deferred
             // CustomisableKeys with design_batch_held_with_slots!
@@ -1147,12 +1123,11 @@ impl EquipmentDesigns {
             let fresh = at.fresh;
             let hour = at.hour;
             let designs_mut = &mut self.designs;
-            let ((built_equip, orgs_out, orgs_ms), deferred_cust, (resolved_designs, batch_ms)) = std::thread::scope(|scope| {
+            let ((built_equip, orgs_out), deferred_cust, resolved_designs) = std::thread::scope(|scope| {
                 let cust_handle = defer_cust.then(|| {
                     scope.spawn(|| (CustomisableKeys::from_input(modules_ref, fresh), CustomisableKeys::from_input(upgrades_ref, fresh)))
                 });
                 let org_handle = scope.spawn(|| {
-                    let t_o = prof_t0.map(|_| std::time::Instant::now());
                     let mut local_equip: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
                     for &(_, _, slot_row) in ordered_ref {
                         let token_id = definitions_in.number(equip_col, slot_row).unwrap_or(0) as u32;
@@ -1207,14 +1182,12 @@ impl EquipmentDesigns {
                             })
                             .collect()
                     };
-                    (local_equip, out, t_o.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                    (local_equip, out)
                 });
-                let t_b = prof_t0.map(|_| std::time::Instant::now());
                 let resolved_designs = designs_mut.design_batch_held_with_slots(at, holders, &variant_slots);
-                let batch_ms = t_b.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
                 let orgs_res = org_handle.join().expect("design equip/org worker panicked");
                 let cust_res = cust_handle.map(|h| h.join().expect("customisable keys worker"));
-                (orgs_res, cust_res, (resolved_designs, batch_ms))
+                (orgs_res, cust_res, resolved_designs)
             });
             equip_cache = built_equip;
             if let Some((mk, uk)) = deferred_cust {
@@ -1225,7 +1198,6 @@ impl EquipmentDesigns {
             for (id, entry) in orgs_out {
                 org_cache.insert(id, entry);
             }
-            let prof_after_batch = prof_t0.map(|_| std::time::Instant::now());
             let names_ref = &self.names;
             let equip_col = self.equipment_col;
             let obsolete_col = self.obsolete_col;
@@ -1389,20 +1361,6 @@ impl EquipmentDesigns {
                 }
                 rows
             };
-            if let (Some(t1), Some(t_bat)) = (prof_t1, prof_after_batch) {
-                let build_ms = t1.elapsed().as_secs_f64() * 1000.0;
-                if build_ms >= 15.0 {
-                    eprintln!(
-                        "[PROF designs-build] {:.1}ms (orgs={:.1} batch={:.1} rows={:.1}) n={} h={}",
-                        build_ms,
-                        orgs_ms,
-                        batch_ms,
-                        t_bat.elapsed().as_secs_f64() * 1000.0,
-                        ordered.len(),
-                        at.hour,
-                    );
-                }
-            }
             rows
         } else {
             if defer_cust {
@@ -1417,7 +1375,6 @@ impl EquipmentDesigns {
             }
             rows
         };
-        let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         self.last_org_cache = org_cache;
         self.last_stats_complete = stats_complete;
         self.last_customised_err = self.customised_err.clone();
@@ -1425,20 +1382,6 @@ impl EquipmentDesigns {
         self.shown.set_sorted(rows);
         self.update_population(holders);
         self.last_hour = Some(at.hour);
-        if let (Some(t0), Some(t1), Some(t2)) = (prof_t0, prof_t1, prof_t2) {
-            let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 15.0 {
-                eprintln!(
-                    "[PROF designs-rebuild] {:.1}ms (prep={:.1} build={:.1} set_sorted={:.1}) n={} h={}",
-                    total,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t2.elapsed().as_secs_f64() * 1000.0,
-                    self.variant_owner.len(),
-                    at.hour,
-                );
-            }
-        }
     }
 
     fn update_variants(&mut self, at: &Hour<'_>, dirty: &BTreeSet<u64>) {

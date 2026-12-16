@@ -912,8 +912,6 @@ impl Buildings {
     }
 
     fn reconcile(&mut self, mirrors: &Mirrors) {
-        let prof_r = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let r_t0 = prof_r.then(Instant::now);
         let columns = self.columns();
         let defines = self.content.assets().defines;
         self.rows_dirty.clear();
@@ -1045,7 +1043,6 @@ impl Buildings {
             }
             self.row_snapshots[at] = snap_map;
         }
-        let r_t1 = prof_r.then(Instant::now);
         for (provincial, key) in row_marks {
             self.mark_row(provincial, key);
         }
@@ -1053,7 +1050,6 @@ impl Buildings {
         for token in tokens {
             self.classify(mirrors, token);
         }
-        let r_t2 = prof_r.then(Instant::now);
         for (provincial, location, token) in city_only_marks {
             if let Some(&TokenClass::Type(index)) = self.classes.get(&token)
                 && self.templates.as_ref().is_ok_and(|templates| templates.contains(&index))
@@ -1119,7 +1115,6 @@ impl Buildings {
         for province in state_changed_provinces {
             self.judge(province);
         }
-        let r_t3 = prof_r.then(Instant::now);
         let mut old_links = std::mem::take(&mut self.links_seen);
         let mut new_links = FastMap::with_capacity_and_hasher(old_links.len(), Default::default());
         if let Some(mirror) = rows(mirrors.get(TableId::CountryLinks)) {
@@ -1263,19 +1258,6 @@ impl Buildings {
         }
         self.first_unnamed = self.find_unnamed(mirrors);
         self.warned = None;
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (r_t0, r_t1, r_t2, r_t3) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 2.0 {
-                eprintln!(
-                    "[PROF bld-rec] {:.1}ms (rows={:.1} cls={:.1} ctrl={:.1} rest={:.1})",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                );
-            }
-        }
     }
 
     fn classify(&mut self, mirrors: &Mirrors, token: u32) {
@@ -1678,8 +1660,6 @@ impl Buildings {
     }
 
     fn settle_dirty(&mut self, mirrors: &Mirrors, upper: Option<&dyn Upper>) -> io::Result<()> {
-        let prof_b = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let bt0 = prof_b.then(Instant::now);
         self.frame += 1;
         let Some(columns) = self.columns else { return Ok(()) };
         self.ensure_seeded()?;
@@ -1691,14 +1671,12 @@ impl Buildings {
         }
         let did_reconcile = std::mem::take(&mut self.reconciling);
         let held = READ.map(|table| class(mirrors.get(table)));
-        let did_restart = self.held != Some(held);
-        if did_restart {
+        if self.held != Some(held) {
             self.held = Some(held);
             self.restart(mirrors);
         } else if did_reconcile {
             self.reconcile(mirrors);
         }
-        let bt1 = prof_b.then(Instant::now);
         self.take_touched(mirrors);
         let links = mirrors.get(TableId::CountryLinks);
         let hour = mirrors.get(TableId::Provinces).and_then(Mirror::head);
@@ -1754,8 +1732,6 @@ impl Buildings {
         let found = Found { tables: TABLES.map(|table| rows(mirrors.get(table))), columns, tokens_of: &self.tokens_of };
         let unreadable = std::cell::Cell::new(0u64);
         let (slots, gate_reads, chunks, scoped) = (&mut self.slots, &mut self.gate_reads, &mut self.chunks_changed, &mut self.scoped);
-        let bt2 = prof_b.then(Instant::now);
-        let n_slots_dirty = self.slot_dirty.len();
         if self.slot_dirty.len() >= 1024 {
             let mut dirty_ids: Vec<u32> = Vec::with_capacity(self.slot_dirty.len());
             self.slot_dirty.settle(|id| {
@@ -1823,8 +1799,6 @@ impl Buildings {
             }
             Ok(())
         })?;
-        let bt3 = prof_b.then(Instant::now);
-        let n_city_dirty = self.city_dirty[0].len() + self.city_dirty[1].len();
         if self.city_refused.is_none() {
             let templates = self.templates.as_deref().unwrap_or_default();
             let mut moved = Vec::new();
@@ -1862,22 +1836,6 @@ impl Buildings {
             }
         }
         self.unreadable += unreadable.get();
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (bt0, bt1, bt2, bt3) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 8.0 {
-                eprintln!(
-                    "[PROF bld-settle] {:.1}ms (restart={:.1}[{}] prep/fog={:.1} slots={:.1}[n={}] city={:.1}[n={}])",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    did_restart,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    n_slots_dirty,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                    n_city_dirty,
-                );
-            }
-        }
         Ok(())
     }
 

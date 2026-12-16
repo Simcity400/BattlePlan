@@ -1674,17 +1674,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
                     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
                     return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None, feed_high: None, sifted: None });
-                } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
-                    eprintln!("[PROF log-fallthrough] births_extend=None prev={} h={}", prev.hour, hour);
                 }
-            } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
-                eprintln!("[PROF log-fallthrough] inherited_amended=true prev={} h={}", prev.hour, hour);
             }
-        } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
-            eprintln!("[PROF log-fallthrough] amended_in_range=true idx_am={} comp_am={} prev={} h={}", idx_am, comp_am, prev.hour, hour);
         }
-    } else if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() && form.name == "production.construction-log" {
-        eprintln!("[PROF log-noprev] h={} has_prev={} prev_h={:?} ask_limit={}", hour, prev.is_some(), prev.map(|p| p.hour), ask.limit);
     }
     page_fresh(reader, line, generation, form, hour, ask, include_children, prev.and_then(|p| p.tally.as_ref()))
 }
@@ -1763,8 +1755,6 @@ pub fn scan_index_filtered(
 }
 
 fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, include_children: bool, prev_tally: Option<&Tally>) -> Result<LogCursor, Refusal> {
-    let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-    let t0 = prof.then(std::time::Instant::now);
     let index = TableId::Form(form.index);
     let births = {
         let mut batch = reader.batch(generation);
@@ -1772,7 +1762,6 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         let slot = batch.carried(&at_of(reader, line, hour), form.index);
         batch.run(None).take(slot)?
     };
-    let t_births = prof.then(std::time::Instant::now);
     let recording::Carried::Log { rows: births } = births.body else { return Err(damaged(form.name, "a log form read back as a table")) };
     let head = births.first().map_or(hour, |(stretch, _)| stretch.first);
     let standings = {
@@ -1780,7 +1769,6 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         let slot = batch.standings(line, index, head..=hour);
         batch.run(None).take(slot)?
     };
-    let t_stand = prof.then(std::time::Instant::now);
     let all_gaps = dark_runs(form.name, &standings, &reader.loads(line))?;
     let bounded = !all_gaps.is_empty();
     let (total, mut found) = match &ask.filter {
@@ -1793,7 +1781,6 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         }
         None => (births.iter().map(|(_, rows)| rows.end - rows.start).sum(), Vec::new()),
     };
-    let t_filt = prof.then(std::time::Instant::now);
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
     let wanted = if ask.filter.is_some() { Vec::new() } else { pieces(&births, lo, hi) };
@@ -1812,16 +1799,9 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         }
         let total_wanted: u64 = chunks.iter().map(|(_, r, _)| r.end - r.start).sum();
         let wave_size = if ask.limit == u32::MAX { chunks.len().max(1) } else { WAVE_CHUNKS };
-        let mut prof_read_ms = 0.0f64;
-        let mut prof_dec_ms = 0.0f64;
         for wave in chunks.chunks(wave_size) {
             let pairs: Vec<(Stretch, Range<u64>)> = wave.iter().map(|(s, r, _)| (*s, r.clone())).collect();
-            let tr = prof.then(std::time::Instant::now);
             let read = read_log_wave(reader, line, generation, form, hour, &pairs)?;
-            if let Some(tr) = tr {
-                prof_read_ms += tr.elapsed().as_secs_f64() * 1000.0;
-            }
-            let td = prof.then(std::time::Instant::now);
             let pure_naming = form
                 .named
                 .as_ref()
@@ -1941,38 +1921,12 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
                     shard.insert_batch(pending);
                 }
             }
-            if let Some(td) = td {
-                prof_dec_ms += td.elapsed().as_secs_f64() * 1000.0;
-            }
-        }
-        if prof && (prof_read_ms + prof_dec_ms) >= 10.0 {
-            eprintln!("[PROF log-want] read={:.1}ms dec={:.1}ms form={} h={} rows={}", prof_read_ms, prof_dec_ms, form.name, hour, total_wanted);
         }
         if include_children {
             children(reader, line, generation, form, hour, &mut found)?;
         }
     }
-    let t_want = prof.then(std::time::Instant::now);
     let tally = numbered(reader, line, generation, form, hour, &births, prev_tally, true, &mut found)?;
-    if let (Some(t0), Some(tb), Some(ts), Some(tf), Some(tw)) = (t0, t_births, t_stand, t_filt, t_want) {
-        let tot = t0.elapsed().as_secs_f64() * 1000.0;
-        if tot >= 10.0 {
-            eprintln!(
-                "[PROF log-fresh] {:.1}ms (births={:.1} stand={:.1} filt={:.1} want={:.1} num={:.1}) form={} h={} total={} found={} prev_tally={}",
-                tot,
-                tb.duration_since(t0).as_secs_f64() * 1000.0,
-                ts.duration_since(tb).as_secs_f64() * 1000.0,
-                tf.duration_since(ts).as_secs_f64() * 1000.0,
-                tw.duration_since(tf).as_secs_f64() * 1000.0,
-                tw.elapsed().as_secs_f64() * 1000.0,
-                form.name,
-                hour,
-                total,
-                found.len(),
-                prev_tally.is_some(),
-            );
-        }
-    }
     let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
     let mut gaps = all_gaps.clone();
     gaps.retain(|run| run.last >= from);

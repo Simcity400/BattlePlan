@@ -370,14 +370,7 @@ impl Leaders {
                 _ => Column::new(c.key, label),
             }
         });
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let skill_icons = skill_icons(force, &definitions);
-        if let Some(t0) = prof_t0 {
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 5.0 {
-                eprintln!("[PROF leaders-open] skill_icons={:.1}ms force={}", ms, force);
-            }
-        }
         Self {
             force,
             names,

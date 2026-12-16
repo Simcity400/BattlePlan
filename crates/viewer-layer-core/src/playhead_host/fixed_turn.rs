@@ -1210,7 +1210,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             (self.export.asked, self.export.moved) = (Some(ask), None);
         }
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         if let Err(error) = self.continuing() {
             return failed(error);
         }
@@ -1221,46 +1220,30 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         self.feed.set_blocking(blocked);
         self.strict(was);
-        let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         if let Err(error) = stepped {
             return failed(error);
         }
         let read = ExportWait::Read { hour: ask.hour };
         if self.composing || self.superseded || !self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
-            if let Some(t0) = prof_t0 {
-                let total = t0.elapsed().as_secs_f64() * 1000.0;
-                if total >= 15.0 {
-                    eprintln!("[PROF export-side] {:.1}ms early=composing h={}", total, ask.hour);
-                }
-            }
             return Exported::Waiting(self.unready(ask.hour, read));
         }
         if self.applied != Some(ask.hour) {
             return Exported::Waiting(vec![read]);
         }
         let mut preasked_tables = std::mem::take(&mut self.export_overlay_preasked);
-        let prof_pre_a = prof_t0.map(|_| std::time::Instant::now());
         if !preasked_tables
             && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
             && self.vision_refused().is_none()
         {
             preasked_tables = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
         }
-        let prof_pre_b = prof_t0.map(|_| std::time::Instant::now());
         match self.settle_makers() {
             Err(error) => return failed(error),
             Ok(false) => {
-                if let Some(t0) = prof_t0 {
-                    let total = t0.elapsed().as_secs_f64() * 1000.0;
-                    if total >= 15.0 {
-                        eprintln!("[PROF export-side] {:.1}ms early=makers step={:.1} h={}", total, prof_t1.map_or(0.0, |t1| t1.duration_since(t0).as_secs_f64() * 1000.0), ask.hour);
-                    }
-                }
                 return Exported::Waiting(self.unready(ask.hour, read));
             }
             Ok(true) => {}
         }
-        let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         if let Some(next) = ask.next
             && self.export.moved.is_none()
         {
@@ -1270,7 +1253,6 @@ impl<P: PlaybackProducts> MapSide<P> {
                 Err(why) => return Exported::Failed(vec![why]),
             }
         }
-        let prof_t3 = prof_t0.map(|_| std::time::Instant::now());
         if preasked_tables
             && self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
         {
@@ -1279,39 +1261,9 @@ impl<P: PlaybackProducts> MapSide<P> {
         match self.overlay_whole(ask.hour, preasked_tables) {
             Err(error) => return failed(error),
             Ok(false) => {
-                if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {
-                    let total = t0.elapsed().as_secs_f64() * 1000.0;
-                    if total >= 15.0 {
-                        eprintln!(
-                            "[PROF export-side] {:.1}ms early=overlay (step={:.1} makers={:.1} motion={:.1} overlay={:.1}) h={}",
-                            total,
-                            t1.duration_since(t0).as_secs_f64() * 1000.0,
-                            t2.duration_since(t1).as_secs_f64() * 1000.0,
-                            t3.duration_since(t2).as_secs_f64() * 1000.0,
-                            t3.elapsed().as_secs_f64() * 1000.0,
-                            ask.hour,
-                        );
-                    }
-                }
                 return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]);
             }
             Ok(true) => {}
-        }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(pa), Some(pb)) = (prof_t0, prof_t1, prof_t2, prof_t3, prof_pre_a, prof_pre_b) {
-            let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 15.0 {
-                eprintln!(
-                    "[PROF export-side] {:.1}ms (step={:.1} pre={:.1}[{}] makers={:.1} motion={:.1} overlay={:.1}) h={}",
-                    total,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    pb.duration_since(pa).as_secs_f64() * 1000.0,
-                    preasked_tables,
-                    t2.duration_since(pb).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                    ask.hour,
-                );
-            }
         }
         if !self.exact_for_request(ask.hour) {
             return Exported::Waiting(self.unready(ask.hour, read));

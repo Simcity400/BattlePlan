@@ -806,7 +806,6 @@ impl OnDemand {
             // Find the highest unindexed file <= idx whose raw bytes contain `name`,
             // scanning and indexing top-down in parallel batches in one pass (avoiding
             // copying file bytes and running a second parallel pass + redundant disk stats).
-            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             const SCAN_BATCH: usize = 16;
             enum ScannedEntry {
                 Indexed(IndexedFile, Option<content_reader_layers::disk_cache::Witnesses>),
@@ -897,7 +896,6 @@ impl OnDemand {
                 }
                 scan_hi = scan_lo;
             }
-            let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
             let mut to_index: Vec<(
                 usize,
                 Option<(
@@ -980,26 +978,10 @@ impl OnDemand {
                     }
                 }
             }
-            let to_index_len = to_index.len();
             if !to_index.is_empty() {
                 let _ = content_reader_layers::parallel::map(&to_index, |(i, pre)| {
                     let _ = self.index_at_with_prefetched(*i, pre.clone(), false);
                 });
-            }
-            if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
-                let total = t0.elapsed().as_secs_f64() * 1000.0;
-                if total >= 5.0 {
-                    eprintln!(
-                        "[PROF sloc-locate] {:.1}ms (scan={:.1}ms index={:.1}ms) floor={} idx={} to_index={} name={}",
-                        total,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        t1.elapsed().as_secs_f64() * 1000.0,
-                        floor,
-                        idx,
-                        to_index_len,
-                        String::from_utf8_lossy(name),
-                    );
-                }
             }
             for i in (floor..=idx).rev() {
                 let Some(file) = self.index_at(i) else {

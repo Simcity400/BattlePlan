@@ -1398,9 +1398,6 @@ impl Designs {
     }
 
     fn resolve_missing_slots(&mut self, at: &Hour<'_>, holders: &Holders, missing_slots: Vec<(u64, Option<u32>)>) {
-            let prof_rm = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-            let rm_t0 = prof_rm.then(std::time::Instant::now);
-            let rm_n = missing_slots.len();
             // Snapshot links and lightweight designer/owner digests ONCE before spawning workers.
             let defs = self.input(at, DEFINITIONS);
             let lexical = self.input(at, LEXICAL);
@@ -1519,7 +1516,6 @@ impl Designs {
             } else {
                 all_slow = missing_slots.into_iter().map(|(v, s)| (v, s, None)).collect();
             }
-            let rm_t1 = prof_rm.then(std::time::Instant::now);
             let mut all_missed: Vec<MissedItem> = Vec::new();
             if !all_slow.is_empty() {
                 let mut designer_map: FastMap<u32, Result<Option<Shared<IconDesigner>>, String>> = HashMap::with_hasher(FastHash);
@@ -1603,27 +1599,22 @@ impl Designs {
                     all_missed.extend(m);
                 }
             }
-            let rm_t2 = prof_rm.then(std::time::Instant::now);
             let mut made_names_vec: Vec<(NameQuery, TextValue)> = Vec::new();
             let mut made_cats_vec: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
             let mut made_icons_vec: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
             if !all_missed.is_empty() {
                 // Deduplicate and compute unique NameQuery, equipment category, and VariantIconQuery
                 // in parallel lanes so dedup + resolution overlap completely.
-                let prof_dm = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-                let dm_t0 = prof_dm.then(std::time::Instant::now);
-                let dm_n_miss = all_missed.len();
                 let all_missed_ref = &all_missed;
                 let (
-                    (name_refs, hit_names, made_names, dm_n_names, dm_names_ms),
-                    (cat_refs, hit_cats, made_cats, dm_n_cats, dm_cats_ms),
-                    (icon_refs, hit_icons, made_icons, dm_n_icons, dm_icons_ms),
+                    (name_refs, hit_names, made_names),
+                    (cat_refs, hit_cats, made_cats),
+                    (icon_refs, hit_icons, made_icons),
                 ) = std::thread::scope(|scope| {
                     let t_nc = scope.spawn(|| {
                         design_pool().install(|| {
                             rayon::join(
                                 || {
-                                    let t = prof_dm.then(std::time::Instant::now);
                                     let mut hit_names: Vec<TextValue> = Vec::new();
                                     let mut need_names: Vec<NameQuery> = Vec::new();
                                     let mut seen_names: FastMap<&NameQuery, (bool, u32)> = HashMap::with_capacity_and_hasher(all_missed_ref.len(), FastHash);
@@ -1674,7 +1665,6 @@ impl Designs {
                                         }
                                     }
                                     drop(seen_names);
-                                    let n_names = need_names.len();
                                     let made_names = need_names
                                         .into_par_iter()
                                         .map(|q| {
@@ -1682,10 +1672,9 @@ impl Designs {
                                             (q, v)
                                         })
                                         .collect::<Vec<_>>();
-                                    (name_refs, hit_names, made_names, n_names, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                                    (name_refs, hit_names, made_names)
                                 },
                                 || {
-                                    let t = prof_dm.then(std::time::Instant::now);
                                     let mut hit_cats: Vec<Result<Option<Category>, String>> = Vec::new();
                                     let mut need_cats: Vec<String> = Vec::new();
                                     let mut seen_cats: FastMap<&str, (bool, u32)> = HashMap::with_capacity_and_hasher(64, FastHash);
@@ -1722,7 +1711,6 @@ impl Designs {
                                         }
                                     }
                                     drop(seen_cats);
-                                    let n_cats = need_cats.len();
                                     let made_cats = need_cats
                                         .into_par_iter()
                                         .map(|equip| {
@@ -1730,12 +1718,11 @@ impl Designs {
                                             (equip, v)
                                         })
                                         .collect::<Vec<_>>();
-                                    (cat_refs, hit_cats, made_cats, n_cats, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                                    (cat_refs, hit_cats, made_cats)
                                 },
                             )
                         })
                     });
-                    let t_i = prof_dm.then(std::time::Instant::now);
                     let mut hit_icons: Vec<Result<Option<Picture>, String>> = Vec::new();
                     let mut need_icons: Vec<VariantIconQuery> = Vec::new();
                     let mut seen_icons: FastMap<&VariantIconQuery, (bool, u32)> = HashMap::with_capacity_and_hasher(all_missed_ref.len(), FastHash);
@@ -1786,7 +1773,6 @@ impl Designs {
                         }
                     }
                     drop(seen_icons);
-                    let n_icons = need_icons.len();
                     let icons_res = if need_icons.is_empty() {
                         Vec::new()
                     } else {
@@ -1819,19 +1805,9 @@ impl Designs {
                             all_out
                         }
                     };
-                    let icons_ms = t_i.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
                     let (names_res, cats_res) = t_nc.join().expect("design names/cats");
-                    (names_res, cats_res, (icon_refs, hit_icons, icons_res, n_icons, icons_ms))
+                    (names_res, cats_res, (icon_refs, hit_icons, icons_res))
                 });
-                if let Some(t0) = dm_t0 {
-                    let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                    if tot >= 10.0 {
-                        eprintln!(
-                            "[PROF designs-miss] {:.1}ms (names={:.1}[n={}] cats={:.1}[n={}] icons={:.1}[n={}]) miss={}",
-                            tot, dm_names_ms, dm_n_names, dm_cats_ms, dm_n_cats, dm_icons_ms, dm_n_icons, dm_n_miss
-                        );
-                    }
-                }
                 made_names_vec = made_names;
                 made_cats_vec = made_cats;
                 made_icons_vec = made_icons;
@@ -1915,7 +1891,6 @@ impl Designs {
                 });
                 resolved.extend(built_missed);
             }
-            let rm_t3 = prof_rm.then(std::time::Instant::now);
             let any_aux = !made_cats_vec.is_empty() || !made_names_vec.is_empty() || !made_icons_vec.is_empty();
             let any_resolved = resolved.iter().any(|(_, q, ..)| q.is_some());
             let any_fast = resolved.iter().any(|(_, _, fp, ..)| fp.is_some());
@@ -2087,23 +2062,6 @@ impl Designs {
                     },
                 );
             });
-            let rm_t4 = prof_rm.then(std::time::Instant::now);
-            if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (rm_t0, rm_t1, rm_t2, rm_t3, rm_t4) {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 8.0 {
-                    eprintln!(
-                        "[PROF resolve-missing] {:.1}ms (prep/fast={:.1} slow={:.1} miss={:.1} wlock={:.1} memo={:.1}) n={} has_fast={}",
-                        tot,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        t2.duration_since(t1).as_secs_f64() * 1000.0,
-                        t3.duration_since(t2).as_secs_f64() * 1000.0,
-                        t4.duration_since(t3).as_secs_f64() * 1000.0,
-                        t4.elapsed().as_secs_f64() * 1000.0,
-                        rm_n,
-                        has_fast,
-                    );
-                }
-            }
     }
 
     fn held_arc(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &Arc<ResolvedDesign> {

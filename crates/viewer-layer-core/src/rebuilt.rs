@@ -705,9 +705,6 @@ fn work<B: Build>(shared: &Shared<B::Product>, build: &B, rules: &Rules) {
             }
             for &table in &missed {
                 if state.tables.contains(&table) && !state.widened.contains(&table) {
-                    if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-                        eprintln!("[PROF rebuilt-widen] name={} table={table:?}", rules.name);
-                    }
                     state.widened.push(table);
                 }
             }

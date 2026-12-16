@@ -475,15 +475,12 @@ impl<'w, 'a> Launcher<'w, 'a> {
         hour: &super::paths::HourPaths<'_>,
         workers: &Workers,
     ) -> usize {
-        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let tp0 = prof.then(std::time::Instant::now);
         let Ok(context) = self
             .context
             .get_or_init(|| Context::new(self.assets, self.world, self.ours))
         else {
             return 0;
         };
-        let tp1 = prof.then(std::time::Instant::now);
         let mut done = self
             .prefetched
             .lock()
@@ -514,7 +511,6 @@ impl<'w, 'a> Launcher<'w, 'a> {
                 }
             }
         }
-        let tp2 = prof.then(std::time::Instant::now);
         drop(done);
         let moves = hour.moves(self.world);
         let mut starts: Vec<&StartingPoint> = Vec::new();
@@ -531,7 +527,6 @@ impl<'w, 'a> Launcher<'w, 'a> {
             .map(Prefetch::Reachable)
             .chain(first.into_iter().chain(rest).map(Prefetch::Prepare))
             .collect();
-        let tp3 = prof.then(std::time::Instant::now);
         let discovery = replay_frame::frame::Discovery::current();
         let discovered: Vec<OnceLock<_>> = (0..tasks.len()).map(|_| OnceLock::new()).collect();
         let ahead_discovered: OnceLock<_> = OnceLock::new();
@@ -562,22 +557,6 @@ impl<'w, 'a> Launcher<'w, 'a> {
             },
             ahead,
         );
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (tp0, tp1, tp2, tp3) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 4.0 {
-                eprintln!(
-                    "[PROF raids-pref] {:.1}ms (ctx={:.1} units={:.1} exfil={:.1} beside={:.1}) kinds={} leads={} tasks={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                    kinds.len(),
-                    leads.len(),
-                    tasks.len(),
-                );
-            }
-        }
         for slot in discovered {
             if let Some(found) = slot.into_inner() {
                 replay_frame::frame::Discovery::credit(found);

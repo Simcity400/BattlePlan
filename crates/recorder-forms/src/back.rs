@@ -1127,29 +1127,15 @@ pub struct ReadyRows<'r> {
 impl<'r> ReadyRows<'r> {
     pub fn run(self, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
         let ReadyRows { jobs, revision, line, run, before, hour } = self;
-        let prof_on = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let made = reader.spread(jobs, |(plan, read)| {
-            let t0 = Instant::now();
             let mut spent = Work::default();
             let Plan { registration, instance, kept, way, .. } = plan;
-            let inst_label = if prof_on { Some(instance.to_string()) } else { None };
-            let way_label = match way {
-                Way::Reuse => "reuse",
-                Way::Step { .. } => "step",
-                Way::Fresh => "fresh",
-            };
             let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
             if let Ok(ref followed) = made {
                 if let Folding::Chain(fold) = &followed.fold
                     && fold.fault().is_none()
                 {
                     let _ = fold.state();
-                }
-            }
-            if let Some(label) = inst_label {
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 5.0 {
-                    eprintln!("[PROF rows] {:.1}ms way={} h={} inst={}", ms, way_label, hour, label);
                 }
             }
             (made, spent)
@@ -1872,7 +1858,6 @@ impl FormedRead {
     }
 
     pub fn assemble_with_cache_lazy(self, reader: &Reader, run: RunId, countries: CountriesSource<'_>, facts: &Facts) -> Result<(Arc<State>, FormCache, Standing), Refusal> {
-        let prof_t0 = std::time::Instant::now();
         let name = self.registration.name();
         let text = |id: u32| reader.text(run, StringId(id));
         if self.attrs.is_log() {
@@ -1918,14 +1903,12 @@ impl FormedRead {
         } else {
             form_rows_keyed(name, self.decl, self.registration, self.naming, self.totals, self.cells.width(), |row| self.cells.for_each_row(row), &columns)?
         };
-        let prof_after_unpack = std::time::Instant::now();
-        let prof_nrows = ordered.len();
+        let nrows = ordered.len();
         if self.by_key {
             ordered.sort_by(|(_, _, a, ..), (_, _, b, ..)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
         } else {
             ordered.sort_by_key(|(_, rank, ..)| *rank);
         }
-        let prof_after_sort = std::time::Instant::now();
         let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| copies_countries(self.decl, self.registration))).collect();
         let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
@@ -2028,7 +2011,6 @@ impl FormedRead {
                         }
                     }
                 }
-                let t_warm0 = (name == "production.lines" && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some()).then(std::time::Instant::now);
                 if mio_keys.is_empty() {
                     dataset::designs::warm_design_keys(&facts.names, &facts.definitions, &design_keys);
                 } else {
@@ -2036,20 +2018,10 @@ impl FormedRead {
                         let hour = self.hour;
                         let mio_ref = &mio_keys;
                         let t_mio = scope.spawn(move || {
-                            let t0 = t_warm0.map(|_| std::time::Instant::now());
                             native_production::lines::warm_mio_keys(facts, mio_ref, hour);
-                            t0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
                         });
-                        let td0 = t_warm0.map(|_| std::time::Instant::now());
                         dataset::designs::warm_design_keys(&facts.names, &facts.definitions, &design_keys);
-                        let d_ms = td0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                        let m_ms = t_mio.join().unwrap_or(0.0);
-                        if let Some(tw) = t_warm0 {
-                            eprintln!(
-                                "[PROF lines-warm] {:.1}ms (designs={:.1} mio={:.1} n_d={} n_m={})",
-                                tw.elapsed().as_secs_f64() * 1000.0, d_ms, m_ms, design_keys.len(), mio_keys.len()
-                            );
-                        }
+                        let _ = t_mio.join();
                     });
                 }
             }
@@ -2170,7 +2142,7 @@ impl FormedRead {
                     }
                     Ok((rows_out, varying, pending))
                 });
-                let mut all_rows: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::with_capacity(prof_nrows);
+                let mut all_rows: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::with_capacity(nrows);
                 let mut all_varying: Vec<Key> = Vec::new();
                 let mut all_pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
                 for part in parts {
@@ -2215,7 +2187,6 @@ impl FormedRead {
             }
             (rows_plain, rows_arc, varying)
         };
-        let prof_after_resolve = std::time::Instant::now();
         let row_cap = if has_finish { rows_out_plain.len() } else { rows_out_arc.len() };
         let mut table = Table::with_capacity(columns, row_cap);
         let (by_key, slots) = if let Some(finish) = finish {
@@ -2283,21 +2254,6 @@ impl FormedRead {
             }
             (by_key, slots)
         };
-        let prof_total = prof_t0.elapsed().as_secs_f64() * 1000.0;
-        if prof_total >= 15.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!(
-                "[PROF form-detail] {:.1}ms (unpack={:.1} sort={:.1} resolve={:.1} push={:.1}) n={} var={} h={} inst={}",
-                prof_total,
-                prof_after_unpack.duration_since(prof_t0).as_secs_f64() * 1000.0,
-                prof_after_sort.duration_since(prof_after_unpack).as_secs_f64() * 1000.0,
-                prof_after_resolve.duration_since(prof_after_sort).as_secs_f64() * 1000.0,
-                prof_after_resolve.elapsed().as_secs_f64() * 1000.0,
-                prof_nrows,
-                varying.len(),
-                self.hour,
-                name
-            );
-        }
         let incremental = !has_finish
             && (matches!(cache_mode, RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer | RawCacheMode::ProductionLines)
                 || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| !r.varies)));

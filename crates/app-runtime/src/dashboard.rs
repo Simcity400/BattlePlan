@@ -1247,9 +1247,7 @@ impl Dashboard {
             }
         }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
-        let prof_u0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         self.measure(cx);
-        let prof_u1 = prof_u0.map(|_| std::time::Instant::now());
         self.hush();
         let mut failed = None;
         let mut reset_hosted: Vec<(Option<usize>, usize)> = Vec::new();
@@ -1259,25 +1257,19 @@ impl Dashboard {
             Drawn::Alone(_) => None,
         }).collect();
         let mut patched: Vec<(Option<usize>, usize)> = Vec::new();
-        let mut apply_ns = 0u64;
         let mut queued: Vec<(Option<usize>, usize, usize, WidgetId, Patch)> = Vec::new();
         let flush = |queued: &mut Vec<(Option<usize>, usize, usize, WidgetId, Patch)>,
                      renderer: &mut Renderer,
                      reset_hosted: &mut Vec<(Option<usize>, usize)>,
-                     failed: &mut Option<(usize, scene_render::RenderError)>,
-                     apply_ns: &mut u64| {
+                     failed: &mut Option<(usize, scene_render::RenderError)>| {
             if queued.is_empty() {
                 return;
             }
-            let t_ap = prof_u0.map(|_| std::time::Instant::now());
             let batch: Vec<(WidgetId, &Patch)> = queued.iter().map(|(_, _, _, id, p)| (*id, p)).collect();
             for (idx, error) in renderer.apply_batch(&batch) {
                 let (part, at, shown, ..) = queued[idx];
                 reset_hosted.push((part, at));
                 failed.get_or_insert((shown, error));
-            }
-            if let Some(t_ap) = t_ap {
-                *apply_ns += t_ap.elapsed().as_nanos() as u64;
             }
             queued.clear();
         };
@@ -1302,14 +1294,13 @@ impl Dashboard {
             page.set_budget(left());
             self.stats = page.update_on(cx, pool, clock, dt, fades, |_| true, |at, patch| enqueue(&mut queued, &mut patched, None, at, patch));
         }
-        flush(&mut queued, renderer, &mut reset_hosted, &mut failed, &mut apply_ns);
-        let prof_u2 = prof_u0.map(|_| std::time::Instant::now());
+        flush(&mut queued, renderer, &mut reset_hosted, &mut failed);
         for (at, part) in self.parts.iter_mut().enumerate() {
             part.page.set_reduced(reduced);
             part.page.set_budget(left());
             compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), dt, fades, |_| true, |index, patch| enqueue(&mut queued, &mut patched, Some(at), index, patch)).patch_bytes;
         }
-        flush(&mut queued, renderer, &mut reset_hosted, &mut failed, &mut apply_ns);
+        flush(&mut queued, renderer, &mut reset_hosted, &mut failed);
         if self.hush() {
             if let Some(page) = self.page.as_mut() {
                 page.set_budget(left());
@@ -1320,21 +1311,7 @@ impl Dashboard {
                 part.page.set_budget(left());
                 compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), 0.0, Fades::NONE, |_| true, |index, patch| enqueue(&mut queued, &mut patched, Some(at), index, patch)).patch_bytes;
             }
-            flush(&mut queued, renderer, &mut reset_hosted, &mut failed, &mut apply_ns);
-        }
-        if let (Some(u0), Some(u1), Some(u2)) = (prof_u0, prof_u1, prof_u2) {
-            let tot = u0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 6.0 {
-                eprintln!(
-                    "[PROF dash-upd-sub] {:.1}ms (meas={:.1} page={:.1} hush/parts={:.1} gpu_apply={:.1}) n_patch={}",
-                    tot,
-                    u1.duration_since(u0).as_secs_f64() * 1000.0,
-                    u2.duration_since(u1).as_secs_f64() * 1000.0,
-                    u2.elapsed().as_secs_f64() * 1000.0,
-                    apply_ns as f64 / 1e6,
-                    patched.len(),
-                );
-            }
+            flush(&mut queued, renderer, &mut reset_hosted, &mut failed);
         }
         for (part, at) in reset_hosted {
             match part {

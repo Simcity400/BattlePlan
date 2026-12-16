@@ -1704,8 +1704,6 @@ impl Fold {
         } else {
             (None, None, None)
         };
-        let prof_vb = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let vb_t0 = prof_vb.then(std::time::Instant::now);
         let max_raw = global
             .links
             .keys()
@@ -1723,7 +1721,6 @@ impl Fold {
         if self.rebuild {
             self.start_over(&reads, frame);
         }
-        let vb_after_start = prof_vb.then(std::time::Instant::now);
         let started = std::time::Instant::now();
         if self.cutoffs_stale {
             self.cutoffs_stale = false;
@@ -1771,7 +1768,6 @@ impl Fold {
             let chunks: Vec<&[Source]> = par_sources.chunks(chunk_len).collect();
             let this_ref = &*self;
             let reads_ref = &reads;
-            let vb_p0 = prof_vb.then(std::time::Instant::now);
             let parts = viewer_runtime::parallel::map(&chunks, |slice| {
                 let mut src_ranges: Vec<(Source, u32, u32)> = Vec::with_capacity(slice.len());
                 let mut chunk_arena: Vec<(u32, Order)> = Vec::with_capacity(slice.len() * 6);
@@ -1805,13 +1801,11 @@ impl Fold {
                 }
                 (src_ranges, chunk_arena, buckets, overflow, chunk_errors)
             });
-            let vb_p1 = prof_vb.then(std::time::Instant::now);
             // Generate the small sequential sources (Areas, Hosts, Stationed) before the parallel
             // shard pass so their terms merge and sort in parallel instead of doing O(N) Vec::insert
             // into already-sorted province term lists.
             let mut seq_buckets: Vec<Vec<(u32, Order, Action)>> = (0..shard_count).map(|_| Vec::new()).collect();
             let mut seq_overflow: Vec<(u32, Order, Action)> = Vec::new();
-            let seq_count = seq_sources.len();
             for source in seq_sources {
                 self.generate(source, &reads, frame, true, &mut terms_buf, &mut errors_buf);
                 if !terms_buf.is_empty() {
@@ -1830,7 +1824,6 @@ impl Fold {
                 }
                 self.set_errors(Owner::Source(source), std::mem::take(&mut errors_buf));
             }
-            let vb_seq = prof_vb.then(std::time::Instant::now);
             let dirty_per_shard = viewer_runtime::parallel::map_slice_mut(
                 &mut self.terms[..cap],
                 stride,
@@ -1861,7 +1854,6 @@ impl Fold {
                     dirty_provs
                 },
             );
-            let vb_p2 = prof_vb.then(std::time::Instant::now);
             let mut drop_buckets: Vec<Vec<Vec<(u32, Order, Action)>>> = Vec::with_capacity(parts.len() + 1);
             drop_buckets.push(seq_buckets);
             let mut meta = Vec::with_capacity(parts.len());
@@ -1914,24 +1906,6 @@ impl Fold {
                 }
                 let _ = t_drop.join();
             });
-            let vb_p3 = prof_vb.then(std::time::Instant::now);
-            if let (Some(t0), Some(ts), Some(p0), Some(p1), Some(pseq), Some(p2), Some(p3)) = (vb_t0, vb_after_start, vb_p0, vb_p1, vb_seq, vb_p2, vb_p3) {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 3.0 {
-                    eprintln!(
-                        "[PROF vision-bulk] {:.1}ms (start={:.1} parts={:.1} seq={:.1} shards={:.1} merge={:.1}) n_par={} n_seq={} arena={}",
-                        tot,
-                        ts.duration_since(t0).as_secs_f64() * 1000.0,
-                        p1.duration_since(p0).as_secs_f64() * 1000.0,
-                        pseq.duration_since(p1).as_secs_f64() * 1000.0,
-                        p2.duration_since(pseq).as_secs_f64() * 1000.0,
-                        p3.duration_since(p2).as_secs_f64() * 1000.0,
-                        par_sources.len(),
-                        seq_count,
-                        total_arena,
-                    );
-                }
-            }
         } else {
             if bulk {
                 for t in &mut self.terms {

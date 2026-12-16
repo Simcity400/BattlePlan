@@ -745,7 +745,6 @@ fn compose_away(away: &mut Away) {
         compose: Arc::from(away.compose.as_slice()),
         cancel: Arc::clone(&away.cancel),
     });
-    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     ComposePool::global().run(threads, Arc::clone(&batch));
     let batch = Arc::try_unwrap(batch).ok().expect("all compose workers finished");
     let mut layers: Vec<Box<dyn Layer>> = batch
@@ -760,21 +759,6 @@ fn compose_away(away: &mut Away) {
     }
     away.layers = layers;
     away.results = batch.results.into_iter().map(|cell| cell.into_inner().expect("every layer has a result")).collect();
-    if let Some(t0) = prof_t0 {
-        let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if wall_ms >= 15.0 {
-            let mut top: Vec<(&'static str, f64)> = away
-                .layers
-                .iter()
-                .zip(&away.results)
-                .filter(|(_, (_, ns, wanted))| *wanted && *ns >= 1_000_000)
-                .map(|(l, (_, ns, _))| (l.name(), *ns as f64 / 1_000_000.0))
-                .collect();
-            top.sort_by(|a, b| b.1.total_cmp(&a.1));
-            top.truncate(6);
-            eprintln!("[PROF map-compose] {:.1}ms threads={} top={:?}", wall_ms, threads, top);
-        }
-    }
 }
 
 struct Worker {
@@ -2427,33 +2411,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             overlay.stepped();
         }
         self.combat.join(settling, viewer_runtime::simulation_rate::interval());
-        if frame.side_ns >= 30_000_000 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            let s = &frame.stages.ns;
-            let mut slow_settle: Vec<(&'static str, f64)> = frame
-                .layers
-                .iter()
-                .enumerate()
-                .filter_map(|(i, l)| {
-                    let ms = (l.apply_ns + l.settle_ns + l.stage_ns) as f64 / 1e6;
-                    (ms >= 2.0).then_some((self.names[i], (ms * 10.0).round() / 10.0))
-                })
-                .collect();
-            slow_settle.sort_by(|a, b| b.1.total_cmp(&a.1));
-            slow_settle.truncate(6);
-            eprintln!(
-                "[PROF frame-step] {:.1}ms (s0={:.1} take={:.1} apply/comp={:.1} settles={:.1} joins={:.1} inview={:.1} stage={:.1} end={:.1}) top_layers={:?}",
-                frame.side_ns as f64 / 1e6,
-                s[0] as f64 / 1e6,
-                s[1] as f64 / 1e6,
-                s[2] as f64 / 1e6,
-                s[3] as f64 / 1e6,
-                s[4] as f64 / 1e6,
-                s[5] as f64 / 1e6,
-                s[6] as f64 / 1e6,
-                s[7] as f64 / 1e6,
-                slow_settle,
-            );
-        }
         timeline::close(frame.composing);
         self.last = frame.clone();
         Ok(frame)
@@ -2907,31 +2864,16 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn settle_makers(&mut self) -> io::Result<bool> {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let mut ok = false;
-        let mut step_ms = 0.0_f64;
-        let mut post_ms = 0.0_f64;
-        let mut layers_ms = 0.0_f64;
-        let mut slow_layers: Vec<(&'static str, f64)> = Vec::new();
         for _ in 0..3 {
-            let t_s = prof_t0.map(|_| Instant::now());
             self.step_makers(false)?;
-            if let Some(t) = t_s {
-                step_ms += t.elapsed().as_secs_f64() * 1000.0;
-            }
-            let t_p = prof_t0.map(|_| Instant::now());
             self.doing.set(Doing::WHOLE);
             self.post_makers();
             self.views.made();
-            if let Some(t) = t_p {
-                post_ms += t.elapsed().as_secs_f64() * 1000.0;
-            }
-            let t_l_all = prof_t0.map(|_| Instant::now());
             if let Some(mirrors) = self.mirrors.as_deref().filter(|_| !self.superseded) {
                 let mut joins = vec![false; self.layers.len()];
                 for at in 0..self.layers.len() {
                     if self.reads[at].is_ok() && self.ready[at] {
-                        let t_l = prof_t0.map(|_| Instant::now());
                         let (before, rest) = self.layers.split_at_mut(at);
                         let upstream = Upstream::new(before);
                         joins[at] = rest[0].ask_settling(mirrors, &upstream, Settling::Whole)? || self.upstream[at].iter().any(|&upper| joins[upper]);
@@ -2939,26 +2881,13 @@ impl<P: PlaybackProducts> MapSide<P> {
                             rest[0].settle_with(mirrors, &upstream, Settling::Whole)?;
                             self.standing.settled_whole(at, rest[0].published());
                         }
-                        if let Some(t) = t_l {
-                            let ms = t.elapsed().as_secs_f64() * 1000.0;
-                            if ms >= 1.5 {
-                                slow_layers.push((self.names[at], ms));
-                            }
-                        }
                     }
                 }
                 for at in 0..self.layers.len() {
                     if joins[at] {
-                        let t_l = prof_t0.map(|_| Instant::now());
                         let (before, rest) = self.layers.split_at_mut(at);
                         rest[0].join(mirrors, &Upstream::new(before), Settling::Whole)?;
                         self.standing.settled_whole(at, rest[0].published());
-                        if let Some(t) = t_l {
-                            let ms = t.elapsed().as_secs_f64() * 1000.0;
-                            if ms >= 1.5 {
-                                slow_layers.push((self.names[at], ms));
-                            }
-                        }
                     }
                 }
                 let applied = self.applied;
@@ -2973,43 +2902,10 @@ impl<P: PlaybackProducts> MapSide<P> {
                     }
                 }
             }
-            if let Some(t) = t_l_all {
-                layers_ms += t.elapsed().as_secs_f64() * 1000.0;
-            }
             self.doing.set(Doing::IDLE);
             ok = self.applied.is_none_or(|hour| self.exact_for_request(hour));
-            if !ok && prof_t0.is_some() && self.makers_home() {
-                let unready: Vec<&'static str> = (0..self.layers.len())
-                    .filter(|&at| self.reads[at].is_ok() && (!self.ready[at] || self.applied.is_some_and(|h| !self.layers[at].made_at(h))))
-                    .map(|at| self.names[at])
-                    .collect();
-                eprintln!(
-                    "[PROF makers-unready] applied={:?} composing={} superseded={} short={} epoch_eq={} unready={:?}",
-                    self.applied,
-                    self.composing,
-                    self.superseded,
-                    self.short.len(),
-                    self.epoch == self.clock.epoch(),
-                    unready,
-                );
-            }
             if ok || self.superseded || self.composing || self.epoch != self.clock.epoch() || self.makers_home() {
                 break;
-            }
-        }
-        if let Some(t0) = prof_t0 {
-            let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 4.0 {
-                slow_layers.sort_by(|a, b| b.1.total_cmp(&a.1));
-                eprintln!(
-                    "[PROF settle-makers] {:.1}ms (step={:.1} post={:.1} layers={:.1}) ok={} top={:?}",
-                    total,
-                    step_ms,
-                    post_ms,
-                    layers_ms,
-                    ok,
-                    slow_layers,
-                );
             }
         }
         Ok(ok)
@@ -3085,9 +2981,6 @@ impl<P: PlaybackProducts> MapSide<P> {
                 continue;
             }
             let spent = started.elapsed();
-            if spent >= Duration::from_millis(2) && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-                eprintln!("[PROF upload-layer] {:.1}ms layer={} dirty={}", spent.as_secs_f64() * 1000.0, layer.name(), dirty_before);
-            }
             let now = replay_frame::cpu::thread_cycles();
             let cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
             let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
@@ -3348,48 +3241,20 @@ impl<P: PlaybackProducts> MapSide<P> {
                 cancel: Arc::default(),
                 results: Vec::new(),
             };
-            let prof_ca = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-            let ca_t0 = prof_ca.then(Instant::now);
-            let mut post_ms = 0.0f64;
-            let mut away_ms = 0.0f64;
             if let Some((hour, branch, epoch, sought_now)) = post {
                 let store = &mut self.views;
                 store.set_posting(true);
                 std::thread::scope(|scope| {
                     let post_handle = job_priority::spawn_in(scope, move || {
-                        let pt0 = prof_ca.then(Instant::now);
                         let _views = replay_frame::cpu::scope("side.views", Some("other"));
                         store.post(&mirrors, hour, branch, epoch, sought_now);
                         store.set_posting(false);
-                        pt0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
                     });
-                    let at0 = prof_ca.then(Instant::now);
                     compose_away(&mut away);
-                    away_ms = at0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                    post_ms = post_handle.join().unwrap_or(0.0);
+                    let _ = post_handle.join();
                 });
             } else {
-                let at0 = prof_ca.then(Instant::now);
                 compose_away(&mut away);
-                away_ms = at0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-            }
-            if let Some(t0) = ca_t0 {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 8.0 {
-                    let mut top: Vec<(&'static str, f64)> = away
-                        .results
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (_, ns, did))| *did && *ns >= 500_000)
-                        .map(|(i, (_, ns, _))| (self.names[i], (*ns as f64 / 1e5).round() / 10.0))
-                        .collect();
-                    top.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    top.truncate(6);
-                    eprintln!(
-                        "[PROF comp-away] {:.1}ms (away={:.1} views_post={:.1}) top={:?}",
-                        tot, away_ms, post_ms, top
-                    );
-                }
             }
             self.layers = away.layers;
             for (at, (result, ns, did)) in away.results.into_iter().enumerate() {

@@ -1141,8 +1141,6 @@ impl PreparedOverlay {
         report: &mut Arc<CounterReport>,
         hits: &mut OverlayHits,
     ) -> io::Result<()> {
-        let prof_od = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let od_t0 = prof_od.then(std::time::Instant::now);
         let display = &layers.counters;
         let logical = gui_resources_viewport(viewport, ui_scale);
         let windows = hour
@@ -1194,7 +1192,6 @@ impl PreparedOverlay {
             (self.labels.dirty(&schedule), self.labels.cleaning(&schedule))
         };
         drop(schedule_profile);
-        let od_t1 = prof_od.then(std::time::Instant::now);
         let flags = self.icons.detached_flag_source(inputs.assets);
         let assets = inputs.assets;
         let localisation = inputs.localisation;
@@ -1237,13 +1234,10 @@ impl PreparedOverlay {
         let (counters, other) = std::thread::scope(|scope| {
             let counters_handle = scope.spawn(job_priority::carry(|| {
                 let _span = viewer_runtime::profiling::span("d_counters");
-                let t = prof_od.then(std::time::Instant::now);
-                let out = owner_profile.measure("counters", || {
+                owner_profile.measure("counters", || {
                     icons.draw_branched(&inputs, time, owner_profile, naval, pings, bases, land_combats)
-                });
-                (out, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                })
             }));
-            let od_tc = prof_od.then(std::time::Instant::now);
             let other = owner_profile.measure("other", || {
                     let portrait_textures = |name: &[u8]| assets.operative_portrait_texture(name);
                     let gui = GuiAssets {
@@ -1268,7 +1262,6 @@ impl PreparedOverlay {
                         let _span = viewer_runtime::profiling::span("d_labels");
                         labels.draw_scheduled(context, &dirty, pointed_province, label_view);
                     });
-                    let od_tl = prof_od.then(std::time::Instant::now);
                     let modes_profile = viewer_runtime::profiling::span("d_modes");
                     let (raid_quads, raids_owner) = owner_profile.measure("raids", || {
                         let mut raid_batch = Batch::default();
@@ -1346,25 +1339,10 @@ impl PreparedOverlay {
                             occupation_owner,
                             adjacency_owner,
                         ],
-                        od_tc.zip(od_tl).map(|(tc, tl)| (tl.duration_since(tc).as_secs_f64() * 1000.0, tl.elapsed().as_secs_f64() * 1000.0)),
                     )
                 });
-            let (counters, c_ms) = counters_handle.join().expect("counters draw panicked");
-            if let (Some(t0), Some(t1)) = (od_t0, od_t1) {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 2.0 {
-                    let (l_ms, m_ms) = other.0.2.unwrap_or((0.0, 0.0));
-                    eprintln!(
-                        "[PROF ov-draw] {:.1}ms (sched={:.1} counters={:.1} labels={:.1} modes={:.1})",
-                        tot,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        c_ms,
-                        l_ms,
-                        m_ms,
-                    );
-                }
-            }
-            (counters, ((other.0.0, other.0.1), other.1))
+            let counters = counters_handle.join().expect("counters draw panicked");
+            (counters, other)
         });
         let (counters, counters_owner) = counters;
         let ((other, other_owners), other_owner) = other;

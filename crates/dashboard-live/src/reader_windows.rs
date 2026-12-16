@@ -188,32 +188,13 @@ impl Buckets for FromForm<'_> {
         if !span.contains(from) {
             return Err(format!("{} asked a window outside its line", self.name));
         }
-        let t0 = std::time::Instant::now();
         let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
-        let t1 = std::time::Instant::now();
         self.on.counted(2, 0, 0);
         if !going() {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.name))?;
-        let t2 = std::time::Instant::now();
         let coverage = coverages_of(&timeline, span, shift, buckets.clone());
-        let t3 = std::time::Instant::now();
-        let total = t3.duration_since(t0).as_secs_f64() * 1000.0;
-        if total >= 5.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!(
-                "[PROF FromForm] {:.1}ms (tl={:.1} chunks={:.1} cov={:.1}) shift={} b={}..{} tl_len={} inst={}",
-                total,
-                t1.duration_since(t0).as_secs_f64() * 1000.0,
-                t2.duration_since(t1).as_secs_f64() * 1000.0,
-                t3.duration_since(t2).as_secs_f64() * 1000.0,
-                shift,
-                buckets.start,
-                buckets.end,
-                timeline.len(),
-                self.name
-            );
-        }
         Ok(Some(ShutChunks { chunks, coverage }))
     }
 
@@ -683,9 +664,7 @@ impl FromReader<'_> {
                 })
             })
             .collect();
-        let prof_tl_t0 = std::time::Instant::now();
         let mut answers = batch.run(None);
-        let prof_tl_batch = prof_tl_t0.elapsed().as_secs_f64() * 1000.0;
         let mut timeline = Timeline::default();
         let told = cells.series.parts.iter().map(|part| Told { unrecorded: Arc::from(part.unrecorded()), said: Vec::new() }).collect();
         let mut state = State { cells, told, rows: HashMap::new(), holding: Holding::default() };
@@ -819,17 +798,6 @@ impl FromReader<'_> {
             }
         }
         let (out, shown) = timeline.into_parts();
-        let prof_tl_tot = prof_tl_t0.elapsed().as_secs_f64() * 1000.0;
-        if prof_tl_tot >= 15.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!(
-                "[PROF tl-detail] {:.1}ms (batch={:.1} loop={:.1}) n_tl={} inst={}",
-                prof_tl_tot,
-                prof_tl_batch,
-                prof_tl_tot - prof_tl_batch,
-                out.len(),
-                cells.instance
-            );
-        }
         *self.cursor = last_run.map(|run| ReaderCursor { hour: through, run, rows: state.rows, holding: state.holding, shown });
         Ok(Some(out))
     }
@@ -851,32 +819,13 @@ impl Buckets for FromReader<'_> {
         if !span.contains(from) {
             return Err(format!("{} asked a window outside its line", self.cells.instance));
         }
-        let t0 = std::time::Instant::now();
         let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
-        let t1 = std::time::Instant::now();
         self.on.counted(2, 0, 0);
         if !going() {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
-        let t2 = std::time::Instant::now();
         let coverage = coverages_of(&timeline, span, shift, buckets.clone());
-        let t3 = std::time::Instant::now();
-        let total = t3.duration_since(t0).as_secs_f64() * 1000.0;
-        if total >= 5.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            eprintln!(
-                "[PROF FromReader] {:.1}ms (tl={:.1} chunks={:.1} cov={:.1}) shift={} b={}..{} tl_len={} inst={}",
-                total,
-                t1.duration_since(t0).as_secs_f64() * 1000.0,
-                t2.duration_since(t1).as_secs_f64() * 1000.0,
-                t3.duration_since(t2).as_secs_f64() * 1000.0,
-                shift,
-                buckets.start,
-                buckets.end,
-                timeline.len(),
-                self.cells.instance
-            );
-        }
         Ok(Some(ShutChunks { chunks, coverage }))
     }
 

@@ -295,20 +295,15 @@ impl LazyGeography {
             Self::Ready(content) => Ok(content),
             Self::Deferred { cell, layers, default_map } => cell
                 .get_or_init(|| {
-                    let t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
                     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
                     hasher.update_str("equipment_graphics_context/v1");
                     hasher.update_fixed(&layers.context_digest());
                     let key = hasher.finish();
-                    let res = layers
+                    layers
                         .cached_serde_lazy("equipment-graphics", "context", 1, key, |layers| {
                             equipment_graphics::context::Content::load_fast(layers, default_map)
                         })
-                        .map_err(|e| e.to_string());
-                    if let Some(t0) = t0 {
-                        eprintln!("[PROF equip-geo] {:.1}ms", t0.elapsed().as_secs_f64() * 1000.0);
-                    }
-                    res
+                        .map_err(|e| e.to_string())
                 })
                 .as_ref()
                 .map_err(Clone::clone),
@@ -507,7 +502,6 @@ fn load_enablers(
     content: &Arc<content_reader_layers::content::ResolvedContent>,
     language: &str,
 ) -> Result<Enablers, String> {
-    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     let layers = &content.layers;
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("tech_enablers_bin/v1");
@@ -553,12 +547,6 @@ fn load_enablers(
         .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
     if !layers.is_loading() {
         layers.release_caches();
-    }
-    if let Some(t0) = prof_t0 {
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if ms >= 5.0 {
-            eprintln!("[PROF equip-enablers] {:.1}ms", ms);
-        }
     }
     res
 }
@@ -674,43 +662,28 @@ impl IconContent {
         units: Arc<Database>,
         base_definitions: Arc<dataset::definitions::Definitions>,
     ) -> io::Result<Self> {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let layers = Arc::new(content.layers.clone());
         let mut warnings = Vec::new();
         let tables = engine_executable::executable_tables::current();
-        let (default_map_res, pools_res, enablers_res, dlc_res, (sprites_ms, enablers_ms, pools_ms)) = std::thread::scope(|scope| {
+        let (default_map_res, pools_res, enablers_res, dlc_res) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_sprites = spawn(scope, || {
-                let t = prof_t0.map(|_| std::time::Instant::now());
                 let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
-                let dlc = layers.dlc_names();
-                (dlc, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                layers.dlc_names()
             });
             let t_enablers = spawn(scope, || {
-                let t = prof_t0.map(|_| std::time::Instant::now());
-                let res = engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language));
-                (res, t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language))
             });
-            let tp = prof_t0.map(|_| std::time::Instant::now());
             let default_map = content_reader_key_names::terrain::read_default_map(&layers);
             let pools = match &default_map {
                 Ok(dm) => equipment_graphics::Names::read(&layers, dm, &mut warnings)
                     .and_then(|names| equipment_graphics::Content::load_shared(&layers, &names)),
                 Err(_) => Ok(Arc::new(equipment_graphics::Content::default())),
             };
-            let p_ms = tp.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-            let (e_res, e_ms) = join(t_enablers);
-            let (dlc_res, s_ms) = join(t_sprites);
-            (default_map, pools, e_res, dlc_res, (s_ms, e_ms, p_ms))
+            (default_map, pools, join(t_enablers), join(t_sprites))
         });
         let default_map = default_map_res?;
         let pools = pools_res?;
-        if let Some(t0) = prof_t0 {
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 4.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (sprites={:.1} enablers={:.1} pools={:.1})", ms, sprites_ms, enablers_ms, pools_ms);
-            }
-        }
         let dlc = dlc_res?;
         let geography = LazyGeography::Deferred {
             cell: std::sync::OnceLock::new(),
@@ -1928,7 +1901,6 @@ impl RecordedIcons {
         let res = self.full
             .get_or_init(|| {
                 engine_executable::executable_tables::scope(self.stack.tables, || {
-                    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
                     recording_facts::definitions::registries()?;
                     let layers = &self.stack.content.layers;
                     loading_guard = Some(layers.loading());
@@ -1944,20 +1916,13 @@ impl RecordedIcons {
                         .map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
                         (join(t_units), built)
                     });
-                    let built = match (units_res, built_res) {
+                    match (units_res, built_res) {
                         (Ok(units), Ok(mut icon_content)) => {
                             icon_content.units = units;
                             Ok(icon_content)
                         }
                         (Err(e), _) | (_, Err(e)) => Err(e),
-                    };
-                    if let Some(t0) = prof_t0 {
-                        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        if ms >= 5.0 {
-                            eprintln!("[PROF def] {:.1}ms type=equipment_icon::recorded_content", ms);
-                        }
                     }
-                    built
                 })
             })
             .as_ref()

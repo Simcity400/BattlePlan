@@ -254,42 +254,18 @@ impl Open {
                         continue;
                     }
                 };
-                let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
                 let started = Instant::now();
                 let mut missed_raids = Missed::new();
                 let mut missed_music = Missed::new();
                 if job.campaign {
                     views.require_script_variables(Arc::make_mut(&mut job.frame));
                 }
-                let prof_t1 = prof_t0.map(|_| Instant::now());
                 let tables = job.content.tables;
                 let product = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     engine_executable::executable_tables::scope(tables, || {
                         evaluating.evaluate(&job, &mut missed_raids, &mut missed_music)
                     })
                 }));
-                if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
-                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    if ms >= 5.0 {
-                        let missed_names: Vec<TableId> = missed_raids
-                            .iter()
-                            .chain(missed_music.iter())
-                            .map(|&(t, _)| t)
-                            .collect();
-                        eprintln!(
-                            "[PROF scripts] {:.1}ms (req_vars={:.1} eval={:.1}) h={} raids={} music={} whole={} missed={} ({:?})",
-                            ms,
-                            t1.duration_since(t0).as_secs_f64() * 1000.0,
-                            t1.elapsed().as_secs_f64() * 1000.0,
-                            job.frame.hour,
-                            job.raids,
-                            job.music,
-                            job.whole,
-                            missed_raids.len() + missed_music.len(),
-                            missed_names,
-                        );
-                    }
-                }
                 let product = product.unwrap_or_else(|_| {
                     evaluating.failed(&job);
                     missed_raids.clear();
@@ -437,8 +413,6 @@ impl Evaluating {
         if restart {
             self.chain = Some(Chain { request: job.request, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
         }
-        let prof_raids = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_r0 = prof_raids.then(Instant::now);
         let world = match learning(missed, || World::new(frame, assets.trigger_content.facts()).map(|w| w.with_name_indexes(&self.name_indexes))) {
             Ok(world) => world,
             Err(reason) => {
@@ -448,64 +422,26 @@ impl Evaluating {
                 return unavailable_raids(frame, if job.campaign { ours } else { 0 }, reason.to_string());
             }
         };
-        let t_r1 = prof_raids.then(Instant::now);
         let paths = learning(missed, || HourPaths::new(assets, frame));
-        let t_r2 = prof_raids.then(Instant::now);
         let layer = learning(missed, || HourLayer::new(assets, &world, ours, &paths));
-        let t_r3 = prof_raids.then(Instant::now);
         let chain = self.chain.as_mut().expect("started above");
         let mut cycle = match chain.cycle.clone() {
             cycle if cycle.ours() == ours && cycle.branch() == frame.branch => cycle,
             _ => Cycle::new(frame.branch, ours),
         };
-        let mut t_begin_ms = 0.0f64;
-        let mut t_step_ms = 0.0f64;
-        let mut t_icons_ms = 0.0f64;
         let icons = learning(missed, || {
-            let tb = prof_raids.then(Instant::now);
             if let Err(reason) = cycle.begin(assets, &layer.sweep) {
                 cycle = Cycle::restarted(frame.branch, ours, reason);
                 let _ = cycle.begin(assets, &layer.sweep);
             }
-            if let Some(t) = tb {
-                t_begin_ms = t.elapsed().as_secs_f64() * 1000.0;
-            }
-            let ts = prof_raids.then(Instant::now);
             if job.whole {
                 cycle.step_all(&layer.sweep);
             } else {
                 cycle.step(&layer.sweep);
             }
-            if let Some(t) = ts {
-                t_step_ms = t.elapsed().as_secs_f64() * 1000.0;
-            }
-            let ti = prof_raids.then(Instant::now);
-            let res = layer.icons(&cycle, &mut chain.icons);
-            if let Some(t) = ti {
-                t_icons_ms = t.elapsed().as_secs_f64() * 1000.0;
-            }
-            res
+            layer.icons(&cycle, &mut chain.icons)
         });
-        let t_r4 = prof_raids.then(Instant::now);
         let notes = learning(missed, || raid_notes(frame, ours));
-        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t_r0, t_r1, t_r2, t_r3, t_r4) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 5.0 {
-                eprintln!(
-                    "[PROF raids-eval] {:.1}ms (world={:.1} paths={:.1} layer={:.1} begin={:.1} step={:.1} icons={:.1} notes={:.1}) h={} whole={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t_begin_ms,
-                    t_step_ms,
-                    t_icons_ms,
-                    t4.elapsed().as_secs_f64() * 1000.0,
-                    frame.hour,
-                    job.whole,
-                );
-            }
-        }
         if !missed.is_empty() {
             chain.icons = IconCache::default();
             return (None, None, false);

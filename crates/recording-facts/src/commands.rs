@@ -187,13 +187,11 @@ pub fn on_line(reader: &Reader, line: &Line, records: Arc<Records>, scanned: Arc
     let reader = reader.clone();
     let line = line.clone();
     Commands::lazy(move || {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let runs = &reader.branches().runs;
         let pieces = pieces(&line, runs, &records.branches);
         let fallback = line.stretches.last().and_then(|stretch| runs.get(stretch.run.0 as usize)).and_then(|run| run.spool_branch).unwrap_or_default();
         match index(&records, &pieces, fallback, &scanned) {
             Ok(index) => {
-                let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
                 let stretches = stretches_of(&line);
                 let raws = raws(&index);
                 let recorded = index.analysis.recorded;
@@ -203,18 +201,6 @@ pub fn on_line(reader: &Reader, line: &Line, records: Arc<Records>, scanned: Arc
                 } else {
                     resolve(&reader, &line, &stretches, &raws)
                 };
-                if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
-                    let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                    if tot >= 5.0 {
-                        eprintln!(
-                            "[PROF cmds] {:.1}ms (index={:.1} resolve={:.1} raws={})",
-                            tot,
-                            t1.duration_since(t0).as_secs_f64() * 1000.0,
-                            t1.elapsed().as_secs_f64() * 1000.0,
-                            raws.len(),
-                        );
-                    }
-                }
                 Commands::new(recorded, timelines, placements)
             }
             Err(why) => Commands::unavailable(why),

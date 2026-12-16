@@ -242,7 +242,7 @@ fn mark_frame_end() {
 
 impl Laps {
     fn new(waited: Duration) -> Self {
-        let enabled = profiling() || std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let enabled = profiling();
         viewer_runtime::profiling::begin_thread_frame();
         let frame_cpu = enabled.then(|| viewer_runtime::profiling::thread_span("frame"));
         let now = Instant::now();
@@ -2980,27 +2980,6 @@ impl Viewer {
             && self.picture_whole(target, false)
     }
 
-    pub(crate) fn export_painted_diag(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> String {
-        let target = Playhead { branch, hour, fraction };
-        let overlay_coming = self.live_map().is_some_and(|side| side.products().overlay_coming());
-        let pending: Vec<_> = self.scene.iter().flat_map(|s| s.pending_parts()).map(|p| p.name()).collect();
-        format!(
-            "loading={} placed={:?} want={:?} pending={:?} shows={} rendered={:?} overlay_at={:?} coming={} playing={} whole={} ov_h={:?} missed={}",
-            self.map_loading(),
-            self.placed,
-            Stamp { branch, hour, generation: Some(generation) },
-            pending,
-            self.export_shows(branch, hour, fraction, overlay_coming),
-            self.rendered,
-            self.overlay_painted_at,
-            overlay_coming,
-            self.playing,
-            self.picture_whole(target, false),
-            self.overlay_hour,
-            self.overlay_missed.len(),
-        )
-    }
-
     fn export_shows(&self, branch: replay_data::BranchId, hour: i32, fraction: f64, overlay_coming: bool) -> bool {
         let shown = viewer_gpu::icon_tracks::Head { hour, fraction: fraction as f32 };
         let target = Playhead { branch, hour, fraction: f64::from(shown.fraction) };
@@ -4931,13 +4910,6 @@ impl Viewer {
         }
         laps.lap("refresh_clock_and_content");
         let mut full_map_upload_busy = false;
-        let prof_hm = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let hm_t0 = prof_hm.then(Instant::now);
-        let mut hm_window_ms = 0.0f64;
-        let mut hm_settle_ms = 0.0f64;
-        let mut hm_upload_ms = 0.0f64;
-        let mut hm_install_ms = 0.0f64;
-        let mut hm_wait_ov_ms = 0.0f64;
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
             let at = self.wanted_head(drawing);
@@ -4966,7 +4938,6 @@ impl Viewer {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
-                let hm_tw = prof_hm.then(Instant::now);
                 let window = if for_export {
                     Some(side.window_blocking())
                 } else {
@@ -4994,19 +4965,12 @@ impl Viewer {
                 };
                 laps.lap("refresh_window_poll");
                 if let Some(mut window) = { window } {
-                    if let Some(t) = hm_tw {
-                        hm_window_ms = t.elapsed().as_secs_f64() * 1000.0;
-                    }
-                    let hm_ts = prof_hm.then(Instant::now);
                     if settle_saved && window.side().failure().is_none() {
                         let hour = window.side().last_frame().head;
                         unsettled = settle_models(window.side_mut(), hour, Duration::from_secs(120))
                             .and_then(|()| settle_plan(window.side_mut(), hour, Duration::from_secs(120)))
                             .err()
                             .map(|why| format!("A saved frame draws the models and plan of its own hour {hour}: {why}"));
-                    }
-                    if let Some(t) = hm_ts {
-                        hm_settle_ms = t.elapsed().as_secs_f64() * 1000.0;
                     }
                     if let Some(scene) = self.scene.as_mut() {
                         let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
@@ -5015,7 +4979,6 @@ impl Viewer {
                         let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: whole_upload };
                         laps.lap("refresh_before_window_upload");
                         window.upload(&mut gpu);
-                        hm_upload_ms = upload_start.elapsed().as_secs_f64() * 1000.0;
                         laps.lap("refresh_window_upload");
                         if shader_pipeline::gpu::stats::peek() != gpu_before {
                             self.full_upload_seq = self.full_upload_seq.wrapping_add(1);
@@ -5040,7 +5003,6 @@ impl Viewer {
                         self.combat.offer(made.into_inner());
                     }
                 }
-                let hm_tov = prof_hm.then(Instant::now);
                 if installed.is_none()
                     && !withdrawn
                     && self.rendered.is_none()
@@ -5062,9 +5024,6 @@ impl Viewer {
                         presentation.take_memory(&made.on);
                     }
                     installed = Some(made);
-                }
-                if let Some(t) = hm_tov {
-                    hm_wait_ov_ms = t.elapsed().as_secs_f64() * 1000.0;
                 }
                 if side.products().missed.is_some() {
                     ctx.request_repaint();
@@ -5104,7 +5063,6 @@ impl Viewer {
                 let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: whole_upload };
                 laps.lap("refresh_before_side_install");
                 side.install(&mut gpu, written);
-                hm_install_ms = install_start.elapsed().as_secs_f64() * 1000.0;
                 laps.lap("refresh_side_install");
                 if shader_pipeline::gpu::stats::peek() != gpu_before {
                     self.full_upload_seq = self.full_upload_seq.wrapping_add(1);
@@ -5227,15 +5185,6 @@ impl Viewer {
         }
         let mode = self.shown_mode().clone();
         self.counter_view.set_mode(&mode);
-        if let Some(t0) = hm_t0 {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 3.5 {
-                eprintln!(
-                    "[PROF hour-misc] {:.1}ms (win={:.1} settle={:.1} upload={:.1} wait_ov={:.1} install={:.1})",
-                    tot, hm_window_ms, hm_settle_ms, hm_upload_ms, hm_wait_ov_ms, hm_install_ms
-                );
-            }
-        }
         laps.lap("hour_misc");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.camera", Some("other"));
@@ -7836,21 +7785,6 @@ impl Viewer {
             profiling().then(|| self.profile_playback.stamp(self.playhead, self.playing));
         render_cpu.finish();
         laps.lap("render");
-        if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
-            let total = laps.total();
-            if total >= 14.0 {
-                eprintln!(
-                    "[PROF map-laps] {:.1}ms h={:.0} {} rl=[{:.1}/{:.1}/{:.1}/{:.1}]",
-                    total,
-                    camera.height,
-                    laps.line(),
-                    animate,
-                    overlay_upload,
-                    encode,
-                    submit,
-                );
-            }
-        }
         if profiling() {
             if let Some(cpu) = laps.frame_cpu.take() {
                 cpu.finish();

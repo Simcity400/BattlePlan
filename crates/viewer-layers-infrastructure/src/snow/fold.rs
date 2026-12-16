@@ -185,8 +185,6 @@ impl Fold {
         if let Some(built) = self.built.as_ref().filter(|_| unchanged) {
             return Ok((Some(Arc::clone(built)), Some(Vec::new())));
         }
-        let prof_gr = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_gr0 = prof_gr.then(std::time::Instant::now);
         let [width, height] = self.content.cells.dimensions();
         let cells = &self.texels;
         let edited = self.changed_cells.len().saturating_mul(2) < self.texels.len()
@@ -217,12 +215,6 @@ impl Fold {
             refresh: self.display.as_ref().map(|(refresh, _)| *refresh),
         });
         self.built = Some(Arc::clone(&built));
-        if let Some(t0) = t_gr0 {
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ms >= 2.0 {
-                eprintln!("[PROF snow-grid] {:.1}ms edited={} changed={}/{}", ms, edited, self.changed_cells.len(), self.texels.len());
-            }
-        }
         let changed = std::mem::take(&mut self.changed_cells);
         self.changed_provinces.clear();
         self.changed_volumes.clear();
@@ -521,8 +513,6 @@ impl Fold {
     }
 
     pub(super) fn settle(&mut self, table: Option<&Table>) {
-        let prof_sn = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_sn0 = prof_sn.then(std::time::Instant::now);
         self.frame += 1;
         let rows = held(table);
         let complete = table.is_some_and(Table::complete);
@@ -546,10 +536,8 @@ impl Fold {
         if std::mem::take(&mut self.edges_dirty) {
             self.settle_edges(rows);
         }
-        let t_sn_cells = prof_sn.then(std::time::Instant::now);
         let mut dirty = std::mem::take(&mut self.cell_dirty);
         let all_dirty = std::mem::take(&mut self.all_cells_dirty);
-        let dirty_cells_n = dirty.len();
         if all_dirty || dirty.len() >= 1024 {
             let display_by_prov: Vec<[u8; 2]> = self
                 .provinces
@@ -682,28 +670,11 @@ impl Fold {
             }
         }
         self.cell_dirty = dirty;
-        let t_sn_vols = prof_sn.then(std::time::Instant::now);
         let mut dirty = std::mem::take(&mut self.volume_dirty);
-        let dirty_vols_n = dirty.len();
         let _ = dirty.settle(|volume| {
             self.settle_volume(volume as usize);
             Ok(())
         });
         self.volume_dirty = dirty;
-        if let (Some(t0), Some(tc), Some(tv)) = (t_sn0, t_sn_cells, t_sn_vols) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 4.0 {
-                eprintln!(
-                    "[PROF snow-settle] {:.1}ms (prov={:.1} cells={:.1}[all={} n={}] vols={:.1}[n={}])",
-                    tot,
-                    tc.duration_since(t0).as_secs_f64() * 1000.0,
-                    tv.duration_since(tc).as_secs_f64() * 1000.0,
-                    all_dirty,
-                    dirty_cells_n,
-                    tv.elapsed().as_secs_f64() * 1000.0,
-                    dirty_vols_n,
-                );
-            }
-        }
     }
 }

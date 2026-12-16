@@ -1128,8 +1128,6 @@ pub fn read_enablers(
     if paths.is_empty() {
         return Ok(result);
     }
-    let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-    let t0 = prof.then(std::time::Instant::now);
     let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
     let (registry_res, raw_files, trig_opt) = std::thread::scope(|scope| {
         let t_files = content_reader_layers::parallel::spawn(scope, || layers.read_paths(&raw_paths));
@@ -1151,7 +1149,6 @@ pub fn read_enablers(
             return Ok(result);
         }
     };
-    let t1 = prof.then(std::time::Instant::now);
     let trig_ref = trig_opt.as_deref();
     let file_items: Vec<(usize, io::Result<content_reader_layers::content::Bytes>)> =
         raw_files.into_iter().enumerate().collect();
@@ -1169,7 +1166,6 @@ pub fn read_enablers(
                 Err((_, _, _)) => Ok(Err(Ok(bytes.to_vec()))),
             }
         });
-    let t2 = prof.then(std::time::Instant::now);
     let mut parsed: Vec<Result<Vec<Template>, String>> = Vec::with_capacity(paths.len());
     let mut still_retry: Vec<(usize, Vec<u8>)> = Vec::new();
     for (idx, item) in first.into_iter().enumerate() {
@@ -1182,12 +1178,7 @@ pub fn read_enablers(
             }
         }
     }
-    let retry_n = 0usize;
-    let trig_ms = 0.0f64;
-    let still_n = still_retry.len();
-    let mut names_ms = 0.0f64;
     if !still_retry.is_empty() {
-        let tn = prof.then(std::time::Instant::now);
         let names = match layers.key_names() {
             Ok(names) => names,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
@@ -1209,20 +1200,6 @@ pub fn read_enablers(
         for (idx, res) in retried {
             parsed[idx] = res;
         }
-        names_ms = tn.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-    }
-    if let (Some(t0), Some(t1), Some(t2)) = (t0, t1, t2) {
-        eprintln!(
-            "[PROF enablers-detail] total={:.1}ms reg={:.1}ms first={:.1}ms trig={:.1}ms names={:.1}ms paths={} retry={} still={}",
-            t0.elapsed().as_secs_f64() * 1000.0,
-            t1.duration_since(t0).as_secs_f64() * 1000.0,
-            t2.duration_since(t1).as_secs_f64() * 1000.0,
-            trig_ms,
-            names_ms,
-            paths.len(),
-            retry_n,
-            still_n,
-        );
     }
     for (path, item) in paths.iter().zip(parsed) {
         match item {

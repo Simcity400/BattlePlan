@@ -234,17 +234,9 @@ impl SideThread {
         }
         let _lap = replay_frame::cpu::scope("frame.refresh.installs", Some("other"));
         let composed = self.composed.load(std::sync::atomic::Ordering::Acquire);
-        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         for installs in &mut self.installs {
-            let t0 = prof.then(Instant::now);
             if let Err(error) = installs.install(gpu, through, composed) {
                 self.install_failure = Some(format!("The map's layer {} stopped at an install: {error}", installs.name()));
-            }
-            if let Some(t) = t0 {
-                let ms = t.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 1.5 {
-                    eprintln!("[PROF install-layer] {:.1}ms layer={}", ms, installs.name());
-                }
             }
             if viewer_runtime::publication_check::on() {
                 viewer_runtime::publication_check::judged();

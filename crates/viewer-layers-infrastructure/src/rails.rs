@@ -644,8 +644,6 @@ impl Rails {
         if self.held != Some(held) {
             self.restart(mirrors, held);
         }
-        let prof_s = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let st0 = prof_s.then(Instant::now);
         let mut done = 0;
         while done < self.edge_keys.len() {
             let key = self.edge_keys[done];
@@ -657,7 +655,6 @@ impl Rails {
         if self.edge_keys.is_empty() {
             self.edges_since = None;
         }
-        let st1 = prof_s.then(Instant::now);
         for province in std::mem::take(&mut self.supply_gone) {
             let source = self.source(mirrors, province);
             self.settle_supply(province, source);
@@ -676,7 +673,6 @@ impl Rails {
             Ok(())
         })?;
         self.ports = dirty;
-        let st2 = prof_s.then(Instant::now);
         let mut dirty = std::mem::take(&mut self.strips);
         let mut provinces = Vec::new();
         let _ = dirty.settle(|province| {
@@ -701,29 +697,12 @@ impl Rails {
                 self.settle_strip(province)?;
             }
         }
-        let st3 = prof_s.then(Instant::now);
-        let n_pairs = self.pairs.len();
         while let Some(&key) = self.pairs.first() {
             self.pairs.remove(&key);
             self.settle_pair(key);
         }
         if self.pairs.is_empty() {
             self.pairs_since = None;
-        }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (st0, st1, st2, st3) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 8.0 {
-                eprintln!(
-                    "[PROF rails-settle] {:.1}ms (edges={:.1} sup_port={:.1} strips={:.1}[n={}] pairs={:.1}[n={}])",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    n_provs,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                    n_pairs,
-                );
-            }
         }
         Ok(())
     }
@@ -803,8 +782,6 @@ impl Rails {
     }
 
     fn push_budgeted(&mut self, target: &mut dyn Target, budget: Option<Duration>) -> io::Result<()> {
-        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let pt0 = prof.then(Instant::now);
         let started = budget.map(|_| Instant::now());
         if self.bridges_stale {
             target.bridges(&self.bridges)?;
@@ -816,7 +793,6 @@ impl Rails {
                 return Ok(());
             }
         }
-        let pt1 = prof.then(Instant::now);
         let mut moved = std::mem::take(&mut self.unpublished);
         let n_unsent = self.unsent.len();
         if budget.is_none() && n_unsent > 1 {
@@ -899,25 +875,11 @@ impl Rails {
                 }
             }
         }
-        let pt2 = prof.then(Instant::now);
         if self.placed.provinces.is_empty() && self.placed.end > 0 {
             self.placed = Placed::default();
         }
         if moved {
             target.publish(&self.placed.runs)?;
-        }
-        if let (Some(t0), Some(t1), Some(t2)) = (pt0, pt1, pt2) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 2.0 {
-                eprintln!(
-                    "[PROF rails-upload] {:.1}ms (bridges={:.1} writes={:.1} pub={:.1}) unsent={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t2.elapsed().as_secs_f64() * 1000.0,
-                    n_unsent,
-                );
-            }
         }
         Ok(())
     }
@@ -1123,13 +1085,10 @@ impl Layer for Rails {
     }
 
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let marked = self.marked;
-        let mut did_diff = false;
         if self.shown {
             let held = Self::read_held(mirrors);
             if self.held == Some(held) && held.naval_whole {
-                did_diff = true;
                 self.frame += 1;
                 self.diff_compose(mirrors, held);
                 self.frame -= 1;
@@ -1137,23 +1096,7 @@ impl Layer for Rails {
                 self.held = None;
             }
         }
-        let prof_t1 = prof_t0.map(|_| Instant::now());
-        let n_edges = self.edge_keys.len();
         self.settle_dirty(mirrors)?;
-        if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 8.0 {
-                eprintln!(
-                    "[PROF rails-compose] {:.1}ms (diff={:.1} settle={:.1}) did_diff={} edges={} runs={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t1.elapsed().as_secs_f64() * 1000.0,
-                    did_diff,
-                    n_edges,
-                    self.runs.len(),
-                );
-            }
-        }
         self.marked = marked;
         Ok(())
     }

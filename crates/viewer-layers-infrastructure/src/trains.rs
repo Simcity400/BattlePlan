@@ -893,8 +893,6 @@ impl Layer for Trains {
     }
 
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
-        let prof_tr = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let tr_t0 = prof_tr.then(Instant::now);
         self.take_ours(upstream);
         self.epoch += 1;
         self.trash.clear();
@@ -926,21 +924,7 @@ impl Layer for Trains {
             self.fed.compose(head);
             self.send(Job::Reset { epoch: self.epoch, work: Box::new(work), stamp: None, carry: false });
         }
-        let tr_t1 = prof_tr.then(Instant::now);
         self.exchange(true);
-        if let (Some(t0), Some(t1)) = (tr_t0, tr_t1) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 2.0 {
-                eprintln!(
-                    "[PROF trains-comp] {:.1}ms (prep={:.1} wait={:.1}) stats_us={:?} marked={:?}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t1.elapsed().as_secs_f64() * 1000.0,
-                    self.stats.timed,
-                    self.stats.marked,
-                );
-            }
-        }
         if let Some(owed) = self.stalled.take() {
             return Err(io::Error::other(format!("The trains' first plan did not come within {} s: {owed}", WAIT.as_secs())));
         }

@@ -287,10 +287,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 Err(reason) => used_refused = Some(reason),
             }
         }
-        let prof_sw = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t_sw0 = prof_sw.then(std::time::Instant::now);
         let allowed = allowed_types(assets, world, ours, &mut out.reasons);
-        let t_sw1 = prof_sw.then(std::time::Instant::now);
         let country = Scopes::of(Scope::Country(ours));
         let allowed_keys: Vec<usize> = allowed.types.keys().copied().collect();
         let mut category_unlocks: HashMap<&str, Eval> = HashMap::new();
@@ -364,7 +361,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 })
                 .collect()
         };
-        let t_sw2 = prof_sw.then(std::time::Instant::now);
         let unlocked_types: Vec<usize> = unlocked
             .iter()
             .filter_map(|(&index, eval)| (*eval != Eval::False).then_some(index))
@@ -462,7 +458,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 })
                 .collect()
         });
-        let t_sw3 = prof_sw.then(std::time::Instant::now);
         let mut unique_countries: BTreeSet<Option<u32>> = BTreeSet::new();
         let target_countries: Vec<Option<Result<Option<u32>, String>>> = if targets.len() >= 128 {
             let parts = out.workers.threads().min(targets.len().div_ceil(64)).max(1);
@@ -507,7 +502,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 unique_countries.insert(*country);
             }
         }
-        let t_sw4 = prof_sw.then(std::time::Instant::now);
         let pairs: Vec<(usize, Option<u32>)> = unlocked_types
             .iter()
             .copied()
@@ -554,24 +548,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 }
             }
         }
-        let t_sw5 = prof_sw.then(std::time::Instant::now);
         let launcher = super::launch::Launcher::new(assets, world, ours, paths);
-        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (t_sw0, t_sw1, t_sw2, t_sw3, t_sw4, t_sw5) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 2.0 {
-                eprintln!(
-                    "[PROF raids-sweep] {:.1}ms (allow={:.1} unl={:.1} idx={:.1} tc={:.1} cs={:.1}[p={}] launch={:.1})",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t4.duration_since(t3).as_secs_f64() * 1000.0,
-                    t5.duration_since(t4).as_secs_f64() * 1000.0,
-                    pairs.len(),
-                    t5.elapsed().as_secs_f64() * 1000.0,
-                );
-            }
-        }
         out.status = Some(Status {
             allowed,
             unlocked,
@@ -699,54 +676,28 @@ impl<'s, 'f> Sweep<'s, 'f> {
         rows: &[usize],
         parts: usize,
     ) -> Vec<Evaluated> {
-        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let t0 = prof.then(std::time::Instant::now);
         let discovery = replay_frame::frame::Discovery::current();
         let mut asked = hour.asked();
         let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts * 4).max(32)).collect();
-        let shown: Vec<OnceLock<(Vec<Shown>, _, [u64; 4])>> = chunks.iter().map(|_| OnceLock::new()).collect();
+        let shown: Vec<OnceLock<(Vec<Shown>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
-            let mut counts = [0u64; 4]; // [bld, prov, state, leader]
             let (items, found) = discovery.run(|| {
                 let mut memo = FastMap::default();
                 chunks[part]
                     .iter()
-                    .map(|&at| {
-                        let s = &self.targets[at].scope;
-                        if s.building_type != 0 {
-                            counts[0] += 1;
-                        } else if s.province != 0 {
-                            counts[1] += 1;
-                        } else if s.state != 0 {
-                            counts[2] += 1;
-                        } else {
-                            counts[3] += 1;
-                        }
-                        self.shown(status, at, &mut memo)
-                    })
+                    .map(|&at| self.shown(status, at, &mut memo))
                     .collect()
             });
-            let _ = shown[part].set((items, found, counts));
+            let _ = shown[part].set((items, found));
         });
-        let mut tot_counts = [0u64; 4];
         let shown: Vec<Vec<Shown>> = shown
             .into_iter()
             .map(|part| {
-                let (items, found, counts) = part.into_inner().expect("every part ran");
-                for i in 0..4 {
-                    tot_counts[i] += counts[i];
-                }
+                let (items, found) = part.into_inner().expect("every part ran");
                 replay_frame::frame::Discovery::credit(found);
                 items
             })
             .collect();
-        let t1 = prof.then(std::time::Instant::now);
-        if let (Some(t0), Some(t1)) = (t0, t1) {
-            let ms = t1.duration_since(t0).as_secs_f64() * 1000.0;
-            if ms >= 2.0 {
-                eprintln!("[PROF raids-shown] {:.1}ms counts(bld/prov/state/ldr)={:?}", ms, tot_counts);
-            }
-        }
         let kinds: BTreeSet<usize> = shown
             .iter()
             .flatten()
@@ -765,7 +716,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
         #[cfg(test)]
         self.prefetched
             .fetch_add(_tasks, std::sync::atomic::Ordering::Relaxed);
-        let t2 = prof.then(std::time::Instant::now);
         let done: Vec<OnceLock<(Vec<Evaluated>, AskedPairs, _)>> =
             chunks.iter().map(|_| OnceLock::new()).collect();
         {
@@ -779,15 +729,12 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 let _ = done[part].set((evaluated, pairs, found));
             });
         }
-        let t3 = prof.then(std::time::Instant::now);
         let mut out = Vec::with_capacity(rows.len());
         let mut changed = AskedPairs::default();
-        let mut rerun_parts = 0usize;
         for ((chunk, shown), done) in chunks.iter().zip(&shown).zip(done) {
             let (mut evaluated, mut pairs, found) = done.into_inner().expect("every part ran");
             replay_frame::frame::Discovery::credit(found);
             if pairs.share_a_pair(&changed) {
-                rerun_parts += 1;
                 #[cfg(test)]
                 self.again
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -798,34 +745,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
             changed.absorb(pairs.clone());
             asked.absorb(pairs);
             out.extend(evaluated);
-        }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (t0, t1, t2, t3) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 5.0 {
-                let non_co: Vec<&str> = status
-                    .unlocked_types
-                    .iter()
-                    .copied()
-                    .filter(|&i| !status.country_only_show.get(i).copied().unwrap_or(false))
-                    .map(|i| self.assets.catalog.types[i].name.as_str())
-                    .collect();
-                eprintln!(
-                    "[PROF raids-split] {:.1}ms (shown={:.1} pref={:.1}[tasks={}] part={:.1} merge={:.1}[rerun={}]) rows={} parts={} kinds={} unlocked={} state_k={} non_co={:?}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    _tasks,
-                    t3.duration_since(t2).as_secs_f64() * 1000.0,
-                    t3.elapsed().as_secs_f64() * 1000.0,
-                    rerun_parts,
-                    rows.len(),
-                    parts,
-                    kinds.len(),
-                    status.unlocked_types.len(),
-                    status.state_kinds.len(),
-                    non_co,
-                );
-            }
         }
         out
     }

@@ -487,8 +487,6 @@ impl<'a> ScriptedText<'a> {
                 self.entry(object, name, scopes, active, event_active)
             });
         }
-        let prof_e = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let pe0 = prof_e.then(std::time::Instant::now);
         let names = self
             .content
             .names()
@@ -498,7 +496,6 @@ impl<'a> ScriptedText<'a> {
                 "{name}: scripted localisation definitions are uncertain: {unknown}"
             ));
         }
-        let pe1 = prof_e.then(std::time::Instant::now);
         let Some(entry) = names.get(name.as_bytes()) else {
             if matches!(object, Object::Country(_)) {
                 let folded = name.to_ascii_lowercase();
@@ -511,19 +508,6 @@ impl<'a> ScriptedText<'a> {
             }
             return Ok(String::new());
         };
-        let pe2 = prof_e.then(std::time::Instant::now);
-        if let (Some(t0), Some(t1), Some(t2)) = (pe0, pe1, pe2) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 3.0 {
-                eprintln!(
-                    "[PROF sloc-entry] {:.1}ms (uncert={:.1} get={:.1}) name={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    name,
-                );
-            }
-        }
         let previous_len = scopes.scopes.borrow().len();
         let at = bound_scope(object, scopes, active, event_active);
         let bare = object != Object::Event;
@@ -550,24 +534,14 @@ impl<'a> ScriptedText<'a> {
         }
         let mut checked_trigger = false;
         let mut evaluator = None;
-        let mut t_ev_init = 0.0f64;
-        let mut t_ev_run = 0.0f64;
-        let mut n_trig = 0usize;
         for text in &entry.texts {
             let Some(value) = &text.value else { continue };
             if text.trigger_present {
                 let trigger = &text.trigger.items();
                 checked_trigger = true;
-                n_trig += 1;
                 let projected = entry_scopes(scopes, at, bare);
-                let te0 = prof_e.then(std::time::Instant::now);
                 evaluator = Some(scopes.evaluator(self, Temps::Fresh)?);
-                let te1 = prof_e.then(std::time::Instant::now);
                 let checked = evaluator.as_ref().unwrap().evaluate(trigger, projected);
-                if let (Some(a), Some(b)) = (te0, te1) {
-                    t_ev_init += b.duration_since(a).as_secs_f64() * 1000.0;
-                    t_ev_run += b.elapsed().as_secs_f64() * 1000.0;
-                }
                 scopes
                     .session
                     .replace(Some(evaluator.as_ref().unwrap().variable_session()));
@@ -575,18 +549,12 @@ impl<'a> ScriptedText<'a> {
                     Eval::False => continue,
                     Eval::True => {}
                     Eval::Unknown(reasons) => {
-                        if prof_e && (t_ev_init + t_ev_run) >= 3.0 {
-                            eprintln!("[PROF sloc-eval] unknown init={:.1}ms run={:.1}ms n={} name={}", t_ev_init, t_ev_run, n_trig, name);
-                        }
                         return Err(format!(
                             "scripted localisation {name}: {}",
                             reasons.into_iter().collect::<Vec<_>>().join("; ")
                         ));
                     }
                 }
-            }
-            if prof_e && (t_ev_init + t_ev_run) >= 3.0 {
-                eprintln!("[PROF sloc-eval] hit init={:.1}ms run={:.1}ms n={} name={}", t_ev_init, t_ev_run, n_trig, name);
             }
             let key = match value {
                 content_reader_scripted_localisation::scripted_localisation::TextValue::Key(key) => {

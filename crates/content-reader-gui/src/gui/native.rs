@@ -2006,7 +2006,6 @@ fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWin
 }
 
 pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {
-    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     let _loading = layers.loading();
     let mut context = Context::new();
     let mut files: Vec<(String, Gui)> = Vec::new();
@@ -2019,10 +2018,7 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
     }
     let lower = window.as_bytes().to_ascii_lowercase();
     let mut miss_texts: Option<Vec<content_reader_layers::content::Bytes>> = None;
-    let t_idx0 = prof_t0.map(|_| std::time::Instant::now());
     let index = gui_window_index(layers)?;
-    let idx_ms = t_idx0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-    let idx_hit = index.by_name.contains_key(&lower);
     let matched_paths: Vec<Vec<u8>> = if let Some(indices) = index.by_name.get(&lower) {
         indices
             .iter()
@@ -2051,7 +2047,6 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
             Ok(out_paths)
         })?
     };
-    let t_read0 = prof_t0.map(|_| std::time::Instant::now());
     let matched_texts: Vec<content_reader_layers::content::Bytes> = match miss_texts {
         Some(texts) => texts,
         None if matched_paths.is_empty() => Vec::new(),
@@ -2060,8 +2055,6 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
             .into_iter()
             .collect::<io::Result<Vec<_>>>()?,
     };
-    let read_ms = t_read0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-    let t_parse0 = prof_t0.map(|_| std::time::Instant::now());
     if !matched_paths.is_empty() {
         for (path, gui) in matched_paths.iter().zip(context.read_all(&matched_texts)) {
             files.push((label(path), gui));
@@ -2081,16 +2074,6 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
     guis.needs_viewport = tested.needed;
     if !tested.needed {
         guis.viewport = Some(tested.comparisons);
-    }
-    if let Some(t0) = prof_t0 {
-        let tot = t0.elapsed().as_secs_f64() * 1000.0;
-        if tot >= 5.0 {
-            let parse_ms = t_parse0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-            eprintln!(
-                "[PROF gui-win] {:.1}ms (idx={:.1} hit={} read={:.1} parse={:.1} n={}) win={}",
-                tot, idx_ms, idx_hit, read_ms, parse_ms, matched_paths.len(), window
-            );
-        }
     }
     Ok(guis)
 }

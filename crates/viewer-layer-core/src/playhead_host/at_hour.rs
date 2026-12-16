@@ -590,7 +590,6 @@ impl HourTables {
 
     #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
     fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
-        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, read_work, .. } = self;
         #[cfg(test)]
         let log_reads = &mut self.log_reads;
@@ -662,17 +661,6 @@ impl HourTables {
             .collect();
         let state_tables_asked = declared.iter().enumerate().filter(|(i, table)| wanted[*i] && !table.log).count() as u64;
         let columns_asked_count: u64 = columns_asked.iter().map(|cols| cols.len() as u64).sum();
-        if columns_asked_count >= 500 && prof_t0.is_some() {
-            let mut by_cols: Vec<(TableId, usize)> = declared
-                .iter()
-                .zip(&columns_asked)
-                .filter(|(_, cols)| !cols.is_empty())
-                .map(|(t, cols)| (t.table, cols.len()))
-                .collect();
-            by_cols.sort_unstable_by(|a, b| b.1.cmp(&a.1));
-            by_cols.truncate(15);
-            eprintln!("[PROF map-tables-cols] total={} only={} top={:?}", columns_asked_count, only.is_some(), by_cols);
-        }
         read_work.batches += 1;
         read_work.state_tables_read += state_tables_asked;
         read_work.columns_read += columns_asked_count;
@@ -710,7 +698,6 @@ impl HourTables {
             answered.push(entry);
         }
         drop(answers);
-        let prof_after_batch = prof_t0.map(|_| Instant::now());
         if !pending_logs.is_empty() {
             let mut log_batch = reader.batch(generation);
             log_batch.follow(*follow);
@@ -1138,7 +1125,6 @@ impl HourTables {
                 names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
-        let parallel_fills_count = parallel_fills.len();
         if !parallel_fills.is_empty() {
             parallel_fills.sort_unstable_by(|a, b| b.2.keys.ordinals().cmp(&a.2.keys.ordinals()));
             let workers = job_priority::usable_processors()
@@ -1193,7 +1179,6 @@ impl HourTables {
                 type FillOut<'a> = (Box<Mirror>, Option<(super::mirror::PendingFill, Vec<ColumnAt<'a>>)>);
                 let worker_slots: Vec<std::sync::OnceLock<Vec<FillOut<'_>>>> =
                     (0..workers).map(|_| std::sync::OnceLock::new()).collect();
-                let prof_fill = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
                 pool.run(workers, &|worker_idx| {
                     let mut done = Vec::new();
                     loop {
@@ -1204,23 +1189,10 @@ impl HourTables {
                         else {
                             continue;
                         };
-                        let t_m = prof_fill.then(Instant::now);
                         let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
                         let pending = prev_hour
                             .and_then(|prev| mirror.try_patch_readonly(table_kinds, &alive, &held_columns, prev, hour, names_ref))
                             .unwrap_or_else(|| mirror.fill_readonly_with_prev(table_kinds, &alive, &held_columns, hour, names_ref, prev_shared.as_deref()));
-                        if let Some(t) = t_m {
-                            let ms = t.elapsed().as_secs_f64() * 1000.0;
-                            if ms >= 3.0 {
-                                eprintln!(
-                                    "[PROF fill-slow] {:.1}ms table={:?} slots={} cols={}",
-                                    ms,
-                                    mirror.table(),
-                                    alive.keys.ordinals(),
-                                    held_columns.len(),
-                                );
-                            }
-                        }
                         let leftover = (!pending.is_empty()).then_some((pending, held_columns));
                         done.push((mirror, leftover));
                     }
@@ -1285,27 +1257,6 @@ impl HourTables {
         }
         *visited = seen;
         *shown = Some(at);
-        if let (Some(t0), Some(tb)) = (prof_t0, prof_after_batch) {
-            let total = t0.elapsed().as_secs_f64() * 1000.0;
-            if total >= 15.0 {
-                eprintln!(
-                    "[PROF map-tables] {:.1}ms (batch={:.1} fill={:.1}) h={} whole={} sought={} only={} reset={} par={}",
-                    total,
-                    tb.duration_since(t0).as_secs_f64() * 1000.0,
-                    tb.elapsed().as_secs_f64() * 1000.0,
-                    hour,
-                    whole,
-                    sought,
-                    only.is_some(),
-                    match &moved {
-                        Moved::Step { reset, .. } => reset.len(),
-                        Moved::Whole { .. } => declared.len(),
-                        Moved::Same => 0,
-                    },
-                    parallel_fills_count,
-                );
-            }
-        }
         Ok(moved)
     }
 }

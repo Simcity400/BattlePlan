@@ -4378,8 +4378,6 @@ impl ResolvedLayers {
             Multi(MultiChunkItem),
             Fallback(usize),
         }
-        let prof_sp = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let sp_t0 = prof_sp.then(std::time::Instant::now);
         let trace_on = self.read_trace.is_some();
         let resolve_one = |out_idx: usize, raw_bytes: &[u8]| -> io::Result<ResolvedItem> {
             let Some(sanitized) = sanitize(raw_bytes) else {
@@ -4474,10 +4472,8 @@ impl ResolvedLayers {
                 }
             }
         }
-        let sp_t1 = prof_sp.then(std::time::Instant::now);
         let mut groups: Vec<((usize, usize), Vec<ChunkItem>)> = by_chunk.into_iter().collect();
         let n_chunks = groups.len();
-        let n_fallback = fallback.len();
         let mut slots: Vec<Option<T>> = (0..paths.len()).map(|_| None).collect();
         let mut kept_multi: std::collections::HashMap<(usize, usize), Arc<Vec<u8>>> =
             std::collections::HashMap::with_capacity(multi_chunks.len());
@@ -4633,7 +4629,6 @@ impl ResolvedLayers {
             }
         }
         drop(kept_multi);
-        let sp_t2 = prof_sp.then(std::time::Instant::now);
         let fallback_results: Vec<io::Result<(usize, T)>> =
             crate::parallel::map(&fallback, |&out_idx| {
                 let bytes = if uncovered {
@@ -4643,23 +4638,6 @@ impl ResolvedLayers {
                 };
                 Ok((out_idx, f(out_idx, &bytes)))
             });
-        if let (Some(t0), Some(t1), Some(t2)) = (sp_t0, sp_t1, sp_t2) {
-            let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 8.0 {
-                eprintln!(
-                    "[PROF scan-paths] {:.1}ms (lookup={:.1} chunks+fn={:.1} fb={:.1}) files={} chunks={} multi={} fb={} trace={}",
-                    tot,
-                    t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
-                    t2.elapsed().as_secs_f64() * 1000.0,
-                    paths.len(),
-                    n_chunks,
-                    multi_items.len(),
-                    n_fallback,
-                    trace_on,
-                );
-            }
-        }
         for item in fallback_results {
             let (out_idx, val) = item?;
             slots[out_idx] = Some(val);
