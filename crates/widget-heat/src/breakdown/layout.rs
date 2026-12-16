@@ -69,6 +69,7 @@ pub enum Mark {
     Fill { key: Key, rect: Rect, colour: Color, radius: f32, corners: Corners },
     Hatch { key: Key, rect: Rect, radius: f32 },
     Sector { key: Key, centre: Point, radii: (f32, f32), angles: (f32, f32), gap: f32, colour: Color },
+    SectorHit { key: Key, centre: Point, radii: (f32, f32), angles: (f32, f32), gap: f32 },
     Text { key: Key, origin: Point, text: ShapedText, ink: Color },
     Line { key: Key, from: Point, to: Point, width: f32, colour: Color },
     Art { key: Key, rect: Rect, art: Art, radius: f32 },

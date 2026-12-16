@@ -253,7 +253,9 @@ pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
 
 fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId, row: f32) {
     let Some(at) = ctx.pointer_hover_pos() else { return };
-    let Vec2 { x: sideways, y: delta } = ctx.input(|input| kit_ui::wheel_delta(input, row, prev.size.1));
+    let (smooth, direct) = ctx.input(|input| kit_ui::wheel_split(input, row, prev.size.1));
+    let sideways = smooth.x + direct.x;
+    let delta = smooth.y + direct.y;
     if (delta.abs() <= f32::EPSILON && sideways.abs() <= f32::EPSILON) || ctx.layer_id_at(at) != Some(layer) {
         return;
     }
@@ -262,7 +264,13 @@ fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::Laye
     let across = prev.scrolls.iter().rev().find(|s| inside(s.id) && s.across > s.view.width());
     if let (Some(scrolled), true) = (across, sideways.abs() > f32::EPSILON) {
         let most = (scrolled.across - scrolled.view.width()).max(0.0);
-        super::build::set_offset(ctx, super::layout::across_id(scrolled.id), (scrolled.offset_across - sideways).clamp(0.0, most));
+        let id = super::layout::across_id(scrolled.id);
+        if smooth.x.abs() > f32::EPSILON {
+            super::build::add_smooth_offset(ctx, id, -smooth.x, most);
+        }
+        if direct.x.abs() > f32::EPSILON {
+            super::build::add_direct_offset(ctx, id, -direct.x, most);
+        }
         ctx.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
         ctx.request_repaint();
         return;
@@ -271,14 +279,44 @@ fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::Laye
         return;
     }
     let target = prev.scrolls.iter().rev().find(|s| {
-        inside(s.id) && if delta > 0.0 { s.offset > 0.0 } else { s.offset < s.content - s.view.height() }
+        let at_target = super::build::target_offset_of(ctx, s.id);
+        inside(s.id) && if delta > 0.0 { at_target > 0.0 || s.offset > 0.0 } else { at_target < s.content - s.view.height() || s.offset < s.content - s.view.height() }
     });
     if let Some(scrolled) = target {
         let most = (scrolled.content - scrolled.view.height()).max(0.0);
-        super::build::set_offset(ctx, scrolled.id, (scrolled.offset - delta).clamp(0.0, most));
+        if smooth.y.abs() > f32::EPSILON {
+            super::build::add_smooth_offset(ctx, scrolled.id, -smooth.y, most);
+        }
+        if direct.y.abs() > f32::EPSILON {
+            super::build::add_direct_offset(ctx, scrolled.id, -direct.y, most);
+        }
         ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
         ctx.request_repaint();
     }
+}
+
+fn tick_scrolls(ctx: &egui::Context, prev: &Laid, reduced: bool) {
+    let dt = ctx.input(|input| input.stable_dt);
+    let eps = scene_style::scroll_eps(ctx.pixels_per_point());
+    let mut active = false;
+    for s in &prev.scrolls {
+        let max_y = (s.content - s.view.height()).max(0.0);
+        active |= super::build::tick_offset(ctx, s.id, dt, max_y, reduced, eps);
+        let max_x = (s.across - s.view.width()).max(0.0);
+        active |= super::build::tick_offset(ctx, super::layout::across_id(s.id), dt, max_x, reduced, eps);
+    }
+    if active {
+        ctx.request_repaint();
+    }
+}
+
+pub fn any_scrolling(ctx: &egui::Context, sheets: &[Sheet]) -> bool {
+    sheets.iter().any(|sheet| {
+        sheet.laid.scrolls.iter().any(|s| {
+            super::build::is_moving(ctx, s.id)
+                || super::build::is_moving(ctx, super::layout::across_id(s.id))
+        })
+    })
 }
 
 fn drag_rails(ctx: &egui::Context, prev: &Laid, kit: &Kit, origin: egui::Pos2) {
@@ -352,6 +390,7 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     if surface.interactable {
         wheel(ctx, &prev, origin, layer, kit.menu.row_height);
         drag_rails(ctx, &prev, kit, origin);
+        tick_scrolls(ctx, &prev, kit.reduced);
     }
     let slot = reserve(ctx);
     let pad = surface.padding;

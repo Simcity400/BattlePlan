@@ -1414,6 +1414,10 @@ where
         self.panel.due()
     }
 
+    fn scrolling(&self) -> bool {
+        self.panel.scrolling()
+    }
+
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
         let cx = &self.input_context(cx);
         let rect = self.placement.rect;

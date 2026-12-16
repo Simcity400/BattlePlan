@@ -471,7 +471,24 @@ impl Look {
 #[derive(Clone, Debug, Default)]
 pub struct Scroll {
     pub pages: f32,
+    pub pages_target: f32,
+    pub pages_started: bool,
     pub library: f32,
+    pub library_target: f32,
+    pub library_started: bool,
+}
+
+impl Scroll {
+    pub fn moving(&self) -> bool {
+        (self.pages_target - self.pages).abs() > 0.0 || (self.library_target - self.library).abs() > 0.0
+    }
+
+    pub fn stop(&mut self) {
+        self.pages_target = self.pages;
+        self.pages_started = false;
+        self.library_target = self.library;
+        self.library_started = false;
+    }
 }
 
 #[derive(Default)]

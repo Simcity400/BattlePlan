@@ -158,17 +158,42 @@ impl Read<'_> {
         if let Some(amended) = self.form.amended {
             let table = TableId::Form(amended);
             if self.line.stretches.iter().any(|s| self.reader.run_holds(s.run, table)) {
+                let Some(comp_exact) = self.reader.log_amended_rows(self.line, table, range.clone()) else {
+                    return Ok(None);
+                };
                 let births = {
                     let mut batch = self.reader.batch(self.generation);
-                    let slot = batch.born(self.line, table, range);
+                    let slot = batch.born_if_held(self.line, table, range.clone());
                     batch.run(None).take(slot)?
                 };
-                let non_empty: Vec<_> = births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect();
-                if !non_empty.is_empty() {
+                let mut to_read: Vec<(Stretch, Range<u64>)> = births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect();
+                let mut single_rows: Vec<(usize, u64)> = Vec::with_capacity(comp_exact.len());
+                for (am_run, am_row, _) in comp_exact {
+                    if let Some(s_idx) = self.line.stretches.iter().position(|s| s.run == am_run && s.last >= *range.start() && s.first <= *range.end()) {
+                        single_rows.push((s_idx, am_row));
+                    }
+                }
+                single_rows.sort_unstable();
+                single_rows.dedup();
+                for (s_idx, am_row) in single_rows {
+                    let stretch = self.line.stretches[s_idx];
+                    match to_read.last_mut() {
+                        Some((last_s, last_r)) if *last_s == stretch && last_r.end == am_row => {
+                            last_r.end = am_row + 1;
+                        }
+                        _ => to_read.push((stretch, am_row..am_row + 1)),
+                    }
+                }
+                if !to_read.is_empty() {
+                    let range_end = *range.end();
                     let mut batch = self.reader.batch(self.generation);
                     let mut slots = Vec::new();
-                    for (stretch, rows) in non_empty {
-                        let at_hour = at_of(self.reader, self.line, seen_through(self.line, stretch.run, self.hour));
+                    for (stretch, rows) in to_read {
+                        if stretch.first > stretch.last {
+                            return Ok(None);
+                        }
+                        let read_hour = stretch.last.min(range_end).max(stretch.first);
+                        let at_hour = at_of(self.reader, self.line, read_hour);
                         let mut start = rows.start;
                         while start < rows.end {
                             let end = (start + SCANNED).min(rows.end);

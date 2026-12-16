@@ -80,6 +80,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         let lift = if lifted { st.ring_lift } else { 0.0 };
         let fill = if one.colour == Colour::Hatch { cx.ink(cx.styles.missing.hatch_ground) } else { colour_of(one, cx) };
         marks.push(Mark::Own(Some(p.clone())));
+        marks.push(Mark::SectorHit { key: key("arc hit", p), centre, radii: (r0, r1), angles: (START, START + TAU), gap: 0.0 });
         marks.push(Mark::Sector { key: key("arc", p), centre, radii: (r0 + f32::midpoint(lift, 0.0), r1 + lift), angles: (START, START + TAU), gap: 0.0, colour: dimmed(fill, c.dim(p) && !lifted, cx) });
         marks.push(Mark::Own(None));
         anchors.insert(p.clone(), arc_bounds(centre, r1, START, START + TAU));
@@ -97,6 +98,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         let lift = if lifted { st.ring_lift } else { 0.0 };
         let fill = if s.colour == Colour::Hatch { cx.ink(cx.styles.missing.hatch_ground) } else { colour_of(s, cx) };
         marks.push(Mark::Own(Some(p.clone())));
+        marks.push(Mark::SectorHit { key: key("arc hit", p), centre, radii: (r0, r1), angles: (*a0, *a1), gap: st.sector_gap });
         marks.push(Mark::Sector { key: key("arc", p), centre, radii: (r0 + f32::midpoint(lift, 0.0), r1 + lift), angles: (*a0, *a1), gap: st.sector_gap, colour: dimmed(fill, c.dim(p) && !lifted, cx) });
         marks.push(Mark::Own(None));
         anchors.insert(p.clone(), arc_bounds(centre, r1, *a0, *a1));
@@ -126,8 +128,10 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         let base = s.amount;
         for (o, b0, b1) in spans(&own, base, *a0, *a1) {
             let fill = if o.colour == Colour::Hatch { cx.ink(cx.styles.missing.hatch_ground) } else { colour_of(o, cx) };
-            let ro = r1 + st.outer_gap + lift;
+            let ro_base = r1 + st.outer_gap;
+            let ro = ro_base + lift;
             marks.push(Mark::Own(Some(o.piece.clone())));
+            marks.push(Mark::SectorHit { key: key("outer hit", &o.piece), centre, radii: (ro_base, ro_base + st.outer_width), angles: (b0, b1), gap: f32::midpoint(st.sector_gap, 0.0) });
             marks.push(Mark::Sector { key: key("outer", &o.piece), centre, radii: (ro, ro + st.outer_width), angles: (b0, b1), gap: f32::midpoint(st.sector_gap, 0.0), colour: dimmed(fill, c.dim(&o.piece) && hover.as_ref() != Some(&o.piece) && !lifted, cx) });
             marks.push(Mark::Own(None));
             anchors.insert(o.piece.clone(), arc_bounds(centre, ro + st.outer_width, b0, b1));

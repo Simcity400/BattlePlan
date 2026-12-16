@@ -2665,6 +2665,12 @@ impl Viewer {
             .then_some(texture)
     }
 
+    fn waiting_overlay_picture(&self, generation: Option<u64>) -> Option<Picture> {
+        self.kept_map_texture(generation)
+            .map(Picture::Map)
+            .or_else(|| self.shown_whole.then(|| self.scene_target.kept(generation)).flatten().map(Picture::Held))
+    }
+
     fn remember_map_request(&mut self) {
         if self.dashboard_map {
             return;
@@ -4939,7 +4945,7 @@ impl Viewer {
                 || self.camera_mode != CameraMode::Map
                 || self.last_view.as_ref().is_some_and(|view| view.camera.free().is_some())
                 || camera_can_present_base;
-            let whole_upload = saved || for_export || (!self.playing && !camera_moving);
+            let whole_upload = saved || for_export || (self.dashboard_map && !self.playing && !camera_moving);
             if !saved && !for_export && self.mode_transition.is_some() && self.graphics.weather {
                 let wake = ctx.clone();
                 document.content.weather_effects.warm(move || wake.request_repaint());
@@ -5924,7 +5930,11 @@ impl Viewer {
             scene.settle_builds(saving);
             self.settled_capture = saving;
         }
-        let stopped = saving || !self.playing;
+        let stopped = saving
+            || (!self.playing
+                && !self.zoom_moving
+                && self.mode_transition.is_none()
+                && self.camera_mode == CameraMode::Map);
         if stopped != self.settled_poses {
             scene.settle_poses(stopped);
             self.settled_poses = stopped;
@@ -5949,21 +5959,35 @@ impl Viewer {
         if (self.raid_tick != Some(tick) || sailing || self.convoys_sailing)
             && let Some(prepared) = posed.as_ref()
         {
-            let heights = document.content.heights();
-            let mut units = prepared.raid_units(&document.unit_models, Some((&heights, tick)));
-            self.convoy_refused.clear();
-            units.extend(prepared.convoy_units(
-                &document.unit_models,
-                ambient_time,
-                &|x, z| heights.surface_height(x, z),
-                convoys_shown,
-                &mut self.convoy_refused,
-            ));
-            scene
-                .apply(&state.device, &state.queue, SceneInput::SetRaidUnits(units))
-                .map_err(|error| error.to_string())?;
-            self.raid_tick = Some(tick);
-            self.convoys_sailing = sailing;
+            let unit_models = if saving {
+                Some(document.unit_models.get())
+            } else {
+                match document.unit_models.try_get() {
+                    Some(models) => Some(models),
+                    None => {
+                        let wake = ctx.clone();
+                        document.unit_models.warm(move || wake.request_repaint());
+                        None
+                    }
+                }
+            };
+            if let Some(unit_models) = unit_models {
+                let heights = document.content.heights();
+                let mut units = prepared.raid_units(unit_models, Some((&heights, tick)));
+                self.convoy_refused.clear();
+                units.extend(prepared.convoy_units(
+                    unit_models,
+                    ambient_time,
+                    &|x, z| heights.surface_height(x, z),
+                    convoys_shown,
+                    &mut self.convoy_refused,
+                ));
+                scene
+                    .apply(&state.device, &state.queue, SceneInput::SetRaidUnits(units))
+                    .map_err(|error| error.to_string())?;
+                self.raid_tick = Some(tick);
+                self.convoys_sailing = sailing;
+            }
         }
         laps.lap("movers_place");
         drop(_other_cost);
@@ -6196,7 +6220,7 @@ impl Viewer {
         if held.is_none() {
             self.rendered = None;
             if live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
-                let picture = self.kept_map_texture(self.scene.as_ref().map(|scene| scene.generation())).map(Picture::Map);
+                let picture = self.waiting_overlay_picture(self.scene.as_ref().map(|scene| scene.generation()));
                 if picture.is_some() {
                     self.place_picture();
                 }
@@ -7384,14 +7408,14 @@ impl Viewer {
             if self.worker_pool().is_ok_and(|pool| {
                 pool.try_submit(
                     Box::new(move || {
-                        for page in pages {
+                        for chunk in pages.chunks(4) {
                             let Some(textures) = textures.upgrade() else {
                                 break;
                             };
                             if textures.failure().is_some() {
                                 break;
                             }
-                            textures.warm_pages(&[page]);
+                            textures.warm_pages(chunk);
                         }
                     }),
                     || {},
@@ -7528,7 +7552,16 @@ impl Viewer {
                 .map_err(|error| error.to_string())?;
             if !sync_scenery
                 && (self.camera_mode != CameraMode::Map
-                    || camera.height <= defines.tree_fade[1] * 1.5)
+                    || camera.height <= defines.map_objects_cutoff * 1.4)
+            {
+                let wake = ctx.clone();
+                document.content.aircraft.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.content.unit_models.warm(move || wake.request_repaint());
+            }
+            if !sync_scenery
+                && (self.camera_mode != CameraMode::Map
+                    || camera.height <= (defines.tree_fade[1] * 1.5).max(defines.railway_cutoff * 1.6))
             {
                 let wake = ctx.clone();
                 document.trees.warm(move || wake.request_repaint());
@@ -7541,7 +7574,11 @@ impl Viewer {
                 let wake = ctx.clone();
                 document.content.trains.warm(move || wake.request_repaint());
                 let wake = ctx.clone();
-                document.content.aircraft.warm(move || wake.request_repaint());
+                document.content.bridges.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.content.rail_assets.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.rail_geometry.warm(move || wake.request_repaint());
             }
             if sync_scenery && !scene.has_trees() && camera.height <= defines.tree_fade[1]
                 && let Ok(trees) = document.trees.try_load()
@@ -7706,10 +7743,11 @@ impl Viewer {
                     if sailing
                         && camera.height - viewer_models::WATER_HEIGHT < camera.defines.map_objects_cutoff
                         && let Some(prepared) = &posed
+                        && let Some(unit_models) = document.unit_models.try_get()
                     {
                         let heights = document.content.heights();
                         delay = delay.min(prepared.next_convoy_arrival(
-                            &document.unit_models,
+                            unit_models,
                             &view,
                             &|x, z| heights.surface_height(x, z),
                         ));

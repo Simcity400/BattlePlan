@@ -426,20 +426,27 @@ impl Operator<'_> {
         self.turn(0.0, Vec::new(), Vec::new())?;
         loop {
             let (pictured, waiting) = self.pictured();
-            if pictured {
+            let scrolling = self.frames.view().any_scrolling();
+            if pictured && !scrolling {
                 return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
             }
             let shell = self.frames.view();
-            if shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
+            if !pictured && !scrolling && shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
                 let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
                 let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
                 return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
             }
             if Instant::now() >= deadline {
+                let mut waiting = waiting;
+                if scrolling {
+                    waiting.push(json!({ "widget": 0, "title": "Scroll", "reason": "Scrolling is still settling." }));
+                }
                 return Ok(Settled { settled: true, pictured: false, waiting });
             }
             self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-            self.breathe();
+            if !scrolling {
+                self.breathe();
+            }
         }
     }
 

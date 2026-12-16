@@ -1413,7 +1413,7 @@ mod tests {
         assert!(library.y1 <= settings.y0 + 0.5, "the library stops above Settings: {library:?} {settings:?}");
         assert!(settings.y1 <= 800.0);
         let first = l.rect_of(Ctl::Line(0)).expect("the first library row");
-        let scrolled = laid(&m, (1400.0, 800.0), &Scroll { pages: 0.0, library: 1e9 });
+        let scrolled = laid(&m, (1400.0, 800.0), &Scroll { pages: 0.0, library: 1e9, ..Scroll::default() });
         assert!(scrolled.rect_of(Ctl::Line(0)).is_none_or(|rect| rect.height() < 1.0), "scrolled to the end, the first row is clipped away");
         assert!(scrolled.rect_of(Ctl::Line(199)).is_some_and(|rect| rect.y1 <= library.y1 + 0.5 && rect.height() > 1.0), "and the last row is shown");
         assert!(first.y0 >= library.y0 - 0.5);

@@ -2813,3 +2813,65 @@ fn a_session_that_holds_only_the_hour_it_read_again_keeps_an_empty_stretch_and_i
     assert_eq!(born(&after, JOIN..=JOIN), [(0, 1)], "past it, the join hour holds the parent's rows");
     assert_eq!(born(&after, JOIN + 1..=JOIN + 1), [(1, 1), (2, 1)], "and its rows come into view with the next session's first hour");
 }
+
+#[test]
+fn born_skips_sessions_that_do_not_hold_an_optional_log_table() {
+    use recording_format::{Carry, ColumnKind, FileWriter, FormDecl, FormKind, Join as FileJoin, RunStart, Seed, StartReason, TableSpec};
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let form = writer.form(FormDecl::derived("land.battles-log#amended".into(), FormKind::Log, Carry::None, Seed::Branch, true, 1));
+    let amended = TableId::Form(form);
+    let base_form = writer.form(FormDecl::derived("land.battles-log".into(), FormKind::Log, Carry::None, Seed::Branch, true, 1));
+    let base = TableId::Form(base_form);
+
+    {
+        let run = RunId(0);
+        let started = writer
+            .begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("run 0 begins");
+        let base_at = started.declare(TableSpec::log(base, &[ColumnKind::Number]));
+        for hour in 0..=5 {
+            let held = writer.run(run).expect("run 0 open");
+            let log = held.log(base_at).expect("base log");
+            log.standing(recording_format::Standing::Complete);
+            if hour == 2 {
+                log.born(1, &[recording_format::Cell::number(10)]);
+            }
+            writer.end_hour(run, hour).expect("hour ends");
+        }
+        writer.finish_run(run).expect("run 0 finishes");
+    }
+
+    {
+        let run = RunId(1);
+        let join = Some(FileJoin { parent: RunId(0), hour: 6, carried: true, evidence: recording_format::Evidence::Process });
+        let started = writer
+            .begin_run(run, RunStart { first: 6, reason: StartReason::Start, join, candidates: Vec::new(), branch: None, loaded: None })
+            .expect("run 1 begins");
+        let base_at = started.declare(TableSpec::log(base, &[ColumnKind::Number]));
+        let amended_at = started.declare(TableSpec::log(amended, &[ColumnKind::Number]));
+        for hour in 6..=10 {
+            let held = writer.run(run).expect("run 1 open");
+            held.log(base_at).expect("base log").standing(recording_format::Standing::Complete);
+            let log = held.log(amended_at).expect("amended log");
+            log.standing(recording_format::Standing::Complete);
+            if hour == 8 {
+                log.born(1, &[recording_format::Cell::number(20)]);
+            }
+            writer.end_hour(run, hour).expect("hour ends");
+        }
+        writer.finish_run(run).expect("run 1 finishes");
+    }
+
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens");
+    let line = reader.line(1, &Choices::default()).expect("joined line across both sessions");
+    let generation = Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    let strict = batch.born(&line, amended, 1..=10);
+    let optional = batch.born_if_held(&line, amended, 1..=10);
+    let mut answers = batch.run(None);
+    assert!(answers.take(strict).is_err(), "mandatory born still refuses when a session lacks the table");
+    let births = answers.take(optional).expect("born_if_held skips sessions without the optional companion form");
+    assert_eq!(births.stretches.len(), 1);
+    assert_eq!(births.stretches[0].0.run, RunId(1));
+    assert_eq!(births.stretches[0].1, 0..1);
+}

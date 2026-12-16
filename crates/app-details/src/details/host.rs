@@ -40,7 +40,7 @@ pub struct Census {
 pub struct Host {
     facts: BTreeMap<DetailId, Arc<Tooltip>>,
     shown: BTreeMap<DetailId, Shown>,
-    scroll: BTreeMap<DetailId, f32>,
+    scroll: BTreeMap<DetailId, widget_core::list::SmoothScroll>,
     focused: BTreeMap<DetailId, Part>,
     hovered: Option<(DetailId, Part)>,
     viewport: Option<Rect>,
@@ -102,7 +102,7 @@ impl Host {
                 }
             };
             let size = (rect.width(), rect.height());
-            let scroll = self.scroll.get(&window.id).copied().unwrap_or(0.0);
+            let scroll = self.scroll.get(&window.id).map_or(0.0, |smooth| smooth.current);
             let focus = self.focused.get(&window.id).copied();
             let hovered = self.hovered.filter(|(id, _)| *id == window.id).map(|(_, part)| part);
             let key = Drawn { size, scroll, focus, hovered, revision: cx.revision, art: cx.art.revision() };
@@ -112,7 +112,10 @@ impl Host {
                 let laid = layout::lay(&layout::Paint { title, facts: &facts, size, scroll, focus, hovered, linked: &linked }, cx);
                 shown.scene.reconcile(laid.build.clone(), Fades::NONE);
                 renderer.apply(shown.widget, &shown.scene.patch()).map_err(|why| why.to_string())?;
-                self.scroll.insert(window.id, laid.scroll);
+                let max_scroll = (laid.content_height - laid.body.height()).max(0.0);
+                let entry = self.scroll.entry(window.id).or_default();
+                entry.current = laid.scroll;
+                entry.clamp(max_scroll);
                 shown.drawn = Some(Drawn { scroll: laid.scroll, ..key });
                 shown.laid = Some(laid);
             }
@@ -164,15 +167,46 @@ impl Host {
         })
     }
 
+    fn max_scroll(&self, id: DetailId) -> f32 {
+        self.shown.get(&id).and_then(|shown| shown.laid.as_ref()).map_or(f32::MAX, |laid| (laid.content_height - laid.body.height()).max(0.0))
+    }
+
     pub fn scroll_by(&mut self, id: DetailId, by: f32) -> bool {
+        let max = self.max_scroll(id);
         let Some(at) = self.scroll.get_mut(&id) else { return false };
-        let before = *at;
-        *at = (*at + by).max(0.0);
-        before != *at
+        let before = at.current;
+        at.add_direct(by, max);
+        before != at.current
+    }
+
+    pub fn scroll_smooth_by(&mut self, id: DetailId, by: f32) -> bool {
+        let max = self.max_scroll(id);
+        let Some(at) = self.scroll.get_mut(&id) else { return false };
+        let before = at.target;
+        at.add_smooth(by, max);
+        before != at.target || at.moving()
     }
 
     pub fn scroll_to(&mut self, id: DetailId, to: f32) {
-        self.scroll.insert(id, to.max(0.0));
+        let max = self.max_scroll(id);
+        self.scroll.entry(id).or_default().jump(to, max);
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.scroll.values().any(widget_core::list::SmoothScroll::moving)
+    }
+
+    pub fn tick_scroll(&mut self, dt: f32, reduced: bool, eps: f32) -> bool {
+        let mut moving = false;
+        let ids: Vec<DetailId> = self.scroll.keys().copied().collect();
+        for id in ids {
+            let max = self.max_scroll(id);
+            if let Some(smooth) = self.scroll.get_mut(&id) {
+                smooth.tick(dt, max, reduced, eps);
+                moving |= smooth.moving();
+            }
+        }
+        moving
     }
 
     pub fn focus(&mut self, id: DetailId, part: Option<Part>) {
@@ -181,7 +215,8 @@ impl Host {
             && let Some(&[top, bottom]) = laid.row_edges.get(row..=row + 1)
         {
             let scroll = laid.scroll.max(bottom - laid.body.height()).min(top);
-            self.scroll.insert(id, scroll);
+            let max = (laid.content_height - laid.body.height()).max(0.0);
+            self.scroll.entry(id).or_default().jump(scroll, max);
         }
         match part {
             Some(part) => self.focused.insert(id, part),

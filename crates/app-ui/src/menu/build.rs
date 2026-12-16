@@ -620,9 +620,43 @@ fn offset_key(id: Id) -> Id {
 }
 
 pub fn offset_of(ctx: &egui::Context, id: Id) -> f32 {
-    ctx.data(|data| data.get_temp::<f32>(offset_key(id))).unwrap_or(0.0)
+    ctx.data(|data| data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id))).map_or(0.0, |s| s.current)
+}
+
+pub fn target_offset_of(ctx: &egui::Context, id: Id) -> f32 {
+    ctx.data(|data| data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id))).map_or(0.0, |s| s.target)
 }
 
 pub fn set_offset(ctx: &egui::Context, id: Id, offset: f32) {
-    ctx.data_mut(|data| data.insert_temp(offset_key(id), offset));
+    ctx.data_mut(|data| data.insert_temp(offset_key(id), widget_core::list::SmoothScroll::new(offset)));
+}
+
+pub fn add_smooth_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
+    ctx.data_mut(|data| {
+        let mut s = data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id)).unwrap_or_default();
+        s.add_smooth(delta, max);
+        data.insert_temp(offset_key(id), s);
+    });
+}
+
+pub fn add_direct_offset(ctx: &egui::Context, id: Id, delta: f32, max: f32) {
+    ctx.data_mut(|data| {
+        let mut s = data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id)).unwrap_or_default();
+        s.add_direct(delta, max);
+        data.insert_temp(offset_key(id), s);
+    });
+}
+
+pub fn is_moving(ctx: &egui::Context, id: Id) -> bool {
+    ctx.data(|data| data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id))).is_some_and(|s| s.moving())
+}
+
+pub fn tick_offset(ctx: &egui::Context, id: Id, dt: f32, max: f32, reduced: bool, eps: f32) -> bool {
+    ctx.data_mut(|data| {
+        let Some(mut s) = data.get_temp::<widget_core::list::SmoothScroll>(offset_key(id)) else { return false };
+        let moved = s.tick(dt, max, reduced, eps);
+        let moving = s.moving();
+        data.insert_temp(offset_key(id), s);
+        moved || moving
+    })
 }

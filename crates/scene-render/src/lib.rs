@@ -1665,7 +1665,7 @@ impl Renderer {
             pass.set_pipeline(&self.marks);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_bind_group(1, &page_band, &[]);
-            self.draw_layer(&mut pass, Layer::Page);
+            self.draw_layer_intersecting(&mut pass, Layer::Page, clipped_scissor);
             drop(pass);
             let cache = self.page_cache.as_mut().expect("allocated above");
             cache.valid = true;
@@ -1686,7 +1686,7 @@ impl Renderer {
                     pass.set_pipeline(&self.marks);
                     pass.set_bind_group(0, &bind, &[]);
                     pass.set_bind_group(1, &page_band, &[]);
-                    self.draw_layer(&mut pass, Layer::Page);
+                    self.draw_layer_intersecting(&mut pass, Layer::Page, clipped_scissor);
                     dirty_out.push(clipped_scissor);
                 } else {
                     self.backdrop.draw_sharp_rects(&mut pass, &rects);
@@ -1884,7 +1884,7 @@ impl Renderer {
         pass.set_pipeline(&self.marks);
         pass.set_bind_group(0, &bind, &[]);
         pass.set_bind_group(1, &page_band, &[]);
-        self.draw_layer(&mut pass, Layer::Page);
+        self.draw_layer_intersecting(&mut pass, Layer::Page, [x0, y0, x1, y1]);
     }
 
     pub fn render_widgets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, widgets: &[WidgetId], scissor: Option<[u32; 4]>) {

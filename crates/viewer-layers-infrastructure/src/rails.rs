@@ -20,8 +20,8 @@ trait Target {
     fn reserve(&mut self, vertices: u32, kept: u32) -> io::Result<()>;
     fn write(&mut self, at: u32, vertices: &[[f32; 6]]);
     fn flush(&mut self) {}
-    fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<()>;
-    fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<()>;
+    fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<bool>;
+    fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<bool>;
 }
 
 #[derive(Debug, Default)]
@@ -232,28 +232,38 @@ impl Target for OnGpu<'_, '_> {
         OnGpu::flush(self);
     }
 
-    fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<()> {
+    fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<bool> {
         self.flush();
         if runs.is_empty() {
             *self.buffer = None;
             if !self.gpu.content.rail_assets.is_ready() {
-                return Ok(());
+                return Ok(true);
             }
+        }
+        if !self.gpu.whole && !self.gpu.content.rail_assets.is_ready() {
+            self.gpu.content.rail_assets.warm(|| {});
+            return Ok(false);
         }
         let rail_assets = self.gpu.content.rail_assets.try_load()?;
         let strips = self.strips.of(self.gpu, runs)?;
         let geometry = PreparedRailGeometry::held(self.buffer.clone(), strips);
         drop(self.gpu.scene.set_prepared_railways(self.gpu.device, self.gpu.queue, rail_assets, Arc::new(geometry))?);
-        Ok(())
+        Ok(true)
     }
 
-    fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<()> {
+    fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<bool> {
         if bridges.is_empty() && !self.gpu.content.bridges.is_ready() {
-            return Ok(());
+            return Ok(true);
+        }
+        if !self.gpu.whole && !self.gpu.content.bridges.is_ready() {
+            self.gpu.content.bridges.warm(|| {});
+            return Ok(false);
         }
         let bridge_assets = self.gpu.content.bridges.try_load()?;
         let field = bridge_assets.field_of(bridges.values());
-        self.gpu.scene.set_bridges(bridge_assets, field)
+        self.gpu.scene.set_bridges(bridge_assets, field)?;
+        self.gpu.scene.warm_added_bridges(self.gpu.device)?;
+        Ok(true)
     }
 }
 
@@ -783,8 +793,7 @@ impl Rails {
 
     fn push_budgeted(&mut self, target: &mut dyn Target, budget: Option<Duration>) -> io::Result<()> {
         let started = budget.map(|_| Instant::now());
-        if self.bridges_stale {
-            target.bridges(&self.bridges)?;
+        if self.bridges_stale && target.bridges(&self.bridges)? {
             self.bridges_stale = false;
             if let (Some(limit), Some(began)) = (budget, started)
                 && !self.unsent.is_empty()
@@ -825,8 +834,8 @@ impl Rails {
         if self.placed.provinces.is_empty() && self.placed.end > 0 {
             self.placed = Placed::default();
         }
-        if moved {
-            target.publish(&self.placed.runs)?;
+        if moved && !target.publish(&self.placed.runs)? {
+            self.unpublished = true;
         }
         Ok(())
     }

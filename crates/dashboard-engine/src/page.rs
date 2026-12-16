@@ -592,6 +592,10 @@ impl Page {
         self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.due()).reduce(f32::min)
     }
 
+    pub fn scrolling(&self) -> bool {
+        self.widgets.iter().any(|w| !self.hidden.contains(&w.placement().key) && w.scrolling())
+    }
+
     pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
         let hosted = &self.widgets[widget];
         let at = hosted.placement().view.sides().iter().position(|read| read.dataset.name == dataset.name)?;
@@ -1009,7 +1013,7 @@ impl Page {
             }
             let heavy = tasks.iter().filter(|task| task.heavy && task.admitted).count();
             let restoring = tasks.iter().any(|task| task.restore);
-            if tasks.len() <= 1 || (heavy == 0 && !restoring && tasks.len() < 16) || job_priority::usable_processors() <= 1 {
+            if tasks.len() <= 1 || (heavy <= 1 && !restoring) || job_priority::usable_processors() <= 1 {
                 return tasks.into_iter().map(run_one).collect();
             }
             let done: Vec<Done> = match update_pool() {
@@ -1424,7 +1428,7 @@ impl Task<'_> {
 }
 
 fn admit_within(tasks: &mut [Task<'_>], room: u64) {
-    const MAX_HEAVY_PER_FRAME: usize = 16;
+    const MAX_HEAVY_PER_FRAME: usize = 64;
     let mut heavy: Vec<_> = tasks.iter_mut().filter(|task| task.heavy && task.admitted && !task.widget.in_flight()).collect();
     heavy.sort_unstable_by_key(|task| (task.last_admitted, task.since, task.index));
     let mut admitted = 0;

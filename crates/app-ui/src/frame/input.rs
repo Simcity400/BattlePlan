@@ -1753,28 +1753,47 @@ fn page_name_field(ui: &mut egui::Ui, kit: &Kit, app_ref: &app_state::app::App, 
 
 fn scroll(ui: &mut egui::Ui, kit: &Kit, frame: &mut Frame, laid: &Laid) {
     let c = &kit.c;
-    for (name, area, offset, step) in [
-        ("page list", laid.pages, &mut frame.scroll.pages, c.nav_child_height + c.side_nav_gap),
-        ("campaign list", laid.library, &mut frame.scroll.library, c.lib_row_height + c.lib_list_gap),
+    let dt = ui.input(|input| input.stable_dt);
+    let eps = scene_style::scroll_eps(ui.ctx().pixels_per_point());
+    for (name, area, offset, target, started, step) in [
+        ("page list", laid.pages, &mut frame.scroll.pages, &mut frame.scroll.pages_target, &mut frame.scroll.pages_started, c.nav_child_height + c.side_nav_gap),
+        ("campaign list", laid.library, &mut frame.scroll.library, &mut frame.scroll.library_target, &mut frame.scroll.library_started, c.lib_row_height + c.lib_list_gap),
     ] {
-        let Some((region, extent)) = area else { continue };
+        let Some((region, extent)) = area else {
+            *target = *offset;
+            *started = false;
+            continue;
+        };
         let end = (extent - region.height()).max(0.0);
-        let from = offset.clamp(0.0, end);
-        let Some(rail) = widget_core::list::Rail::down(region, from, end, &kit.frame) else {
-            *offset = from;
+        let mut smooth = widget_core::list::SmoothScroll { current: *offset, target: *target, started: *started };
+        smooth.clamp(end);
+        let Some(rail) = widget_core::list::Rail::down(region, smooth.current, end, &kit.frame) else {
+            smooth.jump(0.0, end);
+            *offset = smooth.current;
+            *target = smooth.target;
+            *started = smooth.started;
             continue;
         };
         let id = egui::Id::new(name);
         let hit = rail.track.with_x(region.x1, rail.track.x1);
         let response = ui.interact(egui_rect(hit), id, egui::Sense::DRAG).on_hover_cursor(egui::CursorIcon::Grab);
-        let mut next = from;
         if let Some(dragged) = kit_ui::rail_offset(&response, &rail, egui::Pos2::ZERO) {
-            next = dragged;
+            smooth.jump(dragged, end);
         } else if ui.rect_contains_pointer(egui_rect(region.with_x(region.x0, hit.x1))) {
-            next -= ui.input(|input| kit_ui::wheel_delta(input, step, region.height()).y);
+            let (sm, dir) = ui.input(|input| kit_ui::wheel_split(input, step, region.height()));
+            if sm.y.abs() > f32::EPSILON {
+                smooth.add_smooth(-sm.y, end);
+            }
+            if dir.y.abs() > f32::EPSILON {
+                smooth.add_direct(-dir.y, end);
+            }
         }
-        *offset = next.clamp(0.0, end);
-        if (*offset - from).abs() > f32::EPSILON {
+        let moved = smooth.tick(dt, end, kit.reduced, eps);
+        let changed = (smooth.current - *offset).abs() > f32::EPSILON || (smooth.target - *target).abs() > f32::EPSILON;
+        *offset = smooth.current;
+        *target = smooth.target;
+        *started = smooth.started;
+        if moved || changed || smooth.moving() {
             ui.ctx().request_repaint();
         }
     }
@@ -1788,6 +1807,8 @@ pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle,
     let next = if top < offset { top } else if bottom > offset + region.height() { bottom - region.height() } else { offset };
     let moved = (next - frame.scroll.pages).abs() > f32::EPSILON;
     frame.scroll.pages = next;
+    frame.scroll.pages_target = next;
+    frame.scroll.pages_started = false;
     moved
 }
 

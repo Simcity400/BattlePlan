@@ -236,14 +236,14 @@ impl Target for Counted {
         self.written += vertices.len();
     }
 
-    fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<()> {
+    fn publish(&mut self, runs: &[Range<u32>]) -> io::Result<bool> {
         self.runs = runs.to_vec();
-        Ok(())
+        Ok(true)
     }
 
-    fn bridges(&mut self, _bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<()> {
+    fn bridges(&mut self, _bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<bool> {
         self.bridges += 1;
-        Ok(())
+        Ok(true)
     }
 }
 

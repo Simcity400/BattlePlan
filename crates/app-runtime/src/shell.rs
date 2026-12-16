@@ -927,14 +927,13 @@ enum WheelOwner {
     Page,
 }
 
-fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, over: Option<app_state::layout::PlacementId>) -> Option<WheelOwner> {
+fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, over: Option<app_state::layout::PlacementId>, page_scrolling: bool) -> Option<WheelOwner> {
     let (owner, last) = held?;
-    if now_ms.saturating_sub(last) > gesture_ms {
-        return None;
-    }
     match owner {
-        WheelOwner::Widget(placement) if over != Some(placement) => None,
-        owner => Some(owner),
+        WheelOwner::Page if page_scrolling || now_ms.saturating_sub(last) <= gesture_ms => Some(WheelOwner::Page),
+        WheelOwner::Page => None,
+        WheelOwner::Widget(placement) if over == Some(placement) && now_ms.saturating_sub(last) <= gesture_ms => Some(WheelOwner::Widget(placement)),
+        WheelOwner::Widget(_) => None,
     }
 }
 
@@ -2772,8 +2771,7 @@ impl Shell {
         let dt = self.resting + input.dt;
         self.time += input.dt;
         self.renderer.set_clock(self.time);
-        let playing = self.app.sample().is_some_and(|sample| sample.playing);
-        self.renderer.set_page_cache_enabled(playing || self.dashboard.turning());
+        self.renderer.set_page_cache_enabled(true);
         engine_heap::collect_periodic();
         self.redraw = false;
         self.deadline = f64::INFINITY;
@@ -2801,7 +2799,15 @@ impl Shell {
         self.routing.typed_key = None;
         self.routing.shortcut_text = None;
         self.routing.copied_key = false;
+        let mut coalesced: Vec<egui::Event> = Vec::with_capacity(input.events.len());
         for event in input.events {
+            if matches!(event, egui::Event::PointerMoved(_)) && matches!(coalesced.last(), Some(egui::Event::PointerMoved(_))) {
+                *coalesced.last_mut().expect("non-empty") = event;
+            } else {
+                coalesced.push(event);
+            }
+        }
+        for event in coalesced {
             self.route(event);
         }
         if std::mem::take(&mut self.refreshes) > 0 {
@@ -2956,7 +2962,7 @@ impl Shell {
             let to_next = left.fract();
             self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
-        self.details_pass(location);
+        self.details_pass(location, dt);
         if let Some(after) = self.games.due() {
             self.due_for("game window tooltip", after.as_secs_f64());
         }
@@ -3211,7 +3217,7 @@ impl Shell {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
         });
-        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.measures.header, feed_counts.as_ref());
+        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.measures.header, feed_counts.as_ref(), self.chrome.scrolling());
         let tooltips = self.tooltips();
         let row_choices = self.row_choices();
         let aircraft_flags = self.aircraft_pass(header.as_ref());
@@ -3301,6 +3307,8 @@ impl Shell {
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
         if let Some(delay) = out.repaint {
             self.due_for("chrome repaint", delay);
+        } else if !self.chrome.scrolling() && (self.seen.pending_access_sync() || self.chrome.scrolled_this_frame()) {
+            self.due_for("scroll access sync", 0.0);
         }
         let mut queue = VecDeque::new();
         let mut lift = None;
@@ -5162,7 +5170,8 @@ impl Shell {
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let fades = if dt > 0.0 && !reduced { scene_controls::runtime::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let discrete_settle = self.first_frame_drawn && !clock.playing && !scrubbing;
+        let scrolling = self.chrome.scrolling() || self.chrome.scrolled_this_frame();
+        let discrete_settle = self.first_frame_drawn && !clock.playing && !scrubbing && !scrolling;
         let discrete_deadline = discrete_settle.then(|| std::time::Instant::now() + std::time::Duration::from_millis(45));
         let max_passes = if !self.first_frame_drawn {
             3
@@ -5215,7 +5224,7 @@ impl Shell {
                 } else {
                     self.answer_wait.unwrap_or_else(|| {
                         if clock.playing {
-                            std::time::Duration::from_millis(5)
+                            std::time::Duration::from_micros(1500)
                         } else if let Some(deadline) = discrete_deadline {
                             let rem = deadline.saturating_duration_since(std::time::Instant::now());
                             if pass > 0 { rem.max(std::time::Duration::from_millis(6)) } else { rem }
@@ -6533,12 +6542,11 @@ impl Shell {
                         let line = self.measures.battle_line;
                         if let Some(held) = self.battles.get_mut(id) {
                             let page = held.pane().map_or(line, |pane| pane.height());
-                            let dy = match unit {
-                                egui::MouseWheelUnit::Point => -delta.y * ppp,
-                                egui::MouseWheelUnit::Line => -delta.y * line,
-                                egui::MouseWheelUnit::Page => -delta.y * page,
-                            };
-                            held.scroll_by(dy);
+                            match unit {
+                                egui::MouseWheelUnit::Point => held.scroll_by(-delta.y * ppp),
+                                egui::MouseWheelUnit::Line => held.scroll_smooth_by(-delta.y * line),
+                                egui::MouseWheelUnit::Page => held.scroll_smooth_by(-delta.y * page),
+                            }
                             held.hover_pane(at);
                         }
                     }
@@ -6596,7 +6604,25 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn details_pass(&mut self, location: Location) {
+    pub(crate) fn any_scrolling(&self) -> bool {
+        self.chrome.scrolling()
+            || self.chrome.scrolled_this_frame()
+            || self.seen.pending_access_sync()
+            || self.chrome.chrome_scrolling()
+            || self.dashboard.scrolling()
+            || (self.details_shown() && (self.details.scrolling() || self.battles.scrolling() || self.leaders.scrolling()))
+    }
+
+    fn details_pass(&mut self, location: Location, dt: f64) {
+        let eps = scene_style::scroll_eps(self.pixels_per_point);
+        let detail_reduced = self.look.reduced || !self.details_shown();
+        let detail_scrolling = self.details.tick_scroll(dt as f32, detail_reduced, eps)
+            | self.battles.tick_scroll(dt as f32, detail_reduced, eps)
+            | self.leaders.tick_scroll(dt as f32, detail_reduced, eps);
+        if detail_scrolling {
+            self.due_for("detail scroll", 0.0);
+            self.redraw = true;
+        }
         if let Some(hour) = self.app.sample().map(|sample| sample.hour())
             && self.app.details().windows().iter().any(|window| window.clock == app_state::details::Clock::Playhead && window.hour != hour)
         {
@@ -6845,12 +6871,18 @@ impl Shell {
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
                 let step = self.measures.dossier_line;
-                let by = match unit {
-                    egui::MouseWheelUnit::Point => -delta.y * ppp,
-                    egui::MouseWheelUnit::Line => -delta.y * step,
-                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(step, |window| window.rect.h * ppp),
-                };
-                self.leaders.scroll_by(id, by);
+                match unit {
+                    egui::MouseWheelUnit::Point => {
+                        self.leaders.scroll_by(id, -delta.y * ppp);
+                    }
+                    egui::MouseWheelUnit::Line => {
+                        self.leaders.scroll_smooth_by(id, -delta.y * step);
+                    }
+                    egui::MouseWheelUnit::Page => {
+                        let page = self.app.details().window(id).map_or(step, |window| window.rect.h * ppp);
+                        self.leaders.scroll_smooth_by(id, -delta.y * page);
+                    }
+                }
                 self.redraw = true;
             }
             egui::Event::PointerGone => {
@@ -7051,7 +7083,7 @@ impl Shell {
         let Some((_, drag)) = self.routing.detail_scroll.filter(|(dragged, _)| *dragged == id) else { return false };
         let scroll = drag.offset(at);
         if let Some(held) = self.battles.get_mut(id) {
-            held.scroll_by(scroll - held.scroll);
+            held.scroll_to(scroll);
         } else if self.leaders.has(id) {
             self.leaders.scroll_to(id, scroll);
         } else {
@@ -7108,12 +7140,18 @@ impl Shell {
             egui::Event::PointerGone => self.redraw |= self.details.hover(None),
             egui::Event::MouseWheel { unit, delta, .. } => {
                 let line = self.measures.detail_row;
-                let by = match unit {
-                    egui::MouseWheelUnit::Point => -delta.y * ppp,
-                    egui::MouseWheelUnit::Line => -delta.y * line,
-                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(line, |window| window.rect.h * ppp),
-                };
-                self.details.scroll_by(id, by);
+                match unit {
+                    egui::MouseWheelUnit::Point => {
+                        self.details.scroll_by(id, -delta.y * ppp);
+                    }
+                    egui::MouseWheelUnit::Line => {
+                        self.details.scroll_smooth_by(id, -delta.y * line);
+                    }
+                    egui::MouseWheelUnit::Page => {
+                        let page = self.app.details().window(id).map_or(line, |window| window.rect.h * ppp);
+                        self.details.scroll_smooth_by(id, -delta.y * page);
+                    }
+                }
                 self.redraw = true;
             }
             egui::Event::Key { key, pressed: true, modifiers, .. } => self.detail_key(id, *key, *modifiers),
@@ -7192,7 +7230,18 @@ impl Shell {
             return;
         }
         self.chrome.note_input(std::slice::from_ref(&event));
-        if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = &event {
+        if let egui::Event::PointerMoved(at) = &event {
+            if !self.chrome.scrolling()
+                && matches!(self.routing.wheel, Some((WheelOwner::Page, _)))
+                && self.routing.pointer.is_some_and(|prev| prev.distance(*at) > 2.0)
+            {
+                self.routing.wheel = None;
+            }
+            self.routing.pointer = Some(*at);
+        } else if let egui::Event::PointerButton { pos: at, pressed, .. } = &event {
+            if *pressed {
+                self.routing.wheel = None;
+            }
             self.routing.pointer = Some(*at);
         }
         let routed = {
@@ -7438,6 +7487,14 @@ impl Shell {
                 self.redraw = true;
             }
             Surface::Map(n) => {
+                if n == 2
+                    && self.app.location() == Location::Analytics
+                    && matches!(event, egui::Event::MouseWheel { .. })
+                    && wheel_owner(self.routing.wheel, (self.time * 1000.0) as u64, self.measures.wheel_gesture_ms, None, self.chrome.scrolling()) == Some(WheelOwner::Page)
+                {
+                    self.widget_input(Surface::Dashboard, &event);
+                    return;
+                }
                 let here = match self.app.map_place() {
                     Some(MapSurface::Page) => n == 0 && self.app.location() == Location::Map,
                     Some(MapSurface::Widget(_)) => n == 2 && self.app.location() == Location::Analytics,
@@ -7580,7 +7637,7 @@ impl Shell {
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
                 let placement = focused.map(|over| self.dashboard.widgets()[over].placement);
-                let held = wheel_owner(self.routing.wheel, time_ms, self.measures.wheel_gesture_ms, placement);
+                let held = wheel_owner(self.routing.wheel, time_ms, self.measures.wheel_gesture_ms, placement, self.chrome.scrolling());
                 if held != Some(WheelOwner::Page)
                     && let Some(at) = self.routing.pointer
                     && let Some(over) = focused
@@ -7675,12 +7732,11 @@ impl Shell {
             && !used_wheel
             && self.app.expanded().is_none()
         {
-            let per = match unit {
-                egui::MouseWheelUnit::Point => 1.0,
-                egui::MouseWheelUnit::Line => self.measures.page_line / self.pixels_per_point,
-                egui::MouseWheelUnit::Page => self.central.height(),
-            };
-            self.chrome.scroll_by(-delta.y * per);
+            match unit {
+                egui::MouseWheelUnit::Point => self.chrome.scroll_by_direct(-delta.y),
+                egui::MouseWheelUnit::Line => self.chrome.scroll_by(-delta.y * (self.measures.page_line / self.pixels_per_point) * 1.35),
+                egui::MouseWheelUnit::Page => self.chrome.scroll_by(-delta.y * self.central.height()),
+            }
         }
         self.redraw = true;
         self.keep_table();
@@ -8319,13 +8375,13 @@ impl Shell {
 
     fn analytics_updating_for(&self, role: Role) -> Option<(Option<String>, String)> {
         let entry = self.analytics_refreshes.get(&role)?;
-        let reason = if entry.waiting {
-            app_details::native::ANALYTICS_WAITING
+        let (progress, reason) = if entry.waiting {
+            (Some("Another window is upgrading this save".to_owned()), app_details::native::ANALYTICS_WAITING.to_owned())
         } else {
-            app_details::native::ANALYTICS_UPDATING
-        }
-        .to_owned();
-        Some((None, reason))
+            let progress = entry.upgrade.progress.map(|fraction| format!("{}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as u32));
+            (progress, app_details::native::ANALYTICS_UPDATING.to_owned())
+        };
+        Some((progress, reason))
     }
 
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
@@ -9125,9 +9181,12 @@ impl Shell {
             }
         }
         let mut finished_refreshes = Vec::new();
+        let mut updated_roles = Vec::new();
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
+            let prev_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
+            let prev_waiting = entry.waiting;
             while let Some(signal) = next_refresh_signal(&entry.rx) {
                 match signal {
                     RefreshSignal::Waiting => {
@@ -9147,11 +9206,19 @@ impl Shell {
                 }
             }
             if changed {
+                let next_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
+                if done.is_none() && (next_pct != prev_pct || entry.waiting != prev_waiting) {
+                    updated_roles.push(role);
+                }
                 self.redraw = true;
             }
             if let Some(result) = done {
                 finished_refreshes.push((role, entry.from_revision.clone(), result));
             }
+        }
+        for role in updated_roles {
+            let updating = self.analytics_updating_for(role);
+            self.dashboard.set_analytics_updating(role, updating);
         }
         for (role, from_revision, result) in finished_refreshes {
             if let Some(entry) = self.analytics_refreshes.remove(&role)
@@ -10204,15 +10271,16 @@ mod tests {
     fn a_wheel_gesture_keeps_the_owner_it_started_with_until_it_pauses_or_leaves_the_widget() {
         use super::{WheelOwner, wheel_owner};
         let (chart, table) = (app_state::layout::PlacementId(1), app_state::layout::PlacementId(2));
-        assert_eq!(wheel_owner(None, 1_000, 350, Some(chart)), None, "a first turn has no owner yet");
+        assert_eq!(wheel_owner(None, 1_000, 350, Some(chart), false), None, "a first turn has no owner yet");
         let zooming = Some((WheelOwner::Widget(chart), 1_000));
-        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(chart)), Some(WheelOwner::Widget(chart)), "a chart zoomed to its limit keeps the wheel, so the page stays still");
-        assert_eq!(wheel_owner(zooming, 1_351, 350, Some(chart)), None, "after a pause the next turn is a new gesture");
-        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(table)), None, "over another widget the gesture is new");
+        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(chart), false), Some(WheelOwner::Widget(chart)), "a chart zoomed to its limit keeps the wheel, so the page stays still");
+        assert_eq!(wheel_owner(zooming, 1_351, 350, Some(chart), false), None, "after a pause the next turn is a new gesture");
+        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(table), false), None, "over another widget the gesture is new");
         let scrolling = Some((WheelOwner::Page, 1_000));
-        assert_eq!(wheel_owner(scrolling, 1_200, 350, Some(chart)), Some(WheelOwner::Page), "a page scroll passing over a chart keeps scrolling the page");
-        assert_eq!(wheel_owner(scrolling, 1_200, 350, None), Some(WheelOwner::Page));
-        assert_eq!(wheel_owner(scrolling, 1_400, 350, Some(chart)), None);
+        assert_eq!(wheel_owner(scrolling, 1_200, 350, Some(chart), true), Some(WheelOwner::Page), "a page scroll passing over a chart keeps scrolling the page");
+        assert_eq!(wheel_owner(scrolling, 1_500, 350, Some(chart), true), Some(WheelOwner::Page), "while the page is still gliding, wheel stays on the page");
+        assert_eq!(wheel_owner(scrolling, 1_200, 350, None, false), Some(WheelOwner::Page));
+        assert_eq!(wheel_owner(scrolling, 1_400, 350, Some(chart), false), None);
     }
 
     fn picker_still() -> super::MapStillHeld {
