@@ -19,7 +19,7 @@ use dashboard_text::{
 use dataset::definitions::Definitions;
 use edit::{Edit, LINE, Limits, SUPPORT, State};
 use game_base::designer_panels::{DIVISION, DivisionSource, DivisionStat, Panel};
-use native_land::template_stats::{self, Figures, Framed, Rows};
+use native_land::template_stats::{self, Figures, Framed, Ranged, Rows};
 use picker::{Entry, Know, Listed, Picker, Rules};
 use replay_data::rows::{DesignCountryModifierRow, LexicalTokenRow, Recorded, SubunitDesignRow, TableId, TemplateCell, TemplateGrid, TemplateLayout, TemplateSettings, TemplateSubunit, tables};
 use replay_frame::frame::DecodedFrame;
@@ -527,6 +527,12 @@ impl Editing<'_> {
         self.framed.figures(&template_stats::Template { subunits: &subunits, scope: raw.scope, owner: raw.owner, excluded: &raw.excluded, own })
     }
 
+    fn ranged(&mut self, layout: &TemplateLayout, own: &[u32]) -> Result<Ranged, String> {
+        let subunits = template_stats::grouped(layout);
+        let raw = self.raw;
+        self.framed.ranged(&template_stats::Template { subunits: &subunits, scope: raw.scope, owner: raw.owner, excluded: &raw.excluded, own })
+    }
+
     fn content_totals(&self, layout: &TemplateLayout) -> Option<[i64; 3]> {
         let sheets = self.sheets?;
         let mut totals = [0_i64; 3];
@@ -809,14 +815,15 @@ fn content_checks(content: Option<[i64; 3]>, raw: &Raw) -> [Result<(), String>; 
     std::array::from_fn(|at| content.filter(|totals| Some(totals[at]) == recorded[at]).map(|_| ()).ok_or_else(|| reasons[at].to_owned()))
 }
 
-fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Result<Figures, String>) {
+fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Result<Ranged, String>) {
     let own = editing.picked(edit, None);
-    let figures = grouped.clone().and_then(|()| editing.figures(layout, &own));
-    let totals = editing.totals(layout, figures.as_ref().ok());
+    let ranged = grouped.clone().and_then(|()| editing.ranged(layout, &own));
+    let figures = ranged.as_ref().map(|ranged| &ranged.figures);
+    let totals = editing.totals(layout, figures.ok());
     let [manpower, training, command_power] = editing.content.clone();
     let stats = Stats {
-        values: figures.as_ref().map(Figures::shown).map_err(Clone::clone),
-        width: figures.as_ref().map(|figures| fixed5(figures.width)).map_err(Clone::clone),
+        values: figures.map(Figures::shown).map_err(Clone::clone),
+        width: figures.map(|figures| fixed5(figures.width)).map_err(Clone::clone),
         manpower: manpower.and_then(|()| totals.manpower.map(|value| value.to_string()).ok_or_else(|| CONTENT_MANPOWER.to_owned())),
         training: training.and_then(|()| totals.training.map(|value| value.to_string()).ok_or_else(|| CONTENT_TRAINING.to_owned())),
         command_power: command_power.and_then(|()| totals.command_power.map(|raw| game_base::fixed5::format_fixed5(raw, true, 5)).ok_or_else(|| CONTENT_COMMAND_POWER.to_owned())),
@@ -827,7 +834,7 @@ fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout,
     let shown = [stats.manpower.is_ok(), stats.training.is_ok()];
     let now = [totals.manpower, totals.training];
     let stats = Stats { changes: std::array::from_fn(|at| now[at].zip(before[at]).filter(|_| shown[at])), ..stats };
-    (stats, figures)
+    (stats, ranged)
 }
 
 fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool, wanted: Wanted) -> Result<Made, GameWindowError> {
@@ -904,15 +911,15 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         (Some(editing), Some(layout)) => editing.edit_cost(None, layout, None),
         _ => Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned())),
     };
-    let (stats, figures) = match (editing.as_mut(), &layout) {
+    let (stats, ranged) = match (editing.as_mut(), &layout) {
         (Some(editing), Some(layout)) if edit.edited() => edited_stats(editing, &edit, layout, &grouped),
         (Some(editing), Some(layout)) => {
             let own = editing.picked(&edit, None);
-            (Stats::recorded(shown, hour, &template), grouped.clone().and_then(|()| editing.figures(layout, &own)))
+            (Stats::recorded(shown, hour, &template), grouped.clone().and_then(|()| editing.ranged(layout, &own)))
         }
         _ => (Stats::recorded(shown, hour, &template), Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned()))),
     };
-    let base = figures.as_ref().ok();
+    let base = ranged.as_ref().ok().map(|ranged| &ranged.figures);
     let mut stats = stats;
     if edit.edited() && editing.is_none() {
         stats.command_power = Err(NO_EDIT_COMMAND_POWER.to_owned());
@@ -930,7 +937,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         edited: edit.edited(),
         adjusters: adjusters_of(art, &template, layout.as_ref(), rows(&frame).map(|rows| (rows, raw.scope)), &sheets),
         resources: resources_of(&frame, layout.as_ref(), raw.scope, &sheets, cached_resource_db(&art.layers)),
-        production: figures.as_ref().map_err(Clone::clone).and_then(Figures::production),
+        production: ranged.as_ref().map_err(Clone::clone).and_then(Ranged::production),
         needs: needs_of(&frame, &raw, layout.as_ref(), read.shown.template),
         priorities: read.definitions.0.as_deref().ok_or_else(|| NO_DEFINITIONS.to_owned()).and_then(|definitions| definitions.define_i32("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_COUNT").map_err(|why| format!("{NO_PRIORITY_COUNT}: {why}"))),
         save,
@@ -2689,7 +2696,7 @@ mod tests {
         let template = template_stats::Template { subunits: &subunits, scope: OWN, owner: OWN, excluded: &[], own: &[7] };
         let estimate = |rosters: &[AvailableEquipmentVariantRow]| {
             let rows = Rows { designs: &designs, variants: &variants, lanes: &lanes, upgrades: &upgrades, modules: &[], rosters, features: &features, lexical: &lexical, links: &links };
-            Framed::new(Arc::new(Definitions::with_source(Arc::new(Defs))), rows).figures(&template).expect("the template computes").production()
+            Framed::new(Arc::new(Definitions::with_source(Arc::new(Defs))), rows).ranged(&template).expect("the template computes").production()
         };
         assert_eq!(
             estimate(&[roster(0, 0, older), roster(0, 1, newer), roster(2, 0, newer)]),
