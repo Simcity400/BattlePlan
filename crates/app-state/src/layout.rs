@@ -190,6 +190,20 @@ pub struct Placement {
     pub root: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<Stacked>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stacked {
+    pub view: String,
+    pub weight: u16,
+}
+
+impl Placement {
+    pub fn stacked(&self) -> Vec<Stacked> {
+        if self.stack.is_empty() { vec![Stacked { view: self.view.view.clone(), weight: STACK_WEIGHT }] } else { self.stack.clone() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +362,7 @@ pub enum Change {
     Reads(Reads),
     Table(crate::table::TableChoices),
     Folded(Vec<String>),
+    Stack(Vec<Stacked>),
     Settings(Box<Placement>),
     UseDefault(String),
 }
@@ -361,6 +376,8 @@ pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group 
 pub const OFF_THE_GRID: &str = "A widget must sit inside the page, with some width and at least one row.";
 pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
 pub const RANGE_ORDER: &str = "A date range ends after it starts.";
+pub const STACK_WEIGHT: u16 = 1000;
+pub const STACK_VIEWS: &str = "A widget stacks only views of its own kind, each once, every one given room.";
 
 impl Placement {
     pub fn check(&self) -> Result<(), Refusal> {
@@ -373,6 +390,10 @@ impl Placement {
         }
         if matches!(self.time, TimeMode::Range { from, to } if from > to) {
             return Err(Refusal::new(RANGE_ORDER));
+        }
+        let distinct: BTreeSet<&str> = self.stack.iter().map(|part| part.view.as_str()).collect();
+        if !self.stack.is_empty() && (self.stack.len() < 2 || distinct.len() != self.stack.len() || self.stack.iter().any(|part| part.weight == 0) || self.stack[0].view != self.view.view) {
+            return Err(Refusal::new(STACK_VIEWS));
         }
         Ok(())
     }
@@ -488,6 +509,7 @@ impl Catalogue {
             reads: Reads::Shown,
             table: Box::default(),
             folded: Vec::new(),
+            stack: Vec::new(),
         })
     }
 
@@ -686,6 +708,7 @@ impl Catalogue {
                 }
                 next.time = kept_time(next.time, &entry.times_for(&next.options));
                 next.view = view;
+                next.stack = Vec::new();
                 return Ok(self.fitted(next));
             }
             Change::Option(name, value) => {
@@ -726,6 +749,19 @@ impl Catalogue {
                 next.table = Box::new(table);
             }
             Change::Folded(folded) => next.folded = folded,
+            Change::Stack(stack) => {
+                let Some(top) = stack.first() else {
+                    next.stack = Vec::new();
+                    return Ok(next);
+                };
+                for part in &stack {
+                    self.view(&ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() }).ok_or_else(|| Refusal::new(STACK_VIEWS))?;
+                }
+                if top.view != next.view.view {
+                    next = self.one_change(&next, Change::View(ViewRef { kind: placement.view.kind.clone(), view: top.view.clone() }))?;
+                }
+                next.stack = if stack.len() > 1 { stack } else { Vec::new() };
+            }
             Change::Settings(settings) => {
                 let settings = *settings;
                 if settings.view != next.view {
@@ -734,7 +770,7 @@ impl Catalogue {
                 let followed: Vec<String> = self.view(&next.view).map(|entry| entry.options.iter().filter(|option| bound(option).is_some() && !settings.options.contains_key(&option.name)).map(|option| option.name.clone()).collect()).unwrap_or_default();
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value)).chain(followed.into_iter().map(Change::UseDefault));
                 next.preset = settings.preset;
-                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded)];
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded), Change::Stack(settings.stack)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change)?;
                     if changed != next {

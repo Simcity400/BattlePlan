@@ -18,6 +18,7 @@ use crate::factions::{FACTION, columns, key, link, text};
 pub const SECTION: ColumnSpec = ColumnSpec::new("section", CellKind::Text, "Which section of the card the row belongs to: rule or upgrade");
 pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::List, "Where the upgrade comes from, in parts: Shared doctrine, Shared programme, Faction minimum and its upgrade group, or the member and its upgrade group");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour when the rule or upgrade began, or why when it began is not recorded").label("Since");
+pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Value, "1 where the rule or upgrade's start was not seen, because it was already held when the branch's tables were first read or was first seen after hours they were not, so its since hour is not when it began; else 0").label("Held Before");
 
 pub const RULE_SECTION: &str = "rule";
 pub const UPGRADE_SECTION: &str = "upgrade";
@@ -28,11 +29,11 @@ pub const SINCE_UNRECORDED: &str = "It began in hours that were not recorded, so
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
-    version: 4,
+    version: 5,
     title: "Faction upgrades and rules",
     shape: Shape::Table,
     key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
-    columns: &[FACTION, SECTION, NAME, SUBTITLE, SINCE],
+    columns: &[FACTION, SECTION, NAME, SUBTITLE, SINCE, HELD_BEFORE],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -80,15 +81,20 @@ const STATUS_UPGRADES_ID: KeyId = (0, 0, 2, 0, 0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SinceState {
     Known(i32),
+    Opening(i32),
     UnrecordedStretch,
 }
 
 impl SinceState {
     fn cell(self) -> Cell {
         match self {
-            Self::Known(hour) => Cell::Value(Value::known(Fixed::from(hour))),
+            Self::Known(hour) | Self::Opening(hour) => Cell::Value(Value::known(Fixed::from(hour))),
             Self::UnrecordedStretch => Cell::Value(Value::NotRecorded(reason(SINCE_UNRECORDED))),
         }
+    }
+
+    fn held_before(self) -> Cell {
+        Cell::Value(Value::known(Fixed::from(i32::from(!matches!(self, Self::Known(_))))))
     }
 }
 
@@ -155,6 +161,10 @@ fn put_tracked(tracked: &(TrackVal, SinceState), w: &mut Writer) {
             w.u8(0);
             w.i64(i64::from(hour));
         }
+        SinceState::Opening(hour) => {
+            w.u8(1);
+            w.i64(i64::from(hour));
+        }
         SinceState::UnrecordedStretch => w.u8(2),
     }
 }
@@ -167,6 +177,7 @@ fn tracked_of(r: &mut Reader<'_>) -> Result<(TrackVal, SinceState), CodecError> 
     };
     let since = match r.u8()? {
         0 => SinceState::Known(hour_of(r)?),
+        1 => SinceState::Opening(hour_of(r)?),
         2 => SinceState::UnrecordedStretch,
         tag => return Err(CodecError::BadTag(tag)),
     };
@@ -550,7 +561,8 @@ impl FactionRules {
     fn since_for(&self, key: &TrackKey, val: &TrackVal, prev_complete: bool, fresh: bool, hour: i32) -> SinceState {
         match self.tracked.get(key) {
             Some((old, since)) if old == val => *since,
-            _ if prev_complete || (fresh && self.opening) => SinceState::Known(hour),
+            _ if prev_complete => SinceState::Known(hour),
+            _ if fresh && self.opening => SinceState::Opening(hour),
             _ => SinceState::UnrecordedStretch,
         }
     }
@@ -652,13 +664,13 @@ impl Fold for FactionRules {
                 let (name, name_key) = self.spelled_name(&tokens_in, token, RULE);
                 rows.insert(
                     (1, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell()], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])),
+                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell(), since.held_before()], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])),
                 );
             }
         } else {
             let why = String::from("The faction's rules were not read at this hour");
             let (name, name_key) = not_recorded(&why);
-            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
+            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
         }
 
         let mut upgrade_refusal: Option<String> = None;
@@ -687,7 +699,7 @@ impl Fold for FactionRules {
                 let fk = key(faction);
                 rows.insert(
                     (2, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_PROGRAMME.to_owned())]), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
+                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_PROGRAMME.to_owned())]), since.cell(), since.held_before()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
                 );
             }
         }
@@ -717,7 +729,7 @@ impl Fold for FactionRules {
                 let sub = subtitle_cell(&self.names, &self.definitions, |_| TextValue::Pending(reason(MEMBER_UNRECORDED)), &subtitle).unwrap_or(Cell::Empty);
                 rows.insert(
                     (3, faction, group, 0, 0),
-                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], NameKey::List(vec![name_key, subtitle])),
+                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell(), since.held_before()], NameKey::List(vec![name_key, subtitle])),
                 );
             }
         }
@@ -766,7 +778,7 @@ impl Fold for FactionRules {
                     let sub = subtitle_cell(&self.names, &self.definitions, |_| member_name(), &subtitle).unwrap_or(Cell::Empty);
                     rows.insert(
                         (4, faction, account, slot, group),
-                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], NameKey::List(vec![name_key, subtitle])),
+                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell(), since.held_before()], NameKey::List(vec![name_key, subtitle])),
                     );
                 }
             }
@@ -785,14 +797,14 @@ impl Fold for FactionRules {
                 let (name, name_key) = self.spelled_name(&tokens_in, token, DOCTRINE);
                 rows.insert(
                     (5, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_DOCTRINE.to_owned())]), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
+                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_DOCTRINE.to_owned())]), since.cell(), since.held_before()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
                 );
             }
         }
 
         if let Some(why) = upgrade_refusal {
             let (name, name_key) = not_recorded(&why);
-            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
+            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
         }
 
         self.tracked.retain(|key, _| next_tracked.contains_key(key));

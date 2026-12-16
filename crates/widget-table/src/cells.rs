@@ -236,6 +236,7 @@ impl CellCx<'_, '_> {
             Tone::Negative => self.ink(st.negative_mark),
             Tone::Grey | Tone::Muted => self.ink(st.tertiary_mark),
             Tone::Positive => self.ink(st.positive_mark),
+            Tone::Warning => self.ink(st.warning_mark),
             _ => self.ink(st.accent_mark),
         }
     }
@@ -458,8 +459,10 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         head = format!("{p} ");
     }
     let progress = crate::fit::progress(cc.model, cc.column);
-    if progress && let Some(fill) = progress_fill(f.bar, f.value.value()) {
-        let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
+    let percent = cc.model.rows.cell(cc.row, cc.column).figure().and_then(|own| own.format.as_ref()).is_none_or(widget_core::Format::is_percent);
+    if progress && percent && let Some(fill) = progress_fill(f.bar, f.value.value()) {
+        let printed = crate::fit::drawn(cc.model, (cc.row, cc.column), v, f.value.value(), &cc.col.form);
+        let figure = cc.cx.text.width(&printed, &cc.cx.ty(cc.figure_font()));
         let room = right_edge - left - figure - st.bar_gap;
         let tw = if cc.col.reach.is_infinite() { (right_edge - left - cc.col.slot.max(figure) - st.bar_gap).floor() } else { st.track_width.min(room) };
         if tw >= st.track_min_width {
@@ -483,7 +486,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let colour = match f.mark {
             Some(Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
             Some(tone) => cc.fill_tone(tone),
-            None => cc.fill_tone(Tone::Accent),
+            None => cc.fill_tone(cc.model.look(cc.column).tone),
         };
         let end = if cc.col.reach.is_infinite() { (right - cc.col.notes - cc.col.slot - st.bar_gap).floor() } else { (right_edge - cc.col.slot - st.bar_gap).floor() };
         let span = (end - left).clamp(0.0, cc.col.reach).min(cc.col.span);

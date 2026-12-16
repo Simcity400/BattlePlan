@@ -663,6 +663,10 @@ fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_wi
     let resistance = model.column("resistance").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_data::Direction::Descending)), "the most resisted state first");
     assert!(!model.look(model.column("occupier").unwrap()).hideable, "who holds the state stays in sight when the table narrows");
+    let look = |key: &str| model.look(model.column(key).unwrap()).clone();
+    assert_eq!(model.spec().bars, widget_models::table::BarsMode::All, "resistance and compliance both draw their bars, whichever column is sorted");
+    assert_eq!((look("resistance").tone, look("compliance").tone), (widget_models::table::Tone::Warning, widget_models::table::Tone::Accent), "resistance in the warning yellow, compliance in the accent blue");
+    assert!(look("resistance").bars && look("compliance").bars && !look("garrison").bars, "the garrison is a plain figure, so only the two shares carry bars");
     assert_eq!(model.len(), 12);
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
     let row = model.rows().position(&RowKey::from("state#6")).unwrap();

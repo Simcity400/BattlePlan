@@ -496,7 +496,7 @@ fn with_hover_facts(table: Table, r: &Read2<'_>, w: &Widget) -> Table {
 const ABOVE_TYPE: &[Col] = &[Col::Figure("value"), Col::Family("part:")];
 const AT_TYPE: &[Col] = &[Col::Figure("value"), Col::Figure("other"), Col::Figure("per-unit"), Col::Figure("new"), Col::Figure("conversions"), Col::Text("main")];
 const AT_DESIGNS: &[Col] = &[Col::Figure("value"), Col::Text("main")];
-const LOOK_ABOVE: TableLook = TableLook { who: "Country", countries: true, shown: ABOVE_TYPE, sort: Some(("value", Direction::Descending)), ranked: true, absent: ABSENT, missing: "Produced models were not read", empty: "No Production", noun: None, words: &[] };
+const LOOK_ABOVE: TableLook = TableLook { who: "Country", countries: true, shown: ABOVE_TYPE, sort: Some(("value", Direction::Descending)), ranked: true, absent: ABSENT, missing: "Produced models were not read", empty: "No Production", noun: None, words: &[], tones: &[], every_bar: false };
 const LOOK_TYPE: TableLook = TableLook { shown: AT_TYPE, ..LOOK_ABOVE  };
 const LOOK_DESIGNS: TableLook = TableLook { shown: AT_DESIGNS, ..LOOK_ABOVE  };
 const LOOK_PERIOD: TableLook = TableLook { shown: &[Col::Figure("value")], ..LOOK_ABOVE  };

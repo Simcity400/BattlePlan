@@ -1,6 +1,5 @@
 {
  "frame": {
-  "companionRatio": 0.33333334,
   "headerHeight": 44,
   "headerPadLeft": 14,
   "headerPadRight": 8,
@@ -13,6 +12,7 @@
   "bodyPadX": 14,
   "bodyPadTop": 6,
   "bodyPadBottom": 6,
+  "firstLineY": 11,
   "stateIconDisc": 28,
   "stateMaxWidth": 360,
   "statePageRatio": 2,
@@ -315,7 +315,7 @@
    "normal": 24,
    "comfortable": 32
   },
-  "columnHeadHeight": 30,
+  "columnHeadHeight": 22,
   "subjectHeadHeight": 100,
   "subjectArtW": 84,
   "subjectArtH": 26,
@@ -502,6 +502,14 @@
     "selectedBand"
    ]
   },
+  "warningMark": {
+   "role": "state-caution",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
+  },
   "measureMark": {
    "role": "data-measure",
    "on": [
@@ -568,9 +576,7 @@
   "feedArtCompressedW": 48,
   "feedArtCompressedH": 38,
   "feedRowPadY": 6,
-  "feedDayWidth": 44,
   "feedChosenMinWidth": 120,
-  "feedDayGap": 6,
   "feedPartGap": 8,
   "feedTick": 12,
   "feedLeadChevron": 9,
@@ -581,8 +587,7 @@
   "feedCompressedMin": 230,
   "feedCardYearMin": 460,
   "feedChosenRatio": 0.38,
-  "feedTitleFont": "type-body-strong",
-  "feedDayFont": "type-label-strong"
+  "feedTitleFont": "type-body-strong"
  },
  "timeChart": {
   "yAxisWidth": 44,
@@ -804,7 +809,7 @@
   "stackedBarHeight": 14,
   "stackedReadoutMinWidth": 360,
   "stackedReadout": 84,
-  "headHeight": 24,
+  "headHeight": 20,
   "headFont": "type-label-strong",
   "headInk": {
    "role": "text-tertiary",
@@ -1208,7 +1213,8 @@
  },
  "meter": {
   "padX": 4,
-  "padY": 9,
+  "padTop": 1,
+  "padBottom": 9,
   "rowHeight": 30,
   "subRowHeight": 36,
   "compactRowHeight": 23,
@@ -1462,7 +1468,7 @@
   "flagW": 20,
   "flagH": 13,
   "flagGap": 6,
-  "headerHeight": 16,
+  "headerHeight": 20,
   "bodyGap": 4,
   "centreLabelHeight": 16,
   "centreLabelGap": 3,
@@ -1552,8 +1558,9 @@
   "padX": 2,
   "padTop": 3,
   "padBottom": 8,
-  "heroHeight": 94,
+  "heroHeight": 88,
   "sectionHeight": 30,
+  "sectionGap": 8,
   "meterHeight": 26,
   "flagColumn": 70,
   "flagW": 46,
@@ -1561,9 +1568,9 @@
   "flagTop": 8,
   "heroMinWidth": 120,
   "heroGap": 12,
-  "heroLabelY": 14,
-  "heroFigureY": 44,
-  "heroDeltaY": 72,
+  "heroLabelY": 8,
+  "heroFigureY": 38,
+  "heroDeltaY": 66,
   "triangleWidth": 7,
   "triangleHeight": 6,
   "triangleGap": 5,
@@ -1977,6 +1984,8 @@
  },
  "chrome": {
   "buttonHeight": 32,
+  "stackGrab": 8,
+  "stackLeastHeight": 96,
   "buttonSmallHeight": 28,
   "buttonPadX": 12,
   "buttonSmallPadX": 10,

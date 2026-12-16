@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::State;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Fixed, Format, Reason, TextValue, Value};
-use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
+use widget_models::table::{BarsMode, Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Beside, Options, Population};
@@ -38,11 +38,17 @@ pub struct TableLook {
     pub empty: &'static str,
     pub noun: Option<(&'static str, &'static str)>,
     pub words: &'static [(&'static str, &'static str)],
+    pub tones: &'static [(&'static str, Tone)],
+    pub every_bar: bool,
 }
 
 impl TableLook {
     fn word(&self, key: &str) -> Option<&'static str> {
         self.words.iter().find(|(column, _)| *column == key).map(|(_, word)| *word)
+    }
+
+    fn tone(&self, key: &str) -> Option<Tone> {
+        self.tones.iter().find(|(column, _)| *column == key).map(|(_, tone)| *tone)
     }
 }
 
@@ -126,6 +132,10 @@ fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>
     let column = if identity { column.keep() } else { column };
     let column = match look.word(spec) {
         Some(word) => column.inapplicable(word),
+        None => column,
+    };
+    let column = match look.tone(spec) {
+        Some(tone) => column.tone(tone),
         None => column,
     };
     match key {
@@ -437,6 +447,9 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
     }
     if let Some((one, many)) = look.noun {
         b.noun(one, many);
+    }
+    if look.every_bar {
+        b.bars(BarsMode::All);
     }
     if let Some(said) = said {
         b.foot_unit(said.basis);

@@ -516,6 +516,16 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
 }
 
 impl Geometry {
+    fn opening(self, lines: &[Line], body: Rect, cx: &Ctx<'_>) -> Self {
+        let st = &cx.styles.timeline;
+        let Some(first) = lines.first().filter(|_| self.top <= body.y0) else { return self };
+        let two = !first.heading && !first.inline && !self.compact && first.height > st.lane_height_compact;
+        let mid = f32::midpoint(first.height, 0.0);
+        let line = if two { mid - st.name_rise } else { mid };
+        let rows_top = self.top + cx.styles.frame.first_line_y - line;
+        Geometry { rows_top, viewport: (self.axis.y0 - rows_top).max(0.0), ..self }
+    }
+
     fn fitted(self, extent: f32, cx: &Ctx<'_>) -> Self {
         if extent >= self.viewport {
             return self;
@@ -861,6 +871,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let every = opened.is_some();
     let (mut lines, vis, extent, places, geo) = opened.unwrap_or_else(|| laid(false));
     let extent = if geo.inline && !geo.compact { inline_groups(model, &mut lines, cx) } else { extent };
+    let geo = geo.opening(&lines, body, cx);
     let frame = &cx.styles.frame;
     let tall = geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1);
     let label = geo.label.1 - geo.label.0;

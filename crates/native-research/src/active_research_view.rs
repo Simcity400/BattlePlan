@@ -9,7 +9,7 @@ use widget_data::{Fixed, Format, Text, TextValue, Value};
 use widget_models::meter::{MeterBuilder, MeterModel, Who};
 
 use crate::slots::{
-    COL_ART, COL_BANKED_DAYS, COL_DAYS_LEFT, COL_FOLDER_KEY, COL_FOLDER_NAME, COL_NAME, COL_PROGRESS, COL_READ_HOUR, COL_SLOT, COL_STATUS,
+    COL_ART, COL_BANKED_DAYS, COL_DAYS_LEFT, COL_FOLDER_KEY, COL_NAME, COL_PROGRESS, COL_READ_HOUR, COL_SLOT, COL_STATUS,
     DAYS_LEFT_NOT_RECORDED, FOLDERS, IDLE_NOT_APPLICABLE, PROGRESS_NOT_RECORDED, SLOTS, STATUS_IDLE, STATUS_RESEARCHING,
 };
 
@@ -46,7 +46,6 @@ struct Columns {
     banked: usize,
     read_hour: usize,
     folder_key: Option<usize>,
-    folder_name: Option<usize>,
 }
 
 impl Columns {
@@ -62,7 +61,6 @@ impl Columns {
             banked: at(COL_BANKED_DAYS)?,
             read_hour: at(COL_READ_HOUR)?,
             folder_key: state.table.column(COL_FOLDER_KEY),
-            folder_name: state.table.column(COL_FOLDER_NAME),
         })
     }
 }
@@ -157,8 +155,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     let _ = section;
 
     let hundred = Value::known(Fixed::integer(100));
-    for (index, key, cells) in slot_rows {
-        let slot = format!("Slot {}", index + 1);
+    for (_, key, cells) in slot_rows {
         let banked = cells[c.banked].value();
         match cells[c.status].text() {
             Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING => {
@@ -170,33 +167,23 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 let progress = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(PROGRESS_NOT_RECORDED)));
                 let days = cells[c.days_left].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DAYS_LEFT_NOT_RECORDED)));
                 let meter = b.meter(key, who, progress, hundred.clone()).note(days_note(&days));
-                let folder = c.folder_name.and_then(|col| cells[col].text());
                 let saved = banked_days(banked);
-                if let Some(amount) = saved.text().filter(|_| banked.and_then(Value::exact).is_some_and(|v| v > Fixed::ZERO)) {
-                    let meter = meter.sub(known(&format!("{slot} · {}", amount.as_str())));
-                    if let Some(folder) = folder {
-                        meter.fact("Folder", folder.clone());
-                    }
-                } else {
-                    let sub = match folder.and_then(TextValue::text) {
-                        Some(folder) => known(&format!("{slot} · {}", folder.as_str())),
-                        None => known(&slot),
-                    };
-                    meter.sub(sub).fact("Reserve", saved);
+                if saved.text().is_some() && banked.and_then(Value::exact).is_some_and(|v| v > Fixed::ZERO) {
+                    meter.sub(saved);
                 }
             }
             Some(TextValue::Known(t)) if t.as_str() == STATUS_IDLE => {
                 let who = Who::new(known(STATUS_IDLE));
                 let na = Value::NotApplicable(label(IDLE_NOT_APPLICABLE));
-                b.meter(key, who, na.clone(), na).sub(known(&slot)).note(banked_days(banked));
+                b.meter(key, who, na.clone(), na).note(banked_days(banked));
             }
             Some(TextValue::NotRecorded(why)) => {
                 let who = Who::new(TextValue::NotRecorded(why.clone()));
-                b.meter(key, who, Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone())).sub(known(&slot));
+                b.meter(key, who, Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()));
             }
             _ => {
                 let why = reason("This research slot's status was not recorded");
-                b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why)).sub(known(&slot));
+                b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why));
             }
         }
     }
@@ -272,7 +259,7 @@ mod tests {
         assert_eq!(m0.rows.cell(0, count_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Of 2 Slots"));
         assert_eq!(m0.rows.cell(0, caption_col), &Cell::Empty);
         assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
-        assert_eq!(m0.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 \u{00b7} Optics"));
+        assert_eq!(m0.rows.cell(1, sub_col), &Cell::Empty, "a researching slot's line is its technology alone, with no slot number or folder under it");
         assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"));
         assert_eq!(m0.rows.cell(2, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Idle"));
         assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 Days Banked"));
@@ -292,7 +279,7 @@ mod tests {
         assert!(m24.rows.cell(0, caption_col).text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("As of ")));
 
         let m25 = project_at(Some("KQA"), start + 25).unwrap();
-        assert_eq!(m25.rows.cell(row0, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 · 2.5 Days Banked"));
+        assert_eq!(m25.rows.cell(row0, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2.5 Days Banked"), "days banked while researching still show, without the slot number");
         assert_eq!(m25.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Day Left"));
     }
 }

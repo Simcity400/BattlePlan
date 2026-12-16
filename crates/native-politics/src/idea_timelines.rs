@@ -317,14 +317,15 @@ fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue, pain
     let _ = r;
 }
 
-fn spirit_sub(kind: TextValue, runs: &[Held]) -> (TextValue, Option<i32>) {
+fn spirit_sub(kind: TextValue, runs: &[Held]) -> Option<(TextValue, Option<i32>)> {
     if !matches!(kind, TextValue::Known(_)) {
-        return (kind, None);
+        return Some((kind, None));
     }
-    let Some(last) = runs.last() else { return (kind, None) };
+    let Some(last) = runs.last() else { return Some((kind, None)) };
     let (text, day) = match last.end {
         None => match last.since {
-            Since::Seen | Since::HeldBefore => (format!("Active since {}", format_day(last.start)), last.start),
+            Since::HeldBefore => return None,
+            Since::Seen => (format!("Active since {}", format_day(last.start)), last.start),
             Since::By => (format!("First seen {}, after a gap", format_day(last.start)), last.start),
         },
         Some(end) => match last.until {
@@ -332,7 +333,7 @@ fn spirit_sub(kind: TextValue, runs: &[Held]) -> (TextValue, Option<i32>) {
             Until::Unseen => (format!("Last recorded {}", format_day(end)), end),
         },
     };
-    (known_text(&text), Some(day))
+    Some((known_text(&text), Some(day)))
 }
 
 fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec<Held>, show_ended: bool, icons: bool) -> usize {
@@ -357,10 +358,12 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         let name = names.text(tag, idea, None, NAME_AT);
         let kind = names.text(tag, idea, None, KIND_AT);
         let art = names.art(tag, idea, None);
-        let (sub, day) = spirit_sub(kind, runs);
-        let mut lane = b.lane(&key, name.clone()).sub(sub).blank(known_text(NOT_ACTIVE));
-        if let Some(day) = day {
-            lane = lane.sub_days(day, None);
+        let mut lane = b.lane(&key, name.clone()).blank(known_text(NOT_ACTIVE));
+        if let Some((sub, day)) = spirit_sub(kind, runs) {
+            lane = lane.sub(sub);
+            if let Some(day) = day {
+                lane = lane.sub_days(day, None);
+            }
         }
         if let Some(art) = &art {
             lane = lane.icon(art.clone());

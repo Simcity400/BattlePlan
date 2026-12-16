@@ -431,6 +431,9 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
                     let tx = Tween::new(along(p).round(), along(later).round());
                     pen.rule(tx, (t0, t1), st.threshold_tick_width, cx.ink(st.threshold_tick));
                     pen.shows(Field::Tick(k), at);
+                    if let Some(figure) = tick.tip_row().figure() {
+                        pen.said.shows(tick.of(), figure.to_owned());
+                    }
                 }
             }
             None => {

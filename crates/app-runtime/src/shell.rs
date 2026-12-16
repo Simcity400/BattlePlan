@@ -1178,7 +1178,6 @@ pub struct Shell {
     raised: Option<app_state::layout::PlacementId>,
     reserved: Option<app_state::layout::PlacementId>,
     plate: Option<(app_state::layout::PlacementId, Option<widget_core::natural::Plate>)>,
-    silent: Option<app_state::layout::Placement>,
     room: Option<(app_state::layout::PlacementId, (u32, u32), u32)>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
@@ -1913,7 +1912,6 @@ impl Shell {
             lift: None,
             raised: None,
             reserved: None,
-            silent: None,
             plate: None,
             room: None,
             updates,
@@ -4812,40 +4810,54 @@ impl Shell {
         waits
     }
 
-    fn lent(&self, placement: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
-        let expanded = self.app.pages().placement(placement)?;
-        let drilling = self.dashboard.drilling(expanded.id).unwrap_or_default();
-        let shown = drilling.steps.last().and_then(|step| step.view.as_ref()).map_or_else(|| expanded.view.clone(), |sibling| app_state::layout::ViewRef { kind: expanded.view.kind.clone(), view: sibling.view.to_string() });
-        crate::catalogue::lent(self.app.pages().catalogue(), expanded, &shown, drilling.country(), crate::dashboard::COMPANION)
+    fn stacked_plates(&mut self, owner: app_state::layout::PlacementId, plate: Option<widget_core::natural::Plate>) {
+        self.dashboard.set_plate(owner, plate);
+        let parts = self.app.pages().placement(owner).map_or(0, |placement| placement.stack.len());
+        for at in 1..parts {
+            self.dashboard.set_plate(crate::dashboard::stacked(owner, at), plate.map(|_| widget_core::natural::Plate::Whole));
+        }
     }
 
-    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
-        use widget_core::natural::{Pane, Plate, Room};
+    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect, gap: f32) {
+        use widget_core::natural::{Plate, Room};
         let Some(expansion) = expansion else {
             self.plate = None;
-            self.silent = None;
             if let Some(old) = self.reserved.take() {
-                self.dashboard.set_plate(old, None);
+                self.stacked_plates(old, None);
             }
-            return None;
+            return;
         };
-        let lent = self.lent(expansion.placement).filter(|lent| self.silent.as_ref() != Some(lent));
-        if let Some(lent) = lent.as_ref().filter(|lent| self.reserved == Some(expansion.placement) && self.dashboard.says_nothing(lent.id)) {
-            self.silent = Some(lent.clone());
-        }
-        let lent = lent.filter(|lent| self.silent.as_ref() != Some(lent));
-        let room = Room::of((area.width(), area.height()), lent.is_some(), gap, &self.styles);
-        let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
-        let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
+        let stacked = self.app.pages().placement(expansion.placement).is_some_and(|placement| placement.stack.len() > 1);
+        let plate = if stacked {
+            Some(Plate::Whole)
+        } else {
+            let room = Room::of((area.width(), area.height()), gap, &self.styles);
+            let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
+            held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held))
+        };
         self.plate = Some((expansion.placement, plate));
-        let settled = expansion.grow >= 1.0 && expansion.others <= 0.0;
-        let given = plate;
         if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
-            self.dashboard.set_plate(old, None);
+            self.stacked_plates(old, None);
         }
-        self.dashboard.set_plate(expansion.placement, given);
+        self.stacked_plates(expansion.placement, plate);
         self.reserved = Some(expansion.placement);
-        given.and_then(Plate::reserve).filter(|(_, pane)| settled && *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
+    }
+
+    fn stack_panes(&self, rects: &mut BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>) -> Vec<app_state::layout::Placement> {
+        let catalogue = self.app.pages().catalogue();
+        let mut panes = Vec::new();
+        for placement in self.app.pages().placements().iter().filter(|placement| placement.stack.len() > 1) {
+            let Some(rect) = rects.get(&placement.id).copied() else { continue };
+            let Some(laid) = app_base::stack::lay(&placement.stack, rect, widget_core::natural::stack_least(&self.styles)) else { continue };
+            for (at, part) in laid.parts.iter().enumerate().skip(1) {
+                let id = crate::dashboard::stacked(placement.id, at);
+                let view = app_state::layout::ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() };
+                let Some(pane) = crate::catalogue::stacked(catalogue, placement, &view, id) else { continue };
+                rects.insert(id, part.rect);
+                panes.push(pane);
+            }
+        }
+        panes
     }
 
     fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {
@@ -4901,11 +4913,12 @@ impl Shell {
         let edit = crate::arrange::editing(&self.app);
         let expansion = self.chrome.expansion().filter(|expansion| edit.is_none() && base_rects.contains_key(&expansion.placement));
         let picking = matches!(edit, Some((_, app_state::pages::Panel::Picker { .. })));
-        let mut owned_rects = (expansion.is_some() || picking).then(|| base_rects.clone());
+        let stacks = self.app.pages().placements().iter().any(|placement| placement.stack.len() > 1);
+        let mut owned_rects = (expansion.is_some() || picking || stacks).then(|| base_rects.clone());
         let tile = expansion.and_then(|expansion| owned_rects.as_ref()?.get(&expansion.placement).copied());
         let (edge, offset) = (inset * ppp, self.dashboard.offset());
         let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset).round();
-        let companion = self.expanded_plate(expansion.filter(|_| tile.is_some()), full, inset * ppp);
+        self.expanded_plate(expansion.filter(|_| tile.is_some()), full, inset * ppp);
         let solo = if let Some(expansion) = expansion
             && let Some(rects) = owned_rects.as_mut()
             && let Some(tile) = tile
@@ -4914,12 +4927,12 @@ impl Shell {
             let viewport = scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1));
             let layout = scene_marks::Rect::from_size(viewport.x0, viewport.y0, full.width(), full.height());
             rects.insert(expansion.placement, layout);
-            if let Some((_, band)) = &companion {
-                rects.insert(crate::dashboard::COMPANION, *band);
-                self.dashboard.share_grow(expansion.placement, crate::dashboard::COMPANION);
-            }
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
+                let parts = self.app.pages().placement(expansion.placement).map_or(0, |placement| placement.stack.len());
+                for at in 1..parts {
+                    self.dashboard.raise(crate::dashboard::stacked(expansion.placement, at), &mut self.renderer);
+                }
             }
             Some(crate::dashboard::Solo { placement: expansion.placement, others: expansion.others, viewport })
         } else {
@@ -4964,12 +4977,17 @@ impl Shell {
             }
         }
         let mut clips = BTreeMap::new();
-        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if let Some((companion, _)) = &companion {
+        let panes = match owned_rects.as_mut() {
+            Some(rects) if stacks => self.stack_panes(rects),
+            _ => Vec::new(),
+        };
+        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if !panes.is_empty() && !picking {
             let mut list = self.app.pages().placements().to_vec();
-            list.push(companion.clone());
+            list.extend(panes);
             std::borrow::Cow::Owned(list)
         } else if picking {
             let mut list = self.app.pages().placements().to_vec();
+            list.extend(panes);
             for shown in self.chrome.catalogue_previews() {
                 if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
                     list.push(preview);
@@ -5085,7 +5103,7 @@ impl Shell {
                     presentation.over_time = self.app.pages().placement(*id).and_then(|entry| crate::catalogue::over_time(&entry.view)).map(|view| view.view);
                 }
             }
-            if let Some(presentation) = presentations.get_mut(&crate::dashboard::COMPANION) {
+            for (_, presentation) in presentations.iter_mut().filter(|(id, _)| crate::dashboard::stack_owner(**id).is_some()) {
                 presentation.pane = true;
                 presentation.icon = None;
                 presentation.expand = None;
@@ -7805,7 +7823,12 @@ impl Shell {
                     }
                 }
                 IntentAction::ChooseColumns => {
-                    if let Some(placement) = placement {
+                    let lifted = placement.and_then(app_base::stack::owner_of).and_then(|(owner, at)| {
+                        let stack = app_base::stack::moved(self.app.pages().placement(owner)?, at, 0);
+                        self.act(AppEvent::Frames(FramesEvent::Set(owner, app_state::layout::Change::Stack(stack))));
+                        Some(owner)
+                    });
+                    if let Some(placement) = lifted.or(placement) {
                         self.icon_menu = None;
                         app_base::table_choices::reveal_columns(self.chrome.context(), placement);
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings)));

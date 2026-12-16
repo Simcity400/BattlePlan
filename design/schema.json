@@ -222,7 +222,6 @@
  },
  "families": {
   "frame": [
-   "companionRatio",
    "headerHeight",
    "headerPadLeft",
    "headerPadRight",
@@ -235,6 +234,7 @@
    "bodyPadX",
    "bodyPadTop",
    "bodyPadBottom",
+   "firstLineY",
    "stateIconDisc",
    "stateMaxWidth",
    "statePageRatio",
@@ -540,6 +540,7 @@
    "accentMark",
    "positiveMark",
    "negativeMark",
+   "warningMark",
    "measureMark",
    "behindBarMark",
    "tertiaryMark",
@@ -560,9 +561,7 @@
    "feedArtCompressedW",
    "feedArtCompressedH",
    "feedRowPadY",
-   "feedDayWidth",
    "feedChosenMinWidth",
-   "feedDayGap",
    "feedPartGap",
    "feedTick",
    "feedLeadChevron",
@@ -573,8 +572,7 @@
    "feedCompressedMin",
    "feedCardYearMin",
    "feedChosenRatio",
-   "feedTitleFont",
-   "feedDayFont"
+   "feedTitleFont"
   ],
   "timeChart": [
    "yAxisWidth",
@@ -1031,7 +1029,8 @@
   ],
   "meter": [
    "padX",
-   "padY",
+   "padTop",
+   "padBottom",
    "rowHeight",
    "subRowHeight",
    "compactRowHeight",
@@ -1212,6 +1211,7 @@
    "padBottom",
    "heroHeight",
    "sectionHeight",
+   "sectionGap",
    "meterHeight",
    "flagColumn",
    "flagW",
@@ -1488,6 +1488,8 @@
   ],
   "chrome": [
    "buttonHeight",
+   "stackGrab",
+   "stackLeastHeight",
    "buttonSmallHeight",
    "buttonPadX",
    "buttonSmallPadX",

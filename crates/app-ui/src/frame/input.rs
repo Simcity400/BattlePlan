@@ -682,6 +682,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     side_icon_menu(&ctx, kit, shown.app, acts);
     sidebar_over_keys(ui, model, &laid);
     body_stops(ui, kit, shown, model, &laid, acts);
+    stack_dividers(&ctx, kit, shown, egui_rect(laid.main), acts);
     let sidebar = over.as_mut().unwrap_or(ui);
     slots(sidebar, &laid, model, shown, kit, acts, &mut look);
     scroll(sidebar, kit, frame, &laid);
@@ -748,6 +749,54 @@ pub fn widget_stop_id(placement: app_state::layout::PlacementId) -> egui::Id {
 
 pub fn map_stop_id() -> egui::Id {
     egui::Id::new("frame map stop")
+}
+
+pub const RESIZE_VIEWS: &str = "Resize Views";
+
+fn stack_dividers(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, main: egui::Rect, acts: &mut Vec<Act>) {
+    let state = shown.app;
+    if state.location() != Location::Analytics || crate::arrange::editing(state).is_some() || state.campaigns().shown().is_none() {
+        return;
+    }
+    let c = &kit.c;
+    let grab = c.stack_grab;
+    for spot in shown.spots {
+        let Some((owner, at)) = app_base::stack::owner_of(spot.placement) else { continue };
+        let (Some(top), Some(placement)) = (shown.spots.iter().find(|other| other.placement == owner), state.pages().placement(owner)) else { continue };
+        let Some(laid) = app_base::stack::lay(&placement.stack, scene_marks::Rect::new(top.rect.left(), top.rect.top(), top.rect.right(), top.rect.bottom()), c.stack_least_height) else { continue };
+        let line = spot.rect.top();
+        if !main.y_range().contains(line) {
+            continue;
+        }
+        let strip = egui::Rect::from_center_size(egui::pos2(spot.rect.center().x, line), egui::vec2(spot.rect.width(), grab));
+        let id = egui::Id::new(("stack divider", owner.0, at));
+        egui::Area::new(id).order(egui::Order::Middle).fixed_pos(strip.min).interactable(true).show(ctx, |ui| {
+            let (_, response) = ui.allocate_exact_size(strip.size(), egui::Sense::drag());
+            ctx.accesskit_node_builder(response.id, |node| {
+                node.set_role(Role::Splitter);
+                node.set_label(RESIZE_VIEWS);
+            });
+            let hot = response.hovered() || response.dragged();
+            if hot {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            let rest = if hot { egui::Stroke::new(c.control_stroke, kit.ink(c.primary_band)) } else { egui::Stroke::new(kit.hairline(), kit.ink(c.divider_line)) };
+            ui.painter().with_clip_rect(main).hline(spot.rect.x_range(), line, rest);
+            let pointer = response.interact_pointer_pos().map(|pos| pos.y);
+            if response.dragged()
+                && let Some(y) = pointer
+            {
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id)).with_clip_rect(main);
+                painter.hline(spot.rect.x_range(), y, egui::Stroke::new(c.control_stroke, kit.ink(c.primary_band)));
+            }
+            if response.drag_stopped()
+                && let Some(y) = pointer
+                && let Some(stack) = app_base::stack::resized(&laid, at.saturating_sub(1), y, c.stack_least_height)
+            {
+                app(acts, AppEvent::Frames(app_state::frame::FramesEvent::Set(owner, app_state::layout::Change::Stack(stack))));
+            }
+        });
+    }
 }
 
 fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, model: &Model, laid: &Laid, acts: &mut Vec<Act>) {

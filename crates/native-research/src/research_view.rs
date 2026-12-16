@@ -113,7 +113,7 @@ pub fn researching(name: &TextValue, progress: Option<&str>) -> TextValue {
     }
 }
 
-pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, BTreeMap<u32, String>) {
+pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, BTreeMap<u32, Value>) {
     let mut open_slots = BTreeSet::new();
     let mut progress_by_slot = BTreeMap::new();
     let Some(Side::Read(state)) = beside.of(&SLOTS) else {
@@ -139,13 +139,18 @@ pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, 
         if matches!(cells[status_col].text(), Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING)
             && let Some(val) = cells[progress_col].value()
             && val.measured().is_some()
-            && let Ok(formatted) = format_value(val, &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default())
         {
-            progress_by_slot.insert(slot_index, formatted.drawn);
+            progress_by_slot.insert(slot_index, val.clone());
         }
     }
     (open_slots, progress_by_slot)
 }
+
+fn live_text(progress: &Value) -> Option<String> {
+    format_value(progress, &PROGRESS_FORMAT, &FormatOptions::default()).ok().map(|formatted| formatted.drawn)
+}
+
+pub(crate) const PROGRESS_FORMAT: Format = Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS);
 
 pub(crate) fn across_loads(mut runs: Vec<Run>) -> Vec<Run> {
     runs.sort_by_key(|run| (run.key, run.start));
@@ -259,10 +264,10 @@ pub const READ: &str = "Read";
 pub const CATEGORY: &str = "Category";
 pub const NO_RESEARCH: &str = "No Research Recorded";
 pub const SAVED: &str = "Saved progress";
-const PROGRESS_UNREAD: &str = "Research progress was not recorded";
+pub(crate) const PROGRESS_UNREAD: &str = "Research progress was not recorded";
 
 fn progress_text(thousandths: i64) -> TextValue {
-    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).ok()) {
+    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &PROGRESS_FORMAT, &FormatOptions::default()).ok()) {
         Some(formatted) => known(&formatted.drawn),
         None => TextValue::NotRecorded(reason(PROGRESS_UNREAD)),
     }
@@ -551,7 +556,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let mut lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
         lane = match &now {
             Some((name, _, art)) => {
-                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str))).sub_names(name.clone());
+                let sub = lane.sub(researching(name, live_progress.get(&slot_index).and_then(live_text).as_deref())).sub_names(name.clone());
                 match art {
                     Some(art) => sub.sub_icon(art.clone()),
                     None => sub,
@@ -969,13 +974,16 @@ mod tests {
         let completed = table.column("completed").unwrap();
         let shown: Vec<String> = (0..table.len())
             .map(|row| match rows.cell(row, completed) {
-                widget_models::table::TableCell::Text(text, note) => {
-                    let text = text.text().map(|t| t.as_str().to_owned()).unwrap_or_default();
-                    note.as_ref().map_or_else(|| text.clone(), |note| format!("{text} \u{b7} {}", note.as_str()))
-                }
+                widget_models::table::TableCell::Figure(f) => format_value(&f.value, f.format.as_ref().unwrap_or(&Format::Progress), &FormatOptions::default()).map(|t| t.drawn).unwrap_or_default(),
                 other => format!("{other:?}"),
             })
             .collect();
+        let in_progress = (0..table.len()).find_map(|row| rows.cell(row, completed).figure().filter(|f| f.format != Some(Format::Date)).cloned());
+        assert!(in_progress.is_some_and(|f| f.value == Value::known(Fixed::from_i64(42_500, 3).unwrap())), "research in progress carries the slot's progress as a figure, which the table draws as a filled track");
+        assert!(table.look(completed).bars && table.columns()[completed].format == Format::Progress, "the Completed column is a progress column, so research in progress fills a bar as Active Research does");
+        assert!(table.spec().foot_unit.is_none(), "the table never says since when it counts: the recording's first day says nothing the dates do not");
+        let who = table.column("technology").unwrap();
+        assert!((0..table.len()).all(|row| matches!(rows.cell(row, who), widget_models::table::TableCell::Who(w) if w.sub.is_none())), "a technology's name stands alone, without its folder under it");
         assert_eq!(table.len(), 3, "every technology researched or in progress, once, and never a switched-away assignment: {shown:?}");
         assert!(shown.contains(&live), "research in progress reads the slots table's progress, under its Researching group: {shown:?}");
         let groups: Vec<&str> = table.spec().groups.iter().map(|g| &*g.key).collect();
@@ -983,7 +991,7 @@ mod tests {
         assert!(shown.contains(&format_day(11)) && shown.contains(&format_day(19)), "a finished one reads the day it was completed: {shown:?}");
         assert_eq!(table.spec().end_note.as_deref(), Some("2 Researched \u{b7} 1 In Progress"));
         let days = table.column("days").unwrap();
-        let guide_days = (0..table.len()).find(|&row| matches!(rows.cell(row, completed), widget_models::table::TableCell::Text(text, _) if text.text().is_some_and(|t| t.as_str() == format_day(19)))).map(|row| rows.cell(row, days).clone());
+        let guide_days = (0..table.len()).find(|&row| rows.cell(row, completed).figure().is_some_and(|f| f.value == Value::known(Fixed::integer(19)))).map(|row| rows.cell(row, days).clone());
         assert!(matches!(&guide_days, Some(widget_models::table::TableCell::Figure(f)) if f.value == Value::known(Fixed::integer(0))), "days count from where it started, exact there: {guide_days:?}");
         let started = table.column("started").unwrap();
         let started_texts: Vec<String> = (0..table.len()).filter_map(|row| match rows.cell(row, started) { widget_models::table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()), _ => None }).collect();

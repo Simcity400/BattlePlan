@@ -371,6 +371,33 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     assert_eq!(facts, want, "one column per label, in first-seen order");
     let orbital = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("orbital|0"))).unwrap();
     assert!(!orbital.rows.iter().any(|r| r.label == "Completed subdoctrines"), "a meter without the fact shows no row: {:?}", orbital.rows);
+    let unseen: Vec<String> = tip.lines().iter().map(|r| r.label.clone()).collect();
+    assert!(!unseen.iter().any(|l| ["Mastery", "Breakthrough", "Blitz", "A day"].contains(&l.as_str())), "the figure, the note and each tick drawn on the track are already on the row: {unseen:?}");
+    assert!(unseen.iter().any(|l| l == "Modern Blitzkrieg"), "a threshold at the track's end is not drawn as a tick, so the card still says it: {unseen:?}");
+}
+
+#[test]
+fn hovering_a_row_whose_card_only_repeats_it_shows_no_card() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |fact: bool| {
+        let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
+        b.figure(Figure::OfMax);
+        let m = b.meter("armour", Who::named("Armour"), known(124), known(200)).threshold(known(100), Some(text("Blitz")));
+        if fact {
+            let _ = m.fact("Origin", text("Imported"));
+        }
+        b.build().unwrap()
+    };
+    for (fact, card) in [(false, false), (true, true)] {
+        let mut p = panel((600.0, 200.0));
+        p.set_model(model(fact), None);
+        p.rebuild(&cx, Fades::NONE);
+        let armour = MeterTarget::Row(RowKey::from("armour"));
+        let at = (0..200).map(|y| Point::new(300.0, y as f32 + 0.5)).find(|&at| p.pick(at).is_some_and(|h| h.target == Target::Body(armour.clone()))).expect("Armour is drawn");
+        let _ = p.pointer_move(&cx, at);
+        assert_eq!(p.tooltip().is_some(), card, "with a fact the row does not draw: {fact}; a card that only repeats the name, figure and tick shows nothing");
+    }
 }
 
 #[test]
@@ -1172,7 +1199,7 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
         if first {
             b.meter("new", Who::named("Newcomer"), known(10), known(200));
         }
-        b.meter("armour", Who::named("Armour"), known(124), known(200));
+        let _ = b.meter("armour", Who::named("Armour"), known(124), known(200)).fact("Origin", text("Imported"));
         b.meter("air", Who::named("Air"), known(60), known(200));
         b.build().unwrap()
     };

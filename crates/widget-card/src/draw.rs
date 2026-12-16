@@ -557,7 +557,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let mut names = Vec::new();
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let band = lead_bar(geo, cx);
-    let bar = if i.meter.is_some() { st.lead_bar_gap + band } else { 0.0 };
+    let bar = st.lead_bar_gap + band;
     let block_h = slot.height - st.lead_pad_top - st.lead_pad_bottom - bar;
     let mid = st.lead_pad_top + f32::midpoint(block_h, 0.0);
     let mut x = slot.x0;

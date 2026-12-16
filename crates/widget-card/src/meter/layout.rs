@@ -277,9 +277,9 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         chips[last].as_mut().expect("a placed chip").last = true;
     }
     let extent = y;
-    let natural = widget_core::natural::Natural::size(st.pad_x + cx.styles.card.row_max_width + st.pad_x, extent + st.pad_y + st.pad_y);
-    let rows_top = body.y0 + st.pad_y;
-    let viewport = (body.height() - st.pad_y - st.pad_y).max(0.0);
+    let natural = widget_core::natural::Natural::size(st.pad_x + cx.styles.card.row_max_width + st.pad_x, extent + st.pad_top + st.pad_bottom);
+    let rows_top = body.y0 + st.pad_top;
+    let viewport = (body.height() - st.pad_top - st.pad_bottom).max(0.0);
     let frame = &cx.styles.frame;
     let (extent, _) = widget_core::list::stack(&mut tops, extent, viewport, frame.row_tighten);
     let (scroll, window) = {

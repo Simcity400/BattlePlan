@@ -27,6 +27,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Industrial Organisations",
     noun: Some(("Organisation", "Organisations")),
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 const UNSET: TableLook = TableLook { shown: &[Shown::Figure(SIZE.key), Shown::Figure(FUNDS.key), Shown::Figure(POINTS.key), Shown::Figure(TRAITS.key), Shown::Figure(COOLDOWN.key)], ..LOOK };

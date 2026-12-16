@@ -31,6 +31,8 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Operatives",
     noun: Some(("Operative", "Operatives")),
     words: &[("progress", "Max")],
+    tones: &[],
+    every_bar: false,
 };
 
 

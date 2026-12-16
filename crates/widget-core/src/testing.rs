@@ -958,7 +958,7 @@ mod tests {
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
         use crate::natural::{Plate, Room};
-        let room = Room { details: None, ..Room::of((1600.0, 860.0), false, 12.0, &styles) };
+        let room = Room { details: None, ..Room::of((1600.0, 860.0), 12.0, &styles) };
         let mut expanded: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
         expanded.set_body(Body::Picture);
         expanded.set_state(5);
@@ -1106,23 +1106,25 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_lent_as_a_pane_fills_it_up_to_a_square_down_a_tall_window_while_a_tile_keeps_its_height() {
+    fn a_stacked_views_chart_fills_the_share_the_player_gave_it_and_the_top_view_keeps_above_the_band_it_reserves() {
         bare_frame();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
         let text = MonoMeasure { em: 0.5 };
         let cx = Ctx::new(&tokens, &styles, &text, 90_005);
-        let laid = |pane: bool| {
+        let laid = |pane: bool, below: f32| {
             let mut panel: Panel<Charted> = Panel::new(FrameContent { pane, ..FrameContent::default() }, Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 2400.0));
             panel.set_body(Body::Picture);
+            panel.set_below(below);
             panel.set_model(crate::model::Valid::new(()).unwrap(), None);
             panel.rebuild(&cx, scene_marks::Fades::NONE);
             panel.rebuild(&cx, scene_marks::Fades::NONE);
             *panel.layout().expect("a laid body")
         };
-        let pane = laid(true);
-        assert!((pane.height() - 1600.0).abs() < 1.0, "a companion chart fills its pane as far as a square, so a pane beside a list holds no band under its chart, yet under a tall window it stops at its width, not 2,400 points down: {pane:?}");
-        assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
+        let (tile, pane) = (laid(false, 0.0), laid(true, 0.0));
+        assert!(tile.height() > 2000.0 && (pane.height() - tile.height()).abs() < 1.0, "a stacked view's chart fills the height the player gave it, as a tile does: {pane:?} beside {tile:?}");
+        let top = laid(false, 1200.0);
+        assert!(top.y1 <= 2400.0 - 1200.0 + 0.5 && top.height() > 900.0, "the top view of a stack lays its body above the band it keeps for the views under it: {top:?}");
     }
 
     struct Keyed;

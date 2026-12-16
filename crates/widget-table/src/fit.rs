@@ -341,10 +341,14 @@ fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = widg
     (0..model.rows.len()).filter(move |row| !own(row)).flat_map(move |row| model.rows.cell(row, column).shown_values().filter_map(widget_core::Value::measured))
 }
 
-fn row_form(model: &TableModel, row: usize, format: &widget_core::Format) -> Shared {
-    let values: Vec<widget_core::Fixed> = (0..model.columns().len())
-        .filter_map(|c| model.rows.cell(row, c).figure())
-        .filter(|f| f.format.as_ref() == Some(format))
+fn own_form(model: &TableModel, (row, column): (usize, usize), format: &widget_core::Format) -> Shared {
+    let same = |f: &&crate::model::Figure| f.format.as_ref() == Some(format);
+    let across = (0..model.columns().len()).filter_map(|c| model.rows.cell(row, c).figure()).filter(same);
+    let lone = across.clone().nth(1).is_none();
+    let decimals = !matches!(format, widget_core::Format::Date | widget_core::Format::ClockSeconds | widget_core::Format::Integer);
+    let down = (lone && decimals).then(|| (0..model.rows.len()).filter_map(move |r| model.rows.cell(r, column).figure()).filter(same)).into_iter().flatten();
+    let values: Vec<widget_core::Fixed> = across
+        .chain(down)
         .flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)])
         .flatten()
         .collect();
@@ -353,7 +357,7 @@ fn row_form(model: &TableModel, row: usize, format: &widget_core::Format) -> Sha
 
 pub(crate) fn drawn(model: &TableModel, (row, column): (usize, usize), text: &widget_core::format::Formatted, value: Option<&widget_core::Value>, form: &Shared) -> String {
     match model.rows.cell(row, column).figure().and_then(|f| f.format.as_ref()) {
-        Some(own) => printed(text, value, own, &row_form(model, row, own)),
+        Some(own) => printed(text, value, own, &own_form(model, (row, column), own)),
         None => printed(text, value, &model.columns()[column].format, form),
     }
 }
@@ -594,7 +598,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     };
     let sample = (measure != Measure::AtRest).then(|| drawn_sample(model, column, st.figure_sample_count as usize)).flatten().unwrap_or_else(|| widest_sample(&col.format));
     let content = match look.kind {
-        Kind::Figure if measure == Measure::AtRest && (progress(model, column) || look.bars && sorted == Some(column)) => widest(&sample) + st.track_width + st.bar_gap,
+        Kind::Figure if measure == Measure::AtRest && (progress(model, column) || look.bars && (sorted == Some(column) || model.spec().bars == BarsMode::All)) => widest(&sample) + st.track_width + st.bar_gap,
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
             let w = widest(&sample).max(cx.text.width(crate::facts::inapplicable(look), &figure));
@@ -1219,6 +1223,11 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     };
     let common = cols.iter().filter(|c| c.bars && c.reach.is_infinite()).map(usable).fold(f32::INFINITY, f32::min).floor();
     for col in cols.iter_mut().filter(|c| c.bars && c.reach.is_infinite()) {
+        col.span = common;
+    }
+    let resting: Vec<(usize, f32)> = cols.iter().filter(|c| c.bars && c.reach.is_finite()).map(|c| (c.column, usable(c) - widest_note(model, c.column, placed, cx))).filter(|&(_, room)| room >= st.track_min_width).collect();
+    let common = resting.iter().map(|&(_, room)| room).fold(f32::INFINITY, f32::min).min(st.behind_bar_max_width).floor();
+    for col in cols.iter_mut().filter(|c| resting.iter().any(|&(at, _)| at == c.column)) {
         col.span = common;
     }
     Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, buttons_over, natural: wish, room: width }

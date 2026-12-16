@@ -207,3 +207,30 @@ fn every_global_value_and_label_is_named_and_its_id_finds_it() {
         assert_eq!(WidgetDefaults::default().token(key), key.code_default());
     }
 }
+
+#[test]
+fn a_widget_stacks_views_of_its_own_kind_in_order_and_one_view_chosen_alone_unstacks_it() {
+    use crate::layout::{STACK_VIEWS, Stacked};
+    let entry = |kind: &str, at: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: ViewRef { kind: kind.into(), view: at.into() }, title: at.to_uppercase(), category: "Army".into(), least_rows: 4, size: Size { w: Share::new(4, 12), h: 8 }, options, times: vec![TimeKind::Follow], map: false };
+    let catalogue = Catalogue { views: vec![entry("army", "race", vec![top(10), choice("measure", &["men", "divisions"])]), entry("army", "lines", vec![top(10), choice("measure", &["men", "divisions"])]), entry("air", "main", vec![top(10)])], ..Catalogue::default() };
+    let race = catalogue.placement(&ViewRef { kind: "army".into(), view: "race".into() }, PlacementId(1), None).expect("a race places");
+    let part = |view: &str, weight: u16| Stacked { view: view.into(), weight };
+    let measured = catalogue.changed(&race, Change::Option("measure".into(), OptionValue::Choice("divisions".into()))).unwrap();
+    let both = catalogue.changed(&measured, Change::Stack(vec![part("race", 1000), part("lines", 500)])).unwrap();
+    assert_eq!((both.view.view.as_str(), both.stack.len()), ("race", 2), "the top of the stack is the view the header names");
+    assert_eq!(both.options.get("measure"), Some(&OptionValue::Choice("divisions".into())), "stacking keeps the widget's settings");
+    let flipped = catalogue.changed(&both, Change::Stack(vec![part("lines", 500), part("race", 1000)])).unwrap();
+    assert_eq!((flipped.view.view.as_str(), flipped.stack[1].view.as_str()), ("lines", "race"), "moving another view to the top makes it the one the header names");
+    assert_eq!(flipped.options.get("measure"), Some(&OptionValue::Choice("divisions".into())), "and the settings the views share carry over");
+    let alone = catalogue.changed(&flipped, Change::Stack(vec![part("race", 1000)])).unwrap();
+    assert_eq!((alone.view.view.as_str(), alone.stack.is_empty()), ("race", true), "a stack of one is that view alone, saved as no stack");
+    let chosen = catalogue.changed(&both, Change::View(ViewRef { kind: "army".into(), view: "lines".into() })).unwrap();
+    assert!(chosen.stack.is_empty(), "choosing a view outright shows it alone");
+    assert!(catalogue.changed(&race, Change::Stack(vec![part("race", 1000), part("main", 1000)])).is_err(), "a view of another kind never stacks");
+    let twice = Placement { stack: vec![part("race", 1000), part("race", 1000)], ..race.clone() };
+    assert_eq!(twice.check().err().map(|refusal| refusal.0), Some(STACK_VIEWS.to_owned()), "a view stacks once");
+    let pasted = catalogue.changed(&race, Change::Settings(Box::new(flipped.clone()))).unwrap();
+    assert_eq!(pasted.stack, flipped.stack, "pasting a widget's settings pastes its stack");
+    let saved = serde_json::to_string(&race).unwrap();
+    assert!(!saved.contains("stack"), "a widget showing one view saves no stack, so its file is as before: {saved}");
+}
