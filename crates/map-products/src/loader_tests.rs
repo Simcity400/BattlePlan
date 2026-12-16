@@ -450,7 +450,7 @@ fn standalone_and_staged_loader_witnesses_match_in_both_completion_orders() {
 #[test]
 fn shared_loader_preserves_missing_and_refused_file_errors_and_their_precedence() {
     let stack = fixture("product_loader_errors");
-    let layers = stack.layers(&["map/unitstacks.txt"]);
+    let layers = stack.layers(&["map"]);
     let missing = Loader::new(&layers).anchors(&layers).err().unwrap();
     let old_missing = content_reader_map::positions::read_unit_stacks(&layers).unwrap_err();
     assert_eq!(

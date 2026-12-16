@@ -711,7 +711,7 @@ fn coverage_policy_four_verifies_archive_event_tooltip_font_effect_and_volume_ro
 }
 
 #[test]
-fn overlay_replacement_removes_subdirectories_without_prefix_collisions() {
+fn overlay_replacement_hides_only_direct_children_without_prefix_collisions() {
     let mut effective = HashMap::new();
     let base = ["map/a", "map/sub/b", "maps/c", "common/a"].map(|path| path.as_bytes().to_vec());
     apply_overlay(&mut effective, 0, false, base.iter().map(Vec::as_slice), &[], None).unwrap();
@@ -732,6 +732,7 @@ fn overlay_replacement_removes_subdirectories_without_prefix_collisions() {
             .collect::<BTreeMap<_, _>>(),
         BTreeMap::from([
             (b"map/new".to_vec(), 1),
+            (b"map/sub/b".to_vec(), 0),
             (b"maps/c".to_vec(), 0),
             (b"common/a".to_vec(), 1)
         ])
@@ -996,6 +997,8 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
     assert_eq!(folded_path(&base, "no/such/dir.fnt").unwrap(), None);
     fs::create_dir_all(base.join("gfx/world")).unwrap();
     fs::write(base.join("gfx/world/extra.fnt"), b"base").unwrap();
+    fs::create_dir_all(base.join("gfx/world/deep")).unwrap();
+    fs::write(base.join("gfx/world/deep/kept.fnt"), b"below the replaced folder").unwrap();
     assert!(folded_path(&base, "GFX/WORLD/EXTRA.FNT").unwrap().is_some_and(|path| path.is_file()));
 
     let mut layers = ResolvedLayers {
@@ -1054,6 +1057,11 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         io::ErrorKind::NotFound
     );
     assert!(!replacing.uncovered_from_base("gfx/world/hoi.fnt").unwrap());
+    assert_eq!(
+        replacing.read_uncovered("gfx/world/deep/kept.fnt").unwrap(),
+        b"below the replaced folder"
+    );
+    assert!(replacing.uncovered_from_base("gfx/world/deep/kept.fnt").unwrap());
 
     assert_eq!(
         layers
@@ -1128,7 +1136,10 @@ fn descriptor_paths_list_nested_files_in_layer_order_and_honour_replace_path() {
         layers
             .descriptor_paths("gfx/particles", &[".asset", ".txt"])
             .unwrap(),
-        ["gfx/particles/new/n.asset"]
+        [
+            if folds_case { "gfx/Particles/deep/b.ASSET" } else { "gfx/particles/deep/b.ASSET" },
+            "gfx/particles/new/n.asset"
+        ]
     );
     assert!(covered("interface/w.gfx"));
     assert_eq!(
@@ -1166,13 +1177,23 @@ fn folder_fixtures_replace_directories_as_descriptors_do() {
             layers.paths().unwrap().collect::<BTreeSet<_>>(),
             BTreeSet::from([
                 b"common/other.txt".as_slice(),
-                b"common/units/c.txt".as_slice()
+                b"common/units/c.txt".as_slice(),
+                b"common/units/deep/b.txt".as_slice()
             ]),
             "{replace}"
         );
         assert_eq!(
             layers.read("common/units/c.txt").unwrap(),
             b"common/units/c.txt"
+        );
+        assert_eq!(
+            layers.read("common/units/deep/b.txt").unwrap(),
+            b"common/units/deep/b.txt",
+            "the game hides only the files directly in a replaced folder"
+        );
+        assert_eq!(
+            layers.read("common/units/a.txt").unwrap_err().kind(),
+            io::ErrorKind::NotFound
         );
         assert_eq!(
             layers.layers[1].replace_paths,

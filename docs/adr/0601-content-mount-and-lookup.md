@@ -32,6 +32,16 @@ An inventory digest covers the decoded bytes a passwordless open sees. Where adm
 
 [Archive reader](../../crates/content-reader-layers/src/content/physfs_zip.rs) · [Archive verification and overlay](../../crates/content-reader-layers/src/content.rs)
 
+## Hide only the files directly in a replaced folder
+
+A mod's `replace_path` hides the lower layers' files directly in the folder it names, and nothing in that folder's subfolders: `replace_path="common/decisions"` hides vanilla decisions but still loads `common/decisions/categories`. Folder names match whole path components in ASCII case. Every lookup, listing, effective file list, visual-mod presentation stack and fact pack applies this one rule.
+
+The game showed it on 16 Dec (v1.20.2.0.25c1, two launches with scratch user folders). A one-file mod filed a decision in `common/decisions/replacetest.txt` under the vanilla category `propaganda_efforts`, which `common/decisions/categories/00_decision_categories.txt` defines. With `replace_path="common/decisions"` alone, error.log reports the hidden vanilla decisions (`Invalid decision in has_active_timed_decision trigger: has_active_mission = TUR_etatism_crisis_2`) and no category error. Adding `replace_path="common/decisions/categories"` adds `Unknown category: propaganda_efforts` in the mod's file and 146 `Invalid Decision Category` lines.
+
+Recordings made before this rule hid whole subtrees, so their fact packs leave out the lower layers' files below a replaced folder. A pack cannot tell that omission from a file that never existed, and playback never takes facts from the installed game, so such a recording reads exactly as it did when it was made: the files it lacks stay absent and nothing is rewritten. A stack with a replacement path carries the rule's version in its context, and a played stack also its fact pack's fingerprint, because an older and a newer recording of one mod stack carry different files under the same layer hashes. Products cached under the older rule or from the other recording are rebuilt.
+
+[Replacement lookups and listings](../../crates/content-reader-layers/src/content.rs) · [Fact pack visibility](../../crates/content-reader-layers/src/content/facts.rs)
+
 ## Preserve script load order and definition ownership
 
 Archive paths use their original bytes for lookup, with lossy display text separate. Direct folder scans merge effective filenames in byte order and honour layer replacements. A scan of database files treats folder and extension case as native lookup does without letting folder casing change effective file order. Where the native reader opens a file itself, retain the native reader semantics rather than reconstructing them from a balanced tree. Debug output for a textual path remains stable for existing digests, while nontextual paths escape the original bytes.
