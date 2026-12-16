@@ -1611,6 +1611,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stats.files, 4);
+        let mut older = Pack::open(Arc::new(bytes.clone()), 0, stats.pack_bytes).unwrap();
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
         assert_eq!(opened.stats().0, 4);
         let options = ResolveOptions {
@@ -1658,6 +1659,51 @@ mod tests {
         crate::disk_cache::flush_async();
         let error = cached_mod(&partial.layers).unwrap_err();
         assert!(error.to_string().contains("mod withheld"), "{error}");
+        let LayerFacts::Carried(carried) = &older.layers[0].facts else {
+            unreachable!("the vanilla facts are carried")
+        };
+        let before_the_rule: Vec<(Vec<u8>, u32)> = carried
+            .paths()
+            .zip(carried.file_ids())
+            .filter(|(path, _)| *path != b"events/deeper/kept_below.txt")
+            .map(|(path, file)| (path.to_vec(), file))
+            .collect();
+        older.layers[0].facts = LayerFacts::Carried(
+            CarriedFiles::build(
+                before_the_rule.iter().map(|(path, file)| (path.as_slice(), *file)).collect(),
+                false,
+            )
+            .unwrap(),
+        );
+        older.fingerprint = Pack::compute_fingerprint(
+            &older.language,
+            older.exe_hash,
+            older.vanilla_hash,
+            older.bytes,
+            older.art_policy,
+            Err("none"),
+            &older.equipment,
+            &older.layers,
+            &older.files,
+            &older.chunks,
+        );
+        let older = super::super::playback(&identity, Ok(Arc::new(older)), &options).unwrap();
+        assert_eq!(
+            older.layers.read("events/deeper/kept_below.txt").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let cached_below = |layers: &ResolvedLayers| {
+            layers.set_cache_dir(&cache);
+            layers.cached_content("test", "below", 1, |layers| {
+                Ok(layers.read("events/deeper/kept_below.txt").is_ok())
+            })
+        };
+        assert!(cached_below(&playback.layers).unwrap());
+        crate::disk_cache::flush_async();
+        assert!(
+            !cached_below(&older.layers).unwrap(),
+            "a pack written before the direct-children rule keeps its nested files absent, whatever a newer pack of the same stack cached"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

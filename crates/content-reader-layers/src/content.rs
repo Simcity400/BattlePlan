@@ -3391,6 +3391,9 @@ impl ResolvedLayers {
         }
         if self.layers.iter().any(|layer| !layer.replace_paths.is_empty()) {
             context.update(b"replace-path-hides-direct-children/v1");
+            if let Some(facts) = self.layers.iter().find_map(|layer| layer.facts.as_ref()) {
+                context.update(&facts.pack.fingerprint());
+            }
         }
         let digests = crate::parallel::map(&self.layers, |layer| {
             let mut hash = blake3::Hasher::new();
