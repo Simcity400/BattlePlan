@@ -218,6 +218,9 @@ fn a_lower_bound_fills_its_recorded_part_and_draws_its_figure_and_a_plus() {
     assert!(!r.spoken.contains("3 days unread"), "and never speaks the reason: {}", r.spoken);
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|row| row.value == TipValue::Figure("30+".into())), "{:?}", tip.rows);
+    let track = |d: &Drawn| placed(&d.layout, "r").row.marks.iter().find_map(|mk| if let crate::meter::row::Mark::Track { rect, .. } = mk { Some(rect.height()) } else { None });
+    let open = draw_with(&kit, &kit.cx(), &m, None, &MeterState { every: true, ..MeterState::default() }, Rect::new(0.0, 0.0, 480.0, 120.0));
+    assert_eq!((track(&d), track(&open)), (Some(kit.styles.meter.track_height), Some(kit.styles.meter.track_open_height)), "an expanded meter draws its track at the open thickness, so it reads as a bar on a large plate rather than a hairline");
 }
 
 #[test]

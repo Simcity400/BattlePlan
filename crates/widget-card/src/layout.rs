@@ -581,7 +581,7 @@ fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let lines = cx.ty(st.lead_font).line_height + cx.ty(st.sub_font).line_height;
-    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + st.lead_bar_height + st.lead_pad_bottom).ceil()
+    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + draw::lead_bar(geo, cx) + st.lead_pad_bottom).ceil()
 }
 
 struct Prior<'a> {
@@ -762,7 +762,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
             let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
             let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::of(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
-                drawn.marks.extend(draw::profile_meter(model, next, key, span, cx));
+                drawn.marks.extend(draw::profile_meter(model, next, key, (span, state.every), cx));
             }
             (Some((rect, drawn)), Stamp::fresh())
         }

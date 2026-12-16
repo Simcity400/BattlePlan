@@ -263,7 +263,7 @@ impl CellCx<'_, '_> {
 
     fn track(&mut self, left: f32, width: f32, from: f32, to: f32, colour: Color) {
         let st = &self.cx.styles.table;
-        let h = st.track_height;
+        let h = if self.col.reach.is_infinite() { st.track_open_height } else { st.track_height };
         let y = (self.mid() - f32::midpoint(h, 0.0)).round();
         let radius = f32::midpoint(h, 0.0);
         self.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(left, y, width, h)), colour: self.ink(st.track_ground), radius, is_bar: false });
@@ -460,7 +460,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let progress = crate::fit::progress(cc.model, cc.column);
     if progress && let Some(fill) = progress_fill(f.bar, f.value.value()) {
         let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
-        let tw = st.track_width.min(right_edge - left - figure - st.bar_gap);
+        let room = right_edge - left - figure - st.bar_gap;
+        let tw = if cc.col.reach.is_infinite() { (right_edge - left - cc.col.slot.max(figure) - st.bar_gap).floor() } else { st.track_width.min(room) };
         if tw >= st.track_min_width {
             let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
             let later = cc.later_progress(fill);

@@ -138,6 +138,22 @@ fn ended_runs_end_in_a_cap_points_take_their_colour_and_spread_apart() {
     assert_eq!(diamonds.len(), 2);
     assert!(diamonds.iter().all(|(_, fill)| *fill == Paint::Series(1).resolve(&kit.tokens)), "a keyed event is drawn in its key's colour: {diamonds:?}");
     assert!((diamonds[1].0 - diamonds[0].0).abs() >= st.event_size * std::f32::consts::SQRT_2, "two events of one hour sit side by side, not over each other: {diamonds:?}");
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.lane("cmd", text("Command"));
+    b.run("cmd", "a", FIRST, None).label(text("First Army")).paint(Paint::Series(0));
+    b.lane("traits", text("Traits"));
+    for (k, day) in [300, 306, 312, 318, 0, 0, 0, 20].into_iter().enumerate() {
+        b.event("traits", &format!("t{k}"), FIRST + day * DAY).label(text(&format!("Trait {k}"))).paint(Paint::Series(1));
+    }
+    let close = b.build().unwrap().into_model();
+    let spread = draw(&kit, &close, 1200.0, 300.0);
+    let lane = spread.layout.placed(&RowKey::from("traits")).unwrap();
+    let mut xs: Vec<f32> = lane.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, .. } = mk { Some((p.at, centre.x)) } else { None })).map(|(at, dx)| spread.layout.to_panel(lane, Rect::new(at, 0.0, at, 0.0), true).x0 + dx).collect();
+    xs.sort_by(f32::total_cmp);
+    assert_eq!(xs.len(), 8);
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= st.event_size * std::f32::consts::SQRT_2 - 0.01), "events a few days apart in a chain all sit side by side, none over its neighbour, however the chain groups, and a cluster held inside the plot's edge never pushes into the next: {xs:?}");
+    let plot = spread.layout.geo.plot;
+    assert!(xs.iter().all(|&x| x - st.event_size * std::f32::consts::FRAC_1_SQRT_2 >= plot.0 - 0.5), "a cluster at the window's start stays inside the plot: {xs:?} from {}", plot.0);
     let war = l.placed(&RowKey::from("war")).unwrap();
     let flags: Vec<Rect> = war.head.iter().filter_map(|mk| if let Mark::Art { rect, .. } = mk { Some(*rect) } else { None }).collect();
     assert_eq!(flags.len(), 2);
