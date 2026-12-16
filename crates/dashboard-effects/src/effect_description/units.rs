@@ -223,6 +223,7 @@ impl Renderer<'_, '_, '_> {
         }
         if queued {
             cached = database.get(input);
+            selected = input;
         }
         if cached.is_none() && queued {
             let token = (self.scoped_value(input, scopes)? / 100_000) as u32;
