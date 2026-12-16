@@ -45,7 +45,7 @@ def _version_string(key: str, value: str) -> bytes:
     return _version_block(key, 1, len(encoded) // 2, encoded, [])
 
 
-def build_synthetic_version_info(version: str, product_name: str, original_filename: str = "battleplan.exe") -> bytes:
+def build_synthetic_version_info(version: str, product_name: str, original_filename: str = "battleplan.exe", description: str | None = None) -> bytes:
     core = version.split("-", 1)[0].split(".")
     nums = [int(core[i]) if i < len(core) else 0 for i in range(4)]
     ms = (nums[0] << 16) | nums[1]
@@ -53,7 +53,7 @@ def build_synthetic_version_info(version: str, product_name: str, original_filen
     fixed = struct.pack("<13I", 0xFEEF04BD, 0x00010000, ms, ls, ms, ls, 0x3F, 0x2 if "-" in version else 0, 0x00040004, 1, 0, 0, 0)
     entries = [
         _version_string("CompanyName", "BattlePlan"),
-        _version_string("FileDescription", "Campaign replays and analytics"),
+        _version_string("FileDescription", description or product_name),
         _version_string("FileVersion", version),
         _version_string("InternalName", original_filename),
         _version_string("OriginalFilename", original_filename),
@@ -248,9 +248,9 @@ def create_synthetic_dxc_zip(dest: Path) -> Path:
     return dest
 
 
-def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_resources: bool = True, subsystem: int = 2) -> Path:
+def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_resources: bool = True, subsystem: int = 2, app_description: str | None = None) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
-    def resources(file_name):
+    def resources(file_name, description):
         if not with_resources:
             return []
         manifest_xml = (ROOT / "crates" / "engine-heap" / "segment-heap.manifest").read_bytes()
@@ -258,7 +258,7 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
         return [
             (rpw.RT_ICON, 1, b"\x89PNG"),
             (rpw.RT_GROUP_ICON, 1, group_icon),
-            (rpw.RT_VERSION, 1, build_synthetic_version_info(version, f"BattlePlan ({label})", file_name)),
+            (rpw.RT_VERSION, 1, build_synthetic_version_info(version, f"BattlePlan ({label})", file_name, description)),
             (rpw.RT_MANIFEST, 1, manifest_xml),
         ]
 
@@ -267,7 +267,7 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
         subsystem=subsystem,
         direct_imports=["KERNEL32.dll", "USER32.dll", "VCRUNTIME140.dll"],
         delay_imports=["SHELL32.dll"],
-        resources=resources("battleplan.exe"),
+        resources=resources("battleplan.exe", app_description or f"BattlePlan ({label})"),
     )
     w2 = build_synthetic_pe(
         is_dll=False,
@@ -284,7 +284,7 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
         is_dll=False,
         subsystem=3,
         direct_imports=["KERNEL32.dll", "VCRUNTIME140.dll"],
-        resources=resources("battleplan-cli.exe"),
+        resources=resources("battleplan-cli.exe", f"BattlePlan CLI ({label})"),
     )
     (dest / "collector.dll").write_bytes(w3)
     (dest / "battleplan-cli.exe").write_bytes(w11)

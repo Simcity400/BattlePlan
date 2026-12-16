@@ -118,7 +118,7 @@ def scan_tree(root: Path) -> tuple[dict[str, Path], list[str]]:
 RESOURCED = ("W1", "W11")
 
 
-def resource_problems(label: str, file_name: str, rsrc: dict, manifest: dict) -> list[str]:
+def resource_problems(label: str, file_name: str, display_name: str, rsrc: dict, manifest: dict) -> list[str]:
     """How a program's embedded heap manifest, icon and version resource differ from the release's."""
     problems = []
     manifest_rsrc = rsrc.get("manifest")
@@ -138,6 +138,7 @@ def resource_problems(label: str, file_name: str, rsrc: dict, manifest: dict) ->
     strings = ver.get("strings", {})
     for key, expected in (
         ("ProductName", f"BattlePlan ({manifest['channel_label']})"),
+        ("FileDescription", f"{display_name} ({manifest['channel_label']})"),
         ("OriginalFilename", file_name),
         ("FileVersion", manifest["version"]),
         ("ProductVersion", manifest["version"]),
@@ -178,7 +179,7 @@ def audit_pe_file(
     if entry_id == "W1" and require_gui_subsystem and pe_info["subsystem"] != "gui":
         problems.append(f"W1 ({path.name}): PE subsystem is {pe_info['subsystem']}, expected gui")
     if entry_id in RESOURCED and require_resources:
-        problems.extend(resource_problems(f"{entry_id} ({path.name})", path.name, pe_info.get("resources", {}), manifest))
+        problems.extend(resource_problems(f"{entry_id} ({path.name})", path.name, spec_entry["display_name"], pe_info.get("resources", {}), manifest))
     return pe_info, problems
 
 
