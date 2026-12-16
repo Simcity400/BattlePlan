@@ -1193,8 +1193,10 @@ impl<'r> Rows<'r> {
                 }
             },
             (Way::Fresh, Some(mut kept)) => {
-                kept.run = run;
-                kept.built = hour;
+                if kept.store.is_none() {
+                    kept.run = run;
+                    kept.built = hour;
+                }
                 kept.fill_hour(hour, read, false, work).map_err(assembled)?;
                 kept
             }
