@@ -454,12 +454,12 @@ fn organisation_scripts_readable() -> Result<(), String> {
     })
 }
 
-fn trait_catalog(layers: &ResolvedLayers) -> Result<Arc<mio_traits::Catalog>, String> {
+pub(crate) fn trait_catalog(layers: &ResolvedLayers) -> Result<Arc<mio_traits::Catalog>, String> {
     organisation_scripts_readable()?;
     mio_traits::cached(layers)
 }
 
-fn cached_organisation_database(
+pub(crate) fn cached_organisation_database(
     layers: &ResolvedLayers,
 ) -> Result<Arc<OrganisationDatabase>, String> {
     organisation_scripts_readable()?;

@@ -1108,7 +1108,7 @@ fn compare_leaders(
     );
     report.limitation("the unit leader save writer and the army leader save writer omit the active formation reference. The army writer's optional formation token reads a distinct reference. Saved group membership cannot certify the exact active reference used by ability late-join and communications gates; a matched-hour native comparison remains necessary",
         "UnitLeaders.formation_reference");
-    report.limitation("the army leader writer writes the command power an army paid for its headquarters (CArmyLeader +0x1070) only while its deployed flag is set, under a token whose save key this reader does not map, and writes nothing for an army still deploying; the value the division designer's Save label sums needs a matched-hour native comparison",
+    report.limitation("the army leader writer writes the command power an army paid for its headquarters only while its deployed flag is set, under a token whose save key this reader does not map, and writes nothing for an army still deploying; the value the division designer's Save label sums needs a matched-hour native comparison",
         "UnitLeaders.deployment_command_power");
     Ok(unrepresented)
 }

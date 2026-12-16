@@ -228,8 +228,13 @@ pub enum UpgradeSave {
     Save,
 }
 
-pub fn upgrade_save(raisable: &Result<bool, String>, arms_against_tyranny: &Result<bool, String>, cost: &Result<i64, String>) -> Result<UpgradeSave, String> {
-    let priced = match raisable {
+pub fn upgrade_save(raisable: &Result<bool, String>, company: &Result<bool, String>, arms_against_tyranny: &Result<bool, String>, cost: &Result<i64, String>) -> Result<UpgradeSave, String> {
+    let named = match (raisable, company) {
+        (Ok(true), _) | (_, Ok(true)) => Ok(true),
+        (Ok(false), Ok(false)) => Ok(false),
+        (Err(why), _) | (_, Err(why)) => Err(why.clone()),
+    };
+    let priced = match &named {
         Ok(true) => true,
         Ok(false) => arms_against_tyranny.clone()?,
         Err(why) => {
@@ -242,7 +247,7 @@ pub fn upgrade_save(raisable: &Result<bool, String>, arms_against_tyranny: &Resu
     if !priced {
         return Ok(UpgradeSave::Rename);
     }
-    match (cost, raisable) {
+    match (cost, &named) {
         (Ok(cost), _) if *cost > 0 => Ok(UpgradeSave::Save),
         (_, Ok(true)) => Ok(UpgradeSave::Save),
         (Ok(_), Ok(false)) => Ok(UpgradeSave::Rename),
@@ -1253,15 +1258,19 @@ mod tests {
         use UpgradeSave::{Rename, Save};
         let (yes, no): (Result<bool, String>, Result<bool, String>) = (Ok(true), Ok(false));
         let unknown: Result<bool, String> = Err("the design company's bonuses".to_owned());
-        assert_eq!(upgrade_save(&no, &no, &Ok(500_000)), Ok(Rename), "a design no upgrade can raise, without Arms Against Tyranny, can only be renamed");
-        assert_eq!(upgrade_save(&yes, &no, &Ok(0)), Ok(Save), "one that can be raised saves, for nothing while unedited");
-        assert_eq!(upgrade_save(&yes, &no, &Err("cost".to_owned())), Ok(Save), "with its cost left blank when unknown");
-        assert_eq!(upgrade_save(&no, &yes, &Ok(500_000)), Ok(Save), "with Arms Against Tyranny a priced edit saves");
-        assert_eq!(upgrade_save(&no, &yes, &Ok(0)), Ok(Rename), "and a free one renames, the name box holding the design's own name");
-        assert!(upgrade_save(&unknown, &no, &Ok(0)).is_err(), "a fact the label turns on is named");
-        assert_eq!(upgrade_save(&unknown, &yes, &Ok(100_000)), Ok(Save), "a priced edit saves whatever it turns on");
-        assert!(upgrade_save(&unknown, &yes, &Ok(0)).is_err());
-        assert!(upgrade_save(&no, &Err("features".to_owned()), &Ok(0)).is_err());
+        assert_eq!(upgrade_save(&no, &no, &no, &Ok(500_000)), Ok(Rename), "a design no upgrade can raise and its company would not change, without Arms Against Tyranny, can only be renamed");
+        assert_eq!(upgrade_save(&yes, &no, &no, &Ok(0)), Ok(Save), "one that can be raised saves, for nothing while unedited");
+        assert_eq!(upgrade_save(&yes, &unknown, &no, &Ok(0)), Ok(Save), "the game asks the company only when no upgrade can be raised");
+        assert_eq!(upgrade_save(&no, &yes, &no, &Ok(0)), Ok(Save), "a company that would give other bonuses saves, the name box holding the generated name");
+        assert_eq!(upgrade_save(&unknown, &yes, &no, &Ok(0)), Ok(Save));
+        assert_eq!(upgrade_save(&yes, &no, &no, &Err("cost".to_owned())), Ok(Save), "with its cost left blank when unknown");
+        assert_eq!(upgrade_save(&no, &no, &yes, &Ok(500_000)), Ok(Save), "with Arms Against Tyranny a priced edit saves");
+        assert_eq!(upgrade_save(&no, &no, &yes, &Ok(0)), Ok(Rename), "and a free one renames, the name box holding the design's own name");
+        assert!(upgrade_save(&unknown, &no, &no, &Ok(0)).is_err(), "a fact the label turns on is named");
+        assert!(upgrade_save(&no, &unknown, &no, &Ok(0)).is_err(), "the company's bonuses too");
+        assert_eq!(upgrade_save(&unknown, &no, &yes, &Ok(100_000)), Ok(Save), "a priced edit saves whatever it turns on");
+        assert!(upgrade_save(&no, &unknown, &yes, &Ok(0)).is_err());
+        assert!(upgrade_save(&no, &no, &Err("features".to_owned()), &Ok(0)).is_err());
     }
 
     #[test]
