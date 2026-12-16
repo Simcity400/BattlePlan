@@ -6488,7 +6488,7 @@ impl FlowStyle {
         flag_w: 20.0,
         flag_h: 13.0,
         flag_gap: 6.0,
-        header_height: 22.0,
+        header_height: 20.0,
         body_gap: 4.0,
         centre_label_height: 16.0,
         centre_label_gap: 3.0,
