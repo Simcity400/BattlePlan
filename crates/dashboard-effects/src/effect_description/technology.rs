@@ -480,6 +480,7 @@ impl Renderer<'_, '_, '_> {
             return Ok(Some((template, None)));
         }
         if !operand.starts_with(b"var:") {
+            self.absent("technologies")?;
             return Ok(None);
         }
         let handle = (self.scoped_value(operand, scopes)? / 100_000) as u32;
@@ -714,10 +715,11 @@ impl Renderer<'_, '_, '_> {
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
         self.withheld("doctrines", operand)?;
-        database
-            .name(kind, operand)?
-            .map(|name| self.localised(&name.value, &[], scopes, false))
-            .transpose()
+        let Some(name) = database.name(kind, operand)? else {
+            self.absent("doctrines")?;
+            return Ok(None);
+        };
+        self.localised(&name.value, &[], scopes, false).map(Some)
     }
 
 
@@ -818,8 +820,11 @@ impl Renderer<'_, '_, '_> {
                     .doctrines
                     .ok_or_else(|| self.content_gap("doctrines"))?;
                 self.withheld("doctrines", operand)?;
-                database
-                    .folder_exact(operand)?
+                let folder = database.folder_exact(operand)?;
+                if folder.is_none() {
+                    self.absent("doctrines")?;
+                }
+                folder
                     .map(|folder| self.localised(&folder.name, &[], scopes, false))
                     .transpose()?
             } else {

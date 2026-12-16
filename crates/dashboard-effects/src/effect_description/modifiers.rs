@@ -932,6 +932,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .ok_or_else(|| self.content_gap("opinion modifiers"))?;
         self.withheld("opinion modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
+            self.absent("opinion modifiers")?;
             return Ok(String::new());
         };
         let target = self
@@ -1036,6 +1037,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .ok_or_else(|| self.content_gap("dynamic modifiers"))?;
         self.withheld("dynamic modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
+            self.absent("dynamic modifiers")?;
             return Ok(String::new());
         };
         modifier.check_description(|key| {

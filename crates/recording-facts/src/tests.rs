@@ -547,3 +547,62 @@ fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_na
     assert!(folders.as_ref().err().is_none_or(|why| !why.contains("Utility")), "interface sprites never withhold research folders: {folders:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_definition_a_mod_unproven_after_packing_could_have_dropped_never_reads_as_missing() {
+    use content_reader_layers::content::{LayerRole, facts, fixtures::folder_of};
+    use replay_data::identity::{Identity, Mod, Roster, Verification};
+    let tables = content_reader_script::test_game::enter();
+    let executable = engine_executable::executable_tables::scope(Some(tables), engine_executable::executable_tables::recorded_facts);
+    let root = std::env::temp_dir().join(format!("recording_facts_unproven_after_packing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+        ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } spriteType = { name = \"GFX_dropped\" texturefile = \"gfx/dropped.dds\" } }"),
+        ("interface/other.gfx", b"spriteTypes = { spriteType = { name = \"GFX_other\" texturefile = \"gfx/other.dds\" } }"),
+    ]);
+    vanilla.role = LayerRole::Vanilla;
+    let mut utility = folder_of("utility", &root.join("utility"), &[("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } }")]);
+    utility.role = LayerRole::Mod;
+    let mut identity = Identity {
+        game_version: "synthetic".into(),
+        exe_hash: tables.identity().sha256,
+        exe_size: 1,
+        vanilla_hash: [4; 32],
+        dlc: Vec::new(),
+        mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [5; 32] }],
+        coverage_policy: replay_data::identity::COVERAGE_POLICY_VERSION,
+        language: "l_english".into(),
+        recorder_version: "test".into(),
+        collector_hash: [0; 32],
+        verification: Verification::Unchecked,
+    };
+    let layers = content_reader_layers::ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+    let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+    let read = |identity: &Identity, packed: replay_identity::Loaded, verdict: replay_identity::Loaded| {
+        let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: packed };
+        let (pack, _) = facts::write(&source, identity, executable.clone(), &root.join("cache"), &|| false, |_| Err("none".to_owned())).unwrap();
+        let mut identity = identity.clone();
+        identity.verification = Verification::Partial { reason: "sessions of this recording loaded mod utility differently".into(), launcher: identity.roster(), memory: identity.roster(), loaded: verdict };
+        identity.validate().unwrap();
+        crate::facts(Some((crate::SESSION_FACTS_FORMAT, std::sync::Arc::new(pack))), Some(&identity), None)
+    };
+    let after_packing = read(
+        &identity,
+        replay_identity::Loaded::default(),
+        replay_identity::Loaded { unproven: utility_only.clone(), shadowed: utility_only.clone(), ..Default::default() },
+    );
+    let refused = after_packing.definitions.sprite("GFX_dropped").unwrap_err();
+    assert!(refused.contains("Utility") && refused.contains("not recorded"), "a definition the mod's copy may have dropped reads as withheld, not missing: {refused}");
+    let other = after_packing.definitions.sprite("GFX_other");
+    assert!(matches!(other, Ok(Some(_))), "a definition from a file the mod did not replace still shows: {other:?}");
+    identity.verification = Verification::Unchecked;
+    let known = read(
+        &identity,
+        replay_identity::Loaded { unproven: utility_only.clone(), ..Default::default() },
+        replay_identity::Loaded { unproven: utility_only, ..Default::default() },
+    );
+    assert!(known.definitions.sprite("GFX_dropped").is_err_and(|why| why.contains("Utility")), "packed knowing the mod was unproven, the replaced copy's keys are known and withheld");
+    let never = known.definitions.sprite("GFX_never");
+    assert!(matches!(never, Ok(None)), "and a key no layer defines is simply absent: {never:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

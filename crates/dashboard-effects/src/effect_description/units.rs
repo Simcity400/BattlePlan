@@ -255,8 +255,11 @@ impl Renderer<'_, '_, '_> {
                 }
                 self.withheld("equipment", &database.equipment[index].name)?;
             }
-            None if !input.starts_with(b"var:") => self.withheld("equipment", input)?,
-            None => {}
+            None if !input.starts_with(b"var:") => {
+                self.withheld("equipment", input)?;
+                self.absent("equipment")?;
+            }
+            None => self.absent("equipment")?,
         }
         Ok(cached)
     }

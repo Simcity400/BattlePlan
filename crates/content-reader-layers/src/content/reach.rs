@@ -17,6 +17,8 @@ pub struct Reach {
     replaced: Vec<(LayerPath, usize)>,
     hidden: Vec<(LayerPath, usize)>,
     uncarried: Vec<(LayerPath, usize)>,
+    uncopied: Vec<(LayerPath, String)>,
+    copies: Vec<(usize, usize, LayerPath)>,
     carried: BTreeMap<LayerPath, usize>,
     reasons: BTreeMap<usize, String>,
 }
@@ -25,12 +27,18 @@ pub struct Reach {
 pub struct Catalogue {
     whole: Option<String>,
     keys: BTreeMap<String, String>,
+    misses: Option<String>,
 }
 
 impl Catalogue {
     #[cfg(any(test, feature = "test-support"))]
     pub fn withholding<'a>(keys: impl IntoIterator<Item = &'a str>, why: &str) -> Self {
-        Self { whole: None, keys: keys.into_iter().map(|key| (key.to_ascii_lowercase(), why.to_owned())).collect() }
+        Self { whole: None, keys: keys.into_iter().map(|key| (key.to_ascii_lowercase(), why.to_owned())).collect(), misses: None }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn missing(why: &str) -> Self {
+        Self { misses: Some(why.to_owned()), ..Self::default() }
     }
 
     pub fn key(&self, key: &str) -> Result<(), String> {
@@ -43,10 +51,15 @@ impl Catalogue {
         }
     }
 
-    pub fn whole(&self) -> Result<(), String> {
-        if let Some(why) = &self.whole {
-            return Err(why.clone());
+    pub fn miss(&self) -> Result<(), String> {
+        match self.whole.as_ref().or(self.misses.as_ref()) {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
         }
+    }
+
+    pub fn whole(&self) -> Result<(), String> {
+        self.miss()?;
         match self.keys.values().next() {
             Some(why) => Err(format!("this catalogue is withheld: {why}")),
             None => Ok(()),
@@ -58,7 +71,7 @@ impl Catalogue {
     }
 
     pub fn is_clear(&self) -> bool {
-        self.whole.is_none() && self.keys.is_empty()
+        self.whole.is_none() && self.keys.is_empty() && self.misses.is_none()
     }
 }
 
@@ -119,6 +132,10 @@ fn script(path: &[u8]) -> bool {
     SCRIPT.iter().any(|suffix| path.ends_with(suffix.as_bytes()))
 }
 
+fn text(path: &[u8]) -> bool {
+    below(path, b"localisation") && path.ends_with(b".yml")
+}
+
 impl Reach {
     fn build(layers: &ResolvedLayers) -> Self {
         let mut reach = Reach::default();
@@ -128,13 +145,17 @@ impl Reach {
         let mut listed_at: BTreeMap<LayerPath, Vec<(usize, LayerPath)>> = BTreeMap::new();
         for (index, layer) in layers.layers.iter().enumerate() {
             if layers.unproven_layer(index).is_none() {
-                for path in layer.listed_keys().filter(|path| script(&path.to_ascii_lowercase())) {
+                for path in layer.listed_keys().filter(|path| {
+                    let lower = path.to_ascii_lowercase();
+                    script(&lower) || text(&lower)
+                }) {
                     listed_at.entry(path.to_ascii_lowercase()).or_default().push((index, path.to_vec()));
                 }
             }
         }
         for (index, layer) in layers.layers.iter().enumerate() {
             let Some(why) = layers.unproven_layer(index) else { continue };
+            let after_packing = why == super::UNPROVEN_AFTER_PACKING;
             let name = layer.display_name().unwrap_or(&layer.id).to_owned();
             reach.reasons.insert(index, format!("{name} could change it, and {why}"));
             for replaced in &layer.replace_paths {
@@ -159,8 +180,16 @@ impl Reach {
             }
             for path in layer.listed_keys().map(<[u8]>::to_vec).collect::<Vec<_>>() {
                 let lower = path.to_ascii_lowercase();
-                let keys = if script(&lower) && layer.unproven_fact(&path).is_some() {
-                    let replaced = listed_at.get(&lower).into_iter().flatten().filter(|(below, _)| *below < index);
+                let tracked = (script(&lower) || text(&lower)) && layer.unproven_fact(&path).is_some();
+                let replaced: Vec<&(usize, LayerPath)> = if tracked { listed_at.get(&lower).into_iter().flatten().filter(|(below, _)| *below < index).collect() } else { Vec::new() };
+                if tracked && after_packing && replaced.is_empty() {
+                    reach.uncopied.push((lower.clone(), format!("{name} replaced {}, and what it dropped is not recorded: {why}", display(&lower))));
+                }
+                if text(&lower) {
+                    reach.copies.extend(replaced.iter().map(|(below, path)| (index, *below, path.clone())));
+                }
+                let keys = if tracked && script(&lower) {
+                    let replaced = replaced.into_iter();
                     std::iter::once((index, path)).chain(replaced.cloned()).try_fold(BTreeSet::new(), |mut keys, (at, path)| {
                         let bytes = ResolvedLayers::read_in(&layers.layers[at], &path).map_err(|error| format!("{} cannot be read: {error}", display(&path)))?;
                         keys.extend(keys_of(&path, &bytes)?);
@@ -178,6 +207,14 @@ impl Reach {
 
     pub fn is_empty(&self) -> bool {
         self.reasons.is_empty()
+    }
+
+    pub fn text_copies(&self) -> &[(usize, usize, LayerPath)] {
+        &self.copies
+    }
+
+    pub fn texts_missed(&self, suffix: &[u8]) -> Option<&str> {
+        self.uncopied.iter().find(|(path, _)| text(path) && path.ends_with(suffix)).map(|(_, why)| why.as_str())
     }
 
     pub fn answer(&self, path: &[u8]) -> Option<(usize, &str)> {
@@ -201,6 +238,7 @@ impl Reach {
             catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces {}, whose earlier files the recording does not carry, and {}", display(root), self.reasons[layer]));
             return catalogue;
         }
+        catalogue.misses = self.uncopied.iter().find(|(path, _)| under(path)).map(|(_, why)| why.clone());
         if let Some((path, layer)) = self.hidden.iter().find(|(path, _)| under(path)) {
             catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces the folder holding {}, and {}", display(path), self.reasons[layer]));
             return catalogue;

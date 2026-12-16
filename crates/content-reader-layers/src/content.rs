@@ -1129,6 +1129,7 @@ pub enum MountLayer {
 }
 
 pub const UNPROVEN_LAYER: &str = "the game did not prove it loaded this layer as the recording expected";
+pub const UNPROVEN_AFTER_PACKING: &str = "a later session of this recording loaded it differently, after its game facts were packed as proven";
 
 impl GatheredContent {
     pub fn order_note(&self) -> Option<String> {
@@ -3035,6 +3036,10 @@ impl ResolvedLayers {
         Self::read_in(layer, relative)
     }
 
+    pub fn read_copy(&self, index: usize, relative: &[u8]) -> io::Result<Vec<u8>> {
+        Self::read_in(self.layers.get(index).ok_or_else(|| invalid("no such layer"))?, relative)
+    }
+
     fn read_in(layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
         match &layer.facts {
             Some(facts) => {
@@ -3095,8 +3100,9 @@ impl ResolvedLayers {
         for layer in &mut self.layers {
             let unproven = band(layer).is_some_and(|dlc| loaded.unproven(dlc, &layer.id));
             if unproven && layer.facts.as_ref().is_none_or(|facts| facts.layer().withheld().is_none()) {
-                layer.unproven = Some(Arc::from(UNPROVEN_LAYER));
-                notes.push(format!("Game facts that {} carries are withheld: {UNPROVEN_LAYER}", named(layer)));
+                let why = if band(layer).is_some_and(|dlc| loaded.shadowed(dlc, &layer.id)) { UNPROVEN_AFTER_PACKING } else { UNPROVEN_LAYER };
+                layer.unproven = Some(Arc::from(why));
+                notes.push(format!("Game facts that {} carries are withheld: {why}", named(layer)));
             }
         }
         Ok(notes)

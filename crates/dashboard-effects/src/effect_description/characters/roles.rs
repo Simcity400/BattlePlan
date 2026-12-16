@@ -134,6 +134,9 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         if self.context.entity_links {
             self.withheld("technologies", key)?;
         }
+        if self.context.entity_links && self.technology_catalog()?.get(key)?.is_none() {
+            self.absent("technologies")?;
+        }
         if !self.context.entity_links || self.technology_catalog()?.get(key)?.is_none() {
             return Ok(None);
         }

@@ -1983,6 +1983,16 @@ impl Recorded {
             _ => Ok(()),
         }
     }
+
+    fn found<T>(&self, folders: &'static [&'static str], found: Result<Option<T>, String>) -> Result<Option<T>, String> {
+        match found {
+            Ok(None) => match self.catalogue(folders) {
+                Ok(Some(catalogue)) => catalogue.miss().map(|()| None),
+                _ => Ok(None),
+            },
+            found => found,
+        }
+    }
 }
 
 fn refused<T>() -> Result<T, String> {
@@ -2001,32 +2011,32 @@ mod source {
 
         fn idea(&self, token: &str) -> Result<Option<Idea>, String> {
             self.withheld_key(super::IDEAS, token)?;
-            self.decoded().idea(&*self.content, token)
+            self.found(super::IDEAS, self.decoded().idea(&*self.content, token))
         }
 
         fn idea_category(&self, slot: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::IDEA_TAGS, slot)?;
-            self.decoded().idea_category(&*self.content, slot)
+            self.found(super::IDEA_TAGS, self.decoded().idea_category(&*self.content, slot))
         }
 
         fn decision(&self, token: &str) -> Result<Option<Decision>, String> {
             self.withheld_key(super::DECISIONS, token)?;
-            self.decoded().decision(&*self.content, token)
+            self.found(super::DECISIONS, self.decoded().decision(&*self.content, token))
         }
 
         fn focus(&self, token: &str) -> Result<Option<Focus>, String> {
             self.withheld_key(super::FOCUSES, token)?;
-            self.decoded().focus(&*self.content, token)
+            self.found(super::FOCUSES, self.decoded().focus(&*self.content, token))
         }
 
         fn faction_template(&self, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
             self.withheld_key(super::FACTIONS, template)?;
-            self.decoded().faction_template(&*self.content, template, token_of)
+            self.found(super::FACTIONS, self.decoded().faction_template(&*self.content, template, token_of))
         }
 
         fn faction_goal(&self, goal: &str, token_of: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
             self.withheld_key(super::FACTIONS, goal)?;
-            self.decoded().faction_goal(&*self.content, goal, token_of)
+            self.found(super::FACTIONS, self.decoded().faction_goal(&*self.content, goal, token_of))
         }
 
         fn leader_trait(&self, ordinal: u32) -> Result<Option<LeaderTrait>, String> {
@@ -2036,27 +2046,31 @@ mod source {
 
         fn operation(&self, token: &str) -> Result<Option<Operation>, String> {
             self.withheld_key(super::OPERATIONS, token)?;
-            self.decoded().operation(&*self.content, token)
+            self.found(super::OPERATIONS, self.decoded().operation(&*self.content, token))
         }
 
         fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
             self.withheld_key(super::REGIONS, &id.to_string())?;
-            self.decoded().strategic_region(&*self.content, id)
+            self.found(super::REGIONS, self.decoded().strategic_region(&*self.content, id))
         }
 
         fn strategic_region_empty(&self, id: u32) -> Result<bool, String> {
             self.withheld_key(super::REGIONS, &id.to_string())?;
-            self.decoded().strategic_region_empty(&*self.content, id)
+            let empty = self.decoded().strategic_region_empty(&*self.content, id)?;
+            if !empty {
+                self.found(super::REGIONS, self.decoded().strategic_region(&*self.content, id))?;
+            }
+            Ok(empty)
         }
 
         fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
             self.withheld_key(super::TERRAIN, name)?;
-            self.decoded().terrain(&*self.content, name)
+            self.found(super::TERRAIN, self.decoded().terrain(&*self.content, name))
         }
 
         fn state(&self, id: u32) -> Result<Option<State>, String> {
             self.withheld_key(super::STATES, &id.to_string())?;
-            self.decoded().state(&*self.content, id)
+            self.found(super::STATES, self.decoded().state(&*self.content, id))
         }
 
         fn temperature_content(&self) -> Result<std::sync::Arc<replay_data::temperature::Content>, String> {
@@ -2066,7 +2080,7 @@ mod source {
 
         fn building(&self, token: &str) -> Result<Option<Building>, String> {
             self.withheld_key(super::BUILDINGS, token)?;
-            self.decoded().building(&*self.content, token)
+            self.found(super::BUILDINGS, self.decoded().building(&*self.content, token))
         }
 
         fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
@@ -2116,7 +2130,7 @@ mod source {
 
         fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
             self.withheld_key(super::SPRITES, name)?;
-            let sprite = self.decoded().sprite(&*self.content, name)?;
+            let sprite = self.found(super::SPRITES, self.decoded().sprite(&*self.content, name))?;
             if let Some(texture) = sprite.as_ref().and_then(|sprite| sprite.texture.as_deref()) {
                 self.withheld_path(texture)?;
             }
@@ -2129,17 +2143,17 @@ mod source {
 
         fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
             self.withheld_key(super::IDEOLOGIES, token)?;
-            self.decoded().ideology(&*self.content, token)
+            self.found(super::IDEOLOGIES, self.decoded().ideology(&*self.content, token))
         }
 
         fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
             self.withheld_key(super::OCCUPATION, token)?;
-            self.decoded().occupation_law(&*self.content, token)
+            self.found(super::OCCUPATION, self.decoded().occupation_law(&*self.content, token))
         }
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
             self.withheld_key(super::BALANCES, token)?;
-            self.decoded().power_balance(&*self.content, token)
+            self.found(super::BALANCES, self.decoded().power_balance(&*self.content, token))
         }
 
         fn autonomy_tiers(&self) -> Result<std::sync::Arc<[String]>, String> {
@@ -2149,7 +2163,7 @@ mod source {
 
         fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
             self.withheld_key(super::UNITS, token)?;
-            self.decoded().sub_unit(&*self.content, token)
+            self.found(super::UNITS, self.decoded().sub_unit(&*self.content, token))
         }
 
         fn sub_unit_name(&self, index: u32) -> Result<Option<String>, String> {
@@ -2159,12 +2173,12 @@ mod source {
 
         fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::EQUIPMENT, token)?;
-            self.decoded().equipment_archetype(&*self.content, token)
+            self.found(super::EQUIPMENT, self.decoded().equipment_archetype(&*self.content, token))
         }
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::EQUIPMENT, token)?;
-            self.decoded().equipment_category(&*self.content, token)
+            self.found(super::EQUIPMENT, self.decoded().equipment_category(&*self.content, token))
         }
 
         fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
@@ -2203,7 +2217,7 @@ mod source {
 
         fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
             self.withheld_key(super::EQUIPMENT, token)?;
-            self.decoded().equipment_reworkable(&*self.content, token, target)
+            self.found(super::EQUIPMENT, self.decoded().equipment_reworkable(&*self.content, token, target))
         }
 
         fn equipment_rank(&self, query: &dataset::definitions::EquipmentRankQuery<'_>) -> Result<Option<dataset::definitions::EquipmentRank>, String> {
@@ -2213,17 +2227,17 @@ mod source {
 
         fn unit_category_mask(&self, name: &str) -> Result<Option<u64>, String> {
             self.withheld_key(super::UNIT_TAGS, name)?;
-            self.decoded().unit_category_mask(&*self.content, name)
+            self.found(super::UNIT_TAGS, self.decoded().unit_category_mask(&*self.content, name))
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
             self.withheld_key(super::EQUIPMENT, archetype)?;
-            self.decoded().air_archetype_order(&*self.content, archetype)
+            self.found(super::EQUIPMENT, self.decoded().air_archetype_order(&*self.content, archetype))
         }
 
         fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
             self.withheld_key(super::EQUIPMENT, archetype)?;
-            self.decoded().equipment_type_icon(&*self.content, archetype, tag)
+            self.found(super::EQUIPMENT, self.decoded().equipment_type_icon(&*self.content, archetype, tag))
         }
 
         fn variant_icon(&self, _query: &VariantIconQuery) -> Result<Option<Picture>, String> {
@@ -2232,37 +2246,37 @@ mod source {
 
         fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::INTERFACE, window)?;
-            self.decoded().gui_button_tooltip(&*self.content, window, button)
+            self.found(super::INTERFACE, self.decoded().gui_button_tooltip(&*self.content, window, button))
         }
 
         fn idea_name(&self, query: IdeaNameQuery<'_>) -> Result<Option<IdeaName>, String> {
             self.withheld_key(super::IDEAS_AND_CHARACTERS, query.token)?;
-            self.decoded().idea_name(&*self.content, query)
+            self.found(super::IDEAS_AND_CHARACTERS, self.decoded().idea_name(&*self.content, query))
         }
 
         fn leader_trait_name_key(&self, token: &str, tag: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::LEADERS, token)?;
-            self.decoded().leader_trait_name_key(&*self.content, token, tag)
+            self.found(super::LEADERS, self.decoded().leader_trait_name_key(&*self.content, token, tag))
         }
 
         fn decision_name_key(&self, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::DECISIONS, token)?;
-            self.decoded().decision_name_key(&*self.content, token, tag, cosmetic, ruling_group)
+            self.found(super::DECISIONS, self.decoded().decision_name_key(&*self.content, token, tag, cosmetic, ruling_group))
         }
 
         fn faction_goal_icon(&self, goal: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::FACTIONS, goal)?;
-            self.decoded().faction_goal_icon(&*self.content, goal)
+            self.found(super::FACTIONS, self.decoded().faction_goal_icon(&*self.content, goal))
         }
 
         fn gui_icon_sprite(&self, window: &str, icon: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::INTERFACE, window)?;
-            self.decoded().gui_icon_sprite(&*self.content, window, icon)
+            self.found(super::INTERFACE, self.decoded().gui_icon_sprite(&*self.content, window, icon))
         }
 
         fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {
             self.withheld_key(super::LEADERS, token)?;
-            self.decoded().leader_trait_required(&*self.content, token)
+            self.found(super::LEADERS, self.decoded().leader_trait_required(&*self.content, token))
         }
 
         fn country_name_with(&self, chain: &[NamingLook], suffix: &str) -> Result<String, String> {
@@ -2276,22 +2290,30 @@ mod source {
 
         fn event(&self, token: &str) -> Result<Option<Event>, String> {
             self.withheld_key(super::EVENTS, token)?;
-            self.decoded().event(&*self.content, token)
+            self.found(super::EVENTS, self.decoded().event(&*self.content, token))
         }
 
         fn event_hidden(&self, token: &str) -> Result<bool, String> {
             self.withheld_key(super::EVENTS, token)?;
-            self.decoded().event_hidden(&*self.content, token)
+            let hidden = self.decoded().event_hidden(&*self.content, token)?;
+            if !hidden {
+                self.found(super::EVENTS, self.decoded().event(&*self.content, token))?;
+            }
+            Ok(hidden)
         }
 
         fn ace_event(&self, token: &str) -> Result<bool, String> {
             self.withheld_key(super::ON_ACTIONS, token)?;
-            self.decoded().ace_event(&*self.content, token)
+            let ace = self.decoded().ace_event(&*self.content, token)?;
+            if !ace {
+                self.found::<()>(super::ON_ACTIONS, Ok(None))?;
+            }
+            Ok(ace)
         }
 
         fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::DECISIONS, token)?;
-            self.decoded().decision_icon(&*self.content, token)
+            self.found(super::DECISIONS, self.decoded().decision_icon(&*self.content, token))
         }
 
         fn division_name_group(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
@@ -2301,7 +2323,7 @@ mod source {
 
         fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
             self.withheld_key(super::MEDALS, token)?;
-            self.decoded().medal(&*self.content, ordinal, token)
+            self.found(super::MEDALS, self.decoded().medal(&*self.content, ordinal, token))
         }
 
         fn define_numbers(&self, section: &str, name: &str) -> Result<Vec<f64>, String> {
@@ -2316,7 +2338,7 @@ mod source {
 
         fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
             self.withheld_key(if continuous { super::CONTINUOUS_FOCUSES } else { super::FOCUSES }, token)?;
-            self.decoded().focus_details(&*self.content, token, continuous, tag)
+            self.found(if continuous { super::CONTINUOUS_FOCUSES } else { super::FOCUSES }, self.decoded().focus_details(&*self.content, token, continuous, tag))
         }
 
         fn idea_categories(&self) -> Result<IdeaCategories, String> {
@@ -2326,27 +2348,27 @@ mod source {
 
         fn idea_category_info(&self, name: &str) -> Result<Option<IdeaCategory>, String> {
             self.withheld_key(super::IDEA_TAGS, name)?;
-            self.decoded().idea_category_info(&*self.content, name)
+            self.found(super::IDEA_TAGS, self.decoded().idea_category_info(&*self.content, name))
         }
 
         fn idea_icon(&self, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<IconAsset>, String> {
             self.withheld_key(super::IDEAS, token)?;
-            self.decoded().idea_icon(&*self.content, token, character, tag)
+            self.found(super::IDEAS, self.decoded().idea_icon(&*self.content, token, character, tag))
         }
 
         fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::IDEAS, token)?;
-            self.decoded().idea_description_key(&*self.content, token)
+            self.found(super::IDEAS, self.decoded().idea_description_key(&*self.content, token))
         }
 
         fn character_info(&self, script_token: &str) -> Result<Option<CharacterInfo>, String> {
             self.withheld_key(super::CHARACTERS, script_token)?;
-            self.decoded().character_info(&*self.content, script_token)
+            self.found(super::CHARACTERS, self.decoded().character_info(&*self.content, script_token))
         }
 
         fn advisor_character(&self, idea_token: &str) -> Result<Option<AdvisorRole>, String> {
             self.withheld_key(super::IDEAS_AND_CHARACTERS, idea_token)?;
-            self.decoded().advisor_character(&*self.content, idea_token)
+            self.found(super::IDEAS_AND_CHARACTERS, self.decoded().advisor_character(&*self.content, idea_token))
         }
 
         fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
@@ -2366,7 +2388,7 @@ mod source {
 
         fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
             self.withheld_key(super::TECHNOLOGIES, token)?;
-            self.decoded().technology_details(&*self.content, token, database_index)
+            self.found(super::TECHNOLOGIES, self.decoded().technology_details(&*self.content, token, database_index))
         }
 
         fn doctrine_folders(&self) -> Result<Vec<String>, String> {
@@ -2376,47 +2398,47 @@ mod source {
 
         fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
             self.withheld_key(super::DOCTRINES, token)?;
-            self.decoded().doctrine_folder(&*self.content, token)
+            self.found(super::DOCTRINES, self.decoded().doctrine_folder(&*self.content, token))
         }
 
         fn doctrine_grand(&self, token: &str) -> Result<Option<DoctrineChoice>, String> {
             self.withheld_key(super::DOCTRINES, token)?;
-            self.decoded().doctrine_grand(&*self.content, token)
+            self.found(super::DOCTRINES, self.decoded().doctrine_grand(&*self.content, token))
         }
 
         fn doctrine_track_name_key(&self, grand_token: &str, track_ordinal: usize) -> Result<Option<String>, String> {
             self.withheld_key(super::DOCTRINES, grand_token)?;
-            self.decoded().doctrine_track_name_key(&*self.content, grand_token, track_ordinal)
+            self.found(super::DOCTRINES, self.decoded().doctrine_track_name_key(&*self.content, grand_token, track_ordinal))
         }
 
         fn doctrine_sub(&self, token: &str) -> Result<Option<DoctrineSubInfo>, String> {
             self.withheld_key(super::DOCTRINES, token)?;
-            self.decoded().doctrine_sub(&*self.content, token)
+            self.found(super::DOCTRINES, self.decoded().doctrine_sub(&*self.content, token))
         }
 
         fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
             self.withheld_key(super::SPECIAL_PROJECTS, token)?;
-            self.decoded().special_project(&*self.content, token, tag)
+            self.found(super::SPECIAL_PROJECTS, self.decoded().special_project(&*self.content, token, tag))
         }
 
         fn faction_goal_details(&self, goal: &str, token_of: &mut TokenOf<'_>) -> Result<Option<FactionGoalDetails>, String> {
             self.withheld_key(super::FACTIONS, goal)?;
-            self.decoded().faction_goal_details(&*self.content, goal, token_of)
+            self.found(super::FACTIONS, self.decoded().faction_goal_details(&*self.content, goal, token_of))
         }
 
         fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::FACTIONS, token)?;
-            self.decoded().faction_upgrade_name_key(&*self.content, token)
+            self.found(super::FACTIONS, self.decoded().faction_upgrade_name_key(&*self.content, token))
         }
 
         fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::ABILITIES, token)?;
-            self.decoded().ability_name_key(&*self.content, token)
+            self.found(super::ABILITIES, self.decoded().ability_name_key(&*self.content, token))
         }
 
         fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
             self.withheld_key(super::FACTIONS, token)?;
-            self.decoded().faction_upgrade_group_name_key(&*self.content, token)
+            self.found(super::FACTIONS, self.decoded().faction_upgrade_group_name_key(&*self.content, token))
         }
 
         fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {

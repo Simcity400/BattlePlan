@@ -3367,7 +3367,7 @@ fn content_loaded(session: &Path) -> Option<Option<replay_data::identity::Loaded
     };
     let roster = |kind: &str| Roster { dlc: ids(&format!("{kind}_dlc")), mods: ids(&format!("{kind}_mods")) };
     match verification["state"].as_str()? {
-        "partial" => Some(Some(Loaded { unproven: roster("unproven"), absent: roster("absent"), order: roster("order") })),
+        "partial" => Some(Some(Loaded { unproven: roster("unproven"), absent: roster("absent"), order: roster("order"), shadowed: Roster::default() })),
         "unchecked" => None,
         _ => Some(None),
     }

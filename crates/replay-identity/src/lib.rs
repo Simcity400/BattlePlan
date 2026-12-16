@@ -71,6 +71,7 @@ pub struct Loaded {
     pub unproven: Roster,
     pub absent: Roster,
     pub order: Roster,
+    pub shadowed: Roster,
 }
 
 impl Loaded {
@@ -80,6 +81,10 @@ impl Loaded {
 
     pub fn absent(&self, dlc: bool, id: &str) -> bool {
         named(&self.absent, dlc, id)
+    }
+
+    pub fn shadowed(&self, dlc: bool, id: &str) -> bool {
+        named(&self.shadowed, dlc, id)
     }
 
     fn effective<'a>(&'a self, dlc: bool, expected: &'a [String], absent: &Self) -> Vec<&'a str> {
@@ -109,11 +114,19 @@ impl Loaded {
                 differing.extend(theirs.unproven.dlc.iter().filter(|id| ids.contains(id)).cloned());
             }
             for id in differing {
-                let (absent, unproven) = if dlc { (&mut self.absent.dlc, &mut self.unproven.dlc) } else { (&mut self.absent.mods, &mut self.unproven.mods) };
+                let (absent, unproven, shadowed) = if dlc {
+                    (&mut self.absent.dlc, &mut self.unproven.dlc, &mut self.shadowed.dlc)
+                } else {
+                    (&mut self.absent.mods, &mut self.unproven.mods, &mut self.shadowed.mods)
+                };
+                let mounted = !absent.iter().any(|held| same_mod_id(held, &id));
                 absent.retain(|held| !same_mod_id(held, &id));
                 if !unproven.iter().any(|held| same_mod_id(held, &id)) {
                     if !theirs.unproven(dlc, &id) {
                         unsettled.push(format!("{} {id}", if dlc { "DLC" } else { "mod" }));
+                    }
+                    if mounted {
+                        shadowed.push(id.clone());
                     }
                     unproven.push(id);
                 }
@@ -470,6 +483,7 @@ impl Identity {
                     unproven: loaded.unproven.try_clone()?,
                     absent: loaded.absent.try_clone()?,
                     order: loaded.order.try_clone()?,
+                    shadowed: loaded.shadowed.try_clone()?,
                 },
             },
         };
@@ -534,7 +548,7 @@ impl Identity {
                     bytes,
                     allocation::add(launcher.encoded_bytes()?, memory.encoded_bytes()?)?,
                 )?;
-                for roster in [&loaded.unproven, &loaded.absent, &loaded.order] {
+                for roster in [&loaded.unproven, &loaded.absent, &loaded.order, &loaded.shadowed] {
                     bytes = allocation::add(bytes, roster.encoded_bytes()?)?;
                 }
             }
@@ -604,7 +618,7 @@ impl Identity {
                 memory.validate()?;
                 let dlc = |id: &String| self.dlc.iter().any(|layer| layer.id == *id);
                 let mods = |id: &String| self.mods.iter().any(|layer| same_mod_id(&layer.id, id));
-                for roster in [&loaded.unproven, &loaded.absent, &loaded.order] {
+                for roster in [&loaded.unproven, &loaded.absent, &loaded.order, &loaded.shadowed] {
                     roster.validate()?;
                     if !roster.dlc.iter().all(dlc) || !roster.mods.iter().all(mods) {
                         return Err(invalid("a content layer the game's loading names is not one of the session's layers"));
@@ -612,6 +626,9 @@ impl Identity {
                 }
                 if loaded.absent.dlc.iter().any(|id| loaded.unproven(true, id)) || loaded.absent.mods.iter().any(|id| loaded.unproven(false, id)) {
                     return Err(invalid("a content layer is both absent and unproven"));
+                }
+                if !loaded.shadowed.dlc.iter().all(|id| loaded.unproven(true, id)) || !loaded.shadowed.mods.iter().all(|id| loaded.unproven(false, id)) {
+                    return Err(invalid("a layer packed before it became unproven is not unproven"));
                 }
                 let mounted_dlc = self.dlc.iter().filter(|layer| !loaded.absent(true, &layer.id)).count();
                 let mounted_mods = self.mods.iter().filter(|layer| !loaded.absent(false, &layer.id)).count();

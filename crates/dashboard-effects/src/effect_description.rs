@@ -200,6 +200,10 @@ impl Withheld {
         ))
     }
 
+    fn miss(&self, name: &str) -> Result<(), String> {
+        self.0.iter().find(|(held, _)| *held == name).map_or(Ok(()), |(_, catalogue)| catalogue.miss().map_err(|why| format!("{name}: {why}")))
+    }
+
     fn whole(&self, name: &str) -> Result<(), String> {
         self.0.iter().find(|(held, _)| *held == name).map_or(Ok(()), |(_, catalogue)| catalogue.whole().map_err(|why| format!("{name}: {why}")))
     }
@@ -1325,6 +1329,10 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
 
     fn withheld(&self, name: &'static str, key: impl AsRef<[u8]>) -> Result<(), String> {
         self.context.content.withheld.map_or(Ok(()), |withheld| withheld.key(name, key.as_ref()))
+    }
+
+    fn absent(&self, name: &'static str) -> Result<(), String> {
+        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.miss(name))
     }
 
     fn withheld_whole(&self, name: &'static str) -> Result<(), String> {

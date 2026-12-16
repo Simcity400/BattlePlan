@@ -18,6 +18,7 @@ impl Renderer<'_, '_, '_> {
             None => catalog.get(token.as_bytes())?,
         };
         let Some(template) = template.cloned() else {
+            self.absent("technologies")?;
             return Ok(String::new());
         };
         let country = match scopes.this {
@@ -129,6 +130,7 @@ impl Renderer<'_, '_, '_> {
                 .ok_or("technology equipment reader is unsettled")?;
             self.withheld("equipment", name)?;
             let Some(index) = catalog.equipment.get(name) else {
+                self.absent("equipment")?;
                 continue;
             };
             let definition = &catalog.equipment.equipment[index];
@@ -201,6 +203,9 @@ impl Renderer<'_, '_, '_> {
                     .scalar()
                     .ok_or("technology module unlock is not scalar")?;
                 self.withheld("equipment", operand)?;
+                if catalog.equipment.module(operand).is_none() {
+                    self.absent("equipment")?;
+                }
                 if let Some(name) = catalog.equipment.module(operand)
                     && !modules
                         .iter()
@@ -246,9 +251,11 @@ impl Renderer<'_, '_, '_> {
                     let token = std::str::from_utf8(c_string(token))
                         .map_err(|_| "technology building token is not UTF-8")?;
                     self.withheld("buildings", token)?;
-                    if let Some(building) =
-                        database.by_token(token).map_err(|why| why.to_string())?
-                    {
+                    let found = database.by_token(token).map_err(|why| why.to_string())?;
+                    if found.is_none() {
+                        self.absent("buildings")?;
+                    }
+                    if let Some(building) = found {
                         let name = self.localised(building.name.as_bytes(), &[], scopes, false)?;
                         let name =
                             self.technology_entity(EntityKind::Building, building.name.as_bytes(), name)?;

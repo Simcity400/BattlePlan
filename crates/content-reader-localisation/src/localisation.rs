@@ -190,10 +190,16 @@ impl Localisation {
     }
 
     pub fn withheld(&self, key: &str) -> Option<&str> {
-        self.withheld
-            .binary_search_by(|(held, _)| held.as_str().cmp(key))
-            .ok()
-            .map(|at| self.withheld[at].1.as_str())
+        if key.is_empty() {
+            return None;
+        }
+        if let Ok(at) = self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)) {
+            return Some(self.withheld[at].1.as_str());
+        }
+        match self.withheld.first() {
+            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() => Some(why.as_str()),
+            _ => None,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -1644,7 +1650,18 @@ fn read_map(
             }
         }
     }
+    let reach = layers.unproven_reach();
+    let suffix = format!("_l_{language}.yml");
+    for (layer, below, path) in reach.text_copies() {
+        if path.to_ascii_lowercase().ends_with(suffix.as_bytes()) {
+            let parsed = parse(&layers.read_copy(*below, path)?);
+            unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
+        }
+    }
     let mut withheld = BTreeMap::new();
+    if let Some(why) = reach.texts_missed(suffix.as_bytes()) {
+        withheld.insert(String::new(), format!("the text is not recorded: {why}"));
+    }
     for (layer, keys) in unproven {
         let name = layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id));
         let why = layers.unproven_layer(layer).unwrap_or_default();
@@ -1674,7 +1691,7 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
-const PACKED_LOC_VERSION: u32 = 3;
+const PACKED_LOC_VERSION: u32 = 4;
 
 fn packed_cache_key(
     context: &[u8; 32],
@@ -1965,6 +1982,59 @@ mod tests {
         assert_eq!(played.layers.read("common/defines/base.txt").unwrap(), b"base", "a file the unproven layer does not carry reads through it");
         let refused = played.layers.read("localisation/english/utility_l_english.yml").unwrap_err().to_string();
         assert!(refused.contains("utility") && refused.contains("withheld"), "{refused}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_text_the_unproven_layers_copy_of_a_file_drops_never_reads_as_missing() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, ResolvedLayers, facts, fixtures::folder_of, playback};
+        use replay_identity::{Identity, Loaded, Mod, Roster, Verification};
+        let root = std::env::temp_dir().join(format!("hoi4_localisation_copied_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Kept\"\n DROPPED:0 \"Dropped\"\n".as_bytes()),
+            ("localisation/english/other_l_english.yml", "\u{feff}l_english:\n OTHER:0 \"Other\"\n".as_bytes()),
+        ]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of("utility", &root.join("utility"), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Utility kept\"\n".as_bytes())]);
+        utility.role = LayerRole::Mod;
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [5; 32],
+            exe_size: 1,
+            vanilla_hash: [6; 32],
+            dlc: Vec::new(),
+            mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [7; 32] }],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+        let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+        let mut read = |packed: Loaded, verdict: Loaded| {
+            let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: packed };
+            let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+            let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+            identity.verification = Verification::Partial { reason: "the mod is unsettled".into(), launcher: identity.roster(), memory: identity.roster(), loaded: verdict };
+            super::read_packed(&playback(&identity, Ok(pack), &options).unwrap().layers, "english").unwrap()
+        };
+        let known = read(Loaded { unproven: utility_only.clone(), ..Default::default() }, Loaded { unproven: utility_only.clone(), ..Default::default() });
+        assert_eq!(known.get("DROPPED"), Some(super::WITHHELD_TEXT), "a text the base copy defines and the mod's copy drops is withheld, not missing");
+        assert_eq!(known.get("OTHER"), Some("Other"));
+        assert_eq!(known.get("NEVER"), None, "a text no layer defines stays absent when the pack knew the mod was unproven");
+        let after_packing = read(Loaded::default(), Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Default::default() });
+        assert_eq!(after_packing.get("DROPPED"), Some(super::WITHHELD_TEXT), "a text the mod's copy may have dropped is withheld when the pack lost the base copy");
+        assert!(after_packing.withheld("DROPPED").is_some_and(|why| why.contains("Utility") && why.contains("not recorded")), "{:?}", after_packing.withheld("DROPPED"));
+        assert_eq!(after_packing.get("OTHER"), Some("Other"), "a text from a file the mod did not replace still shows");
+        let mut kept = Vec::new();
+        after_packing.keep(&mut kept);
+        let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();
+        assert_eq!(back.get("DROPPED"), Some(super::WITHHELD_TEXT), "a kept table keeps withholding its misses");
         let _ = std::fs::remove_dir_all(&root);
     }
 

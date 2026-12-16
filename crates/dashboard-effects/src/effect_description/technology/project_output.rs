@@ -619,7 +619,10 @@ impl Renderer<'_, '_, '_> {
                         self.withheld("equipment", token)?;
                         match equipment.get(token) {
                             Some(index) => &equipment.equipment[index].name,
-                            None => continue,
+                            None => {
+                                self.absent("equipment")?;
+                                continue;
+                            }
                         }
                     }
                     _ => {
@@ -630,6 +633,7 @@ impl Renderer<'_, '_, '_> {
                             .ok_or_else(|| self.content_gap("equipment"))?;
                         self.withheld("equipment", token)?;
                         let Some(name) = equipment.module(token) else {
+                            self.absent("equipment")?;
                             continue;
                         };
                         if !self.technology_module_allowed(equipment, token, country)? {

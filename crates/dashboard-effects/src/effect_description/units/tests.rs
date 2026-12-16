@@ -2196,6 +2196,12 @@ fn units_equipment_a_mod_the_game_did_not_prove_could_define_is_withheld() {
     assert!(refused(&ghost), "a spelling only the mod defines misses here but hits in the game, which would keep the variable, so it is withheld: {ghost:?}");
     let later = shown("fixture_warehouse_delivery={type=var:syn_negative type=syn_ghost type=var:syn_type amount=1}", &["syn_ghost"]);
     assert_eq!(later.text, "Store 1/Alpha gear Alpha\n", "a later variable decides whatever the mod-only spelling does, so it is shown: {:?}", later.refusals);
+    let dropped = crate::effect_description::Withheld(vec![("equipment", content_reader_layers::content::reach::Catalogue::missing("Utility replaced common/units/equipment/x.txt, and what it dropped is not recorded"))]);
+    let content = Content { equipment: Some(&equipment), withheld: Some(&dropped), ..Default::default() };
+    let missed = render(&fixture, "fixture_warehouse_delivery={type=syn_dropped amount=1}", C(1), content, &[]);
+    assert!(missed.text.is_empty() && missed.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a miss the mod's replaced file may explain reads as withheld, never as no effect: {missed:?}");
+    let hit = render(&fixture, "fixture_warehouse_delivery={type=syn_arch amount=1}", C(1), content, &[]);
+    assert_eq!(hit.text, "Store 1/Alpha gear Alpha\n", "a definition that is there still shows: {:?}", hit.refusals);
     let rejected = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_ghost type=0 amount=1}", &["syn_ghost"]);
     assert!(refused(&rejected), "a rejected token after a mod-only spelling keeps that spelling's outcome deciding, so it is withheld: {rejected:?}");
 }

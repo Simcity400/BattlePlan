@@ -611,9 +611,11 @@ impl Renderer<'_, '_, '_> {
             return Ok(None);
         }
         self.withheld("buildings", token)?;
-        self.buildings()?
-            .by_token(token)
-            .map_err(|why| why.to_string())
+        let found = self.buildings()?.by_token(token).map_err(|why| why.to_string())?;
+        if found.is_none() {
+            self.absent("buildings")?;
+        }
+        Ok(found)
     }
 
     fn building_label(&self, building: &BuildingType, plural: bool) -> Result<String, String> {

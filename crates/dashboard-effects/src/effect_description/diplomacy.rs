@@ -184,6 +184,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("Wargoal definitions"))?;
         self.withheld("Wargoal definitions", goal.as_bytes())?;
         let Some(definition_name) = database.find(goal.as_bytes())? else {
+            self.absent("Wargoal definitions")?;
             return Ok(String::new());
         };
         let source = self.current_country(scopes)?;

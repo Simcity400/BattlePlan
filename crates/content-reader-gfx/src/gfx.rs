@@ -1460,7 +1460,7 @@ impl SpriteSet {
         match self.sprites.get(name) {
             Some(Ok(sprite)) => Ok(Some(sprite)),
             Some(Err(why)) => Err(format!("sprite {name} is unavailable: {why}")),
-            None => Ok(None),
+            None => self.missed(name).map_or(Ok(None), Err),
         }
     }
 
@@ -1468,20 +1468,33 @@ impl SpriteSet {
         if let Some(why) = self.withheld(name) {
             return Err(why);
         }
-        if let Declared::Lazy(lazy) = &self.sprites {
-            return lazy.0.declared(name);
+        let declared = match &self.sprites {
+            Declared::Lazy(lazy) => lazy.0.declared(name)?,
+            _ => self.find(name)?.is_some(),
+        };
+        match self.missed(name) {
+            Some(why) if !declared => Err(why),
+            _ => Ok(declared),
         }
-        self.find(name).map(|found| found.is_some())
     }
 
     pub fn refusal(&self, name: &str) -> Option<String> {
         if let Some(why) = self.withheld(name) {
             return Some(why);
         }
-        if let Declared::Lazy(lazy) = &self.sprites {
-            return lazy.0.refusal(name);
+        if let Declared::Lazy(lazy) = &self.sprites
+            && let Some(why) = lazy.0.refusal(name)
+        {
+            return Some(why);
+        }
+        if !self.sprites.contains(name) {
+            return self.missed(name);
         }
         None
+    }
+
+    fn missed(&self, name: &str) -> Option<String> {
+        self.refused_names.get(MISSES).map(|why| format!("sprite {name} is not recorded: {why}"))
     }
 
     fn withheld(&self, name: &str) -> Option<String> {
@@ -1512,6 +1525,9 @@ impl SpriteSet {
         for (key, why) in catalogue.keys() {
             self.refused_names.entry(key.clone()).or_insert_with(|| format!("{key} is withheld: {why}"));
         }
+        if let Err(why) = catalogue.miss() {
+            self.refused_names.insert(MISSES.to_owned(), why);
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -1528,6 +1544,8 @@ impl SpriteSet {
 }
 
 pub const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
+
+const MISSES: &str = "\0what a replaced file dropped";
 
 pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set", 1, &[], |layers| {
@@ -1999,6 +2017,17 @@ mod withheld_tests {
             ArtFileSource::Unmounted { reason, .. } => assert!(reason.contains("withheld") && reason.contains("utility could change it"), "{reason}"),
             other => panic!("art the mod could replace is shown: {other:?}"),
         }
+        let after_packing = layers
+            .as_loaded(&replay_identity::Loaded {
+                unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+                shadowed: Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+                ..Default::default()
+            })
+            .unwrap();
+        let shadowing = super::read(&after_packing).unwrap();
+        assert!(shadowing.find("GFX_dropped").is_err_and(|why| why.contains("not recorded")), "a sprite the mod's replaced file may have dropped reads as withheld");
+        assert!(shadowing.declared("GFX_dropped").is_err());
+        assert!(matches!(shadowing.find("GFX_base"), Ok(Some(_))), "a declared sprite still draws");
         let mut overhaul = folder_of("overhaul", &root.join("overhaul"), &[("gfx/interface/base.dds", b"overhaul art")]);
         overhaul.role = LayerRole::Mod;
         let mut proven = folder_of("proven", &root.join("proven"), &[("gfx/interface/proven.dds", b"proven art")]);

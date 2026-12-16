@@ -35,6 +35,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let mut name = self.decision_title(definition, scopes)?;
@@ -75,6 +76,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let amount = field(fields, "days")
@@ -118,6 +120,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(name) = database.category(item.value.scalar().unwrap_or_default())? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let name = self.localised(name, &[], scopes, true)?;
@@ -147,6 +150,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return self.char_native_line(
                 b"EFFECT_UNLOCK_DECISION",
                 &[("NAME", Argument::Text("")), ("EFFECT", Argument::Text(""))],
@@ -310,6 +314,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let (country, state) = self.decision_target(field(fields, "target"), scopes)?;
@@ -406,6 +411,7 @@ impl Renderer<'_, '_, '_> {
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(definition) = database.decision(item.value.scalar().unwrap_or_default())? else {
+            self.absent("decisions")?;
             return Ok(String::new());
         };
         let owner = self.current_country(scopes)?;

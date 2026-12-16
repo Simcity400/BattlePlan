@@ -107,6 +107,7 @@ impl IdentityCodec for Identity {
                 encode_roster(&loaded.unproven, out)?;
                 encode_roster(&loaded.absent, out)?;
                 encode_roster(&loaded.order, out)?;
+                encode_roster(&loaded.shadowed, out)?;
             }
         }
         Ok(())
@@ -163,6 +164,7 @@ impl IdentityCodec for Identity {
                     unproven: decode_roster(decoder)?,
                     absent: decode_roster(decoder)?,
                     order: decode_roster(decoder)?,
+                    shadowed: decode_roster(decoder)?,
                 },
             },
             _ => return Err(invalid("unknown identity verification tag")),
@@ -401,6 +403,7 @@ mod tests {
                 unproven: Roster { dlc: Vec::new(), mods: vec![ids[0].clone()] },
                 absent: Roster { dlc: Vec::new(), mods: vec![ids[1].clone()] },
                 order: Roster { dlc: Vec::new(), mods: ids.iter().filter(|id| **id != ids[1]).rev().cloned().collect() },
+                shadowed: Roster { dlc: Vec::new(), mods: vec![ids[0].clone()] },
             },
         };
         identity.validate().unwrap();
@@ -409,6 +412,7 @@ mod tests {
         assert_eq!(Identity::decode(&mut Decoder::new(&bytes)).unwrap(), identity, "what the game left out and the order it mounted in round-trip");
         assert_ne!(bytes, whole);
         let held = identity.clone();
+        let held_shadow = identity.clone();
         let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
         loaded.unproven.mods = vec!["not-recorded".into()];
         assert!(identity.validate().is_err(), "an unproven layer must be one the session recorded");
@@ -420,6 +424,10 @@ mod tests {
         let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
         loaded.absent.mods.push(ids[0].clone());
         assert!(identity.validate().is_err(), "a layer is either left out by the game or unproven, never both");
+        let mut identity = held_shadow;
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.unproven.mods.clear();
+        assert!(identity.validate().is_err(), "a layer packed before it became unproven is unproven");
     }
 
     #[test]

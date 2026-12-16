@@ -105,6 +105,7 @@ mod tests {
         let Verification::Partial { reason, loaded, .. } = &split.verification else { panic!("{:?}", split.verification) };
         assert_eq!((loaded.unproven.mods.clone(), loaded.absent.mods.is_empty()), (vec![first.mods[0].id.clone()], true), "a mod only some sessions loaded is withheld across the recording");
         assert!(reason.contains(&format!("sessions of this recording loaded mod {} differently", first.mods[0].id)), "{reason}");
+        assert_eq!(loaded.shadowed.mods, [first.mods[0].id.clone()], "the pack was written while the first session had the mod proven, so its dropped copies are unknown");
         split.validate().unwrap();
         let mut reordered = first.clone();
         let ids: Vec<String> = first.mods.iter().map(|layer| layer.id.clone()).collect();
@@ -122,6 +123,7 @@ mod tests {
         let resumed = reordered.with_sessions_loaded([&reordered, &first]);
         resumed.validate().expect("a mod a later session loaded rejoins the game's order, so the recording still opens");
         assert!(resumed.verification.unproven().is_some_and(|roster| roster.mods.contains(&ids[0])));
+        assert!(resumed.verification.loaded().is_some_and(|loaded| loaded.shadowed.mods.is_empty()), "a mod the first session left out was packed whole, so nothing it replaced was dropped");
         let mut swapped = first.clone();
         swapped.verification = Verification::Partial {
             reason: "the game mounted the mods in its own order".into(),
