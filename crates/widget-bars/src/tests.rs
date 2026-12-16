@@ -310,7 +310,7 @@ fn a_page_wide_race_keeps_its_bars_at_a_reading_length_with_each_figure_beside_i
     let grown = layout_of(&kit, &b.build().unwrap(), None, 1600.0, 800.0);
     assert_eq!(grown.visible.len(), 5, "a page draws every row past the Top of 2");
     let rows = 5.0 * kit.styles.bars.row_height;
-    assert!(!grown.natural.grows && grown.natural.height.is_some_and(|h| h >= rows), "and says the height they take, so its foot sits under its last row, never on it: {:?}", grown.natural);
+    assert!(!grown.natural.grows && grown.natural.height.is_some_and(|h| h >= rows), "and says the height they take, so an expanded column's foot sits under its last row, never on it: {:?}", grown.natural);
 }
 
 #[test]
@@ -475,6 +475,27 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
     assert_eq!(l.index_of(&m, &RowKey::from("C")), Some(0), "a row is found where it is shown");
     assert_eq!(l.row_rect(0).y0, l.rows_top, "and drawn there");
     assert_eq!(p.state().sort, Some((Head::Right, Direction::Descending)));
+}
+
+#[test]
+fn a_tiles_foot_sits_at_its_frames_bottom_however_short_its_rows() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = || {
+        let mut b = BarsBuilder::butterfly(1, "Damage Suffered", "Damage Inflicted", Format::Integer);
+        b.name_header("Country").ordered_by(Head::Right).foot([widget_models::bars::top_by(10, "Damage Inflicted")]);
+        b.sides_row("CZE", who("Protektorat", 0), known(3), known(84));
+        b.build().unwrap()
+    };
+    let below = |height: f32| {
+        let mut p = panel(&kit, (700.0, height));
+        p.set_model(model(), None);
+        p.rebuild(&cx, Fades::NONE);
+        let foot = p.semantics().into_iter().find(|n| n.key == scene_marks::Key::of(("frame", "scope", "said"))).expect("the foot's scope");
+        height - foot.bounds.y1
+    };
+    let (short, tall) = (below(240.0), below(480.0));
+    assert!((short - tall).abs() < 0.5, "one row in a tall tile leaves its foot in the frame's bottom corner, where every tile's foot sits, not under the row: {short} and {tall} from the bottom");
 }
 
 #[test]
@@ -3087,10 +3108,15 @@ fn b7_the_opponent_is_part_of_a_split_rows_identity() {
     let y_mid = p.layout().unwrap().row_rect(0).centre().y;
     let at = (0..600).map(|k| Point::new(k as f32, y_mid)).find(|&at| matches!(p.over(at), Some(Target::Body(BarTarget::Opponent(..))))).expect("the opponent under the pointer");
     let _ = p.pointer_move(&cx, at);
-    assert!(p.tooltip().is_some_and(|t| t.title.contains('X')), "the hover explains X: {:?}", p.tooltip().map(|t| t.title));
+    let card = |p: &widget_core::Panel<Bars>| {
+        let (m, l) = (p.model()?, p.layout()?);
+        let target = <Bars as widget_core::Family>::pointed(m, p.state(), l)?;
+        <Bars as widget_core::Family>::tooltip(m, l, &target, None).map(|t| t.title)
+    };
+    assert!(card(&p).is_some_and(|t| t.contains('X')), "the hover explains X: {:?}", card(&p));
     p.set_model(y, None);
     p.rebuild(&cx, Fades::NONE);
-    assert!(!p.tooltip().is_some_and(|t| t.title.contains('Y')), "a hover on X does not explain Y: {:?}", p.tooltip().map(|t| t.title));
+    assert!(!card(&p).is_some_and(|t| t.contains('Y')), "a hover on X does not explain Y: {:?}", card(&p));
 }
 
 #[test]

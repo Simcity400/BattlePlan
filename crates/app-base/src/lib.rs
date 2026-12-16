@@ -27,6 +27,7 @@ pub mod popout;
 pub mod presets;
 pub mod publish;
 pub mod shield_flag;
+pub mod stack;
 pub mod style;
 pub mod table_choices;
 pub mod theme_file;

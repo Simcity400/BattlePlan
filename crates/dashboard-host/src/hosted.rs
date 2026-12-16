@@ -710,6 +710,13 @@ where
     }
 
 
+    fn side_updating(&self) -> Option<String> {
+        self.refused.iter().flatten().find_map(|(_, body)| match body {
+            Body::NotUpToDate { reason } => Some(reason.clone()),
+            _ => None,
+        })
+    }
+
     fn refused_beside(&self, reason: &widget_core::missing::Missing) -> Option<Body> {
         self.refused.iter().flatten().find(|(why, body)| reason.as_str() == why.as_str() && matches!(body, Body::NotShown { .. } | Body::NotOverTime { .. } | Body::NotUpToDate { .. })).map(|(_, body)| body.clone())
     }
@@ -1066,6 +1073,10 @@ where
         self.panel.set_plate(plate);
     }
 
+    fn set_below(&mut self, below: f32) {
+        self.panel.set_below(below);
+    }
+
     fn grown(&self) -> f32 {
         self.panel.grown()
     }
@@ -1080,10 +1091,6 @@ where
 
     fn rows_in(&self) -> Option<u32> {
         self.panel.rows_in()
-    }
-
-    fn band(&self) -> Option<Rect> {
-        self.panel.band()
     }
 
     fn set_presentation(&mut self, presentation: Presentation) {
@@ -1290,12 +1297,17 @@ where
         let mut built = false;
         self.failed = None;
         let next = decision.next.clone().map(|n| (n, decision.next_hour.unwrap_or(decision.hour)));
+        let side_updating = self.side_updating();
         let (body, chip, generation) = if let Some(choose) = self.unbound() {
             self.clear();
             (choose, decision.chip, None)
         } else {
             match (&decision.body, &decision.now) {
                 (Body::Picture | Body::Held { .. }, Some(now)) if !self.consistent(decision.hour) || !self.ready(now) => self.hold(&decision),
+                (Body::Picture | Body::Held { .. }, Some(_)) if let Some(reason) = side_updating => {
+                    self.clear();
+                    (self.shown_body(Body::NotUpToDate { reason }), decision.chip, decision.generation)
+                }
                 (Body::Picture, Some(now)) => match self.draw(&now.clone(), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
                     Ok(b) => {
                         built = b;

@@ -119,6 +119,8 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
         empty: "No Armies",
     noun: None,
         words: &[],
+        tones: &[],
+        every_bar: false,
     }
 }
 

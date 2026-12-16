@@ -4,6 +4,7 @@ use std::sync::Arc;
 pub const FACT_VALUE: &str = "value";
 pub const FACT_FILL: &str = "fill";
 pub const FACT_NOTE: &str = "note";
+pub const FACT_TICK: &str = "threshold";
 
 use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
@@ -145,6 +146,20 @@ pub struct Tick<'a> {
 impl Tick<'_> {
     pub fn named(&self) -> String {
         self.label.map_or_else(|| self.at.label.to_owned(), |l| text_of(l, "Threshold").drawn)
+    }
+
+    pub fn of(&self) -> widget_data::tooltip::Of {
+        widget_data::tooltip::Of::field(FACT_TICK).part(self.k.to_string())
+    }
+
+    pub fn tip_row(&self) -> TipRow {
+        let row = TipRow::of(self.named(), self.at.text()).about(self.of());
+        let value = match (&self.reached, row.value.clone()) {
+            (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
+            (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
+            (_, other) => other,
+        };
+        TipRow { value, ..row }
     }
 }
 
@@ -373,13 +388,7 @@ impl Facts<'_> {
             rows.push(TipRow::of(FILL, &f).about(widget_data::tooltip::Of::field(FACT_FILL)));
         }
         for t in self.ticks.iter().filter(|_| self.chip.is_none()) {
-            let row = TipRow::of(t.named(), t.at.text());
-            let value = match (&t.reached, row.value.clone()) {
-                (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
-                (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (_, other) => other,
-            };
-            rows.push(TipRow { value, ..row });
+            rows.push(t.tip_row());
         }
         if let Some((label, n)) = self.note {
             rows.push(text_row(label, n).about(widget_data::tooltip::Of::field(FACT_NOTE)));

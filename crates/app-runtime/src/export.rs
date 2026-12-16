@@ -481,6 +481,11 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
     };
     let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, |placement| placement.reads.other_role(inputs.role).is_none().then_some(&source), false);
     with_icons(&mut presentations, placements, &inputs.icons);
+    for (_, presentation) in presentations.iter_mut().filter(|(id, _)| crate::dashboard::stack_owner(**id).is_some()) {
+        presentation.pane = true;
+        presentation.icon = None;
+        presentation.views = None;
+    }
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
     let drill = match (&job.target, &job.framed.drill) {
         (Target::Widget(..), Some(drill)) if drill.drawn.is_none() => drill.path.clone(),
@@ -509,6 +514,22 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
     }
 }
 
+fn stacked(catalogue: &app_state::layout::Catalogue, placements: Vec<Placement>, mut rects: BTreeMap<PlacementId, Rect>) -> (Vec<Placement>, BTreeMap<PlacementId, Rect>) {
+    let mut panes = Vec::new();
+    for placement in placements.iter().filter(|placement| placement.stack.len() > 1) {
+        let Some(laid) = rects.get(&placement.id).and_then(|rect| app_base::stack::lay(&placement.stack, *rect)) else { continue };
+        for (at, part) in laid.parts.iter().enumerate().skip(1) {
+            let id = crate::dashboard::stacked(placement.id, at);
+            let view = app_state::layout::ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() };
+            if let Some(pane) = crate::catalogue::stacked(catalogue, placement, &view, id) {
+                rects.insert(id, part.rect);
+                panes.push(pane);
+            }
+        }
+    }
+    (placements.into_iter().chain(panes).collect(), rects)
+}
+
 fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, reader: &crate::io::Reader, size: [u32; 2]) -> Drawing {
     let job = &inputs.job;
     let config = job.config;
@@ -527,6 +548,7 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, reader: &crate::
             (chosen, arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
         }
     };
+    let (placements, rects) = stacked(&inputs.catalogue, placements, rects);
     let content = content_of(inputs, page, &placements, reader);
     Drawing::Page { content: Box::new(content), rects, scale }
 }
@@ -551,7 +573,8 @@ fn composed(inputs: &Inputs, reader: &crate::io::Reader, size: [u32; 2]) -> Draw
         }
     }
     let page = layout.slots.iter().flatten().next().map(|(page, _)| page.clone()).unwrap_or_else(|| app_state::layout::PageId(String::new()));
-    let content = content_of(inputs, page, &inputs.placements, reader);
+    let (placements, rects) = stacked(&inputs.catalogue, inputs.placements.clone(), rects);
+    let content = content_of(inputs, page, &placements, reader);
     Drawing::Map(Some(Box::new(Composed { content, rects, scale, map: rect(regions.map), stamp_left: regions.stamp_left })))
 }
 

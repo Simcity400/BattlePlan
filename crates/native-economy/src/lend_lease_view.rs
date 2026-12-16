@@ -55,6 +55,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Active Lend-Lease Agreements",
     noun: Some(("Agreement", "Agreements")),
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 const SCHEDULE: &str = "schedule";

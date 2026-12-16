@@ -445,7 +445,7 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
 
 const EPOCH: u64 = 1 << 40;
 
-const PREVIEWS: u32 = 1 << 12;
+const PREVIEWS: u32 = app_base::stack::PREVIEWS;
 
 pub fn preview(slot: u32) -> PlacementId {
     PlacementId(u32::MAX - slot.min(PREVIEWS - 1))
@@ -455,10 +455,23 @@ pub fn is_preview(placement: PlacementId) -> bool {
     placement.0 > u32::MAX - PREVIEWS
 }
 
-pub const COMPANION: PlacementId = PlacementId(u32::MAX - PREVIEWS);
+pub fn stacked(owner: PlacementId, at: usize) -> PlacementId {
+    app_base::stack::pane(owner, at)
+}
 
-pub fn is_companion(placement: PlacementId) -> bool {
-    placement == COMPANION
+pub fn stack_owner(placement: PlacementId) -> Option<PlacementId> {
+    app_base::stack::owner_of(placement).map(|(owner, _)| owner)
+}
+
+pub fn stack_bands(rects: &BTreeMap<PlacementId, Rect>) -> BTreeMap<PlacementId, f32> {
+    let mut below: BTreeMap<PlacementId, f32> = BTreeMap::new();
+    for (placement, rect) in rects {
+        let Some(owner) = stack_owner(*placement) else { continue };
+        let Some(top) = rects.get(&owner) else { continue };
+        let band = (top.y1 - rect.y0).max(0.0);
+        below.entry(owner).and_modify(|held| *held = held.max(band)).or_insert(band);
+    }
+    below
 }
 
 impl Dashboard {
@@ -832,8 +845,8 @@ impl Dashboard {
         let viewport = self.solo.map(|solo| self.scrolled(solo.viewport));
         for widget in &mut self.widgets {
             let (opacity, clip) = match self.solo {
-                Some(solo) if widget.placement == solo.placement => (1.0, viewport),
-                Some(solo) if !is_preview(widget.placement) && !is_companion(widget.placement) => (solo.others, None),
+                Some(solo) if widget.placement == solo.placement || stack_owner(widget.placement) == Some(solo.placement) => (1.0, viewport),
+                Some(solo) if !is_preview(widget.placement) && stack_owner(widget.placement) != Some(solo.placement) => (solo.others, None),
                 _ => (1.0, None),
             };
             if !is_preview(widget.placement) {
@@ -846,6 +859,16 @@ impl Dashboard {
     }
 
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
+        let turning = self.same_base(&content) && self.content.as_ref().is_some_and(|held| held.page != content.page);
+        let shown = self.show_content(content, rects, area, height, renderer);
+        self.restack(rects);
+        if turning {
+            self.page.iter_mut().chain(self.parts.iter_mut().map(|part| &mut part.page)).for_each(Page::snap);
+        }
+        shown
+    }
+
+    fn show_content(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
         self.bottom = height;
         self.area = area;
         if self.content.as_ref() == Some(&content) {
@@ -1059,7 +1082,19 @@ impl Dashboard {
             self.placed += 1;
             moved = true;
         }
+        self.restack(rects);
         moved
+    }
+
+    fn restack(&mut self, rects: &BTreeMap<PlacementId, Rect>) {
+        let below = stack_bands(rects);
+        let owners: Vec<PlacementId> = self.widgets.iter().map(|widget| widget.placement).filter(|placement| stack_owner(*placement).is_none()).collect();
+        for owner in owners {
+            let band = below.get(&owner).copied().unwrap_or(0.0);
+            if let Some(hosted) = self.hosted_of_mut(owner) {
+                hosted.set_below(band);
+            }
+        }
     }
 
     fn reveal(&mut self) {
@@ -1680,26 +1715,9 @@ impl Dashboard {
         }
     }
 
-    pub fn share_grow(&mut self, from: PlacementId, to: PlacementId) {
-        let grow = self.widgets.iter().position(|widget| widget.placement == from).and_then(|at| self.hosted(at)).map(|hosted| hosted.grown());
-        if let Some(hosted) = self.hosted_of_mut(to) {
-            hosted.follow_grow(grow);
-        }
-    }
-
-    pub fn says_nothing(&self, placement: PlacementId) -> bool {
-        self.widgets.iter().position(|widget| widget.placement == placement).and_then(|at| self.hosted(at)).is_some_and(|hosted| hosted.says_nothing())
-    }
-
     pub fn rows_in(&self, placement: PlacementId) -> Option<u32> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
         self.hosted(at)?.rows_in()
-    }
-
-    pub fn band(&self, placement: PlacementId) -> Option<Rect> {
-        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
-        let rect = self.widgets[at].rect;
-        self.hosted(at)?.band().map(|band| Rect::new(rect.x0 + band.x0, rect.y0 + band.y0, rect.x0 + band.x1, rect.y0 + band.y1))
     }
 
     pub fn raise(&self, placement: PlacementId, renderer: &mut Renderer) {
@@ -1729,9 +1747,8 @@ impl Dashboard {
             !widget.excluded && at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
         };
         let widgets = self.widgets();
-        widgets.iter().position(|widget| is_companion(widget.placement) && under(widget)).or_else(|| {
-            widgets.iter().position(|widget| self.solo.is_none_or(|solo| solo.placement == widget.placement) && under(widget))
-        })
+        let shown = |placement: PlacementId| self.solo.is_none_or(|solo| solo.placement == placement || stack_owner(placement) == Some(solo.placement));
+        widgets.iter().position(|widget| stack_owner(widget.placement).is_some() && shown(widget.placement) && under(widget)).or_else(|| widgets.iter().position(|widget| shown(widget.placement) && under(widget)))
     }
 
     pub fn page_point(&self, at: [f32; 2]) -> scene_marks::Point {
@@ -1903,6 +1920,14 @@ impl Export {
         }
         self.page.arrange(engine).map_err(|error| error.to_string())?;
         present(&mut self.page, presentations, times);
+        let bands = stack_bands(rects);
+        for widget in &self.widgets {
+            if let Drawn::Engine(index) = widget.drawn
+                && let Some(band) = u32::try_from(widget.key).ok().and_then(|id| bands.get(&PlacementId(id)))
+            {
+                self.page.hosted_mut(index).set_below(*band);
+            }
+        }
         Ok(())
     }
 

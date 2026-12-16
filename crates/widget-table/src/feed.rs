@@ -1,7 +1,7 @@
 use scene_marks::{Color, Point, Rect, ShapedText};
 use scene_style::{Density, RadiusRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, MONTH_NAMES, clock, format_time, short_month};
+use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, WIDEST_DAY, clock, format_day, format_time, short_month};
 use widget_core::icons::Icon;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -125,47 +125,29 @@ fn day_of(hour: i32) -> i32 {
     (hour - HOUR_EPOCH + 1).div_euclid(HOURS_PER_DAY)
 }
 
-fn year_of(hour: i32) -> Option<i32> {
-    clock(hour).map(|d| d.year)
-}
-
 fn day_words(hour: i32, year: bool) -> String {
     clock(hour).map_or_else(String::new, |d| if year { format!("{} {} {}", d.day, short_month(d.month), d.year) } else { format!("{} {}", d.day, short_month(d.month)) })
 }
 
-fn day_width(cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
-    let role = cx.ty(st.feed_day_font);
-    (1..=MONTH_NAMES.len()).filter_map(|month| u8::try_from(month).ok()).map(|month| cx.text.width(&format!("30 {}", short_month(month)), &role).ceil()).fold(st.feed_day_width, f32::max)
+const WIDEST_SHORT_DAY: &str = "30 Sep '48";
+
+fn date_column(hour: i32, size: Size) -> String {
+    if size >= Size::Medium { format_day(hour) } else { crate::fit::short_day(hour).unwrap_or_default() }
+}
+
+fn date_width(size: Size, cx: &Ctx<'_>) -> f32 {
+    let sample = if size >= Size::Medium { WIDEST_DAY } else { WIDEST_SHORT_DAY };
+    cx.text.width(sample, &cx.ty(TypeRole::Label)).ceil()
 }
 
 fn hour_words(hour: i32) -> String {
     clock(hour).map_or_else(String::new, |d| format_time(d.hour))
 }
 
-#[derive(Clone, Copy, Default)]
-struct Lead {
-    year: Option<i32>,
-    gap: bool,
-}
-
-fn lead(model: &TableModel, order: &Ordered, line: usize, start: usize) -> Lead {
+fn new_day(model: &TableModel, order: &Ordered, line: usize, start: usize) -> bool {
     let hour = |i: usize| order.lines.get(i).filter(|l| l.kind == LineKind::Row).and_then(|l| model.rows.info(l.row as usize).hour);
-    let Some(me) = hour(line) else { return Lead::default() };
-    let before = (start..line).rev().find_map(hour);
-    match before {
-        None => Lead { year: year_of(me), gap: false },
-        Some(b) if year_of(b) != year_of(me) => Lead { year: year_of(me), gap: false },
-        Some(b) => Lead { year: None, gap: day_of(b) != day_of(me) },
-    }
-}
-
-fn lead_height(feed: Feed, lead: Lead, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
-    match feed {
-        Feed::Day => lead.year.map_or(0.0, |_| st.group_head_height) + if lead.gap { st.feed_day_gap } else { 0.0 },
-        Feed::Cards => 0.0,
-    }
+    let Some(me) = hour(line) else { return true };
+    (start..line).rev().find_map(hour).is_none_or(|before| day_of(before) != day_of(me))
 }
 
 fn line_h(role: TypeRole, cx: &Ctx<'_>) -> f32 {
@@ -207,7 +189,6 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
         for i in span.start as usize..(span.end as usize).min(out.len()) {
             let l = &order.lines[i];
             out[i] = match l.kind {
-                LineKind::Row if feed == Feed::Day => lead_height(feed, lead(model, order, i, span.start as usize), cx) + band,
                 LineKind::Row => band,
                 LineKind::Gap(from, _) if crate::layout::is_marker(model, from) => cx.styles.table.marker_row_height,
                 LineKind::Gap(..) => row_h,
@@ -262,7 +243,7 @@ impl Pen<'_, '_> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "a feed row is drawn from its line, its place and its look")]
-pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usize, usize, bool), hovered: bool, x0: f32, width: f32, viewport_top: f32, density: Density, cx: &Ctx<'_>, (marks, areas, said): (&mut Vec<(u16, Mark)>, &mut Vec<(TableTarget, Rect)>, &mut widget_core::tooltip::Seen)) {
+pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usize, usize, bool), hovered: bool, x0: f32, width: f32, density: Density, cx: &Ctx<'_>, (marks, areas, said): (&mut Vec<(u16, Mark)>, &mut Vec<(TableTarget, Rect)>, &mut widget_core::tooltip::Seen)) {
     let Some(feed) = of(model) else { return };
     let st = &cx.styles.table;
     let c = Cols::of(model);
@@ -270,31 +251,15 @@ pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usiz
     let r = l.row as usize;
     let m = moment(model, c, r);
     let x1 = x0 + width;
-    let lead = lead(model, order, line, start);
     let mut pen = Pen { marks, said, cx };
-    let mut top = 0.0;
-    if let (Feed::Day, Some(year)) = (feed, lead.year) {
-        let h = st.group_head_height;
-        let t = cx.shape(&year.to_string(), st.feed_day_font, None);
-        pen.text(x0, top, h, t, cx.ink(st.secondary_ink));
-        pen.rule(x0, x1, top + h);
-        top += h;
-    }
-    if feed == Feed::Day && lead.gap {
-        top += st.feed_day_gap;
-    }
     let band_h = band_height(feed, width, density, cx);
-    let band = Rect::new(x0, top, x1, top + band_h);
+    let band = Rect::new(x0, 0.0, x1, band_h);
     if hovered {
         pen.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     areas.push((TableTarget::Row(m.key.clone()), band));
     match feed {
-        Feed::Day => {
-            let half = f32::midpoint(band_h, 0.0);
-            let first_visible = (-half..half).contains(&viewport_top);
-            day_row(&m, band, (lead.year.is_some() || lead.gap || first_visible, cued, crate::layout::row_acts(model, r, cx)), &mut pen);
-        }
+        Feed::Day => day_row(&m, band, (new_day(model, order, line, start), cued, crate::layout::row_acts(model, r, cx)), &mut pen),
         Feed::Cards => card_row(&m, band, density, &mut pen),
     }
     if st.show_dividers {
@@ -373,18 +338,17 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     pen.text(tx, top, height, t, pen.cx.ink(st.secondary_ink));
 }
 
-fn day_row(m: &Moment<'_>, band: Rect, (first, cued, acts): (bool, bool, bool), pen: &mut Pen<'_, '_>) {
+fn day_row(m: &Moment<'_>, band: Rect, (new_day, cued, acts): (bool, bool, bool), pen: &mut Pen<'_, '_>) {
     let cx = pen.cx;
     let st = &cx.styles.table;
     let size = size(band.width(), cx);
     let (top, h) = (band.y0, band.height());
     let mut x = band.x0;
-    let day_w = if size == Size::Tiny { cx.shape("30", st.feed_day_font, None).width } else { day_width(cx) };
-    if first {
-        let words = if size == Size::Tiny { clock(m.hour).map_or_else(String::new, |d| d.day.to_string()) } else { day_words(m.hour, false) };
-        let t = cx.fit_label(&words, st.feed_day_font, day_w);
-        pen.text(x, top, h, t, cx.ink(st.secondary_ink));
-    }
+    let day_w = date_width(size, cx);
+    let said = date_column(m.hour, size);
+    let t = cx.fit_label(&said, TypeRole::Label, day_w);
+    let t = pen.said(widget_core::tooltip::Of::field(FACT_DAY), said, t);
+    pen.text(x, top, h, t, cx.ink(if new_day { st.secondary_ink } else { st.tertiary_ink }));
     x += day_w + st.feed_part_gap;
     lead_mark(pen, m, Rect::from_size(x, top + f32::midpoint(h, -st.flag_h), st.flag_w, st.flag_h));
     x += st.flag_w + st.feed_part_gap;
@@ -548,7 +512,7 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
 
 pub fn gap_marks(words: &str, x0: f32, width: f32, height: f32, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>) {
     let st = &cx.styles.table;
-    let x = x0 + day_width(cx) + st.feed_part_gap;
+    let x = x0 + date_width(size(width, cx), cx) + st.feed_part_gap;
     marks.push((ROW, Mark::Hatch { rect: Rect::from_size(x.round(), (f32::midpoint(height, -st.flag_h)).round(), st.flag_w, st.flag_h) }));
     let tx = x + st.flag_w + st.feed_part_gap;
     let t = cx.fit_label(words, st.name_font, (x0 + width - tx).max(0.0));

@@ -688,36 +688,94 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
     }
 }
 
-fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, drawn: Option<&widget_core::ViewDrawn>) -> Vec<(&'a ViewRef, MenuItem<'a>)> {
-    let shown = drawn.and_then(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
-    views
+pub const MOVE_VIEW: &str = "Move";
+pub const SHOWN_VIEWS: &str = "Shown views, top to bottom";
+
+struct ViewRow<'a> {
+    view: &'a ViewRef,
+    item: MenuItem<'a>,
+    stacked: Option<usize>,
+}
+
+fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, drawn: Option<&widget_core::ViewDrawn>) -> Vec<ViewRow<'a>> {
+    let stack = placement.stacked();
+    let fallback = drawn.and_then(|d| d.view).filter(|id| stack.len() == 1 && views.iter().any(|(view, ..)| &*view.view == *id));
+    let mut rows: Vec<ViewRow<'a>> = views
         .iter()
         .map(|(view, label, icon)| {
-            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown).disabled(drawn.is_some_and(|d| d.refused(&view.view).is_some()));
-            (view, item)
+            let stacked = match fallback {
+                Some(id) => (view.view == id).then_some(0),
+                None => stack.iter().position(|part| part.view == view.view),
+            };
+            let refused = drawn.is_some_and(|d| d.refused(&view.view).is_some());
+            let only = stacked.is_some() && stack.len() == 1;
+            ViewRow { view, item: MenuItem::new(label).icon(*icon).checked(stacked.is_some()).disabled(refused || only), stacked }
         })
-        .collect()
+        .collect();
+    if stack.len() > 1 {
+        rows.sort_by_key(|row| row.stacked.unwrap_or(usize::MAX));
+    }
+    rows
 }
 
 fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     m.caption(popover_name(Popover::View));
+    let views = own_views(&placement.view.kind);
+    let rows_of = view_rows(&views, placement, drawn);
+    let shown = placement.stacked().len();
+    let ctx = m.ctx();
+    let held = Id::new(("view stack drag", placement.id.0));
+    let dragging: Option<(usize, f32)> = ctx.data(|data| data.get_temp(held));
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    let views = own_views(&placement.view.kind);
-    for (other, item) in view_rows(&views, placement, drawn) {
-        let response = m.item(&item);
-        if item.disabled {
-            continue;
-        }
-        enabled_ids.push(response.id);
-        if focus_target.is_none() || item.checked {
-            focus_target = Some(response.clone());
-        }
-        if response.clicked() {
-            if !item.checked && *other != placement.view {
-                acts.push(set(Change::View(other.clone())));
+    let mut rows: Vec<egui::Rect> = Vec::with_capacity(rows_of.len());
+    let mut dropped: Option<(usize, f32)> = None;
+    for row in &rows_of {
+        let label = row.item.label;
+        m.row(0.0, |m| {
+            let movable = shown > 1 && row.stacked.is_some();
+            let grip = m.grip(Id::new(("view grip", placement.id.0, row.view.view.as_str())), &format!("{MOVE_VIEW} {label}"), if movable { Availability::Open } else { Availability::Held("") });
+            if let Some(at) = row.stacked.filter(|_| movable) {
+                if grip.drag_started() {
+                    ctx.data_mut(|data| data.insert_temp(held, (at, grip.rect.center().y)));
+                }
+                if dragging.is_some_and(|(from, _)| from == at) {
+                    let y = grip.interact_pointer_pos().map(|pos| pos.y);
+                    if let Some(y) = y {
+                        ctx.data_mut(|data| data.insert_temp(held, (at, y)));
+                    }
+                    if grip.drag_stopped() {
+                        dropped = dragging.map(|(from, was)| (from, y.unwrap_or(was)));
+                        ctx.data_mut(|data| data.remove::<(usize, f32)>(held));
+                    }
+                }
             }
-            m.scope.close();
+            let response = m.item_as(Id::new(("view row", placement.id.0, row.view.view.as_str())), &row.item);
+            rows.push(response.rect);
+            if row.item.disabled {
+                return;
+            }
+            enabled_ids.push(response.id);
+            if focus_target.is_none() || row.stacked.is_some() {
+                focus_target.get_or_insert(response.clone());
+            }
+            if response.clicked() {
+                acts.push(set(Change::Stack(app_base::stack::toggled(placement, &row.view.view))));
+            }
+        });
+    }
+    if let Some((_, y)) = dragging.filter(|_| shown > 1) {
+        let to = rows.iter().take(shown).position(|rect| y < rect.center().y).unwrap_or(shown);
+        if let (Some(first), Some(line)) = (rows.first(), rows.get(to).map(|rect| rect.top()).or_else(|| rows.get(shown.saturating_sub(1)).map(|rect| rect.bottom()))) {
+            let kit = &m.kit;
+            m.ui.painter().hline(first.x_range(), line, egui::Stroke::new(kit.c.control_stroke, kit.ink(kit.c.primary_band)));
+        }
+    }
+    if let Some((from, y)) = dropped {
+        let to = rows.iter().take(shown).position(|rect| y < rect.center().y).unwrap_or(shown);
+        let to = if to > from { to - 1 } else { to }.min(shown.saturating_sub(1));
+        if to != from {
+            acts.push(set(Change::Stack(app_base::stack::moved(placement, from, to))));
         }
     }
     if let Some(target) = focus_target {
@@ -2422,11 +2480,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_view_menu_ticks_every_stacked_view_and_lists_them_first_top_to_bottom() {
+        use app_state::layout::Stacked;
+        let catalogue = crate::catalogue::build();
+        let view = app_state::layout::ViewRef { kind: "faction-strength".into(), view: "lines".into() };
+        let mut placement = catalogue.placement(&view, PlacementId(1), None).expect("lines are catalogued");
+        let views = own_views(&view.kind);
+        let listed = |placement: &Placement| view_rows(&views, placement, None).into_iter().map(|row| (row.view.view.to_string(), row.item.checked, row.item.disabled)).collect::<Vec<_>>();
+        let single = listed(&placement);
+        assert!(single.iter().any(|(id, checked, held)| id == "lines" && *checked && *held), "the one view shown is ticked and cannot be unticked, so a widget always shows a view: {single:?}");
+        assert!(single.iter().any(|(id, checked, held)| id == "race" && !*checked && !*held), "another view can be ticked to stack it: {single:?}");
+        placement.stack = vec![Stacked { view: "lines".into(), weight: 1000 }, Stacked { view: "race".into(), weight: 1000 }];
+        let stacked = listed(&placement);
+        assert_eq!(stacked[..2].iter().map(|(id, checked, held)| (id.as_str(), *checked, *held)).collect::<Vec<_>>(), [("lines", true, false), ("race", true, false)], "stacked views lead the menu in their order, top first, each ticked and free to untick");
+        placement.stack.reverse();
+        assert_eq!(listed(&placement)[0].0, "race", "reordering the stack reorders the menu");
+    }
+
+    #[test]
     fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_without_a_reason() {
         let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
         let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
         let views = own_views(&view.kind);
-        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled, item.hint.is_some())).collect::<Vec<_>>();
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|row| (row.view.view.to_string(), row.item.checked, row.item.disabled, row.item.hint.is_some())).collect::<Vec<_>>();
         fn state(rows: &[(String, bool, bool, bool)], id: &str) -> (bool, bool) {
             rows.iter().find(|(v, ..)| v == id).map(|(_, checked, held, hinted)| {
                 assert!(!hinted, "{id} carries no hint");
@@ -2434,11 +2510,11 @@ pub(crate) mod tests {
             }).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
         }
         let saved = rows(None);
-        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, false), (false, false)), "with nothing said of the drawing, the saved choice is ticked");
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, true), (false, false)), "with nothing said of the drawing, the saved choice is ticked, and held, as the one view a widget cannot be left without");
         let why = "Too many small parts to show as a ring at this size.";
         let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
         let fell = rows(Some(&fell));
-        assert_eq!(state(&fell, "parts"), (true, false), "the form drawn is ticked");
+        assert_eq!(state(&fell, "parts"), (true, true), "the form drawn is ticked");
         assert_eq!(state(&fell, "ring"), (false, true), "the saved form that cannot be drawn is held, with no reason on hover or for a screen reader");
         assert_eq!(state(&fell, "mosaic"), (false, false), "a form that can be drawn stays offered");
         assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");

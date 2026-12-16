@@ -21,6 +21,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Open Market Requests",
     noun: Some(("Request", "Requests")),
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 fn requests_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

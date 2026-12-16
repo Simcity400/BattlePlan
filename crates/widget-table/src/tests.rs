@@ -1645,7 +1645,7 @@ fn a_top_n_chip_says_the_count_the_table_draws_and_the_players_choice_stays_save
 }
 
 #[test]
-fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_stay_where_they_were() {
+fn a_table_whose_rows_leave_its_page_empty_lends_that_room_to_no_other_view_and_a_short_tree_lies_in_a_column() {
     let kit = Kit::new();
     let cx = kit.cx();
     let laid = |m: TableModel| {
@@ -1656,23 +1656,10 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
         p.patch();
         p
     };
-    let mut p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
-    use widget_core::natural::{Pane, Plate, Reserve, Room};
-    let room = Room { details: None, ..Room::of((1600.0, 860.0), true, kit.styles.frame.body_pad_top, &kit.styles) };
-    let Some(plate @ Plate::Pane(reserve, Pane::Lent)) = p.plate(room) else { panic!("one row in a page lends the room it leaves: {:?}", p.plate(room)) };
-    let (Reserve::Below(h) | Reserve::Beside(h)) = reserve;
-    assert!(h > 400.0, "most of the page: {reserve:?}");
-    let before = p.layout().unwrap().placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>();
-    p.set_plate(Some(plate));
-    p.rebuild(&cx, Fades::NONE);
-    let band = p.band().expect("the reserved room is a band");
-    let l = p.layout().unwrap();
-    let kept = match reserve {
-        Reserve::Below(_) => l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5,
-        Reserve::Beside(_) => l.body.x1 <= band.x0 + 0.5 && band.width() >= h - 0.5,
-    };
-    assert!(kept, "the table keeps its place and the band holds the rest: {:?} {band:?}", l.body);
-    assert_eq!(l.placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>(), before, "its rows stay where they were");
+    let p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
+    use widget_core::natural::{Plate, Reserve, Room};
+    let room = Room { details: None, ..Room::of((1600.0, 860.0), kit.styles.frame.body_pad_top, &kit.styles) };
+    assert!(!matches!(p.plate(room), Some(Plate::Pane(..))), "one row in a page lends the room it leaves to no other view: {:?}", p.plate(room));
 
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Spent On").id();
@@ -1688,7 +1675,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     tree.resize((1600.0, 860.0));
     tree.rebuild(&cx, Fades::NONE);
     tree.patch();
-    let Some(plate @ Plate::Column(_)) = tree.plate(Room { lends: false, ..room }) else { panic!("a short tree lies in a column: {:?}", tree.plate(Room { lends: false, ..room })) };
+    let Some(plate @ Plate::Column(_)) = tree.plate(room) else { panic!("a short tree lies in a column: {:?}", tree.plate(room)) };
     tree.set_plate(Some(plate));
     tree.rebuild(&cx, Fades::NONE);
     tree.rebuild(&cx, Fades::NONE);
@@ -1707,7 +1694,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     let every = laid(t.build().unwrap().into_model());
     let l = every.layout().unwrap();
     assert_eq!(l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count(), 17, "a page shows every ranked row it holds, past the player's Top 10, and none at nothing");
-    assert!(TableFamily::natural(every.model().unwrap(), l, every.state()).is_some_and(|n| !n.grows), "and once every row shows it grows no further, so its foot sits right under them");
+    assert!(TableFamily::natural(every.model().unwrap(), l, every.state()).is_some_and(|n| !n.grows), "and once every row shows it grows no further, so an expanded column's foot sits right under them");
     assert_eq!(l.top, Some(17), "and its Top says the rows it draws, never the rows at nothing it does not rank");
 
     let full = laid(big(40, 1, None));
@@ -1934,8 +1921,13 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
     t.row("full").label(name, "Full").value(training, Value::known(Fixed::integer(100))).value(net, known(4));
     t.row("most").label(name, "Most").value(training, Value::known(Fixed::integer(81))).value(net, known(-2));
     t.row("some").label(name, "Some").value(training, Value::known(Fixed::integer(17))).value(net, known(1));
+    t.row("dated").label(name, "Dated").figure(training, Figure::of(known(9000)).formatted(Format::Date)).value(net, known(0));
+    t.row("even").label(name, "Even").figure(training, Figure::of(known(75)).formatted(Format::RecordedPercent(1))).value(net, known(0));
+    t.row("tenths").label(name, "Tenths").figure(training, Figure::of(Value::known(Fixed::new(288, 1).unwrap())).formatted(Format::RecordedPercent(1))).value(net, known(0));
     let m = t.build().unwrap().into_model();
-    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let printed = |key: &str| cell_of(d.layout.placed(&RowKey::from(key)).unwrap(), training.index()).printed.clone();
+    assert_eq!((printed("even"), printed("tenths")), ("75.0%".to_owned(), "28.8%".to_owned()), "cells given one format of their own share its decimals down their column, as a meter's rows do, so 75% never sits over 28.8%");
     let fills = |key: &str, column: usize| {
         let p = d.layout.placed(&RowKey::from(key)).unwrap();
         p.outs.iter().find(|o| o.column == column).unwrap().marks.iter().filter_map(|m| match m {
@@ -1952,6 +1944,7 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
     assert!((filled(&most).width() / track(&most).width() - 0.81).abs() < 0.02, "81% fills 81% of its track, whatever the other rows hold");
     let some = fills("some", training.index());
     assert!((filled(&some).width() / track(&some).width() - 0.17).abs() < 0.02, "a progress value is in points, as it prints: 17 fills 17% of the track, never the whole of it");
+    assert_eq!(fills("dated", training.index()), [], "a cell given its own date format is a day, not a share, so it draws no track");
     assert_eq!(track(&full), Rect::new(track(&most).x0, track(&full).y0, track(&most).x1, track(&full).y1), "every row's track has one length");
     let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
     let open = draw(&kit, &m, None, &opened, body(1600.0, 600.0));
@@ -3693,8 +3686,13 @@ fn a_quiet_hour_retimes_a_plain_table_with_no_rebuild_and_its_tree_and_tooltip_r
     let row = kept.semantics().into_iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap().bounds.centre();
     kept.pointer_move(&cx, row);
     direct.pointer_move(&cx, row);
-    let tip = kept.tooltip().expect("the row's tooltip");
-    assert_eq!(Some(&tip), direct.tooltip().as_ref());
+    let card = |p: &widget_core::Panel<TableFamily>| {
+        let (m, l) = (p.model().unwrap(), p.layout().unwrap());
+        let target = <TableFamily as Family>::pointed(m, p.state(), l).expect("the pointed row");
+        <TableFamily as Family>::tooltip(m, l, &target, None).expect("the row's card")
+    };
+    let tip = card(&kept);
+    assert_eq!(tip, card(&direct));
     assert_eq!(tip.hour, Some(34));
     assert!(!kept.retime(58, Some(59)), "a lookahead the panel does not hold is a change");
     let gapped = |last: i32| {
@@ -5664,6 +5662,39 @@ fn a_pair_of_countries_in_a_led_column_reads_as_one_line_with_both_flags() {
 }
 
 #[test]
+fn every_feed_row_leads_with_its_own_date_in_one_column() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &kit.styles.table;
+    let hour = 60_759_360;
+    let earlier = hour - 24 * 400;
+    let mut t = TableBuilder::log(hour, None);
+    t.feed(widget_models::table::Feed::Day);
+    let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+    t.row("a").hour(hour).who(title, Who::named("Fall Gelb"));
+    t.row("b").hour(hour).who(title, Who::named("Weserubung"));
+    t.row("c").hour(earlier).who(title, Who::named("Anschluss"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let lead = |key: &str| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        let first = p.all_marks().filter_map(|(_, m)| if let Mark::Text { origin, text, ink } = m { Some((glyphs(text), origin.x, *ink)) } else { None }).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        (first, p.height)
+    };
+    let ((a, ah), (b, bh), (c, ch)) = (lead("a"), lead("b"), lead("c"));
+    assert_eq!((a.0.as_str(), b.0.as_str(), c.0.as_str()), (widget_core::date::format_day(hour).as_str(), widget_core::date::format_day(hour).as_str(), widget_core::date::format_day(earlier).as_str()), "every row prints its own whole date, the year included, not only a day's first row");
+    assert!((a.1 - b.1).abs() < 0.5 && (a.1 - c.1).abs() < 0.5, "the dates share one left edge, as a Date column does");
+    assert!((ah - bh).abs() < 0.5 && (ah - ch).abs() < 0.5, "no row carries a year heading or a day gap above it: {ah} {bh} {ch}");
+    let (loud, quiet) = (cx.ink(st.secondary_ink), cx.ink(st.tertiary_ink));
+    let mut same_day = [a.2, b.2];
+    same_day.sort_by_key(|c| c.0);
+    let mut want = [loud, quiet];
+    want.sort_by_key(|c| c.0);
+    assert_eq!(same_day, want, "of two rows on one day, the first prints its date and the one under it repeats it quieter, as in a log's Date column");
+    assert_eq!(c.2, loud, "a new day reads at full date ink");
+}
+
+#[test]
 fn a_feed_card_leaves_out_the_title_answer_and_hour_its_row_draws_whole() {
     let kit = Kit::new();
     let hour = 60_759_360;
@@ -5715,7 +5746,7 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
         panel.rebuild(&kit.cx(), Fades::NONE);
         let event = panel.semantics().into_iter().find(|node| node.role == Role::Row).unwrap();
         let hit = panel.pick(event.bounds.centre()).map(|hit| hit.target);
-        assert_eq!(hit, Some(widget_core::Target::Body(TableTarget::Row(RowKey::from("war")))), "{look:?}: the accessible row targets the event below the year heading");
+        assert_eq!(hit, Some(widget_core::Target::Body(TableTarget::Row(RowKey::from("war")))), "{look:?}: the accessible row targets its event");
     }
     let mut t = TableBuilder::log(hour, None);
     t.feed(widget_models::table::Feed::Day);
@@ -5803,7 +5834,7 @@ fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_a
     assert!(tip > 1.0 && slid.is_some_and(|s| (s - tip).abs() <= 1.0), "a figure at its bar's tip eases with the tip, never left behind as the bar grows under it: tip moves {tip}, figure {slid:?}");
     let mut t = TableBuilder::new(1);
     let stat = t.text("stat", "Stat").id();
-    let base = t.figure("base", "Baseline", Format::Integer).bars().unsortable().id();
+    let base = t.figure("base", "Baseline", Format::Integer).bars().unsortable().tone(Tone::Warning).id();
     let other = t.figure("other", "Other", Format::Integer).bars().unsortable().id();
     t.bars(widget_models::table::BarsMode::All);
     t.row("training").label(stat, "Training Time").figure(base, Figure::of(known(90)).bar(Value::known(Fixed::new(5, 1).unwrap()))).figure(other, Figure::of(known(180)).bar(Value::known(Fixed::from(1))).toned_note("+90", Tone::Negative));
@@ -5812,6 +5843,13 @@ fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_a
     let length = |c: usize| marks_of(laid.placed(&RowKey::from("training")).unwrap(), c).iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from.width()) } else { None }).expect("a bar");
     let (half, whole) = (length(base.index()), length(other.index()));
     assert!((whole - 2.0 * half).abs() <= 2.0, "compared columns share one bar scale, so 180 draws twice as long as 90 although only one carries a delta: {half} and {whole}");
+    let resting = draw(&kit, &compared, None, &TableState::default(), body(420.0, 300.0)).layout;
+    let at_rest = |c: usize| marks_of(resting.placed(&RowKey::from("training")).unwrap(), c).iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from.width()) } else { None }).expect("a bar");
+    let (half, whole) = (at_rest(base.index()), at_rest(other.index()));
+    assert!((whole - 2.0 * half).abs() <= 2.0, "in a tile too, every column that draws bars gets one track length, however wide its figures and head, so neither column's bars are stubs beside the other's: {half} and {whole}");
+    let colour = |c: usize| marks_of(laid.placed(&RowKey::from("training")).unwrap(), c).iter().find_map(|m| if let Mark::Fill { colour, is_bar: true, .. } = m { Some(*colour) } else { None }).expect("a bar");
+    let cx = kit.cx();
+    assert_eq!((colour(base.index()), colour(other.index())), (cx.ink(kit.styles.table.warning_mark), cx.ink(kit.styles.table.accent_mark)), "a column's tone colours its bars, a warning column in yellow, and a plain one keeps the accent");
     assert!(l.natural.stretches && l.natural.width.is_some(), "and the table takes the plate's whole width while still saying how wide its words are, so it never grows them past it");
 }
 

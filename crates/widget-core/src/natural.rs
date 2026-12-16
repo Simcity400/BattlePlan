@@ -85,25 +85,6 @@ pub enum Reserve {
 }
 
 impl Reserve {
-    pub fn for_companion(whole: scene_marks::Rect, natural: Natural, (gap, share): (f32, f32), aspect: f32) -> Option<Self> {
-        if natural.fills() {
-            let half = f32::midpoint(whole.height() - gap, 0.0).floor();
-            let past = natural.aspect.map_or(half, |aspect| (whole.height() - gap - (whole.width() * aspect).floor()).floor());
-            return Some(Reserve::Below(half.max(past)));
-        }
-        let spare = |room: f32, need: Option<f32>| need.map(|need| room - need).filter(|&spare| spare >= room * share).map(|spare| (spare - gap).floor());
-        let beside = spare(whole.width(), natural.width);
-        if natural.every.is_some_and(|every| every <= whole.height()) {
-            return beside.map(Reserve::Beside);
-        }
-        let charted = |w: f32, h: f32| if w * aspect <= h { w * w * aspect } else { h / aspect * h };
-        match (spare(whole.height(), natural.height), beside) {
-            (Some(below), Some(beside)) if charted(beside, whole.height()) > charted(whole.width(), below) => Some(Reserve::Beside(beside)),
-            (Some(below), _) => Some(Reserve::Below(below)),
-            (None, beside) => beside.map(Reserve::Beside),
-        }
-    }
-
     pub fn split(self, whole: scene_marks::Rect) -> (scene_marks::Rect, scene_marks::Rect) {
         match self {
             Reserve::Below(h) => {
@@ -189,23 +170,19 @@ impl Grow {
 pub struct Room {
     pub area: (f32, f32),
     pub column_least: f32,
-    pub aspect: f32,
-    pub lends: bool,
     pub details: Option<Details>,
     pub gap: f32,
-    pub companion: f32,
     pub grow: Grow,
 }
 
 impl Room {
-    pub fn of(area: (f32, f32), lends: bool, gap: f32, styles: &scene_style::FamilyStyles) -> Self {
-        Self { area, column_least: styles.frame.tile_width, aspect: styles.time_chart.max_aspect, lends, details: Some(Details::of(&styles.details)), gap, companion: styles.frame.companion_ratio, grow: Grow::of(&styles.frame) }
+    pub fn of(area: (f32, f32), gap: f32, styles: &scene_style::FamilyStyles) -> Self {
+        Self { area, column_least: styles.frame.tile_width, details: Some(Details::of(&styles.details)), gap, grow: Grow::of(&styles.frame) }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
-    Lent,
     Details,
 }
 
@@ -239,10 +216,8 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let Some(natural) = natural else { return Plate::Whole };
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
     let grow = room.grow.by(natural, (whole.width(), whole.height()));
-    let shared = natural.at(grow.min(room.grow.shared.max(1.0)));
     let base = natural;
     let natural = natural.at(grow);
-    let lent = || room.lends.then(|| Reserve::for_companion(whole, shared, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
     let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
     let docked = || {
         let details = room.details?;
@@ -262,7 +237,7 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
         Some(read.map_or(Plate::Pane(reserve, Pane::Details), |column| Plate::Read(column, details.width)))
     };
     let column = || natural.width.filter(|_| !natural.stretches).map(centred).filter(|&column| column < width).map(Plate::Column);
-    lent().or_else(docked).or_else(column).unwrap_or(Plate::Whole)
+    docked().or_else(column).unwrap_or(Plate::Whole)
 }
 
 #[cfg(test)]
@@ -270,25 +245,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn content_leaving_a_third_of_the_body_lends_it_to_a_companion_below_or_beside() {
+    fn a_reserve_splits_the_body_between_the_content_and_its_reading() {
         let whole = scene_marks::Rect::new(0.0, 0.0, 1600.0, 800.0);
-        let at = |natural: Natural| Reserve::for_companion(whole, natural, (12.0, 1.0 / 3.0), 0.66);
-        assert_eq!(at(Natural::size(900.0, 200.0)), Some(Reserve::Below(588.0)), "two rows at the top lend the room under them, less a gap");
-        assert_eq!(at(Natural::tall(300.0)), Some(Reserve::Below(488.0)), "a race of few rows lends the room under it");
-        assert_eq!(at(Natural::size(1000.0, 520.0)), Some(Reserve::Beside(588.0)), "where both sides have a third, the side holding the larger chart at its aspect wins, never a shallow strip");
-        assert_eq!(at(Natural::size(1000.0, 300.0).growing(true).every(Some(2000.0))), Some(Reserve::Below(488.0)), "a Top that cannot show every row keeps its Top and lends the room under it");
-        assert_eq!(at(Natural::size(700.0, 300.0).growing(true).every(Some(600.0))), Some(Reserve::Beside(888.0)), "a Top whose every row fits shows them all and lends only the room beside it");
-        assert_eq!(at(Natural::size(1300.0, 300.0).growing(true).every(Some(600.0))), None, "and with no third beside it lends nothing, so every row shows");
-        assert_eq!(at(Natural::size(1100.0, 540.0)), None, "less than a third either way keeps it");
-        assert_eq!(at(Natural::size(300.0, 700.0)), Some(Reserve::Beside(1288.0)), "a tall narrow list lends the room beside it");
-        assert_eq!(at(Natural::size(1060.0, 700.0)), Some(Reserve::Beside(528.0)), "a third of the width beside capped bars goes to the companion");
-        assert_eq!(at(Natural::size(1100.0, 750.0)), None, "content that fills two thirds of the body both ways keeps it");
-        assert_eq!(at(Natural::FILLS), Some(Reserve::Below(394.0)), "a chart grows with any room, so it shares the body with its companion half and half");
-        assert_eq!(at(Natural::chart(0.66)), Some(Reserve::Below(394.0)), "a chart held to its aspect still gives its companion half a short window");
-        let tall = scene_marks::Rect::new(0.0, 0.0, 1600.0, 3000.0);
-        assert_eq!(Reserve::for_companion(tall, Natural::chart(0.66), (12.0, 1.0 / 3.0), 0.66), Some(Reserve::Below(1932.0)), "in a tall window the chart stops at its aspect and the companion takes the rest");
         let (body, band) = Reserve::Below(588.0).split(whole);
-        assert_eq!((body, band), (scene_marks::Rect::new(0.0, 0.0, 1600.0, 212.0), scene_marks::Rect::new(0.0, 212.0, 1600.0, 800.0)), "the widget keeps the top and the companion takes the band under it");
+        assert_eq!((body, band), (scene_marks::Rect::new(0.0, 0.0, 1600.0, 212.0), scene_marks::Rect::new(0.0, 212.0, 1600.0, 800.0)), "the widget keeps the top and the reading takes the band under it");
         let (body, band) = Reserve::Beside(1288.0).split(whole);
         assert_eq!((body, band), (scene_marks::Rect::new(0.0, 0.0, 312.0, 800.0), scene_marks::Rect::new(312.0, 0.0, 1600.0, 800.0)));
     }
@@ -324,9 +284,9 @@ mod tests {
     }
 
     #[test]
-    fn an_expanded_plate_is_the_whole_area_and_its_room_goes_to_a_companion_then_a_reading_then_a_centred_column() {
+    fn an_expanded_plate_is_the_whole_area_and_its_room_goes_to_a_reading_then_a_centred_column_never_to_another_view() {
         let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3, wants: 140.0 };
-        let room = Room { area: (1600.0, 880.0), column_least: 560.0, aspect: 0.66, lends: false, details: None, gap: 12.0, companion: 1.0 / 3.0, grow: Grow::NONE };
+        let room = Room { area: (1600.0, 880.0), column_least: 560.0, details: None, gap: 12.0, grow: Grow::NONE };
         let chrome = (24.0, 80.0);
         let at = |natural: Option<Natural>, room: Room| plate(natural, chrome, room);
         assert_eq!(at(None, room), Plate::Whole, "a body that says nothing fills the plate, so its sentence takes the page's empty-state role and sits centred");
@@ -336,10 +296,6 @@ mod tests {
         assert_eq!(at(Some(Natural::size(700.5, 400.0)), room), Plate::Column(725.0), "content with a width of its own and nothing beside it lies in a centred column with its header and foot");
         assert_eq!(at(Some(Natural::size(300.0, 120.0)), room), Plate::Column(584.0), "its body never narrower than a tile, so it stays a page and the header keeps its controls");
         assert_eq!(at(Some(Natural::size(1590.0, 700.0)), room), Plate::Whole, "content as wide as the area keeps it");
-        let lent = Room { lends: true, details: Some(details), ..room };
-        assert_eq!(at(Some(Natural::size(700.0, 200.0)), lent), Plate::Pane(Reserve::Below(588.0), Pane::Lent), "content leaving a third of the area empty lends it to its companion");
-        assert_eq!(at(Some(Natural::FILLS), lent), Plate::Pane(Reserve::Below(394.0), Pane::Lent), "a chart shares the area with its companion");
-        assert_eq!(at(Some(Natural::size(1100.0, 700.0)), lent), Plate::Read(1496.0, 360.0), "content filling the area for a companion lies centred with its reading beside it");
         let own = Room { details: Some(details), ..room };
         assert_eq!(at(Some(Natural::size(700.0, 300.0).growing(true)), own), Plate::Read(1096.0, 360.0), "a table and its reading lie in one centred column, never at the left of an empty page");
         assert_eq!(Plate::Read(1096.0, 360.0).reserve(), Some((Reserve::Beside(360.0), Pane::Details)), "the reading takes its own width beside the table");

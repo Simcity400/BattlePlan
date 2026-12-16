@@ -159,6 +159,7 @@ pub struct Page {
     budget: u64,
     frames: u64,
     pending: Vec<(u64, u64)>,
+    snapping: Vec<u64>,
     costs: Vec<(u64, u64)>,
     admitted_at: Vec<(u64, u64)>,
     spawn: Option<Spawn>,
@@ -334,7 +335,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -742,6 +743,14 @@ impl Page {
         self.reduced = reduced;
     }
 
+    pub fn snap(&mut self) {
+        self.snapping = self.widgets.iter().map(|w| w.placement().key).collect();
+    }
+
+    pub fn snapping(&self) -> bool {
+        !self.snapping.is_empty()
+    }
+
     pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
         let requests = self.requests(clock);
         let mut delivered = 0;
@@ -1005,6 +1014,7 @@ impl Page {
             let run_one = |task: Task<'_>| {
                 let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, country_history, collected, family, names };
                 task.widget.set_room(room);
+                let fades = if task.snap { Fades::NONE } else { fades };
                 if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
             };
             if playing && budget < u64::MAX {
@@ -1252,10 +1262,14 @@ impl Page {
                 }
             }
             let decision = self.engine.decide(source, playing);
-            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing, reduced: self.reduced, reset };
+            let key = widget.placement().key;
+            let snap = self.snapping.contains(&key) && !(widget.settled(&decision) && !widget.waiting() && !widget.in_flight());
+            if !snap {
+                self.snapping.retain(|held| *held != key);
+            }
+            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing, reduced: self.reduced, reset: reset || snap };
             let first = due.partition_point(|(s, _)| *s < source);
             let readings = first..first + due[first..].partition_point(|(s, _)| *s == source);
-            let key = widget.placement().key;
             let side_changed = !changed.is_empty() && widget.sides().iter().any(|s| changed.contains(s));
             let heavy = side_changed
                 || widget.in_flight()
@@ -1267,7 +1281,7 @@ impl Page {
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             let admitted = admit(index);
             let restore = admitted && widget.scene().mark_count() > 0 && (widget.scene().is_unsent() || widget.style_stale(cx));
-            tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore });
+            tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore, snap });
         }
         let done = build(tasks, &due, began);
         let mut deferred: Vec<SourceId> = Vec::new();
@@ -1341,6 +1355,7 @@ impl Page {
         }
         let shown: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).filter(|key| !self.hidden.contains(key)).collect();
         self.pending.retain(|(key, _)| shown.contains(key));
+        self.snapping.retain(|key| self.widgets.iter().any(|w| w.placement().key == *key));
         self.costs.retain(|(key, _)| shown.contains(key));
         self.admitted_at.retain(|(key, _)| shown.contains(key));
         self.engine.presented();
@@ -1374,6 +1389,7 @@ struct Task<'a> {
     last_admitted: u64,
     estimate: u64,
     restore: bool,
+    snap: bool,
 }
 
 struct Done {

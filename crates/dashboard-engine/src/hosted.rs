@@ -171,6 +171,8 @@ pub trait Hosted: Send {
 
     fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
 
+    fn set_below(&mut self, _below: f32) {}
+
     fn grown(&self) -> f32 {
         1.0
     }
@@ -182,10 +184,6 @@ pub trait Hosted: Send {
     }
 
     fn rows_in(&self) -> Option<u32> {
-        None
-    }
-
-    fn band(&self) -> Option<Rect> {
         None
     }
 

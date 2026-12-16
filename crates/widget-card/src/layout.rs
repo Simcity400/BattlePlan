@@ -554,15 +554,24 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
     Measured { date, short, figure, state }
 }
 
-fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> f32 {
+struct ItemShape {
+    head: f32,
+    below: f32,
+    two: bool,
+    stacked: bool,
+    wrapped: bool,
+}
+
+fn item_shape(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> ItemShape {
     let st = &cx.styles.card;
     let t = &model.rows;
     let has_sub = geo.subs && (!matches!(cell(t, i, cols.sub), Cell::Empty) || !matches!(cell(t, i, cols.sub_art), Cell::Empty) || (geo.place && !matches!(cell(t, i, cols.place), Cell::Empty)));
     let has_meter = meter_at(Some(model), meter_key(t, cols, i)).is_some();
     let width = draw::title_width(geo, has_meter, cx);
     let wrapped = geo.size > Size::Compressed && cell(t, i, cols.title).text().is_some_and(|tv| draw::wrapped_title_lines(&text_of(tv, "Name"), st.title_font, width, cx).is_some());
-    let base = if has_meter && geo.stacked { st.item_stacked_height } else { geo.item_height };
-    let lift = if has_meter && geo.stacked { st.title_up + st.title_up } else { 0.0 };
+    let stacked = has_meter && geo.stacked;
+    let base = if stacked { st.item_stacked_height } else { geo.item_height };
+    let lift = if stacked { st.title_up + st.title_up } else { 0.0 };
     let head = match (wrapped, has_sub) {
         (true, true) => base.max(st.item_wrapped_sub_height + lift),
         (true, false) => base.max(st.item_wrapped_height + lift),
@@ -574,7 +583,28 @@ fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>
     let room = draw::sub_room(geo, has_meter, !matches!(cell(t, i, cols.sub_art), Cell::Empty), cx);
     let sub = cell(t, i, cols.sub).text().filter(|_| geo.notes && has_sub && alone).and_then(|tv| draw::wrapped_sub_lines(&text_of(tv, "Detail"), room, cx));
     let more = sub.map_or(0.0, |lines| (lines.len() - 1) as f32 * cx.ty(st.sub_font).line_height);
-    head + note + more
+    ItemShape { head, below: note + more, two: has_sub, stacked, wrapped }
+}
+
+fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> f32 {
+    let shape = item_shape(model, cols, i, geo, cx);
+    shape.head + shape.below
+}
+
+fn opening_lift(model: &CardModel, cols: &Cols, tops: &[Slot], start: f32, geo: &Geo, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let t = &model.rows;
+    let Some(i) = (0..t.len()).find(|&i| tops[i].height > 0.0) else { return 0.0 };
+    if tops[i].top > start || kind(t, cols, i) != RowKind::Item || look(t, cols, i) != ItemLook::Row {
+        return 0.0;
+    }
+    let shape = item_shape(model, cols, i, geo, cx);
+    if shape.wrapped {
+        return 0.0;
+    }
+    let mid = f32::midpoint(shape.head, 0.0) - if shape.stacked { st.title_up } else { 0.0 };
+    let line = if shape.two { mid - st.title_up } else { mid };
+    (start + line - cx.styles.frame.first_line_y).max(0.0)
 }
 
 fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
@@ -835,7 +865,12 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         if row_kind == RowKind::Section {
             close(&mut tile, &mut y);
             folded = sole.is_none() && !state.every && state.is_folded(&t.rows()[i].key);
-            let height = if sole == Some(i) { 0.0 } else { st.section_height };
+            let first = y == start && tops.iter().all(|slot: &Slot| slot.height <= 0.0);
+            let height = match (sole == Some(i), first) {
+                (true, _) => 0.0,
+                (false, true) => st.section_height - st.section_gap,
+                (false, false) => st.section_height,
+            };
             tops.push(Slot { top: y, height, x0: geo.x0, x1: geo.x1 });
             y += height;
             continue;
@@ -928,7 +963,11 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let base_geo = Geo { notes: state.every, cue, ..Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx) };
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
-    let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
+    let lift = if head.height > 0.0 { 0.0 } else { opening_lift(model, &cols, &tops, start, &base_geo, cx) };
+    for slot in &mut tops {
+        slot.top -= lift;
+    }
+    let end = column.map_or(end - lift, |w| into_columns(&mut tops, t, &cols, end - lift, w + st.column_gap));
     let viewport = body.height().max(0.0);
     let lanes = column.map_or(st.row_max_width, |_| st.two_column_min + st.column_gap + st.two_column_min);
     let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);

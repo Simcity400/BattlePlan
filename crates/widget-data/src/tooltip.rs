@@ -401,7 +401,7 @@ impl TipRow {
         Self { strong: true, ..self }
     }
 
-    fn figure(&self) -> Option<&str> {
+    pub fn figure(&self) -> Option<&str> {
         match &self.value {
             TipValue::Figure(text) | TipValue::Text(text) => Some(text),
             TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) => None,

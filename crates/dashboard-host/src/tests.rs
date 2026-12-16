@@ -865,10 +865,10 @@ fn a_hovered_widget_gives_its_tooltip_anchored_in_page_coordinates() {
     exact_everywhere(&mut page, &paused);
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).tooltip(), None, "nothing pointed, nothing to say");
-    let local = find(page.panel(0), |t| matches!(t, Target::Body(widget_bars::BarTarget::Row(_))));
+    let local = find(page.panel(0), |t| matches!(t, Target::Frame(widget_core::FrameControl::Total)));
     page.input(0, &kit.cx(), Input::Move(scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0)));
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    let tip = page.hosted(0).tooltip().expect("the hovered row's tooltip");
+    let tip = page.hosted(0).tooltip().expect("the hovered control's tooltip");
     let own = page.panel(0).tooltip().unwrap();
     assert_eq!((tip.title.as_str(), tip.rows.len()), (own.title.as_str(), own.rows.len()));
     assert_eq!((tip.anchor.x0, tip.anchor.y0), (own.anchor.x0 + rect.x0, own.anchor.y0 + rect.y0), "the anchor is moved into the page");
@@ -1196,6 +1196,49 @@ fn a_seek_past_a_jump_settles_the_ranks_in_about_a_quarter_second_without_a_cue(
     let near = landed.iter().zip(&target).all(|((a, y), (b, at))| a == b && (y - at).abs() <= 1.0);
     assert!(near, "within the jump time the rows reach their new places: {landed:?} for {target:?}");
     assert!(!cued(&page));
+}
+
+#[test]
+fn a_page_turned_to_shows_its_new_readings_in_place_with_no_glide_then_moves_again() {
+    crate::install();
+    widget_frame::install();
+    use scene_marks::{Node, Role};
+    use widget_bars::Bars;
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let dt = 1.0 / 60.0;
+    let show = |page: &mut Page, at: &Clock| {
+        for request in page.requests(at) {
+            let shows = request.hour;
+            page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
+        }
+        page.update(&kit.cx(), at, dt, Fades::NONE, |_, _| {});
+    };
+    let rows = |nodes: Vec<Node>| nodes.into_iter().filter(|n| n.role == Role::ListItem).map(|n| (n.name, n.bounds.y0)).collect::<Vec<_>>();
+    let settled_rows = |page: &Page| {
+        let panel = page.panel_of::<Bars>(0).unwrap();
+        let mut settled = widget_core::Panel::<Bars>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
+        settled.set_model(panel.model().unwrap().clone(), None);
+        settled.set_body(panel.body().clone());
+        settled.rebuild(&kit.cx(), Fades::NONE);
+        settled.pose(&kit.cx(), &widget_core::Clock::still(0.0));
+        rows(settled.semantics())
+    };
+    let before = clock(98.0, 0.0, false, 0);
+    for _ in 0..3 {
+        show(&mut page, &before);
+    }
+    page.snap();
+    assert!(page.snapping(), "a page turned to waits for the readings its hour asks for");
+    let after = clock(400.0, 0.0, false, 1);
+    show(&mut page, &after);
+    assert_eq!(page.panel_of::<Bars>(0).unwrap().model().map(|m| m.hour), Some(400));
+    assert_eq!(rows(page.hosted(0).semantics()), settled_rows(&page), "the reading the page was turned to for is drawn with every row already in its place: no glide, no reshuffle");
+    show(&mut page, &after);
+    assert!(!page.snapping(), "once its widgets hold their hour's reading the page stops snapping");
+    let later = clock(50.0, 0.0, false, 2);
+    show(&mut page, &later);
+    assert_ne!(rows(page.hosted(0).semantics()), settled_rows(&page), "a seek made on the page after it settled moves its rows as before");
 }
 
 #[test]
@@ -2064,6 +2107,34 @@ fn updating_analytics_shows_progress_and_retries_stale_widgets_without_reopen() 
     assert!(!exact_everywhere(&mut page, &paused).is_empty());
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(*page.panel(0).body(), Body::Picture);
+}
+
+#[test]
+fn a_widget_whose_names_are_still_updating_waits_for_them_rather_than_drawing_its_rows_unnamed() {
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let view = &views::army_size::TABLE;
+    let placement = Placement { key: 1, view, options: views::Options::defaults(view.options), rect: Rect::new(0.0, 0.0, 480.0, 300.0) };
+    let mut page = Page::new(vec![placement], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    let names = view.reads[1].dataset.name;
+    let updating: Vec<SourceId> = page.sources().filter(|(_, instance)| instance.descriptor.name == names).map(|(source, _)| source).collect();
+    assert!(!updating.is_empty(), "the table reads its names beside its rows");
+
+    page.set_analytics_updating(Some((None, "Updating analytics".into())));
+    for request in page.requests(&paused) {
+        let stale = updating.contains(&request.source);
+        page.deliver(if stale { Delivery { request, found: Found::NotUpToDate("stale names".into()) } } else { exact(&request) });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel_of::<widget_table::TableFamily>(0).expect("a table").body(), Body::UpdatingAnalytics { progress: None, reason: "Updating analytics".into(), quiet: false }, "rows whose names are being rebuilt wait with the rest of the page, never drawn with every name missing");
+
+    page.set_analytics_updating(None);
+    assert!(page.retry_not_up_to_date());
+    assert!(!exact_everywhere(&mut page, &paused).is_empty());
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(*page.panel_of::<widget_table::TableFamily>(0).expect("a table").body(), Body::Picture, "and once its names are read, the table draws");
 }
 
 #[test]
