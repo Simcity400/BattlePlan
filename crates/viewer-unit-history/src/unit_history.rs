@@ -759,6 +759,7 @@ pub struct History {
     left_alone: Vec<u32>,
     province_bounds: Vec<(u32, Option<[f32; 4]>)>,
     province_boxes: u64,
+    bounds_ptr: usize,
     bounds: Arc<BTreeMap<u32, [f32; 4]>>,
     last: Option<f32>,
     drawn_at: BTreeMap<Slot, ([f32; 3], u32, Option<[f32; 3]>)>,
@@ -876,6 +877,7 @@ impl History {
     }
 
     fn prepare_province_bounds(&mut self) {
+        self.bounds_ptr = Arc::as_ptr(&self.bounds) as usize;
         self.province_boxes += 1;
         self.province_bounds.clear();
         self.province_bounds.extend(
@@ -1105,6 +1107,9 @@ impl History {
         frame: Option<&ProvinceFrame>,
     ) -> FrameModels {
         let _update_span = viewer_runtime::profiling::span("step_update_models");
+        if self.bounds_ptr != Arc::as_ptr(&self.bounds) as usize {
+            self.prepare_province_bounds();
+        }
         let building_time = self.building_time.take().unwrap_or(time);
         let mut buildings = buildings.frame(camera, viewport, building_time, buildings_enabled, self.steady);
         use viewer_runtime::frame_budget;

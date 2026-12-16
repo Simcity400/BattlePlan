@@ -4710,6 +4710,7 @@ impl Viewer {
     fn opening_still_hour(&mut self) -> Option<replay_data::Hour> {
         if self.shown_whole
             || !self.playing
+            || self.hosted.is_some()
             || self.dashboard_map
             || self.tile_map
             || self.saves_a_frame()

@@ -484,16 +484,22 @@ impl Lanes {
             return Lane { moves: 1, kept_when_taken, taken_follow: follow, ..Lane::default() };
         };
         let before = slot.sizes();
-        let mut extracted = Vec::new();
-        let mut remaining = Vec::with_capacity(slot.buffers.len());
-        for buffer in slot.buffers.drain(..) {
-            if buffer.followed == follow {
-                extracted.push(buffer);
-            } else {
-                remaining.push(buffer);
+        let extracted = if slot.buffers.iter().all(|buffer| buffer.followed == follow) {
+            std::mem::take(&mut slot.buffers)
+        } else if slot.buffers.iter().all(|buffer| buffer.followed != follow) {
+            Vec::new()
+        } else {
+            let mut extracted = Vec::new();
+            let mut i = 0;
+            while i < slot.buffers.len() {
+                if slot.buffers[i].followed == follow {
+                    extracted.push(slot.buffers.swap_remove(i));
+                } else {
+                    i += 1;
+                }
             }
-        }
-        slot.buffers = remaining;
+            extracted
+        };
         let moves = match follow {
             None => {
                 slot.moves += 1;
@@ -502,12 +508,14 @@ impl Lanes {
             Some(_) => extracted.iter().map(|buffer| buffer.used).max().unwrap_or(0) + 1,
         };
         let (direction, last) = (slot.direction, slot.last);
+        let mut served = std::mem::take(&mut slot.served);
+        served.clear();
         slot.recount_sizes();
         let after = slot.sizes();
         self.count(&key, before, false);
         self.count(&key, after, true);
         Lane {
-            served: Vec::new(),
+            served,
             buffers: extracted,
             moves,
             kept_when_taken,
@@ -544,7 +552,15 @@ impl Lanes {
                             }
                         }
                     }
-                    slot.buffers.append(&mut lane.buffers);
+                    if slot.served.capacity() < lane.served.capacity() {
+                        slot.served = std::mem::take(&mut lane.served);
+                    }
+                    slot.served.clear();
+                    if slot.buffers.is_empty() {
+                        slot.buffers = std::mem::take(&mut lane.buffers);
+                    } else {
+                        slot.buffers.append(&mut lane.buffers);
+                    }
                     slot.direction = lane.direction;
                     if lane.last.is_some() {
                         slot.last = lane.last;
