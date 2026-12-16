@@ -744,9 +744,23 @@ pub fn role_name(localisation: &Localisation, category: u64, archetype: &str) ->
     said(localisation, &key, &[])
 }
 
+const MISSION_KEYS: [(&str, &str); 4] = [
+    ("naval_mines_planting", "AIRWING_MISSION_TYPE_NAVAL_MINE_PLANTING"),
+    ("naval_mines_sweeping", "AIRWING_MISSION_TYPE_NAVAL_MINE_SWEEPING"),
+    ("barrage_mission", "AIRWING_MISSION_TYPE_BARRAGE"),
+    ("sam_mission", "AIRWING_MISSION_TYPE_SAM"),
+];
+
+fn mission_key(mission: &str) -> String {
+    MISSION_KEYS
+        .iter()
+        .find(|(script, _)| script.eq_ignore_ascii_case(mission))
+        .map_or_else(|| format!("AIRWING_MISSION_TYPE_{}", mission.to_ascii_uppercase()), |(_, key)| (*key).to_owned())
+}
+
 fn mission_name(localisation: &Localisation, mission: &[u8]) -> String {
     let name = String::from_utf8_lossy(mission);
-    text(localisation, &format!("AIRWING_MISSION_TYPE_{}", name.to_ascii_uppercase()), &[]).unwrap_or_else(|| name.into_owned())
+    text(localisation, &mission_key(&name), &[]).unwrap_or_else(|| name.into_owned())
 }
 
 fn push_line(out: &mut String, localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) {
@@ -1390,6 +1404,7 @@ mod tests {
             "common/units/equipment/modules/m.txt",
             "equipment_modules = {
                 gun_pod = { category = air_guns manpower = 50 mission_type_stats = { limit = { cas } add_stats = { air_attack = 1 } } }
+                mod_mine_rack = { category = mod_air_mines mission_type_stats = { limit = { naval_mines_planting barrage_mission } add_stats = { air_attack = 1 } } }
             }",
         )])
         .0;
@@ -1397,6 +1412,8 @@ mod tests {
             ("gun_pod", "Gun Pod"),
             ("cas", "Close air support planes"),
             ("AIRWING_MISSION_TYPE_CAS", "Close Air Support"),
+            ("AIRWING_MISSION_TYPE_NAVAL_MINE_PLANTING", "Naval Mine Laying"),
+            ("AIRWING_MISSION_TYPE_BARRAGE", "Barrage"),
             ("DESIGNER_MANPOWER", "Manpower:"),
             ("MODULE_MISSION_RESTRICTED_STATS_HEADER", "On $MISSIONS$:"),
         ]
@@ -1410,6 +1427,12 @@ mod tests {
         assert_eq!(tip.body[header - 1], "", "a blank line sets the missions apart");
         let stat = &tip.body[header + 1];
         assert!(stat.starts_with(MISSION_STAT_INDENT) && !stat[MISSION_STAT_INDENT.len()..].starts_with(' '), "a mission's stats sit under it at the game's indent: {stat:?}");
+        let modded = module_tip(&localisation, &database, "AAA", "mod_mine_rack", None, &[], None);
+        assert!(
+            modded.body.iter().any(|line| line == "On \u{11}YNaval Mine Laying\u{11}!, \u{11}YBarrage\u{11}!:"),
+            "a mod's module limited to missions whose script names differ from their keys names them as the game does: {:?}",
+            modded.body
+        );
     }
 
     #[test]

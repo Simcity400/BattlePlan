@@ -1595,13 +1595,13 @@ fn a_technologys_sub_unit_bonus_is_its_exact_block_then_each_of_the_sub_units_ca
 #[test]
 fn the_save_button_reads_the_games_label_with_the_branchs_experience_and_what_the_change_costs() {
     use replay_data::rows::{DesignCountryModifierRow, DesignCountryTemplatesRow, ModifierDefinitionRow};
-    let loc = localisation(&[("EQUIPMENT_DESIGNER_SAVE", "Save £$XPICON$ $XPCOST|Y0$")]);
+    let loc = localisation(&[("EQUIPMENT_DESIGNER_SAVE", "Keep £$XPICON$ $XPCOST|Y0$")]);
     let edited = save_label(&loc, edit::Experience::Navy, &Ok(1_200_000));
-    assert!(edited.starts_with("Save \u{13}navy_experience ") && edited.contains("12"), "the branch's experience icon and the conversion cost: {edited:?}");
+    assert!(edited.starts_with("Keep \u{13}navy_experience ") && edited.contains("12"), "the branch's experience icon and the conversion cost: {edited:?}");
     let unedited = save_label(&loc, edit::Experience::Army, &Ok(0));
-    assert!(unedited.starts_with("Save \u{13}army_experience ") && unedited.contains('0'), "an unchanged design saves for nothing, as the game's label says: {unedited:?}");
+    assert!(unedited.starts_with("Keep \u{13}army_experience ") && unedited.contains('0'), "an unchanged design saves for nothing, as the game's label says: {unedited:?}");
     let unknown = save_label(&loc, edit::Experience::Air, &Err("not recorded".to_owned()));
-    assert!(unknown.starts_with("Save \u{13}air_experience") && !unknown.chars().any(|c| c.is_ascii_digit()), "a cost the recording cannot give is left blank, never guessed: {unknown:?}");
+    assert!(unknown.starts_with("Keep \u{13}air_experience") && !unknown.chars().any(|c| c.is_ascii_digit()), "a cost the recording cannot give is left blank, never guessed: {unknown:?}");
     assert_eq!(save_label(&Localisation::default(), edit::Experience::Army, &Ok(0)), "EQUIPMENT_DESIGNER_SAVE", "a stack without the label names its key");
 
     let lexical = vec![
