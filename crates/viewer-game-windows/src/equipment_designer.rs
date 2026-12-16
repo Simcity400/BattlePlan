@@ -77,6 +77,7 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::CountryUnitBonuses,
     TableId::ModifierDefinitions,
     TableId::DesignCountryModifiers,
+    TableId::DesignCountryTemplates,
     TableId::CountryExperience,
 ];
 
@@ -343,6 +344,7 @@ struct EquipmentDesignData {
     subunit: Option<Result<SubunitPart, String>>,
     restricted: Option<Result<ProductionCostCap, String>>,
     experience: Option<Result<i64, String>>,
+    save: Option<Result<i64, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1392,6 +1394,9 @@ fn made(
         }
         let design = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| design_inputs(&data, &data.editing, &inputs));
         data.sources = design.as_ref().map_err(Clone::clone).and_then(|design| stat_sources(design, &inputs));
+        if kind.is_modular() {
+            data.save = Some(role_equipment.as_ref().map_err(Clone::clone).and_then(|_| save_cost(&data, &inputs)));
+        }
         if data.editing.edit.edited() {
             if matches!(kind, DesignerKind::Upgrade(_)) {
                 let mut base = data.clone();
@@ -1452,6 +1457,7 @@ fn made(
             previewed.editing.steps = shown.editing.steps;
             previewed.editing.unlocked = shown.editing.unlocked;
             previewed.editing.hover = Some(hover);
+            previewed.save = shown.save;
             previewed
         }
     };
@@ -1570,6 +1576,9 @@ fn made(
             add_sprite(&mut extra, "GFX_idea_unknown");
             extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
             extra.add_text(&format!("{ICON}{} ", edit::Experience::of(data.category_mask).icon()));
+            if let Some(cost) = &data.save {
+                extra.add_text(&save_label(localisation, edit::Experience::of(data.category_mask), cost));
+            }
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
                 if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {
@@ -2393,6 +2402,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         subunit: None,
         restricted: None,
         experience: None,
+        save: None,
     }
 }
 
@@ -2782,8 +2792,14 @@ fn configure_main_window(
         mio_sprite,
     } = ctx;
     hide_every(instance, root, &EDITING_CONTROLS);
-    for name in ["duplicate_button", "auto_button", "auto_upgrade_button", "save_button"] {
+    for name in ["duplicate_button", "auto_button", "auto_upgrade_button", SAVE_BUTTON] {
         disable_by_name(instance, root, name);
+    }
+    if let Some(cost) = &data.save {
+        set_text_by_name(instance, root, SAVE_BUTTON, save_label(localisation, edit::Experience::of(data.category_mask), cost));
+        if let (Err(why), Some(button)) = (cost, find_direct(root, SAVE_BUTTON)) {
+            tooltips.insert(button.path.clone(), GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.clone()] });
+        }
     }
     if !data.editing.edit.edited() {
         disable_by_name(instance, root, "reset_button");
@@ -4110,6 +4126,139 @@ fn country_experience(frame: &DecodedFrame, country: u32, branch: edit::Experien
         edit::Experience::Air => row.air_raw,
     };
     crate::division_designer::cost::points(raw).ok_or_else(|| "The country's recorded experience is out of range".to_owned())
+}
+
+const SAVE_BUTTON: &str = "save_button";
+const SAVE_LABEL: &str = "EQUIPMENT_DESIGNER_SAVE";
+
+fn save_label(localisation: &Localisation, branch: edit::Experience, cost: &Result<i64, String>) -> String {
+    let cost = match cost {
+        Ok(cost) => Argument::Fixed5(*cost),
+        Err(_) => Argument::Text(super::BLANK_VALUE),
+    };
+    let shown = localisation.get(SAVE_LABEL).and_then(|_| localisation.localise_with_fallbacks(SAVE_LABEL.as_bytes(), &[("XPICON", Argument::Text(branch.icon())), ("XPCOST", cost)]).0.ok());
+    shown.unwrap_or_else(|| SAVE_LABEL.to_owned())
+}
+
+fn spells(lexical: &[LexicalTokenRow], token: u32, name: &str) -> bool {
+    lexical.binary_search_by_key(&token, |row| row.token).is_ok_and(|at| c_string(&lexical[at].literal).eq_ignore_ascii_case(name.as_bytes()))
+}
+
+fn country_modifier(frame: &DecodedFrame, lexical: &[LexicalTokenRow], country: u32, name: &str) -> Result<i64, String> {
+    let definitions = frame.complete::<tables::ModifierDefinitions>().map_err(|why| format!("the country modifier {name}, whose definition is missing at this hour ({why})"))?;
+    let index = definitions.iter().find(|row| spells(lexical, row.token, name)).map(|row| row.index).ok_or_else(|| format!("the country modifier {name}, which the recording's modifier definitions do not name"))?;
+    let rows = frame.complete::<tables::DesignCountryModifiers>().map_err(|why| format!("the country's {name}, missing at this hour ({why})"))?;
+    match rows.binary_search_by_key(&(country, index), |row| (row.country, row.modifier)) {
+        Ok(at) => rows[at].value.ok_or_else(|| format!("the country's {name}, which was not readable at this hour")),
+        Err(_) => Err(format!("the country's {name}, which this recording does not hold")),
+    }
+}
+
+fn template_discount(frame: &DecodedFrame, country: u32, equipment: [Option<u32>; 2]) -> Result<i64, String> {
+    let rows = frame.complete::<tables::DesignCountryTemplates>().map_err(|why| format!("the country's design templates, missing at this hour ({why})"))?;
+    let at = rows.binary_search_by_key(&country, |row| row.country).map_err(|_| "the country's design templates, which this recording does not hold".to_owned())?;
+    let row = &rows[at];
+    if row.failure != 0 {
+        return Err("the country's design templates, which were not readable at this hour".to_owned());
+    }
+    let tokens = equipment.into_iter().collect::<Option<Vec<u32>>>().ok_or_else(|| "the changed design's equipment type, which has no recorded token".to_owned())?;
+    let mut chosen: Option<i64> = None;
+    for (_, factor, listed) in row.entries() {
+        if tokens.iter().any(|token| listed.contains(token)) && chosen.is_none_or(|prior| factor > prior) {
+            chosen = Some(factor);
+        }
+    }
+    Ok(chosen.unwrap_or(0))
+}
+
+struct RecordedSaveFacts<'f> {
+    frame: &'f DecodedFrame,
+    lexical: &'f [LexicalTokenRow],
+    layers: &'f ResolvedLayers,
+    country: u32,
+    equipment: [Option<u32>; 2],
+}
+
+impl edit::SaveFacts for RecordedSaveFacts<'_> {
+    fn rules(&self) -> Result<(content_reader_key_names::equipment::ModuleXpRules, content_reader_key_names::equipment::UpgradeXpRules), String> {
+        let defines = defines::for_layers(self.layers).map_err(|error| format!("the mod stack's defines ({error})"))?;
+        let modules = content_reader_key_names::equipment::ModuleXpRules::load(&defines).map_err(|error| format!("the mod stack's NProduction EQUIPMENT_MODULE_ADD, _REPLACE, _CONVERT and _REMOVE_XP_COST ({error})"))?;
+        let upgrades = content_reader_key_names::equipment::UpgradeXpRules::load(&defines)
+            .map_err(|error| format!("the mod stack's NMilitary LAND, NAVAL and AIR_EQUIPMENT_BASE_COST and _RAMP_COST and NProduction LICENSE_EQUIPMENT_UPGRADE_XP_FACTOR ({error})"))?;
+        Ok((modules, upgrades))
+    }
+
+    fn modifier(&self, name: &str) -> Result<i64, String> {
+        country_modifier(self.frame, self.lexical, self.country, name)
+    }
+
+    fn discount(&self) -> Result<i64, String> {
+        template_discount(self.frame, self.country, self.equipment)
+    }
+}
+
+fn save_cost(data: &EquipmentDesignData, inputs: &EditInputs<'_>) -> Result<i64, String> {
+    let EditInputs { frame, definition, lexical, equipment, equipment_db, layers, .. } = *inputs;
+    let editing = &data.editing;
+    let slots: Vec<String> = equipment.module_slots.iter().map(|slot| String::from_utf8_lossy(slot).into_owned()).collect();
+    let (mut unresolved, unknown) = match &data.fitted_modules {
+        RecordedModules::Available { slots: fitted, unattributed_unresolved } => (
+            fitted
+                .iter()
+                .filter_map(|(slot, fitted)| match fitted {
+                    FittedSlot::Unresolved { reason, .. } => Some((slot.clone(), reason.clone())),
+                    FittedSlot::Resolved(_) => None,
+                })
+                .collect::<BTreeMap<String, String>>(),
+            unattributed_unresolved.clone(),
+        ),
+        RecordedModules::Unavailable(reason) => (BTreeMap::new(), Some(reason.clone())),
+    };
+    if let Some(why) = unknown {
+        for slot in slots.iter().filter(|slot| !editing.recorded.contains_key(*slot)) {
+            unresolved.entry(slot.clone()).or_insert_with(|| why.clone());
+        }
+    }
+    let (upgrades, upgrades_missing) = match &data.upgrades {
+        RecordedUpgrades::Available { entries, unresolved_reason } => (
+            entries
+                .iter()
+                .map(|(key, level)| {
+                    let key = key.to_ascii_lowercase();
+                    let recorded = editing.recorded_levels.get(&key).copied();
+                    (key, recorded, *level)
+                })
+                .collect::<Vec<_>>(),
+            unresolved_reason.clone(),
+        ),
+        RecordedUpgrades::Unavailable { reason, .. } => (Vec::new(), Some(reason.clone())),
+    };
+    let archetype = equipment
+        .archetype
+        .and_then(|at| equipment_db.equipment.get(at))
+        .and_then(|archetype| archetype.name_str().ok())
+        .map(str::to_owned)
+        .or_else(|| spell(lexical, definition.archetype_token))
+        .unwrap_or_default();
+    let equipment_token = match equipment.name_str() {
+        Ok(name) if spells(lexical, definition.equipment_token, name) => Some(definition.equipment_token),
+        Ok(name) => lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token),
+        Err(_) => None,
+    };
+    let saving = edit::Saving {
+        database: equipment_db,
+        slots: &slots,
+        recorded: &editing.recorded,
+        unresolved: &unresolved,
+        edit: &editing.edit,
+        upgrades: &upgrades,
+        upgrades_missing: upgrades_missing.as_deref(),
+        licensed: i32::try_from(definition.origin_link).is_ok_and(|origin| origin > 0),
+        category: data.category_mask,
+        archetype: &archetype,
+    };
+    let facts = RecordedSaveFacts { frame, lexical, layers, country: definition.creator_link, equipment: [equipment_token, Some(definition.archetype_token).filter(|&token| token != 0)] };
+    edit::save_cost(&saving, &facts).map_err(|why| format!("The experience saving this design costs is not known: {why}"))
 }
 
 fn production_cost_cap(frame: &DecodedFrame, lexical: &[LexicalTokenRow], definition: &VariantDefinitionRow) -> Option<Result<ProductionCostCap, String>> {

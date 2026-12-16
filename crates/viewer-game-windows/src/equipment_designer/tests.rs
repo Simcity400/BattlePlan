@@ -1592,6 +1592,41 @@ fn a_technologys_sub_unit_bonus_is_its_exact_block_then_each_of_the_sub_units_ca
 }
 
 #[test]
+fn the_save_button_reads_the_games_label_with_the_branchs_experience_and_what_the_change_costs() {
+    use replay_data::rows::{DesignCountryModifierRow, DesignCountryTemplatesRow, ModifierDefinitionRow};
+    let loc = localisation(&[("EQUIPMENT_DESIGNER_SAVE", "Save £$XPICON$ $XPCOST|Y0$")]);
+    let edited = save_label(&loc, edit::Experience::Navy, &Ok(1_200_000));
+    assert!(edited.starts_with("Save \u{13}navy_experience ") && edited.contains("12"), "the branch's experience icon and the conversion cost: {edited:?}");
+    let unedited = save_label(&loc, edit::Experience::Army, &Ok(0));
+    assert!(unedited.starts_with("Save \u{13}army_experience ") && unedited.contains('0'), "an unchanged design saves for nothing, as the game's label says: {unedited:?}");
+    let unknown = save_label(&loc, edit::Experience::Air, &Err("not recorded".to_owned()));
+    assert!(unknown.starts_with("Save \u{13}air_experience") && !unknown.chars().any(|c| c.is_ascii_digit()), "a cost the recording cannot give is left blank, never guessed: {unknown:?}");
+    assert_eq!(save_label(&Localisation::default(), edit::Experience::Army, &Ok(0)), "EQUIPMENT_DESIGNER_SAVE", "a stack without the label names its key");
+
+    let lexical = vec![
+        LexicalTokenRow { token: 50, literal: b"equipment_upgrade_xp_cost".to_vec() },
+        LexicalTokenRow { token: 51, literal: b"module_ship_torpedo_1_design_cost_factor".to_vec() },
+    ];
+    let frame = frame_with(vec![
+        (
+            TableId::ModifierDefinitions,
+            TableView::Complete(TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 0x1d7, token: 50, ..Default::default() }, ModifierDefinitionRow { index: 0x700, token: 51, ..Default::default() }])),
+        ),
+        (TableId::DesignCountryModifiers, TableView::Complete(TableRows::DesignCountryModifiers(vec![DesignCountryModifierRow { country: 7, modifier: 0x1d7, value: Some(-20_000), failure: 0 }]))),
+        (
+            TableId::DesignCountryTemplates,
+            TableView::Complete(TableRows::DesignCountryTemplates(vec![DesignCountryTemplatesRow { country: 7, uses: vec![1, 2, 3], factors: vec![10_000, 30_000, 50_000], equipment: vec![vec![40], vec![41, 40], vec![99]], failure: 0 }])),
+        ),
+    ]);
+    assert_eq!(country_modifier(&frame, &lexical, 7, "equipment_upgrade_xp_cost"), Ok(-20_000), "a modifier is found by the name the game registers it under");
+    assert!(country_modifier(&frame, &lexical, 7, "module_ship_torpedo_1_design_cost_factor").is_err_and(|why| why.contains("does not hold")), "a value the recording lacks is named, never zero");
+    assert!(country_modifier(&frame, &lexical, 7, "naval_equipment_upgrade_xp_cost").is_err_and(|why| why.contains("do not name")));
+    assert_eq!(template_discount(&frame, 7, [Some(41), Some(40)]), Ok(30_000), "the largest discount of a template naming the design's type or its archetype");
+    assert_eq!(template_discount(&frame, 7, [Some(42), Some(43)]), Ok(0), "no template, no discount");
+    assert!(template_discount(&frame, 8, [Some(41), Some(40)]).is_err(), "a country whose templates are not recorded is named");
+}
+
+#[test]
 fn a_ship_over_its_countrys_production_cost_cap_says_so_in_the_production_cost_hover() {
     use replay_data::rows::{DesignCountryModifierRow, ModifierDefinitionRow};
     let lexical = vec![
