@@ -113,7 +113,8 @@ fn clock_records_preserve_signed_words_and_never_commit_a_failed_pair() {
     for (hour, night) in [(i32::MIN, i64::MIN), (0, 0), (i32::MAX, i64::MAX)] {
         let mut record = [0; CLOCK_RECORD_BYTES];
         record[..8].copy_from_slice(&night.to_le_bytes());
-        record[8..].copy_from_slice(&hour.to_le_bytes());
+        record[CLOCK_LOCAL_HOUR - CLOCK_NIGHT_FACTOR..CLOCK_RECORD_BYTES]
+            .copy_from_slice(&hour.to_le_bytes());
         let mut row = Row {
             local_hour: 7,
             night_factor: 19,
@@ -122,11 +123,11 @@ fn clock_records_preserve_signed_words_and_never_commit_a_failed_pair() {
         };
         let before = row;
         assert_eq!(
-            fill_clock_record(&record, 1, &mut row),
+            fill_clock_record(&record, 0, &mut row),
             Err("weather clock fields unreadable")
         );
         assert_eq!(row, before);
-        assert!(fill_clock_record(&record[..11], 2, &mut row).is_err());
+        assert!(fill_clock_record(&record[..CLOCK_RECORD_BYTES - 1], 1, &mut row).is_err());
         assert_eq!(row, before);
         fill_clock_record(&record, CLOCK_FIELDS.len(), &mut row).unwrap();
         assert_eq!(

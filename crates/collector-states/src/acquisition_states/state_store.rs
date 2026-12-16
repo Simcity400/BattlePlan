@@ -351,7 +351,16 @@ impl StateStore {
             (!reread[index]).then(|| held.fractions[index])
         });
         self.count();
-        self.hold(rows, names, walk, visitor, inputs);
+        if self.marked.is_empty() {
+            for (held_row, row) in self.held.rows.iter_mut().zip(&rows[..len]) {
+                held_row.manpower_available = row.manpower_available;
+                held_row.manpower_locked = row.manpower_locked;
+                held_row.population = row.population;
+                held_row.category = row.category;
+            }
+        } else {
+            self.hold(rows, names, walk, visitor, inputs);
+        }
         self.carried = true;
         Some((census, walk))
     }

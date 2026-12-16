@@ -984,11 +984,12 @@ fn give_fixture_accumulators(typed: &mut Captured) {
             name: Vec::new(),
         },
     ]))];
-    typed.province_modifiers.clear();
-    assert!(typed.province_modifiers.push(Some(&[
+    let mut mods = ProvinceModifiers::default();
+    assert!(mods.push(Some(&[
         (key::ARMY_SPEED_FACTOR, -40_000),
         (key::HEAT_ATTRITION, 25_000),
     ])));
+    typed.province_modifiers = Some(engine_allocation::shared(mods).unwrap());
     typed.custom_sea.clear();
     assert!(typed.custom_sea.push(Some(&[])));
     let mut statics = ProvinceStatics::default();
@@ -1853,8 +1854,9 @@ fn the_temperature_pass_records_proven_hours_against_the_anchored_words() {
 fn province_projection_compares_all_owned_fields_without_allocating() {
     let source = weather_display_memory(None);
     let (mut captured, _) = weather_display_split(&source, 10);
-    captured.province_modifiers.clear();
-    assert!(captured.province_modifiers.push(Some(&[(1, 17), (2, -19)])));
+    let mut mods = ProvinceModifiers::default();
+    assert!(mods.push(Some(&[(1, 17), (2, -19)])));
+    captured.province_modifiers = Some(engine_allocation::shared(mods).unwrap());
     captured.temperature_pass = Some(rows::TemperaturePass {
         anchor: 10,
         cursor: 2,
@@ -1946,7 +1948,7 @@ fn province_projection_matches_complete_frames_across_changes_and_keyframes() {
             captured.provinces.rows[0].snow += 1;
         }
         if hour == 3 {
-            captured.province_modifiers.clear();
+            captured.province_modifiers = None;
         }
         if hour == 4 {
             captured.clocks_updated = !captured.clocks_updated;

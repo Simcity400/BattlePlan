@@ -135,7 +135,7 @@ pub(super) fn release_characters_job(mut job: CharactersJob) {
                 idle.trim_quiet_logs();
             }
         }
-        retain_at(&mut pool[part], job, 2);
+        retain_at(&mut pool[part], job, 1);
     }
 }
 
@@ -231,7 +231,7 @@ pub(super) fn release_divisions_job(mut job: DivisionsJob) {
     }
     job.clear();
     if let Ok(mut pool) = DIVISIONS_JOB_POOL.lock() {
-        retain_at(&mut pool, job, keep().min(2));
+        retain_at(&mut pool, job, 1);
     }
 }
 
@@ -385,7 +385,7 @@ pub(super) fn release_players_job(mut job: PlayersJob) {
     }
     job.clear();
     if let Ok(mut pool) = PLAYERS_JOB_POOL.lock() {
-        retain(&mut pool, job);
+        retain_at(&mut pool, job, 1);
     }
 }
 
@@ -421,7 +421,7 @@ pub(super) fn release_session_job(mut job: SessionJob) {
     }
     job.clear();
     if let Ok(mut pool) = SESSION_JOB_POOL.lock() {
-        retain(&mut pool, job);
+        retain_at(&mut pool, job, 1);
     }
 }
 
@@ -692,7 +692,7 @@ pub(super) fn release_weather_job(mut job: WeatherJob) {
     }
     job.clear();
     if let Ok(mut pool) = WEATHER_JOB_POOL.lock() {
-        retain(&mut pool, job);
+        retain_at(&mut pool, job, 1);
     }
 }
 
@@ -730,6 +730,67 @@ pub(super) fn release_capitulation_job(mut job: CapitulationJob) {
     if let Ok(mut pool) = CAPITULATION_JOB_POOL.lock() {
         retain(&mut pool, job);
     }
+}
+
+pub fn trim_idle_job_pools() -> bool {
+    let mut trimmed = false;
+    macro_rules! clear_pool {
+        ($pool:expr) => {
+            if let Ok(mut guard) = $pool.try_lock()
+                && !guard.is_empty()
+            {
+                let dropped = std::mem::take(&mut *guard);
+                drop(guard);
+                drop(dropped);
+                trimmed = true;
+            }
+        };
+    }
+    macro_rules! cap_pool {
+        ($pool:expr, $max:expr) => {
+            if let Ok(mut guard) = $pool.try_lock()
+                && guard.len() > $max
+            {
+                let dropped: Vec<_> = guard.drain($max..).collect();
+                drop(guard);
+                drop(dropped);
+                trimmed = true;
+            }
+        };
+    }
+    clear_pool!(PROJECTS_JOB_POOL);
+    clear_pool!(LEXICAL_JOB_POOL);
+    clear_pool!(PRODUCTION_REST_JOB_POOL);
+    clear_pool!(CONSTRUCTION_REST_JOB_POOL);
+    clear_pool!(ECONOMY_REST_JOB_POOL);
+    clear_pool!(CAPITULATION_JOB_POOL);
+    clear_pool!(AIR_STATS_JOB_POOL);
+    clear_pool!(PLAYERS_JOB_POOL);
+    clear_pool!(SESSION_JOB_POOL);
+    clear_pool!(SUPREMACY_JOB_POOL);
+    clear_pool!(SUNK_JOB_POOL);
+    clear_pool!(RELATIONS_JOB_POOL);
+    cap_pool!(INTEL_JOB_POOL, 1);
+    cap_pool!(WEATHER_JOB_POOL, 1);
+    cap_pool!(NAVAL_JOB_POOL, 1);
+    cap_pool!(RADAR_JOB_POOL, 1);
+    cap_pool!(DIVISIONS_JOB_POOL, 1);
+    cap_pool!(AIR_WING_JOB_POOL, 1);
+    cap_pool!(AIR_BASES_JOB_POOL, 2);
+    if let Ok(mut guard) = CHARACTERS_JOB_POOL.try_lock() {
+        let mut dropped = Vec::new();
+        for part in guard.iter_mut() {
+            if part.len() > 1 {
+                dropped.extend(part.drain(1..));
+            }
+        }
+        drop(guard);
+        if !dropped.is_empty() {
+            drop(dropped);
+            trimmed = true;
+        }
+    }
+    trimmed
 }
 
 /// # Safety

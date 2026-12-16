@@ -11,7 +11,7 @@ struct Row {
     factor: Option<Result<(i64, u8), &'static str>>,
 }
 
-type Terms = HashMap<(usize, usize), ((u64, u64), i64)>;
+type Terms = HashMap<(usize, usize), ((u64, u64), i64), foldhash::fast::FixedState>;
 
 pub struct Captured {
     rows: Arena<Row>,
@@ -32,8 +32,8 @@ impl Captured {
         Self {
             rows: Arena::new(rows),
             memo: memo(rows).unwrap_or_else(carmy::DigInMemo::vacant),
-            held: Terms::new(),
-            next: Terms::new(),
+            held: Terms::default(),
+            next: Terms::default(),
             blocks: [0; 3],
         }
     }
@@ -95,8 +95,10 @@ impl Captured {
         {
             return;
         }
-        self.next.clear();
-        let (held, next, blocks) = (&self.held, &mut self.next, &mut self.blocks);
+        if self.held.len() > outcome.len().saturating_mul(2).max(512) {
+            self.held.clear();
+        }
+        let (held, blocks) = (&mut self.held, &mut self.blocks);
         for (index, seed) in seeds[..outcome.len()].iter().enumerate() {
             let leader = seed
                 .selected
@@ -111,23 +113,22 @@ impl Captured {
                         blocks[2] += 1;
                         return carmy::commander_entrenchment(memory, base, root);
                     };
-                    let term = match held.get(&(leader, root)) {
+                    match held.get(&(leader, root)) {
                         Some(&(read_under, term)) if read_under == certificate => {
                             blocks[0] += 1;
-                            Ok(term)
+                            return Ok(term);
                         }
-                        _ => {
-                            blocks[1] += 1;
-                            carmy::commander_entrenchment(memory, base, root)
-                        }
-                    };
+                        _ => {}
+                    }
+                    blocks[1] += 1;
+                    let term = carmy::commander_entrenchment(memory, base, root);
                     if let Ok(term) = term
                         && engine_allocation::advisory(|| {
-                            engine_allocation::reserve_map(&mut *next, 1)
+                            engine_allocation::reserve_map(&mut *held, 1)
                         })
                         .is_ok()
                     {
-                        next.insert((leader, root), (certificate, term));
+                        held.insert((leader, root), (certificate, term));
                     }
                     term
                 });
@@ -137,7 +138,9 @@ impl Captured {
             };
             self.rows.len += 1;
         }
-        std::mem::swap(&mut self.held, &mut self.next);
+        if self.blocks[2] != 0 {
+            self.held.clear();
+        }
     }
 
     pub fn blocks(&self) -> [u64; 3] {

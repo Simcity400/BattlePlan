@@ -208,6 +208,16 @@ impl Snapshot {
             + self.verdicts.capacity() * size_of::<replay_data::event_feed_rows::VerdictEntry>()
             + self.windows.as_ref().map_or(0, crate::event_window_observer::Taken::allocated_bytes)
     }
+    pub fn release_transient(&mut self) {
+        const STEADY_BYTES: usize = 4 * 1024 * 1024;
+        self.windows = None;
+        if self.allocated_bytes() > STEADY_BYTES {
+            self.events = Vec::new();
+            self.script_tokens = Vec::new();
+            self.script_scopes = Vec::new();
+            self.verdicts = Vec::new();
+        }
+    }
     pub fn grow(&mut self, capacity: usize) -> io::Result<()> {
         let additional = capacity.saturating_sub(self.events.len());
         allocation::reserve_exact(&mut self.events, additional)?;

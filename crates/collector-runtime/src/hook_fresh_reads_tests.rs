@@ -735,7 +735,7 @@ fn failed_local_observer_reads_changed_native_requirements_and_keeps_dependent_i
         memory.put(clone + 0x708, &amount.to_le_bytes());
         capture.capture_carried(&memory, 0, state, hour, false, replay_data::scope::CaptureMode::Full, Some(&mut store));
         let mut frame = source(hour);
-        frame.tables[TableId::CountryLocalSubunits.index()] = capture.table_inputs()[0].clone();
+        frame.tables[TableId::CountryLocalSubunits.index()] = capture.table_inputs(None)[0].clone();
         frame.tables[TableId::DivisionLandInputs.index()] =
             TableView::Complete(TableRows::DivisionLandInputs(vec![DivisionLandInputsRow {
                 division: 7,
@@ -757,7 +757,7 @@ fn failed_local_observer_reads_changed_native_requirements_and_keeps_dependent_i
     memory.word(country + ccountry::DEPLOYMENT_MANAGER, 0);
     capture.capture_carried(&memory, 0, state, 12, true, replay_data::scope::CaptureMode::Full, Some(&mut store));
     let mut frame = source(12);
-    frame.tables[TableId::CountryLocalSubunits.index()] = capture.table_inputs()[0].clone();
+    frame.tables[TableId::CountryLocalSubunits.index()] = capture.table_inputs(None)[0].clone();
     let refused = frame.tables[TableId::CountryLocalSubunits.index()].clone();
     assert!(!matches!(
         refused,

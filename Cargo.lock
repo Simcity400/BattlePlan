@@ -3506,6 +3506,7 @@ dependencies = [
 name = "collector-production"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "collector-certificates",
  "collector-hooks",
  "collector-lifetime",
@@ -12467,6 +12468,7 @@ dependencies = [
  "engine-allocation",
  "foldhash 0.2.0",
  "hashbrown 0.17.2",
+ "job-priority",
  "replay-spool",
  "test-unify",
  "zstd",

@@ -54,7 +54,7 @@ struct Core {
 
 fn append<T: Copy>(output: &mut Vec<T>, source: &[T], span: &mut native::Span) -> Option<()> {
     let values = source.get(span.start..span.start.checked_add(span.len)?)?;
-    engine_allocation::reserve(output, values.len()).ok()?;
+    engine_allocation::reserve_exact(output, values.len()).ok()?;
     span.start = output.len();
     output.extend_from_slice(values);
     Some(())

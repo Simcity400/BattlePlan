@@ -204,9 +204,14 @@ unsafe extern "system-unwind" fn changed(registers: &Registers, tag: usize) {
         REFUSED.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    if let Some(write) = &site.write {
+    let registry = if site.base { &BASES } else { &FORCES };
+    let target = receiver | usize::from(site.retire);
+    let marked = registry.touch_if(target, || {
+        let Some(write) = &site.write else {
+            return true;
+        };
         let Some(address) = receiver.checked_add(write.offset) else {
-            return;
+            return false;
         };
         let value = write
             .value
@@ -220,13 +225,8 @@ unsafe extern "system-unwind" fn changed(registers: &Registers, tag: usize) {
             8 => engine_native_memory::read::<u64>(&memory, address).map(|old| old == value),
             _ => None,
         };
-        if same == Some(true) {
-            return;
-        }
-    }
-    let registry = if site.base { &BASES } else { &FORCES };
-    let target = receiver | usize::from(site.retire);
-    let marked = registry.touch_if(target, || true);
+        same != Some(true)
+    });
     if marked {
         CALLS.increment(0);
     }

@@ -513,7 +513,7 @@ fn faults(members: usize, children: usize) -> Vec<(&'static str, std::ops::Range
 }
 
 fn stops_a_batch(name: &str) -> bool {
-    !matches!(name, "backlink" | "child identity")
+    name != "child identity"
 }
 
 #[test]

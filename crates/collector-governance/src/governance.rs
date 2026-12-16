@@ -263,6 +263,8 @@ pub struct Captured {
     technology_carried_complete: bool,
     focus_selection: SliceSelection,
     focus_changed: crate::slicing::Changed,
+    ideas_witness: Option<collector_projection::projection::Witness>,
+    modifiers_witness: Option<collector_projection::projection::Witness>,
     daily_released: bool,
     last_capacity: Capacities,
 }
@@ -849,6 +851,8 @@ impl Captured {
             technology_carried_complete: false,
             focus_selection: SliceSelection::new(),
             focus_changed: crate::slicing::Changed::default(),
+            ideas_witness: None,
+            modifiers_witness: None,
             daily_released: false,
             last_capacity: *capacity,
         }
@@ -1048,6 +1052,7 @@ impl Captured {
         self.politics.reset();
         self.parties.reset();
         self.ideas.reset();
+        self.ideas_witness = None;
         self.timed_ideas.reset();
         self.random_items.reset();
         self.counts.reset();
@@ -1058,6 +1063,7 @@ impl Captured {
         self.effect_bytes.reset();
         self.effect_events.reset();
         self.modifiers.reset();
+        self.modifiers_witness = None;
         self.tactics.reset();
         self.sharing.reset();
         self.sharing_members.reset();
@@ -1201,77 +1207,80 @@ impl Captured {
     }
 
     pub fn release_transient(&mut self) {
-        const STEADY_TECHNOLOGY_CAP: usize = 4_096;
-        const STEADY_COMPLETED_CAP: usize = 2_048;
-        const STEADY_FOCUS_TEXT_CAP: usize = 65_536;
-        const STEADY_RESEARCH_INPUTS_CAP: usize = 2_048;
-        const STEADY_RESEARCH_BONUSES_CAP: usize = 4_096;
-        const STEADY_RESEARCH_MODIFIERS_CAP: usize = 8_192;
-        self.last_capacity.rows[3] = self.last_capacity.rows[3].max(self.slots.rows.len());
-        self.last_capacity.rows[8] = self.last_capacity.rows[8].max(self.counts.rows.len());
-        self.last_capacity.rows[9] = self.last_capacity.rows[9].max(self.decisions.rows.len());
-        self.last_capacity.rows[11] = self.last_capacity.rows[11].max(self.tactics.rows.len());
-        self.last_capacity.rows[12] = self.last_capacity.rows[12].max(self.sharing.rows.len());
-        self.last_capacity.rows[13] = self
-            .last_capacity
-            .rows[13]
-            .max(self.sharing_members.rows.len());
-        self.last_capacity.rows[24] = self
-            .last_capacity
-            .rows[24]
-            .max(self.random_items.rows.len());
-        self.last_capacity.decision_text = self
-            .last_capacity
-            .decision_text
-            .max(self.decision_text.first.len());
-        self.last_capacity.decision_countries = self
-            .last_capacity
-            .decision_countries
-            .max(self.decision_countries.first.len());
-        self.last_capacity.tactic_text = self
-            .last_capacity
-            .tactic_text
-            .max(self.tactic_text.first.len());
-        self.last_capacity.random_item_text = self
-            .last_capacity
-            .random_item_text
-            .max(self.random_item_text.first.len());
-        self.last_capacity.effect_tokens = self
-            .last_capacity
-            .effect_tokens
-            .max(self.effect_tokens.first.len());
-        self.last_capacity.effect_frames = self
-            .last_capacity
-            .effect_frames
-            .max(self.effect_frames.first.len());
-        self.last_capacity.effect_names = self
-            .last_capacity
-            .effect_names
-            .max(self.effect_names.first.len());
-        self.last_capacity.effect_bytes = self
-            .last_capacity
-            .effect_bytes
-            .max(self.effect_bytes.first.len());
-        self.last_capacity.effect_events = self
-            .last_capacity
-            .effect_events
-            .max(self.effect_events.first.len());
-        self.slots.release();
-        self.counts.release();
-        self.decisions.release();
-        self.tactics.release();
-        self.sharing.release();
-        self.sharing_members.release();
-        self.random_items.release();
-        self.decision_text.release();
-        self.decision_countries.release();
-        self.tactic_text.release();
-        self.random_item_text.release();
-        self.effect_tokens.release();
-        self.effect_frames.release();
-        self.effect_names.release();
-        self.effect_bytes.release();
-        self.effect_events.release();
+        const STEADY_TECHNOLOGY_CAP: usize = 32_768;
+        const STEADY_COMPLETED_CAP: usize = 16_384;
+        const STEADY_FOCUS_TEXT_CAP: usize = 512 * 1024;
+        const STEADY_RESEARCH_INPUTS_CAP: usize = 8_192;
+        const STEADY_RESEARCH_BONUSES_CAP: usize = 16_384;
+        const STEADY_RESEARCH_MODIFIERS_CAP: usize = 32_768;
+        if !self.daily_released {
+            self.last_capacity.rows[3] = self.last_capacity.rows[3].max(self.slots.rows.len());
+            self.last_capacity.rows[8] = self.last_capacity.rows[8].max(self.counts.rows.len());
+            self.last_capacity.rows[9] = self.last_capacity.rows[9].max(self.decisions.rows.len());
+            self.last_capacity.rows[11] = self.last_capacity.rows[11].max(self.tactics.rows.len());
+            self.last_capacity.rows[12] = self.last_capacity.rows[12].max(self.sharing.rows.len());
+            self.last_capacity.rows[13] = self
+                .last_capacity
+                .rows[13]
+                .max(self.sharing_members.rows.len());
+            self.last_capacity.rows[24] = self
+                .last_capacity
+                .rows[24]
+                .max(self.random_items.rows.len());
+            self.last_capacity.decision_text = self
+                .last_capacity
+                .decision_text
+                .max(self.decision_text.first.len());
+            self.last_capacity.decision_countries = self
+                .last_capacity
+                .decision_countries
+                .max(self.decision_countries.first.len());
+            self.last_capacity.tactic_text = self
+                .last_capacity
+                .tactic_text
+                .max(self.tactic_text.first.len());
+            self.last_capacity.random_item_text = self
+                .last_capacity
+                .random_item_text
+                .max(self.random_item_text.first.len());
+            self.last_capacity.effect_tokens = self
+                .last_capacity
+                .effect_tokens
+                .max(self.effect_tokens.first.len());
+            self.last_capacity.effect_frames = self
+                .last_capacity
+                .effect_frames
+                .max(self.effect_frames.first.len());
+            self.last_capacity.effect_names = self
+                .last_capacity
+                .effect_names
+                .max(self.effect_names.first.len());
+            self.last_capacity.effect_bytes = self
+                .last_capacity
+                .effect_bytes
+                .max(self.effect_bytes.first.len());
+            self.last_capacity.effect_events = self
+                .last_capacity
+                .effect_events
+                .max(self.effect_events.first.len());
+            self.slots.release();
+            self.counts.release();
+            self.decisions.release();
+            self.tactics.release();
+            self.sharing.release();
+            self.sharing_members.release();
+            self.random_items.release();
+            self.decision_text.release();
+            self.decision_countries.release();
+            self.tactic_text.release();
+            self.random_item_text.release();
+            self.effect_tokens.release();
+            self.effect_frames.release();
+            self.effect_names.release();
+            self.effect_bytes.release();
+            self.effect_events.release();
+            self.daily_released = true;
+        }
         if self.technologies.rows.capacity() > STEADY_TECHNOLOGY_CAP
             || self.technology_pointers.capacity() > STEADY_TECHNOLOGY_CAP
         {
@@ -1294,16 +1303,15 @@ impl Captured {
             self.research_modifiers.release();
         }
         self.nested_bytes.take();
-        self.daily_released = true;
     }
 
     pub fn grow(&mut self, capacity: &mut Capacities) {
-        const STEADY_TECHNOLOGY_CAP: usize = 4_096;
-        const STEADY_COMPLETED_CAP: usize = 2_048;
-        const STEADY_FOCUS_TEXT_CAP: usize = 65_536;
-        const STEADY_RESEARCH_INPUTS_CAP: usize = 2_048;
-        const STEADY_RESEARCH_BONUSES_CAP: usize = 4_096;
-        const STEADY_RESEARCH_MODIFIERS_CAP: usize = 8_192;
+        const STEADY_TECHNOLOGY_CAP: usize = 32_768;
+        const STEADY_COMPLETED_CAP: usize = 16_384;
+        const STEADY_FOCUS_TEXT_CAP: usize = 512 * 1024;
+        const STEADY_RESEARCH_INPUTS_CAP: usize = 8_192;
+        const STEADY_RESEARCH_BONUSES_CAP: usize = 16_384;
+        const STEADY_RESEARCH_MODIFIERS_CAP: usize = 32_768;
         capacity.rows[6] = capacity.rows[6].max(self.parties.rows.len());
         capacity.rows[10] = capacity.rows[10].max(self.modifiers.rows.len());
         capacity.party_text = capacity.party_text.max(self.party_text.first.len());
@@ -1595,6 +1603,9 @@ impl Captured {
             *walk &= !left_out;
         }
         if self.daily_released {
+            if walk[3] || walk[8] || walk[9] || walk[11] || walk[12] || walk[13] || walk[24] {
+                self.daily_released = false;
+            }
             if walk[9] {
                 grow_vec(
                     &mut self.effect_tokens.first,
@@ -1678,6 +1689,14 @@ impl Captured {
         self.decision_countries.required = first.required[11];
         self.dictionary_required = first.dictionary_required;
         self.technology_carried_complete = first.technology_carried_complete;
+        self.ideas_witness = first
+            .ideas_generation
+            .filter(|_| !force_full && matches!(self.ideas.outcome, Outcome::Rows { .. }))
+            .map(collector_projection::projection::Witness::generation);
+        self.modifiers_witness = first
+            .modifiers_generation
+            .filter(|_| !force_full && matches!(self.modifiers.outcome, Outcome::Rows { .. }))
+            .map(collector_projection::projection::Witness::generation);
         self.acquisition_phases = first.phases;
         let mut ticks = first.ticks;
         let started = qpc();
@@ -1924,6 +1943,8 @@ struct Observation {
     required: [usize; 12],
     dictionary_required: usize,
     technology_carried_complete: bool,
+    ideas_generation: Option<u64>,
+    modifiers_generation: Option<u64>,
 }
 impl Observation {
     fn new() -> Self {
@@ -1935,6 +1956,8 @@ impl Observation {
             required: [0; 12],
             dictionary_required: 0,
             technology_carried_complete: false,
+            ideas_generation: None,
+            modifiers_generation: None,
         }
     }
     fn arena(&mut self, index: usize, len: usize, required: usize) {
@@ -3028,7 +3051,7 @@ fn acquire_partitioned(
         o.ticks[14] += elapsed(started);
     }
     if let Some(walk) = modifiers {
-        walk.finish(census);
+        o.modifiers_generation = walk.finish(census);
     }
     if let Some(reuse) = leader_reuse {
         reuse.finish(enabled[21] && matches!(o.outcomes[21], Outcome::Rows { .. }));
@@ -3042,7 +3065,7 @@ fn acquire_partitioned(
     }
     if let Some(hour) = hour {
         let finish_started = b.profile.then(qpc);
-        hour.finish(&politics_tables!(b), &o, census);
+        o.ideas_generation = hour.finish(&politics_tables!(b), &o, census);
         if let Some(started) = finish_started {
             o.phases[3] += elapsed(started);
         }
@@ -3469,27 +3492,34 @@ impl Captured {
                     long_name: copy_span(parties, r.long_name_start, r.long_name_len),
                 },
             ),
-            project_country_rows::<tables::ActiveIdeas, _>(
+            collector_projection::projection::held_input::<tables::ActiveIdeas>(
                 projection.as_deref_mut(),
-                &self.ideas,
-                idea_countries,
-                |r| valid(ideas, r.token_start, r.token_len),
-                |country, r| {
-                    RowCodec::key(&rows::ActiveIdeaRow {
-                        country,
-                        ordinal: r.ordinal,
-                        ..Default::default()
-                    })
-                },
-                |country, r, prev| {
-                    prev.country == country
-                        && prev.ordinal == r.ordinal
-                        && prev.token.as_slice() == &ideas[r.token_start..r.token_start + r.token_len]
-                },
-                |country, r| rows::ActiveIdeaRow {
-                    country,
-                    ordinal: r.ordinal,
-                    token: copy_span(ideas, r.token_start, r.token_len),
+                self.ideas_witness,
+                |projection| {
+                    project_country_rows::<tables::ActiveIdeas, _>(
+                        projection,
+                        &self.ideas,
+                        idea_countries,
+                        |r| valid(ideas, r.token_start, r.token_len),
+                        |country, r| {
+                            RowCodec::key(&rows::ActiveIdeaRow {
+                                country,
+                                ordinal: r.ordinal,
+                                ..Default::default()
+                            })
+                        },
+                        |country, r, prev| {
+                            prev.country == country
+                                && prev.ordinal == r.ordinal
+                                && prev.token.as_slice()
+                                    == &ideas[r.token_start..r.token_start + r.token_len]
+                        },
+                        |country, r| rows::ActiveIdeaRow {
+                            country,
+                            ordinal: r.ordinal,
+                            token: copy_span(ideas, r.token_start, r.token_len),
+                        },
+                    )
                 },
             ),
             collector_projection::projection::scalar_table::<tables::DecisionCounts, _>(
@@ -3554,41 +3584,47 @@ impl Captured {
                     description_seed: replay_data::rows::Recorded::Value(r.description_seed),
                 },
             ),
-            project_rows::<tables::DynamicModifiers, _>(
+            collector_projection::projection::held_input::<tables::DynamicModifiers>(
                 projection.as_deref_mut(),
-                &self.modifiers,
-                |r| {
-                    valid(modifiers, r.token_start, r.token_len)
-                        && valid(values, r.value_start, r.value_len)
-                },
-                |r| {
-                    RowCodec::key(&rows::DynamicModifierRow {
-                        country: r.country,
-                        ordinal: r.ordinal,
-                        ..Default::default()
-                    })
-                },
-                |r, prev| {
-                    prev.country == r.country
-                        && prev.ordinal == r.ordinal
-                        && prev.scope_country == r.scope_country
-                        && prev.scope_state == r.scope_state
-                        && prev.days_remaining == r.days_remaining
-                        && prev.enabled == r.enabled
-                        && prev.token.as_slice()
-                            == &modifiers[r.token_start..r.token_start + r.token_len]
-                        && prev.values.as_slice()
-                            == &values[r.value_start..r.value_start + r.value_len]
-                },
-                |r| rows::DynamicModifierRow {
-                    country: r.country,
-                    ordinal: r.ordinal,
-                    scope_country: r.scope_country,
-                    scope_state: r.scope_state,
-                    days_remaining: r.days_remaining,
-                    enabled: r.enabled,
-                    token: copy_span(modifiers, r.token_start, r.token_len),
-                    values: copy_span(values, r.value_start, r.value_len),
+                self.modifiers_witness,
+                |projection| {
+                    project_rows::<tables::DynamicModifiers, _>(
+                        projection,
+                        &self.modifiers,
+                        |r| {
+                            valid(modifiers, r.token_start, r.token_len)
+                                && valid(values, r.value_start, r.value_len)
+                        },
+                        |r| {
+                            RowCodec::key(&rows::DynamicModifierRow {
+                                country: r.country,
+                                ordinal: r.ordinal,
+                                ..Default::default()
+                            })
+                        },
+                        |r, prev| {
+                            prev.country == r.country
+                                && prev.ordinal == r.ordinal
+                                && prev.scope_country == r.scope_country
+                                && prev.scope_state == r.scope_state
+                                && prev.days_remaining == r.days_remaining
+                                && prev.enabled == r.enabled
+                                && prev.token.as_slice()
+                                    == &modifiers[r.token_start..r.token_start + r.token_len]
+                                && prev.values.as_slice()
+                                    == &values[r.value_start..r.value_start + r.value_len]
+                        },
+                        |r| rows::DynamicModifierRow {
+                            country: r.country,
+                            ordinal: r.ordinal,
+                            scope_country: r.scope_country,
+                            scope_state: r.scope_state,
+                            days_remaining: r.days_remaining,
+                            enabled: r.enabled,
+                            token: copy_span(modifiers, r.token_start, r.token_len),
+                            values: copy_span(values, r.value_start, r.value_len),
+                        },
+                    )
                 },
             ),
             project_rows::<tables::PreferredTactics, _>(

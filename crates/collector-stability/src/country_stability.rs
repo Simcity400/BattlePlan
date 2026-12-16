@@ -145,6 +145,19 @@ impl StabilityPart {
         }
     }
 
+    fn allocated_bytes(&self) -> usize {
+        self.countries.capacity()
+            * size_of::<(engine_native_memory::country_identity::Country, Option<u64>)>()
+            + self.memo.allocated_bytes()
+            + self.scratch.allocated_bytes()
+            + self.inputs.capacity() * size_of::<native::InputRow>()
+            + self.lines.capacity() * size_of::<native::LineRow>()
+            + self.bytes.capacity()
+            + self.unread.capacity() * size_of::<u32>()
+            + self.carried.capacity() * size_of::<u32>()
+            + self.fingerprints.capacity() * size_of::<(u32, u64)>()
+    }
+
     fn reset(&mut self) {
         self.countries.clear();
         self.context = None;
@@ -160,18 +173,6 @@ impl StabilityPart {
         self.error = None;
         self.phase_ticks = [0; 4];
         self.acquired = false;
-    }
-
-    fn allocated_bytes(&self) -> usize {
-        self.countries.capacity()
-            * size_of::<(engine_native_memory::country_identity::Country, Option<u64>)>()
-            + self.memo.allocated_bytes()
-            + self.scratch.allocated_bytes()
-            + self.inputs.capacity() * size_of::<native::InputRow>()
-            + self.lines.capacity() * size_of::<native::LineRow>()
-            + self.bytes.capacity()
-            + (self.unread.capacity() + self.carried.capacity()) * size_of::<u32>()
-            + self.fingerprints.capacity() * size_of::<(u32, u64)>()
     }
 
     pub fn capture(&mut self, memory: &impl Memory, base: usize, game_state: usize) {
@@ -291,6 +292,56 @@ impl StabilityPart {
     }
 }
 
+pub type PartsHome = SharedBox<std::sync::Mutex<Vec<StabilityPart>>>;
+
+pub fn new_parts_home() -> std::io::Result<PartsHome> {
+    engine_allocation::shared(std::sync::Mutex::new(Vec::new()))
+}
+
+pub fn home_allocated_bytes(home: &PartsHome) -> usize {
+    let guard = home
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.capacity() * size_of::<StabilityPart>()
+        + guard.iter().map(StabilityPart::allocated_bytes).sum::<usize>()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn deposit_part_for_test(home: &PartsHome) {
+    return_parts(
+        &Some(home.clone()),
+        vec![StabilityPart::new(native::Demand {
+            children: 16,
+            candidates: 16,
+            values: 16,
+            ..native::Demand::default()
+        })],
+    );
+}
+
+fn take_part(home: &Option<PartsHome>, demand: native::Demand) -> StabilityPart {
+    home.as_ref()
+        .and_then(|pool| pool.try_lock().ok())
+        .and_then(|mut guard| guard.pop())
+        .unwrap_or_else(|| StabilityPart::new(demand))
+}
+
+fn return_parts(home: &Option<PartsHome>, returned: Vec<StabilityPart>) {
+    if let Some(pool) = home.as_ref()
+        && let Ok(mut guard) = pool.lock()
+    {
+        for mut part in returned {
+            part.reset();
+            if guard.len() < 6
+                && (guard.len() < guard.capacity()
+                    || engine_allocation::reserve(&mut guard, 1).is_ok())
+            {
+                guard.push(part);
+            }
+        }
+    }
+}
+
 pub struct Captured {
     inputs: CaptureRows<native::InputRow>,
     lines: CaptureRows<native::LineRow>,
@@ -305,8 +356,8 @@ pub struct Captured {
     context: Option<ContextSlot>,
     phase_ticks: [u64; 4],
     demand: native::Demand,
-    parts: Vec<StabilityPart>,
     selected_countries: Vec<(engine_native_memory::country_identity::Country, Option<u64>)>,
+    parts_home: Option<PartsHome>,
 }
 
 impl Captured {
@@ -334,8 +385,8 @@ impl Captured {
             context: None,
             phase_ticks: [0; 4],
             demand: native::Demand::default(),
-            parts: Vec::new(),
             selected_countries: Vec::new(),
+            parts_home: None,
         }
     }
     pub fn with_capacities(capacity: &Capacities) -> Self {
@@ -355,9 +406,12 @@ impl Captured {
             context: None,
             phase_ticks: [0; 4],
             demand: capacity.demand,
-            parts: Vec::new(),
             selected_countries: Vec::new(),
+            parts_home: None,
         }
+    }
+    pub fn share_parts_home(&mut self, home: &PartsHome) {
+        self.parts_home = Some(SharedBox::clone(home));
     }
     pub fn reset(&mut self) {
         self.inputs.reset();
@@ -380,11 +434,6 @@ impl Captured {
                     + usize::from(matches!(context, ContextSlot::Shared(_)))
                         * SharedBox::<native::Context>::BYTES
             })
-            + self
-                .parts
-                .iter()
-                .map(StabilityPart::allocated_bytes)
-                .sum::<usize>()
             + self.selected_countries.capacity()
                 * size_of::<(engine_native_memory::country_identity::Country, Option<u64>)>()
     }
@@ -675,10 +724,7 @@ impl Captured {
                     };
                     let chunk = &self.selected_countries[start..end];
                     start = end;
-                    let mut part = self
-                        .parts
-                        .pop()
-                        .unwrap_or_else(|| StabilityPart::new(self.demand));
+                    let mut part = take_part(&self.parts_home, self.demand);
                     part.reset();
                     part.ordinal = ordinal;
                     part.context = Some(SharedBox::clone(&context));
@@ -807,14 +853,7 @@ impl Captured {
                     }
                     Ok(())
                 })();
-                for mut part in returned {
-                    part.reset();
-                    if self.parts.len() < self.parts.capacity()
-                        || engine_allocation::reserve(&mut self.parts, 1).is_ok()
-                    {
-                        self.parts.push(part);
-                    }
-                }
+                return_parts(&self.parts_home, returned);
                 return result;
             }
             return self.walk_serial(

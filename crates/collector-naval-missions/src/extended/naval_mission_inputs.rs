@@ -978,7 +978,7 @@ impl Captured {
         let named = &mut self.named;
         let mut len = 0_usize;
         let mut raid_resolver = creference_registry::ScopedResolver::new(base);
-        cfleet::visit_task_forces(memory, base, countries, |event| {
+        cfleet::visit_mission_task_forces(memory, base, countries, |event| {
             let cfleet::Visit::TaskForce(visit, _) = event else {
                 return Ok(());
             };

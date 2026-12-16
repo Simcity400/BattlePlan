@@ -2,7 +2,7 @@ use crate::{
     clock::qpc,
     table_capture::{CaptureRows, grow_capacity, grow_vec},
 };
-use collector_projection::projection::{Projection, project_table};
+use collector_projection::projection::{Projection, ledger_table};
 use engine_allocation as allocation;
 use engine_land_inputs::division_land_inputs as native;
 use engine_native_memory::{Memory, walk::Outcome};
@@ -126,23 +126,22 @@ impl Captured {
             return crate::table_conversion::unavailable("land manpower span exceeds copied arena")
                 .into();
         }
-        project_table::<tables::DivisionLandInputs, _>(
+        ledger_table::<tables::DivisionLandInputs, _, bool>(
             projection,
             self.rows.outcome,
             &self.rows.rows,
             |r| u128::from(r.division),
-            |r, previous| {
-                previous.received_supply == RetiredI64::default()
-                    && previous.maximum_grace == RetiredI64::default()
-                    && previous.remaining_grace == RetiredI64::default()
-                    && r.naval_transfer == previous.naval_transfer
-                    && r.len == previous.manpower.len()
-                    && self.contributors[r.start..r.start + r.len]
-                        .iter()
-                        .zip(&previous.manpower)
-                        .all(|(current, previous)| {
-                            current.country == previous.country && current.amount == previous.amount
-                        })
+            |_, r, record| {
+                let contributors = &self.contributors[r.start..r.start + r.len];
+                record.word(contributors.len() as i64);
+                for contributor in contributors {
+                    record.word(
+                        (u64::from(contributor.country)
+                            | (u64::from(contributor.amount as u32) << 32))
+                            as i64,
+                    );
+                }
+                Some(r.naval_transfer)
             },
             |r| DivisionLandInputsRow {
                 division: r.division,

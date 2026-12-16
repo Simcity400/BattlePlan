@@ -1982,10 +1982,10 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
                 archetype_token: 1,
                 creator_link: 100,
                 display_name: b"Rifle Mk1".to_vec(),
-                design: replay_data::rows::Recorded::Value(VariantDesignState {
+                design: replay_data::rows::Recorded::Value(Arc::new(VariantDesignState {
                     stat_cache: vec![VariantStatEntry { index: 3, value: val }],
                     ..Default::default()
-                }),
+                })),
                 ..Default::default()
             }],
         );

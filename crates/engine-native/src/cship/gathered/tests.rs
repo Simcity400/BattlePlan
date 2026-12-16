@@ -39,8 +39,11 @@ fn model_comparison_excludes_only_organisation_inputs_and_requires_complete_obse
             ..Object::NONE
         },
         heap: Heap::NONE,
-        variants: [Object::NONE; POOL_ENTRIES],
-        naval_variants: [Object::NONE; POOL_ENTRIES],
+        variant0: Object::NONE,
+        extra_variants: None,
+        naval_power: Object::NONE,
+        naval_power_index: None,
+        overflow_incomplete: false,
     };
     assert!(kept.same_model(&kept, 0));
     assert!(
@@ -49,7 +52,7 @@ fn model_comparison_excludes_only_organisation_inputs_and_requires_complete_obse
     );
     for (index, &(offset, len)) in SHIP.iter().enumerate() {
         for byte in 0..len {
-            let mut fresh = kept;
+            let mut fresh = kept.clone();
             fresh.ship.bytes[index][byte] ^= 1;
             let organisation_only =
                 matches!(offset, WEATHER_FACTOR | MODIFIERS | EXPERIENCE | CRITICALS)
@@ -62,7 +65,7 @@ fn model_comparison_excludes_only_organisation_inputs_and_requires_complete_obse
             );
         }
     }
-    let mut fresh = kept;
+    let mut fresh = kept.clone();
     fresh.ship.completed -= 1;
     assert!(!fresh.same_model(&kept, 0));
     assert!(!kept.same_model(&fresh, 0));
@@ -72,13 +75,13 @@ fn model_comparison_excludes_only_organisation_inputs_and_requires_complete_obse
         spans: [(IMAGE, 8), (0, 0)],
         ..Heap::NONE
     };
-    let mut changed = fresh;
+    let mut changed = fresh.clone();
     changed.heap.pool[0] = 1;
     assert!(
         !fresh.same_model(&changed, 0),
         "pool payloads are model inputs"
     );
-    changed = fresh;
+    changed = fresh.clone();
     changed.heap.spans[0].0 += 8;
     assert!(
         !fresh.same_model(&changed, 0),

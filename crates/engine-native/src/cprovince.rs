@@ -666,6 +666,7 @@ pub struct Capture {
     pub area_nodes: crate::cprovince::controller_areas::Output,
     pub area_store: Option<Box<crate::cprovince::controller_areas::Store>>,
     pub province_store: Option<Box<carry::RowStore>>,
+    copied_generation: u64,
 }
 
 impl Capture {
@@ -683,12 +684,24 @@ impl Capture {
             area_nodes: crate::cprovince::controller_areas::Output::default(),
             area_store: None,
             province_store: None,
+            copied_generation: 0,
         })
     }
 
     #[cfg(test)]
     pub fn with_capacity(rows: usize, conflicts: usize, groups: usize) -> Self {
         Self::try_with_capacity(rows, conflicts, groups).unwrap()
+    }
+
+    pub fn park_buffers(&mut self) {
+        self.rows = Vec::new();
+        self.conflicts = Vec::new();
+        self.groups = Vec::new();
+        self.copied_generation = 0;
+    }
+
+    pub fn copied_generation(&self) -> u64 {
+        self.copied_generation
     }
 
     pub fn allocated_bytes(&self) -> usize {
@@ -706,6 +719,7 @@ impl Capture {
         base: usize,
         game_state: usize,
     ) -> Outcome {
+        self.copied_generation = 0;
         let (outcome, conflicts) = walk_with_conflicts_buffer(
             memory,
             base,
@@ -736,11 +750,16 @@ impl Capture {
             conflict_walk,
             areas,
             province_store,
+            copied_generation,
             ..
         } = self;
         let mut hour = province_store
             .as_deref_mut()
-            .map(|store| carry::Hour { store, take });
+            .map(|store| carry::Hour {
+                store,
+                take,
+                copied_generation,
+            });
         let (outcome, walk) = walk_with_conflicts_buffer(
             memory,
             base,

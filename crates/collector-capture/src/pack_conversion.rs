@@ -114,6 +114,7 @@ impl Queue<'_> {
 
 pub struct HourCosts {
     thread: u8,
+    measure_tables: bool,
     packs: [Option<u64>; PACKS],
     by: [u8; PACKS],
     split: [u64; PACKS],
@@ -128,6 +129,7 @@ impl HourCosts {
     pub const fn of(thread: usize) -> Self {
         Self {
             thread: thread as u8,
+            measure_tables: true,
             packs: [None; PACKS],
             by: [0; PACKS],
             split: [0; PACKS],
@@ -135,6 +137,14 @@ impl HourCosts {
             threads: [None; MAX_THREADS],
             script_variables: None,
         }
+    }
+
+    pub fn set_measure_tables(&mut self, enabled: bool) {
+        self.measure_tables = enabled;
+    }
+
+    pub fn measure_tables(&self) -> bool {
+        self.measure_tables
     }
 
     pub fn packs(&mut self) -> Packs<'_> {
@@ -151,7 +161,9 @@ impl HourCosts {
     pub fn converted(&mut self, pack: usize, started: std::time::Instant) {
         self.packs[pack] = Some(elapsed_ns(started));
         self.by[pack] = self.thread;
-        self.split[pack] = collector_projection::table_clock::drain(&mut self.tables);
+        if self.measure_tables {
+            self.split[pack] = collector_projection::table_clock::drain(&mut self.tables);
+        }
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -162,8 +174,10 @@ impl HourCosts {
                 self.split[pack] = other.split[pack];
             }
         }
-        for (total, ns) in self.tables.iter_mut().zip(&other.tables) {
-            *total = total.saturating_add(*ns);
+        if other.measure_tables {
+            for (total, ns) in self.tables.iter_mut().zip(&other.tables) {
+                *total = total.saturating_add(*ns);
+            }
         }
         for (wall, other) in self.threads.iter_mut().zip(other.threads) {
             if other.is_some() {
@@ -311,6 +325,10 @@ impl Default for Conversion {
 }
 
 impl Conversion {
+    pub fn hours(&self) -> u64 {
+        self.hours
+    }
+
     pub fn record(&mut self, hour: &HourCosts) {
         if hour.packs.iter().all(Option::is_none) {
             self.latest = None;
@@ -329,9 +347,11 @@ impl Conversion {
                 self.estimates[pack] = Some(ns);
             }
         }
-        for (total, &ns) in self.tables.iter_mut().zip(&hour.tables) {
-            if ns != 0 {
-                total.add(ns);
+        if hour.measure_tables {
+            for (total, &ns) in self.tables.iter_mut().zip(&hour.tables) {
+                if ns != 0 {
+                    total.add(ns);
+                }
             }
         }
         if let Some(work) = &hour.script_variables {
@@ -348,12 +368,16 @@ impl Conversion {
                     .enumerate()
                     .filter_map(|(pack, ns)| Some((pack, (*ns)?))),
             ),
-            tables: top(
-                TableId::Clock,
-                TableId::ALL
-                    .into_iter()
-                    .map(|table| (table, hour.tables[table.index()])),
-            ),
+            tables: if hour.measure_tables {
+                top(
+                    TableId::Clock,
+                    TableId::ALL
+                        .into_iter()
+                        .map(|table| (table, hour.tables[table.index()])),
+                )
+            } else {
+                [(TableId::Clock, 0); TOP]
+            },
         };
         self.last = Some(top);
         self.latest = Some(top);

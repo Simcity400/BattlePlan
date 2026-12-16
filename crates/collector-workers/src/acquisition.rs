@@ -17,8 +17,8 @@ use std::{
 use serde::Serialize;
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, SetThreadPriorityBoost,
-    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL, WaitOnAddress, WakeByAddressAll,
-    WakeByAddressSingle,
+    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+    WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
 };
 
 pub const MAX_WORKERS: usize = 15;
@@ -211,9 +211,7 @@ struct HelpAttemptGate {
 }
 
 fn add(counter: &AtomicU64, amount: u64) {
-    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_add(amount))
-    });
+    counter.fetch_add(amount, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,7 +251,7 @@ impl<J, R> Cell<J, R> {
 // acquire admission hand it to the next submitter. No shared J/R references.
 unsafe impl<J: Send, R: Send> Sync for Cell<J, R> {}
 
-const FAST_PRIORITIES: usize = 5;
+const FAST_PRIORITIES: usize = 8;
 
 struct ReadyQueue {
     buckets: [VecDeque<usize>; FAST_PRIORITIES],
@@ -610,10 +608,10 @@ struct Shared<J, R, O: Observer> {
     thread_ids: Vec<AtomicU32>,
     cells: Box<[Cell<J, R>]>,
     words: Box<[AtomicU64]>,
+    slot_waiters: Box<[AtomicU32]>,
     active: CachePadded<AtomicUsize>,
     uncollected: AtomicUsize,
     awaited: CachePadded<AtomicU64>,
-    worker_waiters: AtomicUsize,
     ready_waiting: AtomicBool,
     ready_wake: AtomicU64,
     settling: AtomicUsize,
@@ -738,7 +736,7 @@ impl<J, R, O: Observer> Shared<J, R, O> {
         if self.awaited.load(Ordering::SeqCst) == generation {
             unsafe { WakeByAddressSingle(self.words[index].as_ptr().cast()) };
         }
-        if self.worker_waiters.load(Ordering::SeqCst) != 0 {
+        if self.slot_waiters[index].load(Ordering::SeqCst) != 0 {
             unsafe { WakeByAddressAll(self.words[index].as_ptr().cast()) };
         }
     }
@@ -1117,6 +1115,13 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         for _ in 0..capacity {
             words.push(AtomicU64::new(VACANT));
         }
+        let mut slot_waiters = Vec::new();
+        slot_waiters
+            .try_reserve_exact(capacity)
+            .map_err(|_| "acquisition waiter allocation failed")?;
+        for _ in 0..capacity {
+            slot_waiters.push(AtomicU32::new(0));
+        }
         let mut threads = Vec::new();
         threads
             .try_reserve_exact(worker_count)
@@ -1200,10 +1205,10 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             thread_ids,
             cells: cells.into_boxed_slice(),
             words: words.into_boxed_slice(),
+            slot_waiters: slot_waiters.into_boxed_slice(),
             active: CachePadded(AtomicUsize::new(0)),
             uncollected: AtomicUsize::new(0),
             awaited: CachePadded(AtomicU64::new(0)),
-            worker_waiters: AtomicUsize::new(0),
             ready_waiting: AtomicBool::new(false),
             ready_wake: AtomicU64::new(0),
             settling: AtomicUsize::new(0),
@@ -1428,7 +1433,11 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         self.shared.work_ready.notify_one();
     }
     pub fn hold_pace(&self) {
-        self.hold_pace_with(MAX_WORKERS);
+        let target = crate::cpu_sets::physical_cores()
+            .map(|cores| cores.saturating_sub(1))
+            .unwrap_or_else(|| usable_cpus() / 2)
+            .clamp(4, MAX_WORKERS);
+        self.hold_pace_with(target);
     }
 
     pub fn hold_pace_with(&self, target: usize) {
@@ -1498,15 +1507,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         self.beside_pace_with_priority(regulars, THREAD_PRIORITY_NORMAL, game);
     }
     pub fn beside_pace_confined(&self, regulars: usize, game: Option<u32>) {
-        let regulars = regulars.max(1);
-        let priority = if game.is_some()
-            && crate::cpu_sets::away_covers(game, regulars.saturating_add(1))
-        {
-            THREAD_PRIORITY_ABOVE_NORMAL
-        } else {
-            THREAD_PRIORITY_NORMAL
-        };
-        self.beside_pace_with_priority(regulars, priority, game);
+        self.beside_pace_with_priority(regulars, THREAD_PRIORITY_BELOW_NORMAL, game);
     }
     fn beside_pace_with_priority(&self, regulars: usize, priority: i32, game: Option<u32>) {
         let regulars = regulars.max(1);
@@ -1690,15 +1691,29 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         if ticket.pool != self.shared.id || ticket.slot >= self.shared.words.len() {
             return false;
         }
-        struct Waiting<'a>(&'a AtomicUsize);
+        if self.collect(ticket, out, 0) {
+            return true;
+        }
+        let value = &self.shared.words[ticket.slot];
+        let initial = value.load(Ordering::Acquire);
+        if initial == word(ticket.generation, PUBLISHED) && self.collect(ticket, out, 0) {
+            return true;
+        }
+        if initial != word(ticket.generation, PENDING)
+            && initial != word(ticket.generation, RUNNING)
+            && initial != word(ticket.generation, PUBLISHED)
+        {
+            return false;
+        }
+        struct Waiting<'a>(&'a AtomicU32);
         impl Drop for Waiting<'_> {
             fn drop(&mut self) {
                 self.0.fetch_sub(1, Ordering::SeqCst);
             }
         }
-        self.shared.worker_waiters.fetch_add(1, Ordering::SeqCst);
-        let _waiting = Waiting(&self.shared.worker_waiters);
-        let value = &self.shared.words[ticket.slot];
+        let slot_waiter = &self.shared.slot_waiters[ticket.slot];
+        slot_waiter.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(slot_waiter);
         loop {
             if self.collect(ticket, out, 0) {
                 return true;
@@ -1925,20 +1940,20 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         if let Some(value) = ready() {
             return value;
         }
-        while self.help_callback() {
-            if let Some(value) = ready() {
-                return value;
-            }
-        }
         struct Registration<'a>(&'a AtomicBool);
         impl Drop for Registration<'_> {
             fn drop(&mut self) {
                 self.0.store(false, Ordering::SeqCst);
             }
         }
-        assert!(!self.shared.ready_waiting.swap(true, Ordering::SeqCst));
-        let _registration = Registration(&self.shared.ready_waiting);
         loop {
+            while self.help_callback() {
+                if let Some(value) = ready() {
+                    return value;
+                }
+            }
+            assert!(!self.shared.ready_waiting.swap(true, Ordering::SeqCst));
+            let registration = Registration(&self.shared.ready_waiting);
             let wake = self.shared.ready_wake.load(Ordering::SeqCst);
             if let Some(value) = ready() {
                 return value;
@@ -1956,6 +1971,10 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
                     u32::MAX,
                 )
             };
+            drop(registration);
+            if let Some(value) = ready() {
+                return value;
+            }
         }
     }
 
@@ -2103,6 +2122,7 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
             return;
         }
         if index >= shared.working() {
+            crate::private_heap::PRIVATE_HEAP.flush_thread_cache();
             state = shared
                 .reserve_ready
                 .wait(state)
@@ -2111,15 +2131,18 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
         }
         if let Some(claim) = state.take_ready(&shared, None) {
             let relay = if state.ready.is_empty() {
-                shared.burst_peers.store(0, Ordering::Release);
+                if shared.burst_peers.load(Ordering::Relaxed) != 0 {
+                    shared.burst_peers.store(0, Ordering::Release);
+                }
                 false
             } else {
-                shared
-                    .burst_peers
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |peers| {
-                        peers.checked_sub(1)
-                    })
-                    .is_ok()
+                shared.burst_peers.load(Ordering::Relaxed) != 0
+                    && shared
+                        .burst_peers
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |peers| {
+                            peers.checked_sub(1)
+                        })
+                        .is_ok()
             };
             drop(state);
             if relay {
@@ -2148,7 +2171,10 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
             shared.execute(claim, false, false);
             state = shared.lock();
         } else {
-            if shared.spin_ticks != 0 && shared.active.load(Ordering::Acquire) != 0 {
+            if shared.spin_ticks != 0
+                && shared.active.load(Ordering::Acquire) != 0
+                && shared.priority.load(Ordering::Relaxed) >= THREAD_PRIORITY_NORMAL
+            {
                 drop(state);
                 let deadline = collector_primitives::clock::qpc()
                     .saturating_add(shared.spin_ticks as i64);
@@ -4104,7 +4130,12 @@ mod worker_join_tests {
             let mut completed = None;
             assert!(pool.finish_into(ticket, &mut completed));
             assert_ne!(completed.unwrap().report.unwrap(), caller);
-            assert_eq!(pool.shared.worker_waiters.load(Ordering::SeqCst), 0);
+            assert!(
+                pool.shared
+                    .slot_waiters
+                    .iter()
+                    .all(|waiter| waiter.load(Ordering::SeqCst) == 0)
+            );
             assert_eq!(pool.calibration().uncollected, 0);
             assert_eq!(pool.calibration().panicked, u64::from(panic_child));
         }

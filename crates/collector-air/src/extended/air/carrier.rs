@@ -12,7 +12,7 @@ use engine_native_air::cair_base::{
     CountryOccurrence,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use super::FastMap;
 
 struct CachedStateOrder {
     pointer: usize,
@@ -31,7 +31,7 @@ pub struct Bases {
     indexed: bool,
     demand: CarrierDemand,
     state_segments: Vec<(u64, usize, u64, usize)>,
-    state_cache: HashMap<u64, CachedStateOrder>,
+    state_cache: FastMap<u64, CachedStateOrder>,
     state_cache_pass: u64,
 }
 
@@ -53,7 +53,7 @@ impl Bases {
             indexed: true,
             demand: CarrierDemand::default(),
             state_segments: Vec::new(),
-            state_cache: HashMap::new(),
+            state_cache: FastMap::default(),
             state_cache_pass: 0,
         }
     }

@@ -1244,7 +1244,7 @@ typed_codec!(MarketEventRow, 64, |row| row.id as u128,
    3 => (country): U32, 4 => (receiver): U32, 5 => (kind): U8,
    6 => (mode): U8, 7 => (ordinal): U32, 8 => (variant): U64,
    9 => (amount_raw): I64, 10 => (auxiliary_raw): I64, 11 => (date): I32,
-   12 => (flags): U8, 13 => (total_raw): I64, 14 => (lost_total_raw): I64 }, |row| if (row.kind<=30 && row.kind!=19) || row.kind==34 {Ok(())} else {Err(replay_rows::codec::invalid("market event kind unsupported"))});
+   12 => (flags): U8, 13 => (total_raw): I64, 14 => (lost_total_raw): I64 }, |row| if (row.kind<=30 && row.kind!=19) || matches!(row.kind, 34 | 35) {Ok(())} else {Err(replay_rows::codec::invalid("market event kind unsupported"))});
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

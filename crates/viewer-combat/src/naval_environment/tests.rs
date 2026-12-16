@@ -1197,7 +1197,10 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
             TableRows::VariantDefinitions(vec![VariantDefinitionRow {
                 id: 70,
                 equipment_token: 10,
-                design,
+                design: match design {
+                    Recorded::Value(v) => Recorded::Value(std::sync::Arc::new(v)),
+                    Recorded::NotRecorded => Recorded::NotRecorded,
+                },
                 ..Default::default()
             }]),
         );
@@ -1347,13 +1350,13 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
         TableRows::VariantDefinitions(vec![VariantDefinitionRow {
             id: 71,
             equipment_token: 14,
-            design: Recorded::Value(VariantDesignState {
+            design: Recorded::Value(std::sync::Arc::new(VariantDesignState {
                 design_team_bonus: vec![VariantStatEntry {
                     index: 13,
                     value: -10_000,
                 }],
                 ..Default::default()
-            }),
+            })),
             ..Default::default()
         }]),
     );
@@ -1392,7 +1395,7 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
         TableRows::VariantDefinitions(vec![VariantDefinitionRow {
             id: 71,
             equipment_token: 14,
-            design: Recorded::Value(VariantDesignState::default()),
+            design: Recorded::Value(std::sync::Arc::new(VariantDesignState::default())),
             ..Default::default()
         }]),
     );
@@ -1418,14 +1421,14 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
         TableRows::VariantDefinitions(vec![VariantDefinitionRow {
             id: 72,
             equipment_token: 14,
-            design: Recorded::Value(VariantDesignState {
+            design: Recorded::Value(std::sync::Arc::new(VariantDesignState {
                 named_bonuses: vec![9],
                 bonus_sources: vec![bonus_id],
                 stat_cache: VariantStatsRow::cache_stats()
                     .map(|index| VariantStatEntry { index, value: 0 })
                     .collect(),
                 ..Default::default()
-            }),
+            })),
             ..Default::default()
         }]),
     );
@@ -1502,8 +1505,8 @@ fn an_unreadable_reliability_term_withholds_the_bound_of_a_convoy_whose_attack_s
             ]),
         );
         put(&mut frame, TableRows::VariantDefinitions(vec![
-            VariantDefinitionRow { id: 70, equipment_token: 10, design: Recorded::Value(VariantDesignState::default()), ..Default::default() },
-            VariantDefinitionRow { id: 71, equipment_token: 11, design: Recorded::Value(VariantDesignState::default()), ..Default::default() },
+            VariantDefinitionRow { id: 70, equipment_token: 10, design: Recorded::Value(std::sync::Arc::new(VariantDesignState::default())), ..Default::default() },
+            VariantDefinitionRow { id: 71, equipment_token: 11, design: Recorded::Value(std::sync::Arc::new(VariantDesignState::default())), ..Default::default() },
         ]));
         put(&mut frame, TableRows::VariantUpgrades(vec![VariantUpgradeRow { variant: 70, source_ordinal: 0, definition_token: upgrade, level: 1 }]));
         put(&mut frame, TableRows::VariantModules(Vec::new()));

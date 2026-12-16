@@ -431,3 +431,82 @@ fn script_variable_key_updates_match_full_frames() {
         );
     }
 }
+
+#[test]
+fn cold_encoder_baseline_supports_can_carry_and_thaw_roundtrip() {
+    use crate::rows::LexicalTokenRow;
+    let rows: Vec<LexicalTokenRow> = (0..25_000u32)
+        .map(|id| LexicalTokenRow {
+            token: id,
+            literal: format!("very_long_repeated_lexical_token_identifier_{id:05}").into_bytes(),
+        })
+        .collect();
+    let table = TableId::LexicalTokens;
+    let mut encoder = FrameEncoder::new();
+    let make_frame = |hour: i32, input: TableInput| {
+        let mut frame = FrameInput {
+            branch: 1,
+            hour,
+            tables: std::array::from_fn(|_| {
+                TableView::Unavailable {
+                    reason: "fixture table".into(),
+                }
+                .into()
+            }),
+            metrics: Metrics::default(),
+        };
+        frame.tables[table.index()] = input;
+        frame
+    };
+    assert!(encoder.will_keyframe(1, 0, false));
+    let expected = TableRows::LexicalTokens(rows);
+    encoder
+        .encode_bytes(make_frame(0, TableInput::SharedComplete(Arc::new(expected.clone()))), false)
+        .unwrap();
+    assert!(!encoder.will_keyframe(1, 1, false));
+    let before_bytes = encoder.table_bytes(table);
+    assert!(encoder.freeze_cold(table).unwrap());
+    assert!(encoder.is_cold(table));
+    let after_bytes = encoder.table_bytes(table);
+    assert!(
+        after_bytes * 2 < before_bytes,
+        "expected cold baseline to shrink: before={before_bytes} after={after_bytes}"
+    );
+    assert!(encoder.can_carry(table, 1, 1, false));
+    assert!(encoder.republish_token(table, 1, 1, false).is_some());
+
+    let keyframe_hour = crate::KEYFRAME_INTERVAL as i32;
+    assert!(encoder.will_keyframe(1, keyframe_hour, false));
+    let mut skipped_keyframe = make_frame(
+        keyframe_hour,
+        TableInput::Sampled(TableView::Unavailable {
+            reason: crate::cadence::SKIPPED_REASON.into(),
+        }),
+    );
+    skipped_keyframe.tables[TableId::Clock.index()] =
+        TableInput::Sampled(TableView::Complete(TableRows::Clock(vec![
+            crate::rows::ClockRow {
+                hour: keyframe_hour,
+                ..Default::default()
+            },
+        ])));
+    let mut segments = std::array::from_fn(|_| None);
+    let prepared = encoder
+        .prepare_rounded_contained_keeping(
+            skipped_keyframe,
+            false,
+            &mut segments,
+            |id| id == TableId::Clock,
+            |_, err| Err(err),
+        )
+        .unwrap();
+    assert!(prepared.unchanged_tables()[table.index()]);
+    encoder
+        .commit_retiring_mode(prepared, |_| crate::frame::BaselineRetention::Full)
+        .unwrap();
+    assert!(encoder.is_cold(table));
+
+    encoder.thaw_table(table).unwrap();
+    assert!(!encoder.is_cold(table));
+    assert_eq!(**encoder.shared_baseline(table).unwrap(), expected);
+}

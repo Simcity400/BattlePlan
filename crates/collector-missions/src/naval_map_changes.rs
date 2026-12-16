@@ -24,7 +24,6 @@ const SITES: usize =
 static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 const LEDGER_SITES: usize = LEDGER_WRITERS.len();
 static LEDGER_ORIGINAL: [AtomicUsize; LEDGER_SITES] = [const { AtomicUsize::new(0) }; LEDGER_SITES];
-static LEDGER_CALLS: [AtomicU64; LEDGER_SITES] = [const { AtomicU64::new(0) }; LEDGER_SITES];
 #[derive(Default)]
 struct Preparation {
     lifetime: Option<Option<u64>>,
@@ -428,7 +427,6 @@ unsafe fn lifecycle(index: usize, a: usize, b: usize, c: usize, d: usize) -> usi
 unsafe fn ledger(index: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let timing =
         collector_timing::hook_timing::enter(collector_timing::hook_timing::Family::MissionChanges);
-    LEDGER_CALLS[index].fetch_add(1, Ordering::Relaxed);
     let native: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(LEDGER_ORIGINAL[index].load(Ordering::Acquire)) };
     ledger_write(&LEDGERS, a, || {

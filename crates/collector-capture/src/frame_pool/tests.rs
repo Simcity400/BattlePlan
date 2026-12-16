@@ -228,6 +228,9 @@ fn surplus_waits_for_a_sustained_idle_streak_and_resets_when_popped() {
     assert!(pool.surplus_after(4));
     assert!(!pool.surplus_after(4));
     pool.push(in_flight).unwrap();
+    for slot in taken {
+        pool.push(slot).unwrap();
+    }
     assert_eq!(pool.len(), STEADY);
     for _ in 0..2 {
         assert!(!pool.surplus_after(4));

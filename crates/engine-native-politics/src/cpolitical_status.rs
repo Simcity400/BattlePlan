@@ -741,68 +741,132 @@ impl<'a, M: Memory> Reader<'a, M> {
     pub fn timed_ideas_buffer(
         &self,
         country: u32,
-        mut output: engine_native_memory::walk::Buffer<'_, TimedIdeaRow>,
-        mut tokens: engine_native_memory::walk::Buffer<'_, u8>,
+        output: engine_native_memory::walk::Buffer<'_, TimedIdeaRow>,
+        tokens: engine_native_memory::walk::Buffer<'_, u8>,
     ) -> TokenWalk {
         let result = (|| {
             let array = Array::read(self.memory, self.at(TIMED_IDEAS)?, TIMED_IDEA_STRIDE)
                 .ok_or("timed idea array unreadable or invalid")?;
-            let mut len = 0_usize;
-            let mut bytes_len = 0;
-            let mut required_bytes = 0_usize;
-            let mut unread_rows = 0_u32;
-            output.ensure(array.count as usize)?;
-            for ordinal in 0..array.count {
-                let address = array
-                    .element(ordinal, TIMED_IDEA_STRIDE)
-                    .ok_or("timed idea entry address overflow")?;
-                let entry = read::<[u8; TIMED_IDEA_STRIDE]>(self.memory, address)
-                    .ok_or("timed idea entry unreadable")?;
-                if engine_sites::at(self.base, TIMED_IDEA_VTABLE_RVA).map(|p| p as u64)
-                    != Some(u64::from_le_bytes(entry[..8].try_into().unwrap()))
-                {
-                    return Err("timed idea entry vtable mismatch");
-                }
-                let pointer = usize::try_from(u64::from_le_bytes(entry[8..16].try_into().unwrap()))
-                    .map_err(|_| "timed idea definition address overflow")?;
-                if engine_sites::at(self.base, cidea::VTABLE_RVA).map(|p| p as u64)
-                    != read::<u64>(self.memory, pointer)
-                {
-                    return Err("timed idea definition vtable mismatch");
-                }
-                let token = literal(
-                    self.memory,
-                    pointer
-                        .checked_add(cidea::TOKEN)
-                        .ok_or("timed idea token address overflow")?,
-                )?;
-                required_bytes = required_bytes
-                    .checked_add(token.len)
-                    .ok_or("timed idea token demand overflow")?;
-                tokens.ensure(required_bytes)?;
-                if len == output.len() || token.len > tokens.len() - bytes_len {
-                    unread_rows = unread_rows
-                        .checked_add(1)
-                        .ok_or("timed idea omitted count overflow")?;
-                    continue;
-                }
-                token
-                    .copy(self.memory, &mut tokens[bytes_len..bytes_len + token.len])
-                    .map_err(|_| "timed idea token bytes unreadable")?;
-                output[len] = TimedIdeaRow {
-                    country,
-                    ordinal,
-                    token_start: bytes_len,
-                    token_len: token.len,
-                    days: i32::from_le_bytes(entry[16..20].try_into().unwrap()),
-                };
-                len += 1;
-                bytes_len += token.len;
-            }
-            Ok(finish(len, unread_rows, bytes_len, required_bytes))
+            timed_ideas_from_array(self.memory, self.base, country, array, output, tokens)
         })();
         result.unwrap_or_else(TokenWalk::unavailable)
     }
+}
+
+fn timed_ideas_from_array(
+    memory: &impl Memory,
+    base: usize,
+    country: u32,
+    array: Array,
+    mut output: engine_native_memory::walk::Buffer<'_, TimedIdeaRow>,
+    mut tokens: engine_native_memory::walk::Buffer<'_, u8>,
+) -> Result<TokenWalk, &'static str> {
+    use engine_native_memory::memory::{RecordField, RecordLayout, RecordSources};
+    let mut len = 0_usize;
+    let mut bytes_len = 0;
+    let mut required_bytes = 0_usize;
+    let mut unread_rows = 0_u32;
+    output.ensure(array.count as usize)?;
+    if array.count == 0 {
+        return Ok(finish(0, 0, 0, 0));
+    }
+    let expected_entry_vtable =
+        engine_sites::at(base, TIMED_IDEA_VTABLE_RVA).map(|p| p as u64);
+    let expected_idea_vtable = engine_sites::at(base, cidea::VTABLE_RVA).map(|p| p as u64);
+    const ENTRY_BATCH: usize = 32;
+    const IDEA_FIELDS: [RecordField; 1] = [RecordField {
+        source_offset: 0,
+        destination_offset: 0,
+        len: 8,
+    }];
+    const IDEA_VTABLE_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&IDEA_FIELDS, 8) {
+        Some(layout) => layout,
+        None => panic!("idea vtable layout"),
+    };
+    let mut entry_bytes = [0_u8; ENTRY_BATCH * TIMED_IDEA_STRIDE];
+    let mut idea_ptrs = [0_usize; ENTRY_BATCH];
+    let mut idea_vtables = [0_u8; ENTRY_BATCH * 8];
+    let mut first_ord = 0_u32;
+    while first_ord < array.count {
+        let count = ((array.count - first_ord) as usize).min(ENTRY_BATCH);
+        let base_addr = array
+            .element(first_ord, TIMED_IDEA_STRIDE)
+            .ok_or("timed idea entry address overflow")?;
+        let batch_entries_ok = engine_native_memory::read_slice(
+            memory,
+            base_addr,
+            &mut entry_bytes[..count * TIMED_IDEA_STRIDE],
+        );
+        if !batch_entries_ok {
+            for j in 0..count {
+                let address = array
+                    .element(first_ord + j as u32, TIMED_IDEA_STRIDE)
+                    .ok_or("timed idea entry address overflow")?;
+                let entry = read::<[u8; TIMED_IDEA_STRIDE]>(memory, address)
+                    .ok_or("timed idea entry unreadable")?;
+                entry_bytes[j * TIMED_IDEA_STRIDE..(j + 1) * TIMED_IDEA_STRIDE]
+                    .copy_from_slice(&entry);
+            }
+        }
+        for j in 0..count {
+            let entry = &entry_bytes[j * TIMED_IDEA_STRIDE..(j + 1) * TIMED_IDEA_STRIDE];
+            if expected_entry_vtable != Some(u64::from_le_bytes(entry[..8].try_into().unwrap())) {
+                return Err("timed idea entry vtable mismatch");
+            }
+            idea_ptrs[j] = usize::try_from(u64::from_le_bytes(entry[8..16].try_into().unwrap()))
+                .map_err(|_| "timed idea definition address overflow")?;
+        }
+        let vtables_ok = memory.copy_records(
+            RecordSources::Pointers(&idea_ptrs[..count]),
+            &IDEA_VTABLE_LAYOUT,
+            &mut idea_vtables[..count * 8],
+        ) == count;
+        for j in 0..count {
+            let ordinal = first_ord + j as u32;
+            let entry = &entry_bytes[j * TIMED_IDEA_STRIDE..(j + 1) * TIMED_IDEA_STRIDE];
+            let pointer = idea_ptrs[j];
+            let vtable = if vtables_ok {
+                Some(u64::from_le_bytes(
+                    idea_vtables[j * 8..(j + 1) * 8].try_into().unwrap(),
+                ))
+            } else {
+                read::<u64>(memory, pointer)
+            };
+            if expected_idea_vtable != vtable {
+                return Err("timed idea definition vtable mismatch");
+            }
+            let token = literal(
+                memory,
+                pointer
+                    .checked_add(cidea::TOKEN)
+                    .ok_or("timed idea token address overflow")?,
+            )?;
+            required_bytes = required_bytes
+                .checked_add(token.len)
+                .ok_or("timed idea token demand overflow")?;
+            tokens.ensure(required_bytes)?;
+            if len == output.len() || token.len > tokens.len() - bytes_len {
+                unread_rows = unread_rows
+                    .checked_add(1)
+                    .ok_or("timed idea omitted count overflow")?;
+                continue;
+            }
+            token
+                .copy(memory, &mut tokens[bytes_len..bytes_len + token.len])
+                .map_err(|_| "timed idea token bytes unreadable")?;
+            output[len] = TimedIdeaRow {
+                country,
+                ordinal,
+                token_start: bytes_len,
+                token_len: token.len,
+                days: i32::from_le_bytes(entry[16..20].try_into().unwrap()),
+            };
+            len += 1;
+            bytes_len += token.len;
+        }
+        first_ord += count as u32;
+    }
+    Ok(finish(len, unread_rows, bytes_len, required_bytes))
 }
 
 pub fn count_timed_ideas(memory: &impl Memory, base: usize, state: usize) -> TokenWalk {
@@ -832,37 +896,160 @@ pub fn walk_timed_ideas_buffer(
     mut output: engine_native_memory::walk::Buffer<'_, TimedIdeaRow>,
     mut tokens: engine_native_memory::walk::Buffer<'_, u8>,
 ) -> TokenWalk {
+    use engine_native_memory::memory::{RecordField, RecordLayout, RecordSources};
+    const COUNTRY_BATCH: usize = 32;
+    const COUNTRY_FIELDS: [RecordField; 2] = [
+        RecordField {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 8,
+        },
+        RecordField {
+            source_offset: ccountry::POLITICAL_STATUS,
+            destination_offset: 8,
+            len: 8,
+        },
+    ];
+    const COUNTRY_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&COUNTRY_FIELDS, 16) {
+        Some(layout) => layout,
+        None => panic!("country political status layout"),
+    };
+    const STATUS_FIELDS: [RecordField; 3] = [
+        RecordField {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 8,
+        },
+        RecordField {
+            source_offset: COUNTRY,
+            destination_offset: 8,
+            len: 8,
+        },
+        RecordField {
+            source_offset: TIMED_IDEAS,
+            destination_offset: 16,
+            len: 16,
+        },
+    ];
+    const STATUS_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&STATUS_FIELDS, 32) {
+        Some(layout) => layout,
+        None => panic!("political status timed ideas layout"),
+    };
     let result = (|| {
         let countries = ccountry::Reader::new(memory, base, state)?;
+        let expected_country_vtable =
+            engine_sites::at(base, ccountry::VTABLE_RVA).ok_or("module address overflow")? as u64;
+        let expected_status_vtable =
+            engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")? as u64;
         let mut len = 0_usize;
         let mut bytes_len = 0;
         let mut required_bytes = 0_usize;
         let mut unread_rows = 0_u32;
-        for slot in 1..countries.count() {
-            let Some(country) = countries.at(slot)? else {
-                continue;
-            };
-            let reader = Reader::new(memory, base, country.pointer)?;
-            let walk =
-                reader.timed_ideas_buffer(country.id, output.suffix(len), tokens.suffix(bytes_len));
-            if let Outcome::Unavailable { reason } = walk.outcome {
-                return Err(reason);
+        let mut batch_ids = [0_u32; COUNTRY_BATCH];
+        let mut batch_ptrs = [0_usize; COUNTRY_BATCH];
+        let mut country_bytes = [0_u8; COUNTRY_BATCH * 16];
+        let mut status_ptrs = [0_usize; COUNTRY_BATCH];
+        let mut status_bytes = [0_u8; COUNTRY_BATCH * 32];
+        let mut slot = 1_u32;
+        let total = countries.count();
+        while slot < total {
+            let mut batch_len = 0_usize;
+            while slot < total && batch_len < COUNTRY_BATCH {
+                let current = slot;
+                slot += 1;
+                if let Some(country) = countries.at(current)? {
+                    batch_ids[batch_len] = country.id;
+                    batch_ptrs[batch_len] = country.pointer;
+                    batch_len += 1;
+                }
             }
-            for row in &mut output[len..len + walk.outcome.len()] {
-                row.token_start += bytes_len;
+            if batch_len == 0 {
+                break;
             }
-            len += walk.outcome.len();
-            bytes_len += walk.bytes_len;
-            required_bytes = required_bytes
-                .checked_add(walk.required_bytes)
-                .ok_or("timed idea token demand overflow")?;
-            if let Outcome::Truncated {
-                unread_rows: count, ..
-            } = walk.outcome
-            {
-                unread_rows = unread_rows
-                    .checked_add(count)
-                    .ok_or("timed idea omitted count overflow")?;
+            let countries_ok = memory.copy_records(
+                RecordSources::Pointers(&batch_ptrs[..batch_len]),
+                &COUNTRY_LAYOUT,
+                &mut country_bytes[..batch_len * 16],
+            ) == batch_len * 2;
+            let mut all_valid = countries_ok;
+            if all_valid {
+                for j in 0..batch_len {
+                    let c = &country_bytes[j * 16..(j + 1) * 16];
+                    let vtable = u64::from_le_bytes(c[..8].try_into().unwrap());
+                    let status = usize::try_from(u64::from_le_bytes(c[8..16].try_into().unwrap()))
+                        .unwrap_or(0);
+                    if vtable != expected_country_vtable || status == 0 {
+                        all_valid = false;
+                        break;
+                    }
+                    status_ptrs[j] = status;
+                }
+            }
+            let statuses_ok = all_valid
+                && memory.copy_records(
+                    RecordSources::Pointers(&status_ptrs[..batch_len]),
+                    &STATUS_LAYOUT,
+                    &mut status_bytes[..batch_len * 32],
+                ) == batch_len * 3;
+            for j in 0..batch_len {
+                let country_id = batch_ids[j];
+                let country_ptr = batch_ptrs[j];
+                let walk = if statuses_ok {
+                    let s = &status_bytes[j * 32..(j + 1) * 32];
+                    let vtable = u64::from_le_bytes(s[..8].try_into().unwrap());
+                    let owner = u64::from_le_bytes(s[8..16].try_into().unwrap());
+                    let header: [u8; 16] = s[16..32].try_into().unwrap();
+                    if vtable == expected_status_vtable
+                        && owner == country_ptr as u64
+                        && let Some(array) = Array::from_header(header, TIMED_IDEA_STRIDE)
+                    {
+                        if array.count == 0 {
+                            continue;
+                        }
+                        timed_ideas_from_array(
+                            memory,
+                            base,
+                            country_id,
+                            array,
+                            output.suffix(len),
+                            tokens.suffix(bytes_len),
+                        )
+                        .unwrap_or_else(TokenWalk::unavailable)
+                    } else {
+                        let reader = Reader::new(memory, base, country_ptr)?;
+                        reader.timed_ideas_buffer(
+                            country_id,
+                            output.suffix(len),
+                            tokens.suffix(bytes_len),
+                        )
+                    }
+                } else {
+                    let reader = Reader::new(memory, base, country_ptr)?;
+                    reader.timed_ideas_buffer(
+                        country_id,
+                        output.suffix(len),
+                        tokens.suffix(bytes_len),
+                    )
+                };
+                if let Outcome::Unavailable { reason } = walk.outcome {
+                    return Err(reason);
+                }
+                for row in &mut output[len..len + walk.outcome.len()] {
+                    row.token_start += bytes_len;
+                }
+                len += walk.outcome.len();
+                bytes_len += walk.bytes_len;
+                required_bytes = required_bytes
+                    .checked_add(walk.required_bytes)
+                    .ok_or("timed idea token demand overflow")?;
+                if let Outcome::Truncated {
+                    unread_rows: count, ..
+                } = walk.outcome
+                {
+                    unread_rows = unread_rows
+                        .checked_add(count)
+                        .ok_or("timed idea omitted count overflow")?;
+                }
             }
         }
         Ok(finish(len, unread_rows, bytes_len, required_bytes))

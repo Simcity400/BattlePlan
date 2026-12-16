@@ -118,6 +118,7 @@ pub struct QuietWalk {
     held: Outputs,
     key: Option<Key>,
     popularity: Option<Certified>,
+    ideas_generation: u64,
     visits: Vec<Visit>,
     pointers: Vec<usize>,
     country: usize,
@@ -277,6 +278,7 @@ impl QuietWalk {
     ) {
         self.key = None;
         self.popularity = None;
+        self.ideas_generation = 0;
         self.held.clear();
         let lens = [
             o.outcomes[5].len(),
@@ -323,6 +325,7 @@ impl QuietWalk {
         });
         self.key = Some(key);
         self.popularity = popularity;
+        self.ideas_generation = collector_projection::projection::generation();
     }
 }
 
@@ -460,7 +463,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub(super) fn finish(mut self, tables: &Tables<'_>, o: &Observation, census: bool) {
+    pub(super) fn finish(mut self, tables: &Tables<'_>, o: &Observation, census: bool) -> Option<u64> {
         if !self.quiet {
             self.counts.read = true;
             let complete = census
@@ -482,10 +485,16 @@ impl<'a> Hour<'a> {
                 quiet.commit(key, self.popularity, tables, o);
             }
         }
+        let mut ideas_generation = None;
         if let Some(store) = self.walk.parties.as_deref_mut() {
-            store.quiet_mut().counts = self.counts;
+            let quiet = store.quiet_mut();
+            quiet.counts = self.counts;
+            if quiet.key.is_some() && quiet.ideas_generation != 0 {
+                ideas_generation = Some(quiet.ideas_generation);
+            }
             store.remeasure();
         }
         political_status_changes::record(&self.counts);
+        ideas_generation
     }
 }

@@ -162,3 +162,26 @@ macro_rules! borrowed_market_list {
 borrowed_market_list!(SharedMarketPriceLevels, MarketPriceLevel);
 borrowed_market_list!(SharedMarketSubsidies, MarketSubsidy);
 borrowed_market_list!(SharedMarketVariables, MarketVariable);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_rows::rows::RowCodec;
+
+    #[test]
+    fn market_event_request_terms_kind_validates() {
+        let row = MarketEventRow {
+            id: 1,
+            kind: 35,
+            ..Default::default()
+        };
+        assert_eq!(row.check_key_fields().map_err(|e| e.to_string()), Ok(()));
+
+        let invalid_row = MarketEventRow {
+            id: 2,
+            kind: 36,
+            ..Default::default()
+        };
+        assert!(invalid_row.check_key_fields().is_err());
+    }
+}

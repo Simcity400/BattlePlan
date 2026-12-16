@@ -348,10 +348,29 @@ fn availability_counts_every_published_frame_and_each_claim() {
 fn ticking_decode_gets_its_own_slot_state() {
     assert_eq!(for_role(TICKING, Role::Decode.slot()), TICK_DECODE);
     assert_eq!(for_role(TICKING, Role::Spool.slot()), TICK);
-    assert_eq!(priority(TICK_DECODE), THREAD_PRIORITY_NORMAL);
-    assert_eq!(priority(TICK), THREAD_PRIORITY_BELOW_NORMAL);
+    assert_eq!(priority(TICK_DECODE), THREAD_PRIORITY_LOWEST);
+    assert_eq!(priority(TICK), THREAD_PRIORITY_LOWEST);
+    assert_eq!(priority(TICK_PRESSED), THREAD_PRIORITY_NORMAL);
     let pipeline = fixture(false);
+    let mut budget = Budget::default();
+    let native = AtomicU32::new(0);
     pipeline.tick(Some(Some(3)));
-    assert_eq!(pipeline.desired_away(TICK_DECODE), 4 << 1);
+    assert_eq!(pipeline.desired_away(TICK_DECODE), (4 << 1) | 1);
     assert_eq!(pipeline.desired_away(TICK), (4 << 1) | 1);
+    assert_eq!(pipeline.desired_away(TICK_PRESSED), 4 << 1);
+    assert!(pipeline.pending.load(Ordering::SeqCst));
+    apply(&pipeline, &mut budget, 0, &native);
+    assert_eq!(native.load(Ordering::SeqCst), TICK_DECODE);
+    assert!(!pipeline.pending.load(Ordering::SeqCst));
+
+    pipeline.tick(None);
+    assert!(pipeline.pending.load(Ordering::SeqCst));
+    apply(&pipeline, &mut budget, REST_NS, &native);
+    assert_eq!(native.load(Ordering::SeqCst), 0);
+    assert!(!pipeline.pending.load(Ordering::SeqCst));
+
+    pipeline.tick(Some(Some(3)));
+    assert!(pipeline.pending.load(Ordering::SeqCst));
+    apply(&pipeline, &mut budget, REST_NS * 2, &native);
+    assert_eq!(native.load(Ordering::SeqCst), TICK_DECODE);
 }

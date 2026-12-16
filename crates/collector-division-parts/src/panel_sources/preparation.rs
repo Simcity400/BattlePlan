@@ -23,7 +23,7 @@ pub(super) struct NativeReads {
     dirty_range: (usize, usize, usize),
     last_country_root: Option<u64>,
     last_commander_root: Option<(u8, u64)>,
-    last_state: Option<(u32, u32)>,
+    last_states: [Option<(u32, u32)>; 2],
 }
 #[derive(Default)]
 struct RootObservation {
@@ -167,7 +167,7 @@ impl NativeReads {
         self.membership_observation = None;
         self.last_country_root = None;
         self.last_commander_root = None;
-        self.last_state = None;
+        self.last_states = [None; 2];
         if !self.root_indices.is_empty() {
             self.root_indices.clear();
         }
@@ -333,7 +333,16 @@ impl NativeReads {
         }
         if let Some((id, pointer)) = province_context {
             for country in state_countries(seed) {
-                self.capture_state(memory, base, state, store, id, pointer, country);
+                self.capture_state(
+                    memory,
+                    base,
+                    state,
+                    store,
+                    &boundary.states,
+                    id,
+                    pointer,
+                    country,
+                );
             }
         }
     }
@@ -569,30 +578,39 @@ impl NativeReads {
         base: usize,
         state: usize,
         store: &Store,
+        quiet: &crate::observations::Taken,
         id: u32,
         pointer: usize,
         country: u32,
     ) {
-        if self.last_state == Some((id, country)) {
+        let key = (id, country);
+        if self.last_states[0] == Some(key) || self.last_states[1] == Some(key) {
             return;
         }
         if self.states.len() == self.states.capacity()
             && engine_allocation::advisory(|| engine_allocation::reserve_map(&mut self.states, 1))
                 .is_err()
         {
-            if self.states.contains_key(&(id, country)) {
-                self.last_state = Some((id, country));
+            if self.states.contains_key(&key) {
+                self.last_states = [Some(key), self.last_states[0]];
                 return;
             }
             self.incomplete();
             return;
         }
-        self.last_state = Some((id, country));
-        let state_slot = match self.states.entry((id, country)) {
+        self.last_states = [Some(key), self.last_states[0]];
+        let state_slot = match self.states.entry(key) {
             std::collections::hash_map::Entry::Occupied(_) => return,
             std::collections::hash_map::Entry::Vacant(slot) => slot.insert(StateObservation::default()),
         };
         let held = store.states.get(&(id, country));
+        if let Some(held) = held.filter(|held| held.pointer == pointer)
+            && let Some(certificate) = held.certificate
+            && quiet.quiet(id as usize, certificate.0)
+        {
+            state_slot.sequence = Some((certificate, held.slot));
+            return;
+        }
         let hint = held.map_or(usize::MAX, |held| held.slot);
         let acquired = operands::state_register_at(id, hint);
         let Some((certificate, slot)) = acquired else {

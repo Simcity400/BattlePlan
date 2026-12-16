@@ -21,15 +21,15 @@ pub const AHEAD: usize = 2;
 
 pub const MAX_LIVE_FRAMES: usize = 32;
 
-pub const MAX_LIVE_BYTES: u64 = 4096 * 1024 * 1024;
+pub const MAX_LIVE_BYTES: u64 = 260 * 1024 * 1024;
 
-const SURPLUS_CAP: usize = STEADY + 4;
+pub(crate) const SURPLUS_CAP: usize = STEADY + 2;
 
-pub(crate) const SURPLUS_STREAK: u32 = 1200;
+pub(crate) const SURPLUS_STREAK: u32 = 240;
 
 pub(crate) const STEADY_IDLE_STREAK: u32 = 120;
 
-const STEADY_PARK_STREAK: u32 = 720;
+pub(crate) const STEADY_PARK_STREAK: u32 = 720;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HourFrame {
@@ -333,6 +333,8 @@ impl FramePool {
             .ok()?;
         if previous <= AHEAD {
             self.surplus_streak.store(0, Ordering::Relaxed);
+        }
+        if previous <= 1 {
             self.steady_idle_streak.store(0, Ordering::Relaxed);
         }
         loop {
@@ -388,12 +390,18 @@ impl FramePool {
         let stamp = self.returns.fetch_add(1, Ordering::Relaxed) + 1;
         self.slot(index).returned.store(stamp, Ordering::Relaxed);
         self.restore(index)?;
-        if self.live() == STEADY && self.len() == STEADY {
+        let live = self.live();
+        let free = self.len();
+        if live == STEADY && free >= AHEAD {
             let streak = self.steady_idle_streak.load(Ordering::Relaxed);
             if streak < STEADY_PARK_STREAK {
                 self.steady_idle_streak
                     .store(streak + 1, Ordering::Relaxed);
             }
+        } else if live == STEADY && free > 0 {
+            let streak = self.steady_idle_streak.load(Ordering::Relaxed);
+            self.steady_idle_streak
+                .store(streak.saturating_sub(2), Ordering::Relaxed);
         } else {
             self.steady_idle_streak.store(0, Ordering::Relaxed);
         }
@@ -410,6 +418,18 @@ impl FramePool {
         self.live() == STEADY
             && self.len() == STEADY
             && self.steady_idle_streak.load(Ordering::Relaxed) >= STEADY_PARK_STREAK
+    }
+
+    pub(crate) fn max_slot_bytes(&self) -> u64 {
+        self.slots()
+            .filter(|slot| !slot.frame.load(Ordering::Acquire).is_null())
+            .map(|slot| slot.bytes.load(Ordering::Relaxed))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn is_parked(&self, index: usize) -> bool {
+        self.slot(index).parked.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_parked(&self, index: usize, parked: bool) {
@@ -444,6 +464,26 @@ impl FramePool {
             windows_sys::Win32::System::Threading::WakeByAddressAll(
                 std::ptr::from_ref(&self.returned_wait).cast(),
             );
+        }
+    }
+
+    pub(crate) fn pop_unparked(&self) -> Option<usize> {
+        let candidate = (0..self.made())
+            .filter(|&index| {
+                let slot = self.slot(index);
+                slot.state.load(Ordering::Acquire) == FREE && !slot.parked.load(Ordering::Relaxed)
+            })
+            .max_by_key(|&index| self.slot(index).returned.load(Ordering::Relaxed))?;
+        if self.take(candidate, 0) {
+            if self.len() < AHEAD {
+                self.surplus_streak.store(0, Ordering::Relaxed);
+            }
+            if self.len() == 0 {
+                self.steady_idle_streak.store(0, Ordering::Relaxed);
+            }
+            Some(candidate)
+        } else {
+            None
         }
     }
 
@@ -640,7 +680,11 @@ impl FramePool {
     }
 
     pub fn surplus(&self) -> bool {
-        self.surplus_after(SURPLUS_STREAK)
+        self.surplus_for(STEADY)
+    }
+
+    pub fn surplus_for(&self, steady: usize) -> bool {
+        self.surplus_after_for(steady, SURPLUS_STREAK)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -648,9 +692,15 @@ impl FramePool {
         self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     fn surplus_after(&self, threshold: u32) -> bool {
+        self.surplus_after_for(STEADY, threshold)
+    }
+
+    fn surplus_after_for(&self, steady: usize, threshold: u32) -> bool {
         let live = self.live();
-        if live <= STEADY || self.len() < AHEAD {
+        let min_free = if steady < STEADY { 1 } else { AHEAD };
+        if live <= steady || self.len() < min_free {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return false;
         }
@@ -658,8 +708,15 @@ impl FramePool {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return true;
         }
+        let effective_threshold = if steady < STEADY {
+            threshold.min(12)
+        } else if self.max_slot_bytes() >= 95 * 1024 * 1024 {
+            threshold.min(24)
+        } else {
+            threshold
+        };
         let streak = self.surplus_streak.fetch_add(1, Ordering::Relaxed) + 1;
-        if streak >= threshold {
+        if streak >= effective_threshold {
             self.surplus_streak.store(0, Ordering::Relaxed);
             true
         } else {

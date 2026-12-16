@@ -191,19 +191,19 @@ fn campaign_with(extra: &[ProductionTotalRow]) -> Campaign {
                     design: if h == 6 {
                         Recorded::NotRecorded
                     } else {
-                        Recorded::Value(replay_data::rows::VariantDesignState { parent: (h != 2).then_some(1007), ..Default::default() })
+                        Recorded::Value(std::sync::Arc::new(replay_data::rows::VariantDesignState { parent: (h != 2).then_some(1007), ..Default::default() }))
                     },
                     origin_link: if h == 1 { MNN } else { 0 },
                     ..variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")
                 },
                 variant(FIGHTER, EquipmentDomain::Air, 8, "Quillet"),
                 VariantDefinitionRow {
-                    design: Recorded::Value(replay_data::rows::VariantDesignState { parent: (h != 1).then_some(CONVOY), ..Default::default() }),
+                    design: Recorded::Value(std::sync::Arc::new(replay_data::rows::VariantDesignState { parent: (h != 1).then_some(CONVOY), ..Default::default() })),
                     ..variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok")
                 },
                 variant(COMET, EquipmentDomain::Air, 10, "Ostrin"),
                 VariantDefinitionRow {
-                    design: Recorded::Value(replay_data::rows::VariantDesignState { parent: (h == 3).then_some(SKIFF), ..Default::default() }),
+                    design: Recorded::Value(std::sync::Arc::new(replay_data::rows::VariantDesignState { parent: (h == 3).then_some(SKIFF), ..Default::default() })),
                     ..variant(CONVOY, EquipmentDomain::Naval, 12, "Haulet")
                 },
             ],
@@ -486,7 +486,7 @@ fn loaded_campaign(missed: bool) -> Campaign {
         let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(11, "zq_plant_civil")]);
         let mut rifles = vec![VariantDefinitionRow {
-            design: Recorded::Value(replay_data::rows::VariantDesignState { parent: (run > 0).then_some(1007), ..Default::default() }),
+            design: Recorded::Value(std::sync::Arc::new(replay_data::rows::VariantDesignState { parent: (run > 0).then_some(1007), ..Default::default() })),
             ..variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")
         }];
         let step = if run == 0 { 100_000 } else { 10_000 };

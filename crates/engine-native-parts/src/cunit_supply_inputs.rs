@@ -92,21 +92,6 @@ impl Failure {
     }
 }
 
-const INPUT_SPANS: [(usize, usize); 6] = [
-    (ASKED, 8),
-    (RECEIVED, 16),
-    (FROM_STATE, 12),
-    (DIVISION_DEMAND, 12),
-    (AIRPLANE_DEMAND, 12),
-    (SHIP_DEMAND, 16),
-];
-const INPUT_FIELDS: [engine_native_memory::memory::RecordField; 6] = engine_native_memory::memory::packed_fields(INPUT_SPANS);
-const INPUT_BYTES: usize = engine_native_memory::memory::packed_stride(INPUT_SPANS);
-const INPUT_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&INPUT_FIELDS, INPUT_BYTES) {
-    Some(layout) => layout,
-    None => panic!("valid supply input layout"),
-};
-
 const ORIGIN_FIELDS: [engine_native_memory::memory::RecordField; 2] =
     engine_native_memory::memory::packed_fields([(ORIGIN_REQUESTED, 16), (ORIGIN_PROVINCE, 4)]);
 const ORIGIN_BYTES: usize = 20;
@@ -120,50 +105,53 @@ pub fn capture_buffer(
     pointer: usize,
     origins: engine_native_memory::walk::Buffer<'_, Origin>,
 ) -> Result<Inputs, Failure> {
-    let mut packed = [0; INPUT_BYTES];
-    if pointer == 0
-        || memory.copy_records(
-            RecordSources::Pointers(&[pointer]),
-            &INPUT_LAYOUT,
-            &mut packed,
-        ) != INPUT_FIELDS.len()
-    {
+    if pointer == 0 {
         return Err(Failure::Unreadable);
     }
-    let origins_len = capture_origins(memory, pointer, origins);
-    let i64_at = |at| i64::from_le_bytes(packed[at..at + 8].try_into().unwrap());
-    let i32_at = |at| i32::from_le_bytes(packed[at..at + 4].try_into().unwrap());
-    Ok(Inputs {
-        asked: i64_at(0),
-        received: i64_at(8),
-        air_drops: i64_at(16),
-        from_state: i64_at(24),
-        disruption: i64_at(68),
-        division_demand: Demand {
-            count: i32_at(32),
-            value: i64_at(36),
-        },
-        airplane_demand: Demand {
-            count: i32_at(44),
-            value: i64_at(48),
-        },
-        ship_demand: Demand {
-            count: i32_at(56),
-            value: i64_at(60),
-        },
-        origins_len,
-    })
+    let mut packed = [0; UNIT_BYTES];
+    let copied = memory.copy_records(
+        RecordSources::Pointers(&[pointer]),
+        &UNIT_LAYOUT,
+        &mut packed,
+    );
+    if copied == UNIT_FIELDS.len() {
+        let header: [u8; 16] = packed[24..40].try_into().unwrap();
+        let origins_len = capture_origins_from_header(memory, pointer, header, origins);
+        let mut inputs = unit_scalars(&packed);
+        inputs.origins_len = origins_len;
+        return Ok(inputs);
+    }
+    if copied == UNIT_HEADER {
+        for layout in &UNIT_FIELDS[UNIT_HEADER + 1..] {
+            let at = pointer
+                .checked_add(layout.source_offset)
+                .ok_or(Failure::Unreadable)?;
+            if !memory.copy(
+                at,
+                &mut packed[layout.destination_offset..layout.destination_offset + layout.len],
+            ) {
+                return Err(Failure::Unreadable);
+            }
+        }
+        let mut inputs = unit_scalars(&packed);
+        inputs.origins_len = Err(Failure::Unreadable);
+        return Ok(inputs);
+    }
+    Err(Failure::Unreadable)
 }
 
-fn capture_origins(
+fn capture_origins_from_header(
     memory: &impl Memory,
     pointer: usize,
+    header: [u8; 16],
     mut origins: engine_native_memory::walk::Buffer<'_, Origin>,
 ) -> Result<usize, Failure> {
-    let address = pointer.checked_add(ORIGINS).ok_or(Failure::Unreadable)?;
-    let header = read::<[u8; 16]>(memory, address).ok_or(Failure::Unreadable)?;
     let array = Array::from_header(header, ORIGIN_STRIDE).ok_or(Failure::InvalidOrigins)?;
     let count = array.count as usize;
+    if count == 0 {
+        return Ok(0);
+    }
+    let address = pointer.checked_add(ORIGINS).ok_or(Failure::Unreadable)?;
     origins.ensure(count).map_err(|_| Failure::Allocation)?;
     if count > origins.len() {
         return Err(Failure::OriginsCapacity { required: count });
@@ -237,7 +225,8 @@ const UNIT_SPANS: [(usize, usize); 7] = [
     (SHIP_DEMAND, 16),
 ];
 const UNIT_HEADER: usize = 2;
-const UNIT_FIELDS: [engine_native_memory::memory::RecordField; 7] = engine_native_memory::memory::packed_fields(UNIT_SPANS);
+const UNIT_FIELDS: [engine_native_memory::memory::RecordField; 7] =
+    engine_native_memory::memory::packed_fields(UNIT_SPANS);
 const UNIT_BYTES: usize = engine_native_memory::memory::packed_stride(UNIT_SPANS);
 const UNIT_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&UNIT_FIELDS, UNIT_BYTES) {
     Some(layout) => layout,

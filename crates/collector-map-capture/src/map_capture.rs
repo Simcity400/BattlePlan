@@ -247,6 +247,7 @@ impl ShipCensus {
                 collector_workers::panic_failure::owned_failed,
             )
         });
+        let models = std::cell::RefCell::new(models);
         let (mut name_len, mut name_required) = (0, 0);
         let (mut override_len, mut override_required) = (0, 0);
         let naval = cfleet::walk_timed_with_management_and_names(
@@ -261,11 +262,16 @@ impl ShipCensus {
                 0
             },
             |pointer, row| {
-                models.visit_source(pointer, row);
+                models.borrow_mut().visit_source(pointer, row);
                 management.borrow_mut().ship(pointer, row);
             },
             &mut self.fleet_names,
-            |visit| management.borrow_mut().visit(visit),
+            |visit| match visit {
+                cfleet::CensusVisit::TaskForceFields(fields) => {
+                    models.borrow_mut().visit_task(fields)
+                }
+                other => management.borrow_mut().visit(other),
+            },
             cfleet::ShipNaming {
                 ship_names: &mut self.ship_names,
                 name_len: &mut name_len,
@@ -280,7 +286,7 @@ impl ShipCensus {
         self.ship_overrides.truncate(override_len);
         (self.management, self.management_owned) =
             management.into_inner().finish_owned(naval.capture);
-        models.finish_sources(naval.capture.ships);
+        models.into_inner().finish_sources(naval.capture.ships);
         self.fleets.outcome = naval.capture.fleets;
         self.task_forces.outcome = naval.capture.task_forces;
         self.ships.outcome = naval.capture.ships;
@@ -470,6 +476,13 @@ impl MapCaptured {
             + self.land_participants.capacity() * size_of::<u64>()
             + self.land_classes.capacity() * size_of::<u32>()
             + self.naval_groups.capacity() * size_of::<usize>()
+    }
+
+    /// # Safety
+    /// Caller exclusively owns this parked frame while observer storage stays live.
+    pub unsafe fn park_buffers(&mut self) {
+        // SAFETY: Caller upholds exclusive ownership for this parked slot.
+        *self = unsafe { Self::with_capacities(&MapCapacities::default()) };
     }
 
     pub fn reset(&mut self) {

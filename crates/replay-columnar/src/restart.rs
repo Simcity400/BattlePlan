@@ -153,6 +153,20 @@ fn read_table(
     Ok(table)
 }
 
+pub(crate) fn write_table_bytes(table: &Table) -> io::Result<Vec<u8>> {
+    let mut writer = Writer::new();
+    write_table(&mut writer, table)?;
+    Ok(writer.into_bytes())
+}
+
+pub(crate) fn read_table_bytes(bytes: &[u8], kinds: &[Kind]) -> io::Result<Table> {
+    let mut reader = Reader::new(bytes);
+    let mut scratch = Scratch::default();
+    let table = read_table(&mut reader, kinds, &mut scratch, None)?;
+    reader.finish()?;
+    Ok(table)
+}
+
 pub fn write(
     table: &Table,
     status: Status,

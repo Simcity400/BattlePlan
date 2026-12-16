@@ -85,6 +85,7 @@ impl Owners {
 #[derive(Default)]
 struct Division {
     keys: Vec<u32>,
+    shared_keys: Arc<Vec<u32>>,
     countries: Vec<u32>,
     content: Option<(usize, Vec<u32>)>,
     censused: bool,
@@ -105,26 +106,49 @@ fn implied_zero(division: &Division, row: &rows::DesignCountryModifierRow) -> bo
         && division.keys.binary_search(&row.modifier).is_ok()
         && division.countries.binary_search(&row.country).is_ok()
 }
-fn demand_keys(
+fn demand_keys_split(
     division: &Division,
     values: &BTreeMap<(u32, u32), rows::DesignCountryModifierRow>,
     country: u32,
     own: &HashMap<u32, usize>,
     all: bool,
-    demanded: &mut Vec<u32>,
-) -> Result<(), &'static str> {
-    let census = if division.holds(country) { division.keys.as_slice() } else { &[] };
-    engine_allocation::reserve(demanded, own.len() + census.len())
-        .map_err(|_| "design context allocation failed")?;
+    explicit: &mut Vec<u32>,
+    skip_census: &mut Vec<u32>,
+) -> Result<bool, &'static str> {
+    let in_division = division.holds(country);
     let wanted = |key: u32| all || !values.contains_key(&(country, key));
-    demanded.extend(own.keys().copied().filter(|&key| wanted(key)));
-    demanded.extend(
-        census
-            .iter()
-            .copied()
-            .filter(|key| !own.contains_key(key) && wanted(*key)),
-    );
-    Ok(())
+    engine_allocation::reserve(explicit, own.len() + usize::from(in_division))
+        .map_err(|_| "design context allocation failed")?;
+    explicit.extend(own.keys().copied().filter(|&key| wanted(key)));
+    if in_division {
+        let brigade = rows::DesignCountryModifierRow::BRIGADE_HEIGHT;
+        if division.keys.binary_search(&brigade).is_ok()
+            && !own.contains_key(&brigade)
+            && wanted(brigade)
+        {
+            explicit.push(brigade);
+        }
+        for (&(_, key), _) in values.range((country, 0)..=(country, u32::MAX)) {
+            if division.keys.binary_search(&key).is_err() {
+                continue;
+            }
+            if all {
+                if key == brigade || own.contains_key(&key) {
+                    continue;
+                }
+                engine_allocation::reserve(explicit, 1)
+                    .map_err(|_| "design context allocation failed")?;
+                explicit.push(key);
+            } else {
+                engine_allocation::reserve(skip_census, 1)
+                    .map_err(|_| "design context allocation failed")?;
+                skip_census.push(key);
+            }
+        }
+    }
+    explicit.sort_unstable();
+    skip_census.sort_unstable();
+    Ok(in_division && !division.keys.is_empty())
 }
 fn put_value(
     division: &Division,
@@ -399,6 +423,12 @@ impl Cache {
             }
         }
         self.division.keys = keys;
+        if rekeyed || self.division.shared_keys.as_slice() != self.division.keys.as_slice() {
+            let mut copy = engine_allocation::vec(self.division.keys.len())
+                .map_err(|_| "design context allocation failed")?;
+            copy.extend_from_slice(&self.division.keys);
+            self.division.shared_keys = Arc::new(copy);
+        }
         self.division.countries = countries;
         for &country in &held {
             if !self.division.holds(country) {
@@ -735,7 +765,8 @@ impl Cache {
         }
         let memo = Arc::clone(&self.definition_memo);
         let mut accumulator_bytes = Vec::new();
-        let mut demanded_keys = Vec::new();
+        let mut explicit_keys = Vec::new();
+        let mut skip_census_keys = Vec::new();
         for (country, all) in self.dirty.drain() {
             let Some(keys) = self.countries.get(&country) else {
                 continue;
@@ -760,11 +791,25 @@ impl Cache {
                     row,
                 )?;
             }
-            demanded_keys.clear();
-            demand_keys(&self.division, &self.values, country, keys, all, &mut demanded_keys)?;
-            if demanded_keys.is_empty() {
+            explicit_keys.clear();
+            skip_census_keys.clear();
+            let use_census = demand_keys_split(
+                &self.division,
+                &self.values,
+                country,
+                keys,
+                all,
+                &mut explicit_keys,
+                &mut skip_census_keys,
+            )?;
+            if explicit_keys.is_empty() && !use_census {
                 continue;
             }
+            let census_keys = if use_census {
+                self.division.keys.as_slice()
+            } else {
+                &[]
+            };
             let address = owner.as_ref().map_err(|e| *e).and_then(|owner| {
                 owner
                     .pointer
@@ -789,19 +834,28 @@ impl Cache {
             };
             match address {
                 Ok(address) => {
-                    engine_native_parts::modifier_accumulator::requested_effective_many_memo(
+                    engine_native_parts::modifier_accumulator::requested_effective_many_with_census_memo(
                         memory,
                         base,
                         address,
-                        &demanded_keys,
+                        &explicit_keys,
+                        census_keys,
+                        &skip_census_keys,
                         &mut accumulator_bytes,
                         &memo,
                         record_row,
                     );
                 }
                 Err(reason) => {
-                    for &key in &demanded_keys {
+                    for &key in &explicit_keys {
                         record_row(key, Err(reason));
+                    }
+                    for &key in census_keys {
+                        if explicit_keys.binary_search(&key).is_err()
+                            && skip_census_keys.binary_search(&key).is_err()
+                        {
+                            record_row(key, Err(reason));
+                        }
                     }
                 }
             }
@@ -1926,8 +1980,19 @@ mod tests {
             put_value(&cache.division, &mut cache.values, &mut cache.changed, rows::DesignCountryModifierRow { country: 2, modifier: key, value: Some(value), failure: 0 });
         }
         let mut demanded = Vec::new();
-        demand_keys(&cache.division, &cache.values, 2, &cache.countries[&2], true, &mut demanded).unwrap();
-        demanded.sort_unstable();
+        let mut skip_census = Vec::new();
+        let use_census = demand_keys_split(
+            &cache.division,
+            &cache.values,
+            2,
+            &cache.countries[&2],
+            true,
+            &mut demanded,
+            &mut skip_census,
+        )
+        .unwrap();
+        assert!(use_census);
+        assert!(skip_census.is_empty());
         assert_eq!(demanded, [3, 5, 9], "a key both demand is read once");
         cache.remove(70).unwrap();
         assert!(cache.values.contains_key(&(2, 5)), "the census still holds the module factor a removed design fitted");
@@ -2126,6 +2191,8 @@ mod tests {
 struct CountryDemand {
     country: u32,
     keys: Vec<u32>,
+    use_census: bool,
+    skip_census: Vec<u32>,
     template: bool,
     observe_template: bool,
 }
@@ -2416,6 +2483,7 @@ fn cold_demands(
             parts.push(CountryPart {
                 ordinal: parts.len(),
                 demands: Vec::new(),
+                division_keys: Arc::default(),
                 owners: Vec::new(),
                 modifiers: Vec::new(),
                 templates: Vec::new(),
@@ -2480,6 +2548,7 @@ pub struct CountryPart {
     seed: Option<SeedPart>,
     ordinal: usize,
     demands: Vec<CountryDemand>,
+    division_keys: Arc<Vec<u32>>,
     owners: Vec<(u32, u32)>,
     modifiers: Vec<rows::DesignCountryModifierRow>,
     templates: Vec<rows::DesignCountryTemplatesRow>,
@@ -2525,6 +2594,7 @@ impl CountryPart {
             }
         };
         let mut accumulator_bytes = Vec::new();
+        let mut allocation_failed = false;
         for demand in &self.demands {
             let owner = reader
                 .as_ref()
@@ -2544,9 +2614,14 @@ impl CountryPart {
                     owner.as_ref().map_err(|e| *e),
                 ));
             }
-            if demand.keys.is_empty() {
+            if demand.keys.is_empty() && !demand.use_census {
                 continue;
             }
+            let census_keys = if demand.use_census {
+                self.division_keys.as_slice()
+            } else {
+                &[]
+            };
             let address = owner.as_ref().map_err(|e| *e).and_then(|owner| {
                 owner
                     .pointer
@@ -2554,6 +2629,12 @@ impl CountryPart {
                     .ok_or("design country accumulator address overflow")
             });
             let mut push_row = |key: u32, value: Result<i64, &'static str>| {
+                if self.modifiers.len() == self.modifiers.capacity()
+                    && engine_allocation::reserve(&mut self.modifiers, 1).is_err()
+                {
+                    allocation_failed = true;
+                    return;
+                }
                 self.modifiers.push(rows::DesignCountryModifierRow {
                     country: demand.country,
                     modifier: key,
@@ -2569,11 +2650,13 @@ impl CountryPart {
             };
             match address {
                 Ok(address) => {
-                    engine_native_parts::modifier_accumulator::requested_effective_many_memo(
+                    engine_native_parts::modifier_accumulator::requested_effective_many_with_census_memo(
                         memory,
                         base,
                         address,
                         &demand.keys,
+                        census_keys,
+                        &demand.skip_census,
                         &mut accumulator_bytes,
                         &memo,
                         push_row,
@@ -2583,7 +2666,17 @@ impl CountryPart {
                     for &key in &demand.keys {
                         push_row(key, Err(reason));
                     }
+                    for &key in census_keys {
+                        if demand.keys.binary_search(&key).is_err()
+                            && demand.skip_census.binary_search(&key).is_err()
+                        {
+                            push_row(key, Err(reason));
+                        }
+                    }
                 }
+            }
+            if allocation_failed {
+                return Err("design context partition allocation failed");
             }
         }
         Ok(())
@@ -2605,11 +2698,22 @@ impl Cache {
                 continue;
             };
             let mut demanded = Vec::new();
-            demand_keys(&self.division, &self.values, country, keys, all, &mut demanded)
-                .map_err(|_| "design context partition allocation failed")?;
+            let mut skip_census = Vec::new();
+            let use_census = demand_keys_split(
+                &self.division,
+                &self.values,
+                country,
+                keys,
+                all,
+                &mut demanded,
+                &mut skip_census,
+            )
+            .map_err(|_| "design context partition allocation failed")?;
             demands.push(CountryDemand {
                 country,
                 keys: demanded,
+                use_census,
+                skip_census,
                 template: self.template_admitted && self.template_dirty.remove(&country).is_some(),
                 observe_template: self.template_demands.contains_key(&country),
             });
@@ -2620,6 +2724,8 @@ impl Cache {
                     demands.push(CountryDemand {
                         country,
                         keys: Vec::new(),
+                        use_census: false,
+                        skip_census: Vec::new(),
                         template: true,
                         observe_template: true,
                     });
@@ -2637,6 +2743,7 @@ impl Cache {
                     ordinal: parts.len(),
                     demands: engine_allocation::vec(width)
                         .map_err(|_| "design context partition allocation failed")?,
+                    division_keys: Arc::clone(&self.division.shared_keys),
                     owners: Vec::new(),
                     modifiers: Vec::new(),
                     templates: Vec::new(),

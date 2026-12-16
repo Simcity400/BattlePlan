@@ -2,7 +2,7 @@ pub use collector_observers::air_base_carry_changes::registration::Census as Cou
 use collector_raw::raw::Span;
 use engine_native_air::cair_base;
 use engine_native_memory::cpdx_array::Array;
-use std::collections::HashMap;
+use super::FastMap;
 
 pub const SLOT_ARRAYS: usize = 3;
 
@@ -61,7 +61,7 @@ impl Fresh<'_> {
 #[derive(Debug, Default)]
 pub struct CensusStore {
     slots: [Slots; SLOT_ARRAYS],
-    rows: HashMap<usize, Row>,
+    rows: FastMap<usize, Row>,
     pass: u64,
     counts: Counts,
 }
