@@ -72,7 +72,7 @@ pub fn find(
     Ok(None)
 }
 
-pub(crate) fn visit(
+pub fn visit(
     memory: &impl Memory,
     address: usize,
     mut visit_entry: impl FnMut(Entry) -> Result<(), &'static str>,

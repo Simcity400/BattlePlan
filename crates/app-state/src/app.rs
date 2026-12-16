@@ -2044,7 +2044,7 @@ impl App {
         if wanted {
             let camera = crate::map::Camera { aircraft, ..self.map.camera().clone() };
             effects.extend(self.map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
-            if self.map.closed() {
+            if self.map.closed() && self.asked.is_none() {
                 effects.extend(self.map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
             }
         }

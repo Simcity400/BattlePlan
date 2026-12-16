@@ -8,6 +8,10 @@ use content_reader_script::{
 use std::io;
 
 pub fn read_definitions(input: &[u8], names: &KeyNames) -> (Vec<Item>, Option<String>) {
+    read_fields(input, names, false)
+}
+
+fn read_fields(input: &[u8], names: &KeyNames, colors_only: bool) -> (Vec<Item>, Option<String>) {
     #[derive(Clone, Copy)]
     enum Node {
         File,
@@ -43,6 +47,7 @@ pub fn read_definitions(input: &[u8], names: &KeyNames) -> (Vec<Item>, Option<St
                     | b"peace_conference_initial_freedom"
                     | b"use_overlord_color",
                 ) => Shape::One,
+                _ if colors_only => Shape::SkipIfOpen,
                 Some(
                     b"allowed"
                     | b"can_take_level"
@@ -87,8 +92,9 @@ pub fn read_definitions(input: &[u8], names: &KeyNames) -> (Vec<Item>, Option<St
     (definitions, stop.map(|(_, cause)| cause))
 }
 
-pub fn settled_definitions(input: &[u8], names: &KeyNames) -> io::Result<Vec<Item>> {
-    match read_definitions(input, names) {
+pub fn color_definitions(input: &[u8], names: &KeyNames) -> io::Result<Vec<Item>> {
+    let colors_only = native::independent_declarations(input);
+    match read_fields(input, names, colors_only) {
         (definitions, None) => Ok(definitions),
         (_, Some(cause)) => Err(invalid(format!("autonomy definitions: {cause}"))),
     }

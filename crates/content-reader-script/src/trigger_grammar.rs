@@ -210,7 +210,7 @@ impl<'n> Shaper<'n> {
                 Reader::Body => Shape::Body(Node::Class(token, trigger_keys::key_reader(token))),
                 Reader::Own(address) => self.own_value(token, address, field),
             },
-            Load::Scope => Shape::Body(Node::Trigger),
+            Load::Scope | Load::Group => Shape::Body(Node::Trigger),
             Load::OneValue => Shape::One,
             Load::Invalid => Shape::Skip,
             Load::Unknown(why) if field.opens() || field.skips_block() => {

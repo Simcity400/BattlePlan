@@ -107,7 +107,7 @@ pub fn parse_vdf_paths(text: &str) -> Vec<PathBuf> {
     out
 }
 
-pub fn game_in_steam_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+fn steam_libraries(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut libraries = Vec::new();
     for root in roots {
         libraries.push(root.clone());
@@ -116,6 +116,10 @@ pub fn game_in_steam_roots(roots: &[PathBuf]) -> Option<PathBuf> {
         }
     }
     libraries
+}
+
+pub fn game_in_steam_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    steam_libraries(roots)
         .into_iter()
         .map(|library| library.join("steamapps").join("common").join(GAME_DIR_NAME))
         .find_map(valid_game)
@@ -126,10 +130,27 @@ pub fn detect_folders(config_dir: Option<&Path>) -> Detected {
     if out.game.is_none() {
         out.game = detect_game();
     }
+    #[cfg(target_os = "linux")]
+    if out.user.is_none()
+        && let Some(data) = out.game.as_deref().and_then(proton_data)
+    {
+        out.user = valid_user(data.join("pfx/drive_c/users/steamuser/Documents").join(PARADOX_DIR_NAME).join(GAME_DIR_NAME));
+        return out;
+    }
     if out.user.is_none() {
         out.user = detect_user();
     }
     out
+}
+
+#[cfg(target_os = "linux")]
+pub fn proton_data(game: &Path) -> Option<PathBuf> {
+    let common = game.parent()?;
+    let apps = common.parent()?;
+    if !common.ends_with("common") || !apps.ends_with("steamapps") || !matches!(GameExecutable::find(game), Some(GameExecutable::Windows(_))) {
+        return None;
+    }
+    Some(apps.join("compatdata/394360"))
 }
 
 #[cfg(windows)]
@@ -219,13 +240,36 @@ fn detect_user() -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 fn detect_game() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let roots = vec![
+    game_in_steam_roots(&steam_roots())
+}
+
+#[cfg(not(windows))]
+fn steam_roots() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let mut roots = vec![
         home.join(".local").join("share").join("Steam"),
         home.join(".steam").join("steam"),
         home.join(".var").join("app").join("com.valvesoftware.Steam").join(".local").join("share").join("Steam"),
     ];
-    game_in_steam_roots(&roots)
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        roots.insert(0, data.join("Steam"));
+    }
+    roots
+}
+
+#[cfg(target_os = "linux")]
+pub fn steam_tool(steam: &Path, tool: &Path) -> Option<PathBuf> {
+    let steam = steam.canonicalize().ok()?;
+    if !steam_roots().iter().any(|root| root.canonicalize().ok().as_ref() == Some(&steam)) {
+        return None;
+    }
+    let program = tool.join("proton").canonicalize().ok()?;
+    let parent = program.parent()?.parent()?;
+    let installed = steam_libraries(std::slice::from_ref(&steam)).into_iter()
+        .map(|library| library.join("steamapps/common"))
+        .chain([steam.join("compatibilitytools.d")])
+        .any(|root| root.canonicalize().as_deref().ok() == Some(parent));
+    (installed && program.ends_with("proton") && program.is_file()).then_some(program)
 }
 
 #[cfg(not(windows))]
@@ -317,5 +361,32 @@ mod tests {
         assert_eq!(from_content_json(&root), Detected::default());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proton_uses_the_game_librarys_prefix_and_respects_an_explicit_user_folder() {
+        let root = scratch("proton");
+        let apps = root.join("Steam Library/steamapps");
+        let game = apps.join("common").join(GAME_DIR_NAME);
+        let user = apps.join("compatdata/394360/pfx/drive_c/users/steamuser/Documents")
+            .join(PARADOX_DIR_NAME).join(GAME_DIR_NAME);
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(game.join(content_reader_layers::WINDOWS_EXECUTABLE), b"synthetic").unwrap();
+        let config = root.join("content.json");
+        std::fs::write(&config, serde_json::json!({"game_dir": game}).to_string()).unwrap();
+        assert_eq!(detect_folders(Some(&root)).user, Some(user.clone()));
+
+        let chosen = root.join("custom");
+        std::fs::create_dir_all(&chosen).unwrap();
+        std::fs::write(&config, serde_json::json!({"game_dir": game, "user_dir": chosen}).to_string()).unwrap();
+        assert_eq!(detect_folders(Some(&root)).user, Some(chosen));
+
+        std::fs::write(&config, serde_json::json!({"game_dir": game}).to_string()).unwrap();
+        std::fs::remove_file(game.join(content_reader_layers::WINDOWS_EXECUTABLE)).unwrap();
+        write_exe(&game);
+        assert_ne!(detect_folders(Some(&root)).user, Some(user), "a stale prefix must not override the native game");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

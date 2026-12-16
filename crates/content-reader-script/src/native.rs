@@ -180,6 +180,16 @@ fn next(bytes: &[u8], at: &mut usize) -> Option<u8> {
     byte.filter(|byte| *byte != 0xFF)
 }
 
+pub fn missing_dispatch() -> Option<&'static engine_executable::availability::Withheld> {
+    engine_executable::executable_tables::current()
+        .and_then(|tables| tables.registries.as_ref().err())
+}
+
+// Assignments in a skipped script can affect later fields through @variables.
+pub fn independent_declarations(input: &[u8]) -> bool {
+    missing_dispatch().is_some() && !input.contains(&b'@')
+}
+
 pub fn lex(bytes: &[u8], mode: Mode) -> Lexed<'_> {
     lex_with(bytes, mode, false, false)
 }

@@ -343,7 +343,7 @@ impl Reader {
     fn variant(
         &mut self,
         memory: &impl Memory,
-        base: usize,
+        locate: impl Fn(Rva) -> Option<usize>,
         pointer: usize,
     ) -> Result<Result<u64, u8>, &'static str> {
         let at = match self
@@ -357,7 +357,7 @@ impl Reader {
             None => Err(3),
             Some(bytes) => {
                 let expected =
-                    engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+                    locate(engine_native_parts::equipment_variant_identity::VTABLE_RVA)
                         .ok_or("variant module address overflow")?;
                 engine_native_parts::equipment_variant_identity::identity_from_header(expected, bytes)
                     .map_err(|_| 4)
@@ -396,6 +396,17 @@ pub fn read_holder_into(
     reader: &mut Reader,
     holder: &mut Holder,
 ) -> Result<(), &'static str> {
+    read_holder_located(memory, |key| engine_sites::at(base, key), address, since, reader, holder)
+}
+
+pub fn read_holder_located(
+    memory: &impl Memory,
+    locate: impl Fn(Rva) -> Option<usize> + Copy,
+    address: usize,
+    since: Option<i32>,
+    reader: &mut Reader,
+    holder: &mut Holder,
+) -> Result<(), &'static str> {
     holder.clear();
     let mut identity = [0_u8; ROOT_RECORD_BYTES];
     let copied = memory.copy_records(
@@ -403,7 +414,7 @@ pub fn read_holder_into(
         &ROOT_LAYOUT,
         &mut identity,
     );
-    let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
+    let expected = locate(VTABLE_RVA).ok_or("module address overflow")?;
     if copied == 0 || u64::from_le_bytes(identity[..8].try_into().unwrap()) != expected as u64 {
         return Err("air combat region vtable mismatch or unreadable");
     }
@@ -458,7 +469,7 @@ pub fn read_holder_into(
         let result = records
             .chunks_exact(sair_wing_combat_data::STRIDE)
             .try_for_each(|bytes| {
-                let record = read_record(memory, base, bytes, reader, holder)?;
+                let record = read_record(memory, locate, bytes, reader, holder)?;
                 holder.sides[side].records.push(record);
                 Ok(())
             });
@@ -470,7 +481,7 @@ pub fn read_holder_into(
 
 fn read_record(
     memory: &impl Memory,
-    base: usize,
+    locate: impl Fn(Rva) -> Option<usize> + Copy,
     bytes: &[u8],
     reader: &mut Reader,
     holder: &mut Holder,
@@ -478,7 +489,7 @@ fn read_record(
     use sair_wing_combat_data as wing;
     let qword = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let expected = engine_sites::at(base, wing::VTABLE_RVA).ok_or("module address overflow")?;
+    let expected = locate(wing::VTABLE_RVA).ok_or("module address overflow")?;
     if qword(0) != expected as u64 {
         return Err("air combat record vtable mismatch");
     }
@@ -491,7 +502,7 @@ fn read_record(
         return Err("air combat record flag is not boolean");
     }
     let damage_vtable =
-        engine_sites::at(base, sdamage_entry::VTABLE_RVA).ok_or("module address overflow")?;
+        locate(sdamage_entry::VTABLE_RVA).ok_or("module address overflow")?;
     let mut damage: [std::ops::Range<usize>; 2] = Default::default();
     for (channel, offset) in [wing::FIRST_DAMAGE, wing::SECOND_DAMAGE]
         .into_iter()
@@ -524,7 +535,7 @@ fn read_record(
         }
         damage[channel] = begin..holder.damage.len();
     }
-    let equipment = equipment(memory, base, bytes, reader, holder)?;
+    let equipment = equipment(memory, locate, bytes, reader, holder)?;
     Ok(Record {
         wing_id: word(wing::WING_ID),
         date: word(wing::DATE) as i32,
@@ -541,7 +552,7 @@ fn read_record(
 
 fn equipment(
     memory: &impl Memory,
-    base: usize,
+    locate: impl Fn(Rva) -> Option<usize> + Copy,
     bytes: &[u8],
     reader: &mut Reader,
     holder: &mut Holder,
@@ -550,7 +561,7 @@ fn equipment(
     use engine_native_parts::equipment_entry as entry;
     let at = sair_wing_combat_data::EQUIPMENT_POOL;
     let expected =
-        engine_sites::at(base, pool::VTABLE_RVA).ok_or("equipment pool vtable address overflow")?;
+        locate(pool::VTABLE_RVA).ok_or("equipment pool vtable address overflow")?;
     if u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) != expected as u64 {
         return Ok(Err(0));
     }
@@ -578,7 +589,7 @@ fn equipment(
             let Ok(variant) = usize::try_from(variant) else {
                 return Ok(Err(3));
             };
-            let variant = match reader.variant(memory, base, variant)? {
+            let variant = match reader.variant(memory, locate, variant)? {
                 Ok(variant) => variant,
                 Err(index) => return Ok(Err(index)),
             };

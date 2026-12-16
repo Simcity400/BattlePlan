@@ -248,7 +248,7 @@ fn temporary() -> Snapshot {
 }
 
 fn settings_view() -> SettingsView {
-    SettingsView { settings: replay_settings::recorder_settings::RecorderSettings::default(), recordings_folder: r"D:\BattlePlan Recordings".into(), folders_unread: None, start_with_windows: true, warning: None }
+    SettingsView { settings: replay_settings::recorder_settings::RecorderSettings::default(), recordings_folder: r"D:\BattlePlan Recordings".into(), folders_unread: None, proton: false, start_with_windows: true, warning: None }
 }
 
 fn update(status: Status, available: Option<&str>, downloaded: Option<&str>) -> UpdateState {

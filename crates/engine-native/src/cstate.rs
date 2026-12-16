@@ -571,7 +571,7 @@ fn movement_infrastructure_shared(
     Ok(infrastructure_value(maximum, level, per_level))
 }
 
-fn infrastructure_value(maximum: i32, level: i32, per_level: i64) -> i64 {
+pub fn infrastructure_value(maximum: i32, level: i32, per_level: i64) -> i64 {
     (i64::from(maximum.wrapping_sub(level))
         .wrapping_mul(per_level)
         .wrapping_mul(100_000)

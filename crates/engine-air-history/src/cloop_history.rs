@@ -127,7 +127,7 @@ fn walk_inner(
                         .ok_or("air history row count overflow")?;
                     continue;
                 }
-                output[len] = read_current(memory, base, history, root.country, region)?;
+                output[len] = read_current(memory, |key| engine_sites::at(base, key), history, root.country, region)?;
                 len += 1;
             }
             first += count as u32;
@@ -137,14 +137,14 @@ fn walk_inner(
     Ok((len, unread_rows))
 }
 
-fn read_current(
+pub fn read_current(
     memory: &impl Memory,
-    base: usize,
+    locate: impl Fn(Rva) -> Option<usize>,
     history: usize,
     country: u32,
     region: u32,
 ) -> Result<Row, &'static str> {
-    authenticate(memory, base, history, VTABLE_RVA)?;
+    authenticate(memory, history, locate(VTABLE_RVA))?;
     if field::<u32>(memory, history, FIELD_COUNT)? != air_stats::FIELD_COUNT {
         return Err("air history field count differs from pinned schema");
     }
@@ -152,7 +152,7 @@ fn read_current(
         return Err("air history self reference mismatch");
     }
     let window = pointer(memory, history, WINDOW)?;
-    authenticate(memory, base, window, loop_history_window::VTABLE_RVA)?;
+    authenticate(memory, window, locate(loop_history_window::VTABLE_RVA))?;
     let records = array(memory, window, loop_history_window::RECORDS, 8)?;
     let capacity = field::<u32>(memory, window, loop_history_window::CAPACITY)?;
     let year_slot = field::<u32>(memory, window, loop_history_window::CURRENT_SLOT)?;
@@ -250,11 +250,10 @@ fn read_channels(memory: &impl Memory, values: Array) -> Result<[i64; 24], &'sta
 
 fn authenticate(
     memory: &impl Memory,
-    base: usize,
     object: usize,
-    vtable: Rva,
+    vtable: Option<usize>,
 ) -> Result<(), &'static str> {
-    let expected = engine_sites::at(base, vtable).ok_or("air history vtable address overflow")?;
+    let expected = vtable.ok_or("air history vtable address overflow")?;
     if object == 0 || read::<u64>(memory, object) != Some(expected as u64) {
         return Err("air history object vtable unreadable or mismatched");
     }

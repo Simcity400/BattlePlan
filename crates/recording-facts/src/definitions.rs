@@ -1124,12 +1124,26 @@ impl Decoded {
         self.read(from, &self.temperature, "weather and province layout", |layers| reader(layers).map(Arc::new).map_err(std::io::Error::other)).map(Arc::clone)
     }
 
+    // These readers parse declarations without dispatching triggers or effects.
+    fn declarations<'d, T>(&self, from: &dyn Holder, held: &'d Loaded<T>, what: &str, read: impl FnOnce(&ResolvedLayers) -> std::io::Result<T>) -> Result<&'d T, String> {
+        loaded(from, held, || {
+            let layers = from.layers()?;
+            let tables = from.tables().ok_or_else(|| format!("{NO_REGISTRIES}: no recording's tables are in scope"))?;
+            tables.keywords.as_ref().map_err(ToString::to_string)?;
+            executable_tables::scope(Some(tables), || read(&layers)).map_err(|error| format!("The recording's {what} are unreadable: {error}"))
+        })
+    }
+
+    fn ideologies(&self, from: &dyn Holder) -> Result<&Ideologies, String> {
+        self.declarations(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))
+    }
+
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
-        self.read(from, &self.regions, "strategic regions", content_reader_regions::regions::read)
+        self.declarations(from, &self.regions, "strategic regions", content_reader_regions::regions::read)
     }
 
     fn provinces(&self, from: &dyn Holder) -> Result<&BTreeMap<u32, ProvinceDefinition>, String> {
-        self.read(from, &self.provinces, "province definitions", |layers| {
+        self.declarations(from, &self.provinces, "province definitions", |layers| {
             let files = content_reader_key_names::terrain::read_default_map(layers)?;
             let definitions = content_reader_map::map::read_definitions(&layers.read(&files.file("definitions")?)?)?;
             Ok(definitions.provinces)
@@ -1137,7 +1151,7 @@ impl Decoded {
     }
 
     fn terrains(&self, from: &dyn Holder) -> Result<&TerrainDefinitions, String> {
-        self.read(from, &self.terrain, "terrain definitions", content_reader_key_names::terrain::read_definitions)
+        self.declarations(from, &self.terrain, "terrain definitions", content_reader_key_names::terrain::read_definitions)
     }
 
     fn states(&self, from: &dyn Holder) -> Result<&States, String> {
@@ -1363,7 +1377,7 @@ impl Decoded {
         if law.visible.is_empty() && law.available.is_empty() {
             return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Always(true) }));
         }
-        let (Ok(dlcs), Ok(ideologies)) = (from.layers()?.dlc_names(), self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))) else {
+        let (Ok(dlcs), Ok(ideologies)) = (from.layers()?.dlc_names(), self.ideologies(from)) else {
             return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
         };
         let admitted = |government: &str| {
@@ -1394,7 +1408,7 @@ impl Decoded {
     }
 
     pub fn ideology(&self, from: &dyn Holder, token: &str) -> Result<Option<Ideology>, String> {
-        let ideologies = self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))?;
+        let ideologies = self.ideologies(from)?;
         let Some(group) = ideologies.get(token).map_err(|gap| format!("Ideology {token}: {gap}"))? else { return Ok(None) };
         let (groups, _) = ideologies.groups();
         let order = groups.iter().position(|candidate| candidate.token.eq_ignore_ascii_case(&group.token)).and_then(|at| u32::try_from(at).ok()).unwrap_or(u32::MAX);

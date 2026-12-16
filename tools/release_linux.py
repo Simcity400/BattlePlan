@@ -2,7 +2,7 @@
 desktop, MIME, licence and notice files, and the inventory every package is checked against.
 
 The `.deb` (tools/release_pack_deb.py) and the AppImage (tools/release_pack_appimage.py) carry
-the same executable and DXC bytes. Each pack writes an inventory of what it meant to place,
+the same replay, Proton recorder and DXC bytes. Each pack writes an inventory of what it meant to place,
 from its inputs; each check (tools/release_smoke_deb.py, tools/release_smoke_appimage.py) reads
 the finished package back and compares every path, type, mode, size, SHA-256 and link target
 with that inventory, and the inventory with the approved manifest in packaging/linux.
@@ -27,6 +27,7 @@ CHUNK = 1 << 20
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+))?")
 MIME_TYPE = "application/x-battleplan-recording"
 SUMMARY = "Campaign replays and analytics"
+PROTON_FILES = ("battleplan.exe", "battleplan-recorder.exe", "collector.dll")
 
 
 class PackError(Exception):
@@ -97,6 +98,30 @@ def elf_x86_64(path, what):
         raise PackError(f"{what} {path} is not built for x86-64")
 
 
+def proton_files(prebuilt):
+    import release_pack_windows as windows
+
+    if prebuilt is None:
+        raise PackError("--prebuilt-dir must point to the Windows binaries from this build")
+    inputs = {}
+    for name in PROTON_FILES:
+        path = Path(prebuilt) / name
+        try:
+            pe = windows.inspect_pe(path)
+        except (OSError, windows.PackError) as error:
+            raise PackError(f"cannot package {name} for Proton: {error}") from error
+        if pe["format"] != "PE32+" or pe["machine"] != "x86_64" or pe["is_dll"] != name.endswith(".dll"):
+            raise PackError(f"{name} has the wrong architecture or file type for the x86-64 Proton recorder")
+        inputs[name] = path
+    return inputs
+
+
+def input_origin(name):
+    if name == "app" or name in PROTON_FILES:
+        return "build"
+    return {"dxc": "pin", "icon": "repository", "licence": "repository"}.get(name, "generated")
+
+
 def dxc_pin():
     """The Linux DXC pin CI already stages: (archive URL, archive SHA-256, member, member SHA-256)."""
     import ci
@@ -155,6 +180,10 @@ def desktop_entry(command):
         "Categories=Game;StrategyGame;\n"
         f"MimeType={MIME_TYPE};\n"
         "StartupWMClass=battleplan\n"
+        "Actions=Recorder;\n"
+        "\n[Desktop Action Recorder]\n"
+        "Name=Open BattlePlan Recorder\n"
+        f"Exec={command} --recorder\n"
     ).encode()
 
 

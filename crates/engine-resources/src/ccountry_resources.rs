@@ -35,7 +35,7 @@ pub const DELIVERY_ROUTES: usize = 0x788;
 pub const SPECIAL_TOTAL_POOL: usize = 0x2e8;
 pub const PRODUCTION_LINE_POOL: usize = 0x398;
 
-const POOLS: [usize; 9] = [
+pub const POOLS: [usize; 9] = [
     PRODUCED_POOL,
     ADJUSTMENT_POOL,
     IMPORTED_POOL,

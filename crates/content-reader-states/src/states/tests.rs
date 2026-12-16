@@ -610,6 +610,17 @@ fn conditional_history_bodies_preserve_following_fields_and_next_state() {
     assert_eq!(second.victory_points, [(21, 5)]);
     assert_eq!(second.buildings["infrastructure"].level, 3);
     assert_eq!(second.province_buildings[&22]["bunker"].level, 1);
+
+    content_reader_script::test_game::without_script_registry();
+    let (states, _) = parse(
+        b"state = { id = 7 history = { add_core_of = MOD_A if = { provinces = { 2 } }
+          victory_points = { 11 3 } } provinces = { 11 12 13 } }
+          state = { id = 8 state_startup_effect = { id = 1 } provinces = { 21 } }",
+    ).unwrap();
+    assert_eq!(states[0].provinces, [11, 12, 13]);
+    assert_eq!(states[0].victory_points, [(11, 3)]);
+    assert_eq!(states[1].id, 8);
+    assert_eq!(states[1].provinces, [21]);
 }
 
 #[test]

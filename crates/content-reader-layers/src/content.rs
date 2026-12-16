@@ -136,26 +136,8 @@ impl ResolvedContent {
 
 const CHANGED_LAYER: &str = "changed since the recording (content hash mismatch)";
 
-pub const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
-pub const NATIVE_EXECUTABLE: &str = "hoi4";
-pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GameExecutable {
-    Windows(PathBuf),
-    Native(PathBuf),
-}
-
-impl GameExecutable {
-    pub fn find(game_dir: &Path) -> Option<Self> {
-        let windows = game_dir.join(WINDOWS_EXECUTABLE);
-        if windows.is_file() {
-            return Some(Self::Windows(windows));
-        }
-        let native = game_dir.join(NATIVE_EXECUTABLE);
-        (!cfg!(windows) && native.is_file()).then_some(Self::Native(native))
-    }
-}
+pub use engine_executable::{GameExecutable, NATIVE_EXECUTABLE, WINDOWS_EXECUTABLE};
+pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "The installed native hoi4 executable could not be matched to this recording. Playback uses the recorded game facts.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedLayer {
@@ -6448,7 +6430,12 @@ pub fn playback(
             ))
         });
     let mut notes = Vec::new();
-    if let Some(GameExecutable::Native(_)) = game_dir.as_deref().and_then(GameExecutable::find) {
+    if let Some(GameExecutable::Native(path)) = game_dir.as_deref().and_then(GameExecutable::find)
+        && !fs::File::open(path).is_ok_and(|mut file| {
+            file.metadata().is_ok_and(|metadata| metadata.len() == identity.exe_size)
+                && digest_reader(&mut file).ok() == Some((identity.exe_hash, identity.exe_size))
+        })
+    {
         notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned());
     }
     let mut unshown = Vec::new();
@@ -6947,10 +6934,16 @@ fn gather_selected(
             identity.language.clone(),
         )
     } else {
-        (
-            serde_json::from_slice(&fs::read(user_dir.join("dlc_load.json"))?)?,
-            required(&read_document(&user_dir.join("settings.txt"))?, b"language")?,
-        )
+        let launcher = serde_json::from_slice(&fs::read(user_dir.join("dlc_load.json"))?)?;
+        let path = user_dir.join("settings.txt");
+        let settings = read_document(&path)?;
+        let language = scalar(&settings, b"language")?
+            .filter(|language| !language.trim().is_empty())
+            .ok_or_else(|| crate::content_error(format!(
+                "{} has no game language. Select the language in the Paradox launcher and launch the game again.",
+                path.display()
+            )))?;
+        (launcher, language)
     };
     let _ = fs::create_dir_all(&options.cache_dir);
     let cache_path = options.cache_dir.join(HASH_CACHE);
@@ -6975,7 +6968,11 @@ fn gather_selected(
                     cache.file(&executable, &mut stats)?,
                     identity.exe_hash,
                 ),
-                Some(GameExecutable::Native(_)) => notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned()),
+                Some(GameExecutable::Native(executable)) => {
+                    if cache.file(&executable, &mut stats).ok() != Some(identity.exe_hash) {
+                        notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned());
+                    }
+                }
                 None => {
                     let missing = fs::metadata(game_dir.join(WINDOWS_EXECUTABLE)).err().unwrap_or_else(|| io::ErrorKind::NotFound.into());
                     return Err(named_error("Game", WINDOWS_EXECUTABLE, missing));

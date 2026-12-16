@@ -324,6 +324,16 @@ fn a_native_installation_plays_with_its_unproven_executable_named() {
     assert_eq!(warnings, [NATIVE_EXECUTABLE_UNPROVEN]);
     let played = super::playback(&fixture.identity, Err("no pack in this test".into()), &fixture.options).unwrap();
     assert!(played.notes.iter().any(|note| note == NATIVE_EXECUTABLE_UNPROVEN), "{:?}", played.notes);
+
+    fs::write(fixture.options.game_dir.join(NATIVE_EXECUTABLE), b"synthetic executable").unwrap();
+    let installed = engine_executable::executable_tables::installed(&fixture.options.game_dir).unwrap();
+    assert_eq!(installed.identity().sha256, fixture.identity.exe_hash);
+    let candidate = super::proof::candidate(&fixture.identity, &fixture.options, &[]).unwrap();
+    assert_eq!(candidate.executable.as_deref(), Some(candidate.game_dir.join(NATIVE_EXECUTABLE).as_path()));
+    let matched = resolve(&fixture.identity, &fixture.options).unwrap();
+    assert!(matched.notes.is_empty(), "{:?}", matched.notes);
+    let played = super::playback(&fixture.identity, Err("no pack in this test".into()), &fixture.options).unwrap();
+    assert!(!played.notes.iter().any(|note| note == NATIVE_EXECUTABLE_UNPROVEN));
 }
 
 #[test]

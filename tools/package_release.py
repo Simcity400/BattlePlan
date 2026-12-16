@@ -144,7 +144,7 @@ def pack(args, root=ROOT, index=None):
         fixture = bool(manifest.get("fixture_mode"))
     else:
         common = dict(version=args.version, app=Path(args.app), dxc_archive=Path(args.dxc_archive), dxc_library=None,
-                      out=out, commit=commit, source_date=source_date)
+                      out=out, commit=commit, source_date=source_date, prebuilt_dir=args.prebuilt_dir)
         try:
             if args.platform == "linux-deb-amd64":
                 import release_pack_deb
@@ -202,7 +202,7 @@ def entry_digests(listing_path):
 
 
 def shared_problems(index, listings):
-    """The Linux packages carry the same executable, compiler and icon bytes."""
+    """The Linux packages carry the same replay, recorder, compiler and icon bytes."""
     problems = []
     for rule in index["shared"]:
         seen = {}

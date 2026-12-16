@@ -2512,6 +2512,20 @@ fn mods_mount_in_the_engines_dependency_then_path_order() {
 }
 
 #[test]
+fn recorder_oracle_a_direct_launch_without_a_language_names_the_game_setting() {
+    let installed = synthetic_game::Installation::new("no-launcher-language").build();
+    fs::write(installed.user_dir.join("settings.txt"), b"graphics={ fullScreen=no }").unwrap();
+    let error = gather(&GatherOptions {
+        game_dir: installed.game_dir.clone(),
+        user_dir: installed.user_dir.clone(),
+        cache_dir: installed.cache_dir.clone(),
+        dlc_order: None,
+    })
+    .err().expect("recording needs the game's language").to_string();
+    assert!(error.contains("settings.txt") && error.contains("language") && error.contains("launcher"), "{error}");
+}
+
+#[test]
 fn a_new_recording_takes_the_engine_mod_order_and_a_replay_keeps_it() {
     use synthetic_game::{Dlc, Installation, Mod};
     let installed = Installation::new("mod-order")

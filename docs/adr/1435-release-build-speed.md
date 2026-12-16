@@ -21,7 +21,7 @@ Compiling Rust for `x86_64-pc-windows-msvc` on `windows-latest` is ~2.8× slower
 
 `release-candidate.yml` now runs four build jobs in parallel on `ubuntu-24.04`:
 
-1. `Linux packages` (`app-shell --bin battleplan`, packed into `.deb` and `.AppImage`).
+1. `Linux x64 app and CLI` (`app-shell --bin battleplan`, shared by the `.deb` and `.AppImage`).
 2. `Windows x64 app + CLI` (`app-shell --bin battleplan` + `battleplan-cli`).
 3. `Windows x64 recorder` (`recorder-app --bin battleplan-recorder`).
 4. `Windows x64 collector` (`collector` DLL).
@@ -29,6 +29,8 @@ Compiling Rust for `x86_64-pc-windows-msvc` on `windows-latest` is ~2.8× slower
 Instead of downloading the Windows CRT and SDK from Microsoft's CDN on every cold run (5–11 minutes via `cargo xwin cache`), a short `Prepare Windows SDK` job on `windows-latest` runs beside `Name the version`, stages the runner's already-installed MSVC CRT and Windows 10 SDK headers/libs (`tools/release_cache.py stage-xwin`) into `.xwin-sdk`, and saves them via `actions/cache` with `enableCrossOsArchive: true` (63 s cold, 9 s warm). Each Linux cross-compile job restores `.xwin-sdk` in 2–4 s, creates lowercase and mixed-case `#include` symlinks on disk (`tools/release_cache.py lowercase-xwin`, avoiding slow per-file Clang VFS overlays), and wraps `clang-cl` with `/FIstring.h` and `/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
 
 The `Windows x64 setup` job on `windows-latest` downloads the three prebuilt binary artifacts and runs `package_release.py pack --prebuilt-dir`. It checks the extracted layout and CLI help, installs the package on the disposable runner, upgrades with a headless session running, tests migration from the previous installer, verifies uninstall preserves user data and runs the leak gate.
+
+The `Linux packages` job takes the native executable and the same Windows artifacts. Both Linux formats carry `battleplan.exe`, `battleplan-recorder.exe` and `collector.dll` together under `proton/`. For the Windows game the native CLI invokes the Windows command handler through the game's Proton prefix with redirected standard streams. The native game recorder ships in the Linux executable. It launches the game as a child so it can sample that process under normal Linux permissions. Packaging waits for the four builds, which still compile in parallel.
 
 ## Caching across release candidates and publish
 

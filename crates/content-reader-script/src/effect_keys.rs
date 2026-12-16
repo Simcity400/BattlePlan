@@ -239,6 +239,9 @@ fn class_shape(readers: (u64, u64), field: &Field<'_>) -> Shape<()> {
     }
 }
 pub fn shape(names: Option<&KeyNames>, field: &Field<'_>) -> Shape<()> {
+    if let Some(reason) = crate::native::missing_dispatch() {
+        return Shape::Unsettled(reason.to_string());
+    }
     let keyword = field.keyword();
     if matches!(keyword.as_deref(), Some(b"else" | b"else_if")) {
         return match fixed(FixedToken::ConditionalEffect) {

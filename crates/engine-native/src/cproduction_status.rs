@@ -437,7 +437,7 @@ fn read_factories(
     decode_factories(vtables, country, vtable, owner, &span, copied)
 }
 
-fn decode_factories(
+pub fn decode_factories(
     vtables: &[usize; 6],
     country: engine_native_memory::country_identity::Country,
     vtable: [u8; 8],
@@ -451,7 +451,7 @@ fn decode_factories(
     if copied < 2 || u64::from_le_bytes(owner) != country.pointer as u64 {
         return Err("production status country mismatch");
     }
-    if copied < 3 {
+    if copied < 3 || span.len() != FACTORY_SPAN {
         return Err("production status factory totals unreadable");
     }
     let at = |offset: usize| offset - MILITARY_FACTORIES;

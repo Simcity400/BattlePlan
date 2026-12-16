@@ -97,6 +97,9 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     }
     let dev = schema["commands"].as_array().unwrap().iter().find(|command| command["name"] == "dev inspect").unwrap();
     assert_eq!(dev["unstable"], true, "developer tools are marked unstable");
+    let features = program().args(["dev", "features"]).output().unwrap();
+    assert!(features.status.success(), "{}", String::from_utf8_lossy(&features.stdout));
+    assert!(features.stdout.starts_with(b"features: "));
     let one = ok(&root, &["schema", "data", "read"]);
     assert_eq!(one["commands"].as_array().unwrap().len(), 1);
     let help = program().args(["render", "--help"]).output().unwrap();
@@ -106,6 +109,46 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     assert!(overview.contains("Developer (unstable"), "the overview lists the developer tools under their own heading");
     let (gone, reply) = cli(&root, &["export-video", "a.battleplan"]);
     assert_eq!((gone.status.code(), reply["error"]["code"].as_str()), (Some(2), Some("command.unknown")), "export-video is refused by name and points at export");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture() {
+    let root = dir("native-game");
+    let game = root.0.join("Steam/steamapps/common/Hearts of Iron IV");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("hoi4"), b"native").unwrap();
+    let ask = |args: &[&str]| -> Value {
+        let output = program().args(args)
+            .env("HOME", &root.0)
+            .env("XDG_CONFIG_HOME", &root.0)
+            .env("XDG_DATA_HOME", &root.0)
+            .env_remove("STEAM_COMPAT_DATA_PATH")
+            .output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
+    assert_eq!(ask(&["record", "stop", "--confirm"])["error"]["code"], "recorder.notRunning");
+    let start = ask(&["record", "start", "--confirm"]);
+    assert!(start["error"]["message"].as_str().unwrap().contains("native Linux"), "{start}");
+    assert_eq!(ask(&["dev", "record", "--out", "--once", "--confirm"])["error"]["code"], "dev.outRequired");
+    let output = root.0.join("captures");
+    let output = output.to_str().unwrap();
+    for args in [
+        vec!["--game-dir", "--once"],
+        vec!["--user-dir", ""],
+        vec!["--cache-dir"],
+        vec!["--out", output],
+    ] {
+        let mut input = vec!["dev", "record", "--confirm", "--out", output];
+        input.extend(args);
+        let result = ask(&input);
+        assert_eq!(result["error"]["class"], "usage", "{result}");
+    }
+    std::fs::create_dir_all(root.0.join("Paradox Interactive/Hearts of Iron IV")).unwrap();
+    let start = ask(&["record", "start", "--confirm"]);
+    assert!(start["error"]["message"].as_str().unwrap().contains("ELF"), "{start}");
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
 }
 
 #[test]

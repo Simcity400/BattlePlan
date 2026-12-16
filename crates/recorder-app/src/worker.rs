@@ -355,8 +355,22 @@ pub fn shelves() -> Shelves {
     Shelves { settings, folders, default, unread }
 }
 
+pub fn proton_library() -> Option<PathBuf> {
+    std::env::var_os("BATTLEPLAN_PROTON_RECORDINGS").map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
 pub fn shared_folders() -> (SharedFolders, PathBuf, Option<String>) {
-    let read = Store::process().and_then(|store| store.read().map(|read| (read, store.default_recordings)));
+    let read = Store::process().and_then(|store| store.read().map(|mut read| {
+        let mut default = store.default_recordings;
+        if let Some(library) = proton_library() {
+            read.folders.recordings = None;
+            default = library;
+            if let Some(user) = std::env::var_os("BATTLEPLAN_PROTON_USER").map(PathBuf::from).filter(|path| path.is_absolute()) {
+                read.folders.user = Some(user);
+            }
+        }
+        (read, default)
+    }));
     match read {
         Ok((read, default)) => {
             for warning in &read.warnings {

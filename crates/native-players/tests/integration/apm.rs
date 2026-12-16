@@ -196,6 +196,19 @@ fn players_apm_withholds_without_commands_and_names_tiny_rates_as_bounds() {
     let lines = series(&empty, Registration::Chain(&DATASET), &inst);
     assert!(lines.dark(1).is_some_and(|dark| dark.reason().as_ref() == NOT_RECORDED));
 
+    let clock = command_packet(4, 7, 1, 1, 0, vec![command_span(0, 600, 1, false)], |batch| {
+        batch.kinds.clear();
+        batch.spans[0].complete = false;
+        batch.spans[0].speed = Some(2);
+    });
+    let sampled = command_campaign(&[(1, 1)], |_| Some(vec![]), &[command_session(7, 1)], &[clock], 4);
+    for (data, query) in [(&DATASET, instance()), (&PLAYER_DATASET, PLAYER_APM.instance(PLAYER_APM.defaults()))] {
+        let sampled_states = states(&sampled, Registration::Chain(data), &query);
+        assert_eq!(sampled_states[&1].missing.as_deref(), Some(NOT_RECORDED));
+    }
+    let lines = series(&sampled, Registration::Chain(&DATASET), &inst);
+    assert!(lines.dark(1).is_some_and(|dark| dark.reason().as_ref() == NOT_RECORDED));
+
     let slow = vec![command_packet(4, 7, 1, 1, 0, vec![command_span(0, 3_000_000_000, 0, false)], |batch| {
         batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", 0)];
         batch.events = vec![played(10, 0, 1)];

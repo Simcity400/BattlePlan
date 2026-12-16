@@ -31,6 +31,7 @@ pub type Tables = &'static ExecutableTables;
 
 fn verified_1_20(identity: &ExecutableIdentity) -> bool {
     build::BUILD_1_20_1.matches(identity) || build::BUILD_1_20_2.matches(identity)
+        || build::NATIVE_1_20_2.matches(identity)
 }
 
 static REGISTRY: Mutex<Vec<Tables>> = Mutex::new(Vec::new());
@@ -187,8 +188,14 @@ impl ExecutableTables {
     }
 }
 
+fn installed_path(game_dir: &Path) -> std::path::PathBuf {
+    crate::GameExecutable::find(game_dir)
+        .map(crate::GameExecutable::into_path)
+        .unwrap_or_else(|| game_dir.join(crate::WINDOWS_EXECUTABLE))
+}
+
 pub fn initialize(game_dir: &Path) -> io::Result<Tables> {
-    initialize_from(&game_dir.join("hoi4.exe"), game_dir)
+    initialize_from(&installed_path(game_dir), game_dir)
 }
 
 pub fn initialize_executable(exe_path: &Path) -> io::Result<Tables> {
@@ -202,7 +209,10 @@ pub fn initialize_executable(exe_path: &Path) -> io::Result<Tables> {
 }
 
 fn initialize_from(exe_path: &Path, game_dir: &Path) -> io::Result<Tables> {
-    let bytes = fs::read(exe_path)?;
+    initialize_image(fs::read(exe_path)?, game_dir)
+}
+
+pub fn initialize_image(bytes: Vec<u8>, game_dir: &Path) -> io::Result<Tables> {
     let identity = ExecutableIdentity::of(&bytes);
     if let Some(tables) = PROCESS.get() {
         return if tables.identity == identity {
@@ -242,6 +252,21 @@ const FOLDING: &str = "diacritic folding table";
 const CURSORS: &str = "map cursor registry";
 
 pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> ExecutableTables {
+    if bytes.starts_with(b"\x7fELF\x02\x01\x01") {
+        let missing = |name: &'static str| Withheld::new(name, "unavailable for the native Linux game");
+        return ExecutableTables {
+            version: build::version_banner(&[bytes.get(0x3690000..0x3b04299).unwrap_or_default()]),
+            keywords: table(KEYWORDS, || keywords::native::decode(&bytes, &identity)),
+            variables: table(VARIABLES, || variables::VariableTables::decode(game_dir, &identity)),
+            registries: Err(missing(REGISTRIES)),
+            auxiliary: Err(missing(AUXILIARY)),
+            numeric: Err(missing(NUMERIC)),
+            commands: Err(missing(COMMANDS)),
+            folding: table(FOLDING, || folding::FoldingTable::decode_native(&bytes)),
+            cursors: Err(missing(CURSORS)),
+            identity,
+        };
+    }
     let image = PeImage::parse(bytes).map_err(|error| Withheld::new("executable image", error));
     let Ok(image) = &image else {
         let withheld = image.as_ref().unwrap_err();
@@ -396,7 +421,7 @@ pub fn recorded_facts_from(path: &Path, recorded: [u8; 32]) -> Result<Vec<u8>, S
 pub fn installed(game_dir: &Path) -> io::Result<Tables> {
     type Stamp = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
     static READ: Mutex<Vec<(Stamp, Tables)>> = Mutex::new(Vec::new());
-    let exe_path = game_dir.join("hoi4.exe");
+    let exe_path = installed_path(game_dir);
     let metadata = fs::metadata(&exe_path)?;
     let stamp = (exe_path, metadata.len(), metadata.modified().ok());
     let mut read = READ.lock().unwrap_or_else(|error| error.into_inner());
@@ -417,7 +442,7 @@ pub fn or_installed<T>(game_dir: &Path, work: impl FnOnce() -> io::Result<T>) ->
     let tables = installed(game_dir).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("{}: {error}", game_dir.join("hoi4.exe").display()),
+            format!("{}: {error}", installed_path(game_dir).display()),
         )
     })?;
     scope(Some(tables), work)
