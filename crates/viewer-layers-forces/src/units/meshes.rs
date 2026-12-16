@@ -40,7 +40,7 @@ pub const TABLES: &[TableId] = &[
 pub const KEYED: [TableId; 2] = [TableId::DivisionEquipment, TableId::NewDivisionEquipment];
 
 const SNOW: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&["snow", "permanent_snow"]);
-const DIVISION_STATUS_MESH: u64 = replay_data::rows::mask::<replay_data::rows::DivisionStatusRow>(&[
+pub(super) const DIVISION_STATUS_MESH: u64 = replay_data::rows::mask::<replay_data::rows::DivisionStatusRow>(&[
     "camouflage",
     "acclimatization",
     "acclimatization_maximum",

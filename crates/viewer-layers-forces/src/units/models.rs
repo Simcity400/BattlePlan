@@ -76,6 +76,7 @@ fn model_needs(tables: &[TableId]) -> Vec<Need> {
         .iter()
         .copied()
         .map(|table| match table {
+            TableId::DivisionStatus => Need::columns(table, meshes::DIVISION_STATUS_MESH),
             TableId::LexicalTokens => Need::columns(table, LEXICAL_LITERAL),
             TableId::VariantDefinitions => Need::columns(table, VARIANT_MODEL_COLS),
             TableId::Clock => Need::columns(table, CLOCK_MODEL_COLS),

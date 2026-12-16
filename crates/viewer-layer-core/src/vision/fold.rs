@@ -905,6 +905,99 @@ impl Fold {
         }
     }
 
+    fn generate_bulk_readonly(
+        &self,
+        source: Source,
+        reads: &Reads<'_>,
+        terms: &mut Vec<(u32, Order, Action)>,
+        errors: &mut Vec<(ErrorKey, &'static str)>,
+    ) {
+        let (content, global, columns, mirrors) = (reads.content, reads.global, reads.columns, reads.mirrors);
+        match source {
+            Source::Controlled(id) => {
+                let at_id = id as usize;
+                let slot = self.controller_of.get(at_id).copied().flatten();
+                if slot.is_some() && content.neighbors(id).is_none() {
+                    errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
+                }
+                if let Some(slot) = slot {
+                    Self::for_each_walked(global, slot, |order, _| {
+                        Self::reveal(content, id, 150, Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order }, terms);
+                    });
+                }
+            }
+            Source::Occupied(state) => {
+                if let Some(rows) = complete(mirrors, TableId::States)
+                    && let Some(slot) = rows.slot(u128::from(state))
+                {
+                    let owner = rows.number(columns.state_owner, slot).value().unwrap_or(0);
+                    let controller = rows.number(columns.state_controller, slot).value().unwrap_or(0);
+                    let canonical = |raw| reads.slot(raw);
+                    let decided = (|| -> Result<Option<u32>, &'static str> {
+                        let differs = canonical(owner)? != canonical(controller)?;
+                        let owned = reads.owned(owner)?;
+                        Ok(owned.filter(|_| differs))
+                    })();
+                    match decided {
+                        Err(reason) => errors.push(((INPUTS, at(group::OCCUPIED, u128::from(state))), reason)),
+                        Ok(Some(country)) => {
+                            let network = complete(mirrors, TableId::StateVisibility).and_then(|networks| networks.slot(u128::from(state)));
+                            if network.is_some()
+                                && let Some(provinces) = self.states.get(&state)
+                            {
+                                Self::for_each_walked(global, country, |order, native| {
+                                    for &province in provinces {
+                                        terms.push((province, Order { phase: PHASE_OCCUPIED, a: u64::from(state), b: u64::from(province), ..order }, Action::Network { raw_country: native, state }));
+                                    }
+                                });
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                }
+            }
+            Source::Division(division) => {
+                if let Some(rows) = complete(mirrors, TableId::Divisions)
+                    && let Some(slot) = rows.slot(u128::from(division))
+                {
+                    let roster = rows.number(columns.roster_owner, slot).value().unwrap_or(0);
+                    match reads.owned(roster) {
+                        Err(reason) => errors.push(((INPUTS, at(group::ROSTERS, u128::from(division))), reason)),
+                        Ok(Some(country)) => {
+                            let skip = rows.number(columns.reveal_skip, slot).value().unwrap_or(0);
+                            let province = rows.number(columns.division_province, slot).value().unwrap_or(0);
+                            if skip == 0 && province != 0 {
+                                Self::for_each_walked(global, country, |order, _| {
+                                    Self::reveal(content, province, 250, Order { phase: PHASE_DIVISIONS, a: division, ..order }, terms);
+                                });
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                }
+            }
+            Source::Radar(key) => {
+                if let Some(rows) = complete(mirrors, TableId::RadarCoverage)
+                    && let Some(slot) = rows.slot(key)
+                {
+                    let raw = (key >> 32) as u32;
+                    match reads.owned(raw) {
+                        Err(reason) => errors.push(((INPUTS, at(group::RADAR, key)), reason)),
+                        Ok(Some(country)) => {
+                            Self::for_each_walked(global, country, |order, native| {
+                                for (index, province) in u32s(rows, columns.radar_provinces, slot).enumerate() {
+                                    terms.push((province, Order { phase: PHASE_RADAR, a: u64::from(key as u32), b: key as u64 >> 32, sub: index as u32, ..order }, Action::Radar { raw_country: native }));
+                                }
+                            });
+                        }
+                        Ok(None) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn generate(
         &mut self,
         source: Source,
@@ -1527,18 +1620,87 @@ impl Fold {
             self.sources.reserve(self.source_dirty.len());
             self.source_marked.clear();
         }
-        let mut done = 0;
         let mut terms_buf = Vec::with_capacity(16);
         let mut errors_buf = Vec::new();
-        while done < self.source_dirty.len() {
-            let source = self.source_dirty[done];
-            if !bulk {
-                self.source_marked.remove(&source);
+        if bulk && self.source_dirty.len() >= 256 {
+            let dirty = std::mem::take(&mut self.source_dirty);
+            let mut par_sources = Vec::with_capacity(dirty.len());
+            let mut seq_sources = Vec::new();
+            for source in dirty {
+                match source {
+                    Source::Controlled(_) | Source::Occupied(_) | Source::Division(_) | Source::Radar(_) => {
+                        par_sources.push(source);
+                    }
+                    _ => seq_sources.push(source),
+                }
             }
-            done += 1;
-            self.regenerate(source, &reads, frame, bulk, &mut terms_buf, &mut errors_buf);
+            let chunk_len = par_sources.len().div_ceil(12).max(128);
+            let chunks: Vec<&[Source]> = par_sources.chunks(chunk_len).collect();
+            let this_ref = &*self;
+            let reads_ref = &reads;
+            let parts = viewer_runtime::parallel::map(&chunks, |slice| {
+                let mut src_ranges: Vec<(Source, u32, u32)> = Vec::with_capacity(slice.len());
+                let mut chunk_terms: Vec<(u32, Order, Action)> = Vec::with_capacity(slice.len() * 6);
+                let mut chunk_errors: Vec<(Source, Vec<(ErrorKey, &'static str)>)> = Vec::new();
+                let mut local_errors: Vec<(ErrorKey, &'static str)> = Vec::new();
+                for &source in *slice {
+                    let start = chunk_terms.len() as u32;
+                    local_errors.clear();
+                    this_ref.generate_bulk_readonly(source, reads_ref, &mut chunk_terms, &mut local_errors);
+                    let len = chunk_terms.len() as u32 - start;
+                    if len > 0 {
+                        src_ranges.push((source, start, len));
+                    }
+                    if !local_errors.is_empty() {
+                        chunk_errors.push((source, std::mem::take(&mut local_errors)));
+                    }
+                }
+                (src_ranges, chunk_terms, chunk_errors)
+            });
+            let total_terms: usize = parts.iter().map(|(_, t, _)| t.len()).sum();
+            self.source_arena.reserve(total_terms);
+            for (src_ranges, chunk_terms, chunk_errors) in parts {
+                let base_arena = self.source_arena.len() as u32;
+                for &(province, order, action) in &chunk_terms {
+                    let at = province as usize;
+                    if at >= self.terms.len() {
+                        self.terms.resize_with(at + 1, Vec::new);
+                        self.bytes.resize(at + 1, 0);
+                    }
+                    let held = &mut self.terms[at];
+                    held.push(Term { order, action });
+                    if held.len() == 1 {
+                        self.mark_province(province, frame);
+                    }
+                    self.source_arena.push((province, order));
+                }
+                for (source, start, len) in src_ranges {
+                    self.sources.insert(source, (base_arena + start, len));
+                }
+                for (source, errs) in chunk_errors {
+                    self.set_errors(Owner::Source(source), errs);
+                }
+            }
+            self.source_dirty = seq_sources;
+            let mut done = 0;
+            while done < self.source_dirty.len() {
+                let source = self.source_dirty[done];
+                done += 1;
+                self.regenerate(source, &reads, frame, bulk, &mut terms_buf, &mut errors_buf);
+            }
+            self.source_dirty.drain(..done);
+        } else {
+            let mut done = 0;
+            while done < self.source_dirty.len() {
+                let source = self.source_dirty[done];
+                if !bulk {
+                    self.source_marked.remove(&source);
+                }
+                done += 1;
+                self.regenerate(source, &reads, frame, bulk, &mut terms_buf, &mut errors_buf);
+            }
+            self.source_dirty.drain(..done);
         }
-        self.source_dirty.drain(..done);
         if !bulk && self.source_dead > 4096 && self.source_dead * 2 > self.source_arena.len() {
             let mut next = Vec::with_capacity(self.source_arena.len() - self.source_dead);
             for range in self.sources.values_mut() {
@@ -1551,11 +1713,14 @@ impl Fold {
             self.source_dead = 0;
         }
         if bulk {
-            for terms in &mut self.terms {
-                if terms.len() > 1 {
-                    terms.sort_unstable_by_key(|term| term.order);
+            let chunk_len = self.terms.len().div_ceil(12).max(1024);
+            viewer_runtime::parallel::map_slice_mut(&mut self.terms, chunk_len, |_, slice| {
+                for terms in slice {
+                    if terms.len() > 1 {
+                        terms.sort_unstable_by_key(|term| term.order);
+                    }
                 }
-            }
+            });
         }
         let sources = std::time::Instant::now();
         self.spent[1] += (sources - cutoffs).as_nanos() as u64;

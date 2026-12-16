@@ -658,22 +658,40 @@ impl BaseCounters {
         self.decide_in(state, mirrors, columns, link, true);
     }
 
-    fn make_whole(&mut self, mirrors: &Mirrors, columns: Columns, ours: u32, link: &dyn Fn(u32) -> Option<u32>) {
+    fn make_whole(&mut self, mirrors: &Mirrors, columns: Columns, ours: u32, _link: &dyn Fn(u32) -> Option<u32>) {
+        let prof_bc = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let bc_t0 = prof_bc.then(std::time::Instant::now);
         self.statuses = TABLES.iter().filter_map(|&table| Some((table.index(), holds(mirrors.get(table)?.status()?)))).collect();
+        let mut link_map: FastMap<u32, u32> = FastMap::default();
+        if let Some(links_m) = held(mirrors.get(TableId::CountryLinks)) {
+            link_map.reserve(links_m.slots());
+            for slot in links_m.rows() {
+                if let (Some(key), Some(val)) = (links_m.key(slot), links_m.number(columns.link_slot, slot).value()) {
+                    link_map.insert(key as u32, val);
+                }
+            }
+        }
+        let fast_link = |raw: u32| link_map.get(&raw).copied();
         self.index = Index::build(mirrors, columns);
+        let bc_t1 = prof_bc.then(std::time::Instant::now);
         let census = Census::now(mirrors);
         (self.ours, self.census) = (Some(ours), Some(census));
-        let controlled: BTreeMap<u32, bool> = keyed(mirrors.get(TableId::Provinces)).map(|(rows, key, slot)| (key as u32, controlled_of(rows.number(columns.controller, slot).value().unwrap_or(0)))).collect();
-        controlled.keys().for_each(|&province| self.scoped.province(province));
+        let mut prov_count = 0usize;
+        let mut made = self.values.as_deref().cloned().unwrap_or_default();
+        made.controlled.assign(keyed(mirrors.get(TableId::Provinces)).map(|(rows, key, slot)| {
+            let province = key as u32;
+            self.scoped.province(province);
+            prov_count += 1;
+            (province, controlled_of(rows.number(columns.controller, slot).value().unwrap_or(0)))
+        }));
+        let bc_t2 = prof_bc.then(std::time::Instant::now);
         let mut site_bases: BTreeMap<(u32, i32), Vec<u64>> = BTreeMap::new();
         for (&base, &key) in &self.index.placed {
             site_bases.entry(key).or_default().push(base);
         }
         site_bases.values_mut().for_each(|bases| bases.sort_unstable());
         let sites: BTreeSet<(u32, usize)> = site_bases.keys().map(|&(state, kind)| (state, site_kind(kind))).collect();
-        self.work += (self.index.wings.len() + self.index.registrations.len() + controlled.len() + site_bases.len()) as u64;
-        let mut made = self.values.as_deref().cloned().unwrap_or_default();
-        made.controlled.assign(controlled);
+        self.work += (self.index.wings.len() + self.index.registrations.len() + prov_count + site_bases.len()) as u64;
         made.site_bases.assign(site_bases);
         made.complete = census.bases;
         made.aircraft_complete = census.wings;
@@ -691,10 +709,10 @@ impl BaseCounters {
                     .collect();
                 let mut bases = bases.into_iter();
                 let first = bases.next()?;
-                let mut count = self.base(first, site.0, mirrors, columns, &wing_census, link);
+                let mut count = self.base(first, site.0, mirrors, columns, &wing_census, &fast_link);
                 let mut worked = 1u64;
                 for base in bases {
-                    merge_count(&mut count, self.base(base, site.0, mirrors, columns, &wing_census, link));
+                    merge_count(&mut count, self.base(base, site.0, mirrors, columns, &wing_census, &fast_link));
                     worked += 1;
                 }
                 self.work += worked;
@@ -702,12 +720,13 @@ impl BaseCounters {
             })
             .collect();
         made.wings.assign(wings);
-        self.circle = Self::circle(mirrors, columns, ours, link);
+        let bc_t3 = prof_bc.then(std::time::Instant::now);
+        self.circle = Self::circle(mirrors, columns, ours, &fast_link);
         (self.outcomes, self.withheld, self.uncontrolled) = (FastMap::default(), 0, 0);
         let states: Vec<u32> = self.index.hosts.keys().copied().collect();
         let mut shown = BTreeMap::new();
         for state in states {
-            self.decide_in(state, mirrors, columns, link, false);
+            self.decide_in(state, mirrors, columns, &fast_link, false);
             if self.outcomes.get(&state) == Some(&RadarOutcome::Shown) {
                 shown.insert(state, ());
             }
@@ -722,8 +741,23 @@ impl BaseCounters {
             made.radar_notes = Arc::new(notes);
         }
         self.notes_stale = false;
+        let bc_t4 = prof_bc.then(std::time::Instant::now);
         if self.values.as_deref() != Some(&made) {
             self.values = Some(Arc::new(made));
+        }
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (bc_t0, bc_t1, bc_t2, bc_t3, bc_t4) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 2.0 {
+                eprintln!(
+                    "[PROF base-counters] {:.1}ms (idx={:.1} ctrl={:.1} sites={:.1} radar={:.1} eq={:.1})",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t4.duration_since(t3).as_secs_f64() * 1000.0,
+                    t4.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
         }
         self.provinces.clear();
         self.touched.clear();

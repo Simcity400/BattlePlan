@@ -1197,30 +1197,93 @@ impl Mirror {
                                         Cells::W4(v) => Some(v.as_slice()),
                                         _ => None,
                                     });
-                                for slot in live.ones() {
-                                    let at = slot as usize;
-                                    match raw.state(at) {
-                                        STATE_VALUE => {
-                                            any_text = true;
-                                            let bytes = raw.bytes(at);
-                                            if bytes.is_empty()
-                                                && let Some(id) = empty_id
-                                            {
-                                                dst[at] = id;
-                                            } else if at < prev_len && guard.get(dst[at]) == Some(bytes) {
-                                                // Previous slot already holds the exact interned id.
-                                            } else if let Some(&prev_id) = prev_w4.and_then(|p| p.get(at))
-                                                && guard.get(prev_id) == Some(bytes)
-                                            {
-                                                dst[at] = prev_id;
-                                            } else if let Some(id) = guard.find(bytes) {
-                                                dst[at] = id;
-                                            } else {
-                                                needs_intern.push(slot);
+                                if slots >= 16_384 {
+                                    let live_words = live.0.as_slice();
+                                    let chunk_len = ((slots / 8).div_ceil(64) * 64).max(2048);
+                                    let parts = viewer_runtime::parallel::map_slice_mut(
+                                        &mut dst[..slots],
+                                        chunk_len,
+                                        |start, sub| {
+                                            let mut local_any = false;
+                                            let mut local_intern: Vec<u32> = Vec::new();
+                                            let mut local_missing: Vec<usize> = Vec::new();
+                                            let mut local_unrecorded: Vec<usize> = Vec::new();
+                                            let end = start + sub.len();
+                                            let first_word = start >> 6;
+                                            let last_word = end.div_ceil(64).min(live_words.len());
+                                            for wi in first_word..last_word {
+                                                let mut w = live_words[wi];
+                                                while w != 0 {
+                                                    let bit = w.trailing_zeros() as usize;
+                                                    w &= w - 1;
+                                                    let at = (wi << 6) + bit;
+                                                    if at < start || at >= end {
+                                                        continue;
+                                                    }
+                                                    let local = at - start;
+                                                    match raw.state(at) {
+                                                        STATE_VALUE => {
+                                                            local_any = true;
+                                                            let bytes = raw.bytes(at);
+                                                            if bytes.is_empty()
+                                                                && let Some(id) = empty_id
+                                                            {
+                                                                sub[local] = id;
+                                                            } else if at < prev_len && guard.get(sub[local]) == Some(bytes) {
+                                                            } else if let Some(&prev_id) = prev_w4.and_then(|p| p.get(at))
+                                                                && guard.get(prev_id) == Some(bytes)
+                                                            {
+                                                                sub[local] = prev_id;
+                                                            } else if let Some(id) = guard.find(bytes) {
+                                                                sub[local] = id;
+                                                            } else {
+                                                                local_intern.push(at as u32);
+                                                            }
+                                                        }
+                                                        STATE_MISSING => local_missing.push(at),
+                                                        _ => local_unrecorded.push(at),
+                                                    }
+                                                }
                                             }
+                                            (local_any, local_intern, local_missing, local_unrecorded)
+                                        },
+                                    );
+                                    for (local_any, local_intern, local_missing, local_unrecorded) in parts {
+                                        any_text |= local_any;
+                                        needs_intern.extend(local_intern);
+                                        for at in local_missing {
+                                            mark(missing, at, true);
                                         }
-                                        STATE_MISSING => mark(missing, at, true),
-                                        _ => mark(unrecorded, at, true),
+                                        for at in local_unrecorded {
+                                            mark(unrecorded, at, true);
+                                        }
+                                    }
+                                } else {
+                                    for slot in live.ones() {
+                                        let at = slot as usize;
+                                        match raw.state(at) {
+                                            STATE_VALUE => {
+                                                any_text = true;
+                                                let bytes = raw.bytes(at);
+                                                if bytes.is_empty()
+                                                    && let Some(id) = empty_id
+                                                {
+                                                    dst[at] = id;
+                                                } else if at < prev_len && guard.get(dst[at]) == Some(bytes) {
+                                                    // Previous slot already holds the exact interned id.
+                                                } else if let Some(&prev_id) = prev_w4.and_then(|p| p.get(at))
+                                                    && guard.get(prev_id) == Some(bytes)
+                                                {
+                                                    dst[at] = prev_id;
+                                                } else if let Some(id) = guard.find(bytes) {
+                                                    dst[at] = id;
+                                                } else {
+                                                    needs_intern.push(slot);
+                                                }
+                                            }
+                                            STATE_MISSING => mark(missing, at, true),
+                                            _ => mark(unrecorded, at, true),
+                                        }
                                     }
                                 }
                             } else {

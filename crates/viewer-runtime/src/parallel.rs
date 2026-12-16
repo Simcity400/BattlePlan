@@ -37,6 +37,29 @@ where
         .collect()
 }
 
+pub fn map_slice_mut<T, R, F>(slice: &mut [T], chunk_len: usize, work: F) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+    F: Fn(usize, &mut [T]) -> R + Sync,
+{
+    use rayon::prelude::*;
+    let len = slice.len();
+    let chunk_len = chunk_len.max(1);
+    if len <= chunk_len || usable_processors() <= 1 {
+        return vec![work(0, slice)];
+    }
+    let context = job_priority::context();
+    slice
+        .par_chunks_mut(chunk_len)
+        .enumerate()
+        .map(|(chunk_idx, sub)| {
+            let start = chunk_idx * chunk_len;
+            job_priority::with_context(context, || work(start, sub))
+        })
+        .collect()
+}
+
 pub fn map_chunks_mut<T, U, R, F>(a: &mut [T], b: &mut [U], chunk_len: usize, work: F) -> Vec<R>
 where
     T: Send,

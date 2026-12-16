@@ -80,12 +80,107 @@ pub struct BuildingIconContent {
 type BuildingTokens = (BTreeMap<String, u32>, BTreeSet<String>);
 
 #[derive(Clone, Default)]
-struct TokenCarry;
+struct TokenCarry(Arc<std::sync::Mutex<Vec<(replay_frame::frame::ViewIdentity, Arc<BuildingTokens>)>>>);
 
 impl std::fmt::Debug for TokenCarry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("TokenCarry")
     }
+}
+
+fn building_tokens_parallel(
+    frame: &DecodedFrame,
+    keys: &TokenKeys,
+    needed: &BTreeSet<&str>,
+) -> io::Result<BuildingTokens> {
+    use replay_frame::frame::RecordedSource;
+    if matches!(
+        frame.lexical_status(),
+        replay_frame::frame::OperandStatus::WrongLayout
+            | replay_frame::frame::OperandStatus::TruncatedWrongLayout(_)
+    ) {
+        return Err(invalid(format!(
+            "{} holds rows of another kind",
+            replay_data::rows::TableId::LexicalTokens.words()
+        )));
+    }
+    let rows = frame.lexical_rows();
+    let slice = rows.as_slice();
+    if slice.len() < 4096 {
+        let names = TokenNames::new(frame)?;
+        let (mut found, mut several) = (BTreeMap::new(), BTreeMap::new());
+        add_tokens(names, keys, needed, &mut found, &mut several);
+        return Ok(tokens_of(&found, &several));
+    }
+    let chunk_len = slice.len().div_ceil(8).max(1024);
+    let chunks: Vec<&[replay_data::rows::LexicalTokenRow]> = slice.chunks(chunk_len).collect();
+    for pair in chunks.windows(2) {
+        if let (Some(a), Some(b)) = (pair[0].last(), pair[1].first())
+            && a.token >= b.token
+        {
+            return Err(invalid(format!(
+                "{} are not in order",
+                replay_data::rows::TableId::LexicalTokens.words()
+            )));
+        }
+    }
+    let parts = viewer_runtime::parallel::map(&chunks, |part| {
+        if !part.is_sorted_by(|a, b| a.token < b.token) {
+            return Err(());
+        }
+        let mut hits: Vec<(u32, &str)> = Vec::new();
+        for row in *part {
+            if row.token == 0 {
+                continue;
+            }
+            let bytes = row.literal.as_slice();
+            if !keys.may_match_bytes(bytes) {
+                continue;
+            }
+            let Ok(name) = std::str::from_utf8(bytes) else {
+                continue;
+            };
+            if !name.contains('\0') {
+                hits.push((row.token, name));
+            }
+        }
+        Ok(hits)
+    });
+    let (mut found, mut several) = (BTreeMap::<String, Vec<u32>>::new(), BTreeMap::<u32, String>::new());
+    for part in parts {
+        let Ok(hits) = part else {
+            return Err(invalid(format!(
+                "{} are not in order",
+                replay_data::rows::TableId::LexicalTokens.words()
+            )));
+        };
+        for (token, spelling) in hits {
+            let group = keys.keys(spelling);
+            if group.is_empty() {
+                continue;
+            }
+            let mut any_needed = false;
+            for key in group {
+                if needed.contains(key.as_str()) {
+                    any_needed = true;
+                    let tokens = found.entry(key.clone()).or_default();
+                    if let Err(at) = tokens.binary_search(&token) {
+                        tokens.insert(at, token);
+                    }
+                }
+            }
+            if any_needed && group.len() > 1 {
+                several.insert(
+                    token,
+                    format!(
+                        "building token {token} ({spelling}) names several building types: {}",
+                        group.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+    Ok(tokens_of(&found, &several))
 }
 
 fn add_tokens(names: TokenNames<'_>, keys: &TokenKeys, needed: &BTreeSet<&str>, found: &mut BTreeMap<String, Vec<u32>>, several: &mut BTreeMap<u32, String>) {
@@ -128,10 +223,24 @@ fn tokens_of(found: &BTreeMap<String, Vec<u32>>, several: &BTreeMap<u32, String>
 
 impl TokenCarry {
     fn tokens(&self, frame: &DecodedFrame, keys: &TokenKeys, needed: &BTreeSet<&str>) -> io::Result<Arc<BuildingTokens>> {
-        let names = TokenNames::new(frame)?;
-        let (mut found, mut several) = (BTreeMap::new(), BTreeMap::new());
-        add_tokens(names, keys, needed, &mut found, &mut several);
-        Ok(Arc::new(tokens_of(&found, &several)))
+        let shared = &frame.tables[replay_data::rows::TableId::LexicalTokens.index()];
+        {
+            let cache = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, built) in cache.iter().rev() {
+                if id.is(shared) {
+                    return Ok(Arc::clone(built));
+                }
+            }
+        }
+        let built = Arc::new(building_tokens_parallel(frame, keys, needed)?);
+        {
+            let mut cache = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= 8 {
+                cache.remove(0);
+            }
+            cache.push((shared.identity(), Arc::clone(&built)));
+        }
+        Ok(built)
     }
 }
 
@@ -300,7 +409,7 @@ impl BuildingIconContent {
     }
 
     fn tokens(&self, frame: &DecodedFrame) -> io::Result<Arc<BuildingTokens>> {
-        building_tokens(frame, &self.keys, &self.names()).map(Arc::new)
+        self.carried.tokens(frame, &self.keys, &self.names())
     }
 
     fn facility_names(&self) -> impl Iterator<Item = &str> {

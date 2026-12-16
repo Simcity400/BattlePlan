@@ -335,10 +335,10 @@ pub struct Buildings {
     harbours: Vec<HarbourCounts>,
     seas: HashMap<u32, Vec<u32>>,
     templates: Result<Vec<usize>, String>,
-    rows_of: HashMap<u32, u32>,
-    classes: HashMap<u32, TokenClass>,
+    rows_of: FastMap<u32, u32>,
+    classes: FastMap<u32, TokenClass>,
     tokens_of: Vec<Vec<u32>>,
-    city: [HashMap<u32, i64>; 2],
+    city: [FastMap<u32, i64>; 2],
     city_refused: Option<String>,
     first_unnamed: Option<String>,
     provinces_held: usize,
@@ -409,10 +409,10 @@ impl Buildings {
             harbours: Vec::new(),
             seas: HashMap::new(),
             templates: Ok(Vec::new()),
-            rows_of: HashMap::new(),
-            classes: HashMap::new(),
+            rows_of: FastMap::default(),
+            classes: FastMap::default(),
             tokens_of: Vec::new(),
-            city: [HashMap::new(), HashMap::new()],
+            city: [FastMap::default(), FastMap::default()],
             city_refused: None,
             first_unnamed: None,
             provinces_held: 0,
@@ -919,6 +919,8 @@ impl Buildings {
     }
 
     fn reconcile(&mut self, mirrors: &Mirrors) {
+        let prof_r = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let r_t0 = prof_r.then(Instant::now);
         let columns = self.columns();
         let defines = self.content.assets().defines;
         self.rows_dirty.clear();
@@ -983,6 +985,7 @@ impl Buildings {
             });
             self.row_snapshots[at] = snap_map;
         }
+        let r_t1 = prof_r.then(Instant::now);
         for (provincial, key) in row_marks {
             self.mark_row(provincial, key);
         }
@@ -990,6 +993,7 @@ impl Buildings {
         for token in tokens {
             self.classify(mirrors, token);
         }
+        let r_t2 = prof_r.then(Instant::now);
         for (provincial, location, token) in city_only_marks {
             if let Some(&TokenClass::Type(index)) = self.classes.get(&token)
                 && self.templates.as_ref().is_ok_and(|templates| templates.contains(&index))
@@ -1055,6 +1059,7 @@ impl Buildings {
         for province in state_changed_provinces {
             self.judge(province);
         }
+        let r_t3 = prof_r.then(Instant::now);
         let mut old_links = std::mem::take(&mut self.links_seen);
         let mut new_links = FastMap::with_capacity_and_hasher(old_links.len(), Default::default());
         if let Some(mirror) = rows(mirrors.get(TableId::CountryLinks)) {
@@ -1198,6 +1203,19 @@ impl Buildings {
         }
         self.first_unnamed = self.find_unnamed(mirrors);
         self.warned = None;
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (r_t0, r_t1, r_t2, r_t3) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 2.0 {
+                eprintln!(
+                    "[PROF bld-rec] {:.1}ms (rows={:.1} cls={:.1} ctrl={:.1} rest={:.1})",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        }
     }
 
     fn classify(&mut self, mirrors: &Mirrors, token: u32) {
