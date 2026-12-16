@@ -1396,12 +1396,13 @@ fn a_view_changes_through_the_popover() {
     let (current, other) = (fixture::entry(&catalogue, 0), fixture::entry(&catalogue, 1));
     assert_eq!(current.view.kind, other.view.kind, "the fixture's first two views are views of one widget");
     let label = app_shell::catalogue::view_label(app_shell::catalogue::find(&other.view).unwrap());
+    let shown = app_shell::catalogue::view_label(app_shell::catalogue::find(&current.view).unwrap());
     let placement = 1;
     let probe = run.play(script([opened(&recording)]), &[]);
     assert_eq!(entry(&probe, placement)["view"], current.view.view.as_str(), "{:#}", entry(&probe, placement));
-    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label }), frames(2), json!({ "press": shown }), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
-    assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "{:#}", entry(&end, placement));
+    assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "ticking the other view and unticking the shown one changes the widget's view: {:#}", entry(&end, placement));
 }
 
 #[test]
@@ -1416,8 +1417,8 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
     let catalogue = app_shell::catalogue::build();
     let label = |at: usize| app_shell::catalogue::view_label(app_shell::catalogue::find(&fixture::entry(&catalogue, at).view).unwrap());
     assert!(fixture::entry(&catalogue, lines).options.iter().all(|option| option.name != "byType"), "the other view does not offer the option");
-    let flip = |at: usize| vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label(at) }), frames(2), json!("settle"), frames(2)];
-    let end = run.play(script([opened(&recording), flip(lines), flip(race)]), &[]);
+    let flip = |to: usize, from: usize| vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label(to) }), frames(2), json!({ "press": label(from) }), frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([opened(&recording), flip(lines, race), flip(race, lines)]), &[]);
     assert_eq!(entry(&end, placement as u64)["view"], "race", "{:#}", entry(&end, placement as u64));
     let saved = written_pages(&run)["pages"][0]["layouts"][0]["placements"].as_array().unwrap().iter().find(|held| held["id"] == placement).cloned().unwrap();
     assert_eq!(saved["options"]["byType"], json!({ "Toggle": true }), "the race view's own option came back after the flip: {saved:#}");
@@ -1535,12 +1536,12 @@ fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_wit
     assert!(view_chip(&added, 1).is_some(), "a widget with four views shows one chip named for its current view: {:#}", widget(&added, 1)["semantics"]);
     let (again, recording) = fresh_run("view-switch-again");
     let mut flip = steps(&recording);
-    flip.push(vec![json!({ "press": format!("{title} view: {current}") }), frames(2), json!({ "snapshot": again.path("menu.json") }), json!({ "press": other }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
+    flip.push(vec![json!({ "press": format!("{title} view: {current}") }), frames(2), json!({ "snapshot": again.path("menu.json") }), json!({ "press": other }), frames(2), json!({ "press": current }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
     let flipped = again.play(script(flip), &[]);
     let shown = labels(&again.snapshot("menu.json"));
     assert_eq!(shown[shown.len() - views.len()..], views[..], "the chip's menu offers each of the widget's views by its own label: {shown:?}");
     let other_view = app_shell::arrange::own_views(&segmented.view.kind).into_iter().find(|(_, label, _)| *label == other).unwrap().0;
-    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "the chip's menu changed the tile's view: {:#}", entry(&flipped, tile));
+    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "ticking the other view in the chip's menu and unticking the shown one changed the tile's view: {:#}", entry(&flipped, tile));
     assert_eq!(view_chip(&flipped, tile).as_deref(), Some(other.as_str()), "and the chip names the other view");
 }
 
