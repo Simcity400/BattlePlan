@@ -739,35 +739,67 @@ impl OnReader {
                     "land.army" | "land.leaders" | "land.leader-career"
                 )
             });
-            if warm_land {
+            let warm_prod_icons = at.iter().any(|&i| {
+                matches!(
+                    asks[i].instance.descriptor.name,
+                    "production.designs"
+                        | "production.stockpile"
+                        | "production.produced-models"
+                        | "production.lines"
+                )
+            });
+            let warm_scripted = at.iter().any(|&i| {
+                matches!(
+                    asks[i].instance.descriptor.name,
+                    "production.lines" | "politics.focus" | "politics.active-ideas"
+                )
+            });
+            if warm_land || warm_prod_icons || warm_scripted {
                 let defs = Arc::clone(&self.facts.definitions);
+                let scripted = self.facts.scripted.clone();
                 let has_leaders = at.iter().any(|&i| asks[i].instance.descriptor.name == "land.leaders");
                 let _ = std::thread::Builder::new().name("dash-warm-defs".into()).spawn(move || {
                     std::thread::scope(|s| {
-                        let t1 = s.spawn(|| {
-                            let _ = defs.leader_trait(0);
-                        });
-                        let t2 = has_leaders.then(|| {
+                        let t_land = warm_land.then(|| {
                             s.spawn(|| {
-                                let _ = defs.gui_icon_sprite("unitleader_trait_tree_window", "skill_bg");
+                                std::thread::scope(|ls| {
+                                    let t1 = ls.spawn(|| {
+                                        let _ = defs.leader_trait(0);
+                                    });
+                                    let t2 = has_leaders.then(|| {
+                                        ls.spawn(|| {
+                                            let _ = defs.gui_icon_sprite("unitleader_trait_tree_window", "skill_bg");
+                                        })
+                                    });
+                                    let t3 = has_leaders.then(|| {
+                                        ls.spawn(|| {
+                                            for icon in [
+                                                "leader_stat_attack_bg",
+                                                "leader_stat_defense_bg",
+                                                "leader_stat_planning_bg",
+                                                "leader_stat_logistics_bg",
+                                            ] {
+                                                let _ = defs.gui_icon_sprite("armyleaderentry", icon);
+                                            }
+                                        })
+                                    });
+                                    let _ = defs.sub_unit("");
+                                    let _ = t1.join();
+                                    if let Some(t) = t2 { let _ = t.join(); }
+                                    if let Some(t) = t3 { let _ = t.join(); }
+                                });
                             })
                         });
-                        let t3 = has_leaders.then(|| {
+                        let t_prod = warm_prod_icons.then(|| {
                             s.spawn(|| {
-                                for icon in [
-                                    "leader_stat_attack_bg",
-                                    "leader_stat_defense_bg",
-                                    "leader_stat_planning_bg",
-                                    "leader_stat_logistics_bg",
-                                ] {
-                                    let _ = defs.gui_icon_sprite("armyleaderentry", icon);
-                                }
+                                defs.warm_pictures();
                             })
                         });
-                        let _ = defs.sub_unit("");
-                        let _ = t1.join();
-                        if let Some(t) = t2 { let _ = t.join(); }
-                        if let Some(t) = t3 { let _ = t.join(); }
+                        if warm_scripted {
+                            scripted.warm();
+                        }
+                        if let Some(t) = t_land { let _ = t.join(); }
+                        if let Some(t) = t_prod { let _ = t.join(); }
                     });
                 });
             }

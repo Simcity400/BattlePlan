@@ -198,6 +198,8 @@ pub trait ScriptedSource: Send + Sync {
     }
 
     fn release_caches(&self) {}
+
+    fn warm(&self) {}
 }
 
 const NOT_SCRIPTED: &str = "Scripted text is evaluated only from a written recording's tables, and none were given here";
@@ -246,6 +248,12 @@ impl Scripted {
     pub fn release_caches(&self) {
         if let Ok(source) = &self.0 {
             source.release_caches();
+        }
+    }
+
+    pub fn warm(&self) {
+        if let Ok(source) = &self.0 {
+            source.warm();
         }
     }
 }

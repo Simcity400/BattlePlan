@@ -960,6 +960,12 @@ impl ScriptedSource for OnLine {
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.results.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
+
+    fn warm(&self) {
+        if let Ok(scripting) = self.localised.scripting() {
+            let _ = content_of(&self.content, &scripting);
+        }
+    }
 }
 
 #[cfg(test)]

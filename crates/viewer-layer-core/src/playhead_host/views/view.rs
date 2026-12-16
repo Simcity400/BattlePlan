@@ -290,6 +290,97 @@ pub fn sync_research_technologies(
     Ok(true)
 }
 
+pub fn build_lexical_tokens_parallel(
+    mirror: &Mirror,
+    made: &mut Made,
+) -> io::Result<Option<Vec<replay_data::rows::LexicalTokenRow>>> {
+    use replay_data::rows::LexicalTokenRow;
+    let live_count = mirror.live_count();
+    if live_count < 8_192 {
+        return Ok(None);
+    }
+    let words = mirror.live_words();
+    if words.is_empty() {
+        return Ok(None);
+    }
+    let col0 = mirror.resolve(0);
+    let chunk_words = words.len().div_ceil(8).max(32);
+    let ranges: Vec<(usize, usize)> = (0..words.len())
+        .step_by(chunk_words)
+        .map(|s| (s, (s + chunk_words).min(words.len())))
+        .collect();
+    let parts: Vec<Option<(Vec<LexicalTokenRow>, bool, u64)>> =
+        viewer_runtime::parallel::map(&ranges, |&(w_start, w_end)| {
+            let mut rows = Vec::with_capacity(live_count / ranges.len() + 64);
+            let mut sorted = true;
+            let mut prev_tok: Option<u32> = None;
+            let mut untold = 0u64;
+            for wi in w_start..w_end {
+                let mut word = words[wi];
+                let base = (wi as u32) * 64;
+                while word != 0 {
+                    let bit = word.trailing_zeros();
+                    word &= word - 1;
+                    let slot = base + bit;
+                    let key = mirror.key(slot)?;
+                    let token = u32::try_from(key).ok()?;
+                    if let Some(prev) = prev_tok
+                        && token <= prev
+                    {
+                        sorted = false;
+                    }
+                    prev_tok = Some(token);
+                    let literal = match col0.bits(slot) {
+                        Cell::Value(id) => match mirror.string(id as u32) {
+                            Some(text) => text.to_vec(),
+                            None => {
+                                untold += 1;
+                                Vec::new()
+                            }
+                        },
+                        _ => Vec::new(),
+                    };
+                    rows.push(LexicalTokenRow { token, literal });
+                }
+            }
+            Some((rows, sorted, untold))
+        });
+    if parts.iter().any(Option::is_none) {
+        return Ok(None);
+    }
+    let mut total = 0usize;
+    let mut all_sorted = true;
+    let mut prev_max: Option<u32> = None;
+    let mut untold = 0u64;
+    let parts: Vec<(Vec<LexicalTokenRow>, bool, u64)> =
+        parts.into_iter().map(Option::unwrap).collect();
+    for (rows, sorted, u) in &parts {
+        total += rows.len();
+        untold += *u;
+        if !*sorted {
+            all_sorted = false;
+        }
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            if let Some(pm) = prev_max
+                && first.token <= pm
+            {
+                all_sorted = false;
+            }
+            prev_max = Some(last.token);
+        }
+    }
+    let mut out = Vec::with_capacity(total);
+    for (mut rows, _, _) in parts {
+        out.append(&mut rows);
+    }
+    if !all_sorted {
+        out.sort_unstable_by_key(|r| r.token);
+    }
+    made.rows = out.len();
+    made.untold += untold;
+    Ok(Some(out))
+}
+
 pub fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalTokenRow]) -> Option<(usize, Vec<u32>)> {
     let pages_id = mirror.text_pages_id();
     if pages_id == 0 || mirror.live_count() != rows.len() {

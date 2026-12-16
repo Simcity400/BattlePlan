@@ -364,7 +364,7 @@ impl Columns {
             && columns == 1
             && !from.2
             && matches!(from.0.status(), Some(replay_columnar::manifest::Status::Complete))
-            && matches!(since, Err(Whole::Reset))
+            && matches!(since, Err(Whole::Reset | Whole::First))
         {
             let mut candidate: Option<SharedView> = None;
             let mut hold_prev: Option<SharedView> = None;
@@ -388,21 +388,21 @@ impl Columns {
                 }
                 self.spares.push((prev, Vec::new()));
             }
-            if let Some(held) = candidate
-                && let Ok(TableView::Complete(replay_data::rows::TableRows::ResearchTechnologies(mut rows))) = held.try_unwrap()
-            {
-                let mut made = view::Made::default();
-                if matches!(view::sync_research_technologies(from.0, &mut rows, &mut made), Ok(true)) {
-                    return (TableView::Complete(replay_data::rows::TableRows::ResearchTechnologies(rows)), made, Make::InPlace);
-                }
+            let (mut rows, how) = match candidate.and_then(|held| held.try_unwrap().ok()) {
+                Some(TableView::Complete(replay_data::rows::TableRows::ResearchTechnologies(rows))) => (rows, Make::InPlace),
+                _ => (Vec::new(), Make::Whole(since.unwrap_err())),
+            };
+            let mut made = view::Made::default();
+            if matches!(view::sync_research_technologies(from.0, &mut rows, &mut made), Ok(true)) {
+                return (TableView::Complete(replay_data::rows::TableRows::ResearchTechnologies(rows)), made, how);
             }
-            return self.whole(table, columns, Whole::Reset, from, order);
+            return self.whole(table, columns, since.unwrap_err(), from, order);
         }
         if table == TableId::LexicalTokens
             && columns == 1
             && !from.2
             && matches!(from.0.status(), Some(replay_columnar::manifest::Status::Complete))
-            && matches!(since, Err(Whole::Reset))
+            && matches!(since, Err(Whole::Reset | Whole::First))
         {
             let mut candidate: Option<SharedView> = None;
             let mut hold_prev: Option<SharedView> = None;
@@ -445,10 +445,14 @@ impl Columns {
                     }
                 }
             }
+            let mut made = view::Made::default();
+            if let Ok(Some(rows)) = view::build_lexical_tokens_parallel(from.0, &mut made) {
+                return (TableView::Complete(replay_data::rows::TableRows::LexicalTokens(rows)), made, Make::Whole(since.unwrap_err()));
+            }
             if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
                 eprintln!("[PROF lex-miss] has_cand={} spares={} shared_spares={}", has_cand, self.spares.len(), self.spares.iter().filter(|(s, _)| s.is_shared()).count());
             }
-            return self.whole(table, columns, Whole::Reset, from, order);
+            return self.whole(table, columns, since.unwrap_err(), from, order);
         }
         let (previous, touched) = match (previous, since) {
             (Some(previous), Ok(touched)) if holds_rows(&previous) => (previous, touched),
