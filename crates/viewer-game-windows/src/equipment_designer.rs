@@ -2693,23 +2693,21 @@ pub fn format_resources_text(
     out
 }
 
-fn format_production_cost(
-    kind: DesignerKind,
-    build_cost: Option<i64>,
-    localisation: &Localisation,
-) -> String {
-    let label = loc_or(localisation, "STAT_COMMON_BUILD_COST_IC");
+fn format_production_cost(kind: DesignerKind, build_cost: Option<i64>, cap: Option<i64>, localisation: &Localisation) -> String {
+    let naval = matches!(kind, DesignerKind::Ship | DesignerKind::Upgrade(UpgradeDomain::Naval));
     let Some(cost) = build_cost else {
-        return label;
+        return loc_or(localisation, "STAT_COMMON_BUILD_COST_IC");
     };
-    match kind {
-        DesignerKind::Ship => {
-            format!("{label} {ICON}navprod_cost{ICON} {}", format_fixed5(cost, 0))
+    let branch = if naval { "NAVAL" } else { "LAND" };
+    let (key, args) = match cap.filter(|cap| *cap > 0) {
+        None => (format!("DIVISION_PRODUCTION_COST_{branch}"), vec![("VALUE", Argument::Fixed5(cost))]),
+        Some(cap) => {
+            let form = if cap < cost { "_MAX_EXCEEDED" } else { "_MAX" };
+            (format!("DIVISION_PRODUCTION_COST_{branch}{form}"), vec![("VALUE", Argument::Fixed5(cost)), ("MAX", Argument::Fixed5(cap))])
         }
-        DesignerKind::Tank | DesignerKind::Plane | DesignerKind::Upgrade(_) => {
-            format!("{label} {ICON}production_cost {}", format_fixed5(cost, 2))
-        }
-    }
+    };
+    let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), &args);
+    text.ok().filter(|text| !text.is_empty()).unwrap_or_else(|| format!("{key} {}", format_fixed5(cost, if naval { 0 } else { 2 })))
 }
 
 fn apply_equipment_icon(
@@ -2855,7 +2853,7 @@ fn configure_main_window(
             instance,
             root,
             "production_value",
-            format_production_cost(data.kind, data.build_cost, localisation),
+            format_production_cost(data.kind, data.build_cost, data.restricted.as_ref().and_then(|cap| cap.as_ref().ok()).map(|cap| cap.value), localisation),
         );
         if let Some(cost_el) = find_direct(root, "production_value") {
             let tooltip = if data.build_cost.is_none() {

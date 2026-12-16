@@ -1627,6 +1627,16 @@ fn a_ship_over_its_countrys_production_cost_cap_says_so_in_the_production_cost_h
     assert!(tooltip.missing.iter().any(|why| why.contains(&modifier) && why.contains("sources")), "the modifier's breakdown by source, which the recording lacks, is named: {:?}", tooltip.missing);
     data.restricted = Some(Ok(ProductionCostCap { modifier, value: 49_999 }));
     assert_eq!(production_cost_tooltip(&data, &loc).body, None, "a cap that rounds to zero adds nothing");
+    let lines = localisation(&[
+        ("DIVISION_PRODUCTION_COST_LAND", "Land $VALUE|2$"),
+        ("DIVISION_PRODUCTION_COST_NAVAL", "Naval $VALUE|0$"),
+        ("DIVISION_PRODUCTION_COST_NAVAL_MAX", "Naval $VALUE|0$/$MAX|0$"),
+        ("DIVISION_PRODUCTION_COST_NAVAL_MAX_EXCEEDED", "Over $VALUE|0$/$MAX|0$"),
+    ]);
+    assert_eq!(format_production_cost(DesignerKind::Tank, Some(450_000), None, &lines), "Land 4.50", "the tank, plane and ship designers write the game's own production cost line");
+    assert_eq!(format_production_cost(DesignerKind::Ship, Some(250_000_000), None, &lines), "Naval 2500");
+    assert_eq!(format_production_cost(DesignerKind::Ship, Some(250_000_000), Some(300_000_000), &lines), "Naval 2500/3000", "under a cost cap the line names the cap");
+    assert_eq!(format_production_cost(DesignerKind::Ship, Some(350_000_000), Some(300_000_000), &lines), "Over 3500/3000", "and over it the game's exceeded form");
     data.restricted = Some(Err("the country's production_cost_max_ship_hull_heavy, which this recording does not hold".to_owned()));
     assert!(production_cost_tooltip(&data, &loc).missing.iter().any(|why| why.contains("does not hold")));
 }
