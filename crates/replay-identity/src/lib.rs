@@ -94,6 +94,7 @@ impl Loaded {
 
     fn settle(&mut self, theirs: &Self, dlc_ids: &[String], mod_ids: &[String], unsettled: &mut Vec<String>) {
         for (dlc, ids) in [(true, dlc_ids), (false, mod_ids)] {
+            let before: Vec<String> = self.effective(dlc, ids, &Self::default()).into_iter().map(str::to_owned).collect();
             let held: Vec<&str> = self.effective(dlc, ids, theirs);
             let other: Vec<&str> = theirs.effective(dlc, ids, self);
             let mut differing: Vec<String> = ids
@@ -119,10 +120,13 @@ impl Loaded {
             }
             let absent = if dlc { &self.absent.dlc } else { &self.absent.mods };
             let order = if dlc { &mut self.order.dlc } else { &mut self.order.mods };
-            if order.is_empty() {
-                continue;
-            }
             let observed = if dlc { &theirs.order.dlc } else { &theirs.order.mods };
+            if order.is_empty() {
+                if observed.is_empty() {
+                    continue;
+                }
+                order.extend(before);
+            }
             let reference = if observed.is_empty() { ids } else { observed.as_slice() };
             let held = |list: &[String], id: &str| list.iter().any(|held| if dlc { held == id } else { same_mod_id(held, id) });
             for id in ids {

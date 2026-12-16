@@ -131,7 +131,7 @@ mod tests {
         };
         let mut left_out = reordered;
         let Verification::Partial { loaded, .. } = &mut left_out.verification else { unreachable!() };
-        loaded.order.mods = vec![ids[1].clone()];
+        loaded.order.mods = Vec::new();
         let merged = left_out.with_sessions_loaded([&left_out, &swapped, &swapped]);
         merged.validate().unwrap();
         assert_eq!(merged.verification.unproven().map(|roster| roster.mods.clone()), Some(vec![ids[0].clone()]), "a returning mod takes the place the session that mounted it gave it, so identical later sessions agree");

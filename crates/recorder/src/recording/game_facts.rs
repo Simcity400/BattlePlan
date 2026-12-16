@@ -219,7 +219,7 @@ fn pack(
     } else {
         content_reader_key_names::equipment_facts::gather_awaiting_verdict
     };
-    let as_expected = loaded == replay_data::identity::Loaded::default();
+    let as_expected = heard && loaded == replay_data::identity::Loaded::default();
     if withheld.is_empty()
         && as_expected
         && let Ok(true) = stage(&mut |out| {

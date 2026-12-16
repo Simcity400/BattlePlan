@@ -126,7 +126,7 @@ impl Reach {
                 for lower in &layers.layers[..index] {
                     for path in lower.listed_keys() {
                         let path = path.to_ascii_lowercase();
-                        if replaced_by(&path, &root) {
+                        if replaced_by(&path, &root) && !super::facts::is_art(&path) {
                             listed = true;
                             if script(&path) {
                                 reach.hidden.push((path, index));
@@ -237,6 +237,7 @@ mod tests {
             let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
                 ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_base\" } }"),
                 ("gfx/loadingscreens/load_1.dds", b"art"),
+                ("interface/icons/icon.dds", b"art"),
             ]);
             vanilla.role = LayerRole::Vanilla;
             let mut utility = folder_of("utility", &root.join(replaced.replace('/', "_")), &[("gfx/loadingscreens/load_2.dds", b"art")]);
@@ -251,6 +252,10 @@ mod tests {
         let ideas = stack("common/ideas");
         let unknown = ideas.unproven_reach().catalogue(&["common/ideas"]).key("base_idea").unwrap_err();
         assert!(unknown.contains("does not carry") && unknown.contains("utility could change it"), "a replaced folder whose earlier files a pack left out withholds its catalogue: {unknown}");
+        let icons = stack("interface/icons");
+        assert!(icons.layers[0].listed_keys().any(|path| path == b"interface/icons/icon.dds"), "the installed art is listed beneath the replaced folder");
+        let unknown = icons.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
+        assert!(unknown.contains("does not carry"), "installed art is no evidence that the folder's definitions were carried: {unknown}");
         let interface = stack("interface");
         let whole = interface.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
         assert!(whole.contains("interface/base.gfx") && whole.contains("utility could change it"), "{whole}");
