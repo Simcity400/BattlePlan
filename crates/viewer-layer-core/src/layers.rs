@@ -365,6 +365,10 @@ pub trait Layer: Send {
         None
     }
 
+    fn follows_perspective(&self) -> bool {
+        false
+    }
+
     fn take_naval_changed(&mut self) -> Option<Arc<BTreeMap<u32, map_display_data::landscape::Attributes>>> {
         None
     }

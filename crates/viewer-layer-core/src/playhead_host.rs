@@ -1771,8 +1771,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.mode_settled.clear();
         }
         if view.perspective != self.view.perspective {
-            if let Some(at) = self.names.iter().position(|name| *name == "vision").filter(|&at| self.reads[at].is_ok()) {
-                (self.ready[at], self.recompose[at]) = (false, true);
+            for (at, layer) in self.layers.iter().enumerate() {
+                if (self.names[at] == "vision" || layer.follows_perspective()) && reads[at].is_ok() {
+                    (self.ready[at], self.recompose[at]) = (false, true);
+                }
             }
             if let Some(overlay) = self.overlay.as_deref_mut() {
                 overlay.reset();
@@ -2119,7 +2121,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 *again = false;
             }
         }
-        let composed_here = (!after_reset || matches!(self.feed, Feed::Reader(_)))
+        let composed_here = !after_reset
             && self.drawn.is_some()
             && !self.composing
             && !self.superseded

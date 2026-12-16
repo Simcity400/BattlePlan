@@ -835,6 +835,10 @@ impl Layer for Labels {
         self.ours().filter(|_| self.shown())
     }
 
+    fn follows_perspective(&self) -> bool {
+        self.reads_vision && self.shown
+    }
+
     fn name(&self) -> &'static str {
         "labels"
     }

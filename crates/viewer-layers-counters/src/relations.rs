@@ -470,6 +470,10 @@ impl Layer for Relations {
         Some(0)
     }
 
+    fn follows_perspective(&self) -> bool {
+        self.ours_columns.is_some()
+    }
+
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         #[cfg(test)]
         let reads_vision = self.viewer.is_none();
