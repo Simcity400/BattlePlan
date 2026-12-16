@@ -1605,7 +1605,7 @@ pub fn draw(
             .cloned()
             .unwrap_or_default()
     };
-    let laid = view.laid(windows, resources, Some(state.stamp), &entries_of, &defined, report);
+    let laid = view.laid(windows, resources, state.stamp, &entries_of, &defined, report);
     let priority = inputs.priority(PriorityIcon::NavalMission);
     for (ordinal, (origin, region, laid)) in laid.into_iter().enumerate() {
         batch.at_anchor(inputs.content.region_icon(region).and_then(|anchor| {

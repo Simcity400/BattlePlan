@@ -333,7 +333,7 @@ pub struct Windows {
     held_results: HashMap<u32, Vec<u64>>,
     diverged_results: Option<Cow<'static, str>>,
     items: HashMap<ItemKey, Item>,
-    pub(crate) stamp: u64,
+    pub(crate) stamp: Option<u64>,
     grids: HashMap<(IconSlot, String), Held_>,
     items_withheld: Withheld<ItemKey>,
     grown: HashMap<IconSlot, Cow<'static, str>>,
@@ -617,7 +617,7 @@ pub fn present(
         update_laps.lap("dc_nu_setup");
         return Ok(());
     }
-    windows.stamp = resources_stamp(inputs, plan.countries.as_deref());
+    windows.stamp = Some(resources_stamp(inputs, plan.countries.as_deref()));
     viewer_runtime::redraws::note(
         if windows.settled { "naval.settled" } else { "naval.active" },
         1,
@@ -950,9 +950,7 @@ pub fn present(
             Some(pointer) => counter
                 .instance
                 .layout_with_regions(navy, &resources, Some(pointer), true),
-            None => counter
-                .instance
-                .layout_kept(navy, &resources, true, windows.stamp),
+            None => layout_stamped(&counter.instance, navy, &resources, true, windows.stamp),
         } {
             Ok(Some(layout)) => layout,
             Ok(None) => continue,
@@ -2219,15 +2217,28 @@ fn update_item(
     Ok(())
 }
 
+fn layout_stamped(
+    instance: &Instance,
+    window: &native::Element,
+    resources: &dyn native_gui::Resources,
+    regions: bool,
+    stamp: Option<u64>,
+) -> Result<Option<Layout>, Vec<native_gui::Refusal>> {
+    match stamp {
+        Some(stamp) => instance.layout_kept(window, resources, regions, stamp),
+        None => instance.layout_with_regions(window, resources, None, regions),
+    }
+}
+
 fn read_grids(
     instance: &Instance,
     window: &native::Element,
     name: &str,
     resources: &dyn native_gui::Resources,
-    stamp: u64,
+    stamp: Option<u64>,
 ) -> (Option<Layout>, Option<String>) {
     let _profile = viewer_runtime::profiling::span("dc_nu_grid_layout");
-    match instance.layout_kept(window, resources, false, stamp) {
+    match layout_stamped(instance, window, resources, false, stamp) {
         Ok(laid) => (laid, None),
         Err(refusals) => (
             None,
@@ -2947,7 +2958,7 @@ fn draw_results(
                 .or_default() += 1;
             continue;
         }
-        let layout = match instance.layout_kept(window, resources, false, windows.stamp) {
+        let layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
             Ok(Some(layout)) => layout,
             Ok(None) => continue,
             Err(refusals) => {
@@ -3136,7 +3147,8 @@ fn held_items(
             *gaps.entry(why.to_owned().into()).or_default() += 1;
             continue;
         }
-        match item.instance.layout_kept(
+        match layout_stamped(
+            &item.instance,
             template,
             resources,
             item.port_tooltip.is_some() || item.naval_convoy.is_some(),
@@ -3179,7 +3191,7 @@ fn combat_parts(
         }
         return None;
     }
-    let layout = match instance.layout_kept(window, resources, false, windows.stamp) {
+    let layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
         Ok(Some(layout)) => layout,
         Ok(None) => return None,
         Err(refusals) => {
@@ -3471,7 +3483,7 @@ fn port_parts(
     let drawn = match drawn.filter(|layout| layout.diagnostics.is_empty()) {
         Some(drawn) => drawn,
         None => {
-            layout = match instance.layout_kept(window, resources, false, windows.stamp) {
+            layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
                 Ok(Some(layout)) => layout,
                 Ok(None) => return None,
                 Err(refusals) => {
@@ -3565,7 +3577,7 @@ fn draw_ports(
             NAVAL_BASE_WINDOW,
             resources,
             &mut report.icon_gui_notes,
-            windows.stamp,
+            windows.stamp.unwrap_or(0),
         );
         if let Some(drawn) = &drawn {
             let key = layer(
