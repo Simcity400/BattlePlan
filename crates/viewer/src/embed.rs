@@ -902,11 +902,11 @@ impl Map {
                 held.viewer.chrome_hidden = false;
                 held.viewer.exported = None;
                 t_frame_ms = t_f.elapsed().as_secs_f64() * 1000.0;
-                painted_now = true;
                 let after_paint = match held.viewer.export_check(ask) {
                     ready @ Some(Exported::Ready(_)) => ready,
                     _ => held.viewer.export_side(ask),
                 };
+                painted_now = held.viewer.export_painted(branch, hour, generation, fraction);
                 match after_paint {
                     None => return picture(),
                     Some(Exported::Ready(stamp)) => stamp,

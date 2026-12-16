@@ -2643,7 +2643,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.continuing()?;
             let frame = self.frame_whole_step(head, false)?;
             if !self.composing && !self.superseded && self.applied == Some(head) && self.makers_home() && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
-                if self.settle_makers()? && self.overlay_whole(head)? {
+                if self.settle_makers()? && self.overlay_whole(head, false)? {
                     self.combat_whole = self.combat_whole();
                     if self.exact_for_request(head) {
                         if !self.overlay_answers_request() {
@@ -2709,10 +2709,11 @@ impl<P: PlaybackProducts> MapSide<P> {
         )
     }
 
-    fn overlay_whole(&mut self, head: Hour) -> io::Result<bool> {
+    fn overlay_whole(&mut self, head: Hour, preasked_tables: bool) -> io::Result<bool> {
         if self.overlay.as_deref().is_none_or(|overlay| !overlay.asked()) {
             return Ok(true);
         }
+        let mut reuse_preasked = preasked_tables;
         for lay in [false, true] {
             let mut settled = false;
             for _ in 0..4 {
@@ -2720,8 +2721,12 @@ impl<P: PlaybackProducts> MapSide<P> {
                     return Ok(true);
                 }
                 self.post_makers();
-                let moved = self.export.moved().unwrap_or_default();
-                let asked = self.ask_overlay_step(true, lay, moved);
+                let asked = if !lay && std::mem::take(&mut reuse_preasked) {
+                    true
+                } else {
+                    let moved = self.export.moved().unwrap_or_default();
+                    self.ask_overlay_step(true, lay, moved)
+                };
                 self.post_makers();
                 self.views.made();
                 if !self.makers_home() && !self.settle_makers()? {

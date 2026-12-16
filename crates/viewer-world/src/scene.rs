@@ -3395,7 +3395,7 @@ impl Scene {
         let mut passes = passes::Frame::new(&mut self.pass_diagnostics);
         self.arena.reset();
         let arena = &self.arena;
-        let clock = profiling().then(Instant::now);
+        let clock = (profiling() || std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some()).then(Instant::now);
         self.detail_laps.start(clock);
         self.detail_laps.record_walls();
         let rail_alpha = step_rail_fade(
@@ -3859,6 +3859,7 @@ impl Scene {
         };
         self.detail_laps.lap("globals_shadow_prepare");
         let animated = clock.map(|clock| clock.elapsed());
+        let prep_t0 = (std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some()).then(Instant::now);
         let names = overlay.names.unwrap_or(&self.empty_placements);
         self.name_pass.set_strategic_names(overlay.strategic_names);
         self.near_name_pass
@@ -3875,6 +3876,7 @@ impl Scene {
             &offsets,
         );
         self.detail_laps.lap("names_upload");
+        let prep_t1 = prep_t0.map(|_| Instant::now());
         if let Some(orders) = &mut self.orders {
             let graphics = self.graphics;
             let trade_routes = self.visibility.trade_routes;
@@ -3899,6 +3901,7 @@ impl Scene {
             }
         }
         self.detail_laps.lap("orders_upload");
+        let prep_t2 = prep_t0.map(|_| Instant::now());
         self.sprite_pass.sync(device, queue);
         if let Some(radar) = &mut self.radar {
             radar.advance(frame_interval);
@@ -3910,6 +3913,7 @@ impl Scene {
             transfers.advance(frame_interval);
         }
         self.detail_laps.lap("sprite_sync");
+        let prep_t3 = prep_t0.map(|_| Instant::now());
         let sprite_cpu = viewer_runtime::profiling::thread_span("sprite_upload");
         let draw_cursor = std::cell::Cell::new(clock.map(|_| shader_pipeline::gpu::stats::draws()));
         let sprites = overlay.sprites.unwrap_or(&self.empty_batch);
@@ -3921,6 +3925,19 @@ impl Scene {
         }
         sprite_cpu.finish();
         self.detail_laps.lap("sprite_upload");
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prep_t0, prep_t1, prep_t2, prep_t3) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 2.0 {
+                eprintln!(
+                    "[PROF render-prep] {:.1}ms (names={:.1} orders={:.1} sync={:.1} sprites={:.1})",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        }
         let prepared = clock.map(|clock| clock.elapsed());
         self.pass_cpu_laps.start(clock.map(|_| Instant::now()));
         let pass_cpu_laps = RefCell::new(&mut self.pass_cpu_laps);

@@ -27,17 +27,23 @@ pub fn encode_keys(first: Ordinal, keys: &[Key]) -> Vec<u8> {
 }
 
 pub fn decode_keys(raw: &[u8]) -> Result<(Ordinal, Vec<Key>), Refused> {
+    let mut keys = Vec::new();
+    let first = decode_keys_into(raw, &mut keys)?;
+    Ok((first, keys))
+}
+
+fn decode_keys_into(raw: &[u8], keys: &mut Vec<Key>) -> Result<Ordinal, Refused> {
     let mut bytes = open_section(SectionKind::Keys, raw)?;
     let first = bytes.varint_u32()?;
     let count = bytes.count()?;
-    let mut keys = Vec::with_capacity(count.min(bytes.remaining()));
+    keys.reserve(count.min(bytes.remaining()));
     let mut previous = 0u128;
     for _ in 0..count {
         previous = previous.wrapping_add(unzig128(bytes.varint128()?) as u128);
         keys.push(previous);
     }
     bytes.finish("a key block")?;
-    Ok((first, keys))
+    Ok(first)
 }
 
 #[derive(Debug, Default)]
@@ -52,11 +58,12 @@ impl KeyMap {
     }
 
     pub fn add_block(&mut self, raw: &[u8]) -> Result<(), Refused> {
-        let (first, keys) = decode_keys(raw)?;
-        if first as usize != self.keys.len() {
-            return Err(Refused::damaged("a key block", format!("starts at ordinal {first}, not {}", self.keys.len())));
+        let before = self.keys.len();
+        let first = decode_keys_into(raw, &mut self.keys)?;
+        if first as usize != before {
+            self.keys.truncate(before);
+            return Err(Refused::damaged("a key block", format!("starts at ordinal {first}, not {before}")));
         }
-        self.keys.extend_from_slice(&keys);
         self.index = OnceLock::new();
         Ok(())
     }
@@ -75,6 +82,10 @@ impl KeyMap {
 
     pub fn keys(&self) -> &[Key] {
         &self.keys
+    }
+
+    pub fn into_keys(self) -> Vec<Key> {
+        self.keys
     }
 
     pub fn ordinal(&self, key: Key) -> Option<Ordinal> {

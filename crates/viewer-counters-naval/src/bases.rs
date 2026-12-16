@@ -103,7 +103,7 @@ impl std::fmt::Debug for TokenCarry {
 }
 
 fn add_tokens(names: TokenNames<'_>, keys: &TokenKeys, needed: &BTreeSet<&str>, found: &mut BTreeMap<String, Vec<u32>>, several: &mut BTreeMap<u32, String>) {
-    for (token, spelling) in names.iter() {
+    for (token, spelling) in names.iter_matching(keys) {
         let group = keys.keys(spelling);
         if group.is_empty() {
             continue;
@@ -1668,7 +1668,7 @@ pub fn building_tokens(
     let tokens = TokenNames::new(frame)?;
     let mut found: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut refused = BTreeSet::new();
-    for (token, spelling) in tokens.iter() {
+    for (token, spelling) in tokens.iter_matching(keys) {
         let group = keys.keys(spelling);
         let mut named = group
             .iter()

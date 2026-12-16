@@ -359,7 +359,9 @@ pub(super) struct Fold {
     bytes: Vec<u8>,
     present: Vec<u32>,
     held: Vec<bool>,
-    sources: FastMap<Source, Vec<(u32, Order)>>,
+    sources: FastMap<Source, (u32, u32)>,
+    source_arena: Vec<(u32, Order)>,
+    source_dead: usize,
     source_dirty: Vec<Source>,
     source_marked: FastSet<Source>,
     province_dirty: Dirty,
@@ -638,6 +640,8 @@ impl Fold {
         self.present.clear();
         self.held.fill(false);
         self.sources.clear();
+        self.source_arena.clear();
+        self.source_dead = 0;
         self.source_dirty.clear();
         self.source_marked.clear();
         self.province_dirty.clear();
@@ -1255,17 +1259,23 @@ impl Fold {
     ) {
         self.generate(source, reads, frame, bulk, terms, errors);
         if !bulk {
-            for (province, order) in self.sources.remove(&source).unwrap_or_default() {
-                if let Some(held) = self.terms.get_mut(province as usize)
-                    && let Ok(index) = held.binary_search_by(|term| term.order.cmp(&order))
-                {
-                    held.remove(index);
+            if let Some((start, len)) = self.sources.remove(&source) {
+                let range = start as usize..(start + len) as usize;
+                for idx in range {
+                    let (province, order) = self.source_arena[idx];
+                    if let Some(held) = self.terms.get_mut(province as usize)
+                        && let Ok(index) = held.binary_search_by(|term| term.order.cmp(&order))
+                    {
+                        held.remove(index);
+                    }
+                    self.mark_province(province, frame);
                 }
-                self.mark_province(province, frame);
+                self.source_dead += len as usize;
             }
         }
         if !terms.is_empty() {
-            let mut placed = Vec::with_capacity(terms.len());
+            let start = self.source_arena.len() as u32;
+            self.source_arena.reserve(terms.len());
             for &(province, order, action) in terms.iter() {
                 let at = province as usize;
                 if at >= self.terms.len() {
@@ -1283,9 +1293,9 @@ impl Fold {
                     held.insert(index, Term { order, action });
                     self.mark_province(province, frame);
                 }
-                placed.push((province, order));
+                self.source_arena.push((province, order));
             }
-            self.sources.insert(source, placed);
+            self.sources.insert(source, (start, terms.len() as u32));
         }
         if !bulk || !errors.is_empty() {
             let owned = if errors.is_empty() { Vec::new() } else { errors.clone() };
@@ -1529,6 +1539,17 @@ impl Fold {
             self.regenerate(source, &reads, frame, bulk, &mut terms_buf, &mut errors_buf);
         }
         self.source_dirty.drain(..done);
+        if !bulk && self.source_dead > 4096 && self.source_dead * 2 > self.source_arena.len() {
+            let mut next = Vec::with_capacity(self.source_arena.len() - self.source_dead);
+            for range in self.sources.values_mut() {
+                let (old_start, len) = *range;
+                let new_start = next.len() as u32;
+                next.extend_from_slice(&self.source_arena[old_start as usize..(old_start + len) as usize]);
+                *range = (new_start, len);
+            }
+            self.source_arena = next;
+            self.source_dead = 0;
+        }
         if bulk {
             for terms in &mut self.terms {
                 if terms.len() > 1 {
@@ -1565,8 +1586,8 @@ impl Fold {
             + self.terms.iter().map(|terms| terms.capacity() * std::mem::size_of::<Term>()).sum::<usize>()
             + self.bytes.capacity()
             + self.present.len() * 8
-            + self.sources.capacity() * 48
-            + self.sources.values().map(|placed| placed.capacity() * std::mem::size_of::<(u32, Order)>()).sum::<usize>()
+            + self.sources.capacity() * 32
+            + self.source_arena.capacity() * std::mem::size_of::<(u32, Order)>()
             + self.province_dirty.bytes()
             + (self.controller_of.capacity() + self.state_of.capacity()) * 16
             + self.controlled.values().chain(self.states.values()).map(|list| list.capacity() * 4).sum::<usize>()

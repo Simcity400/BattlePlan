@@ -673,6 +673,9 @@ impl<'r> Ctx<'r> {
     fn locate_rest(&self, needs: &mut [Need]) {
         let t_loc_p = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let missing_entries: Vec<usize> = needs.iter().enumerate().filter(|(_, need)| need.entry.is_none()).map(|(at, _)| at).collect();
+        let missing_entries_len = missing_entries.len();
+        let mut prof_pages_decoded = 0usize;
+        let mut prof_pages_fallback = 0usize;
         if !self.inner.threads.spread(missing_entries.len(), self.inner.inline) {
             for at in missing_entries {
                 let need = &mut needs[at];
@@ -724,6 +727,7 @@ impl<'r> Ctx<'r> {
                         .collect()
                 });
                 if !decoded_pages.is_empty() {
+                    prof_pages_decoded = decoded_pages.len();
                     self.inner.cache().insert_many(decoded_pages);
                 }
             }
@@ -809,6 +813,7 @@ impl<'r> Ctx<'r> {
                     (entries, pages)
                 };
                 if !all_new_pages.is_empty() {
+                    prof_pages_fallback = all_new_pages.len();
                     self.inner.cache().insert_many(all_new_pages);
                 }
                 for at in still_missing {
@@ -829,6 +834,21 @@ impl<'r> Ctx<'r> {
             .map(|need| (need.run, need.table))
             .collect();
         if missing_keys.is_empty() {
+            if let (Some(tp), Some(tk)) = (t_loc_p, t_loc_k) {
+                let tot = tp.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 2.0 {
+                    eprintln!(
+                        "[PROF batch-loc] {:.1}ms (pages={:.1}[miss={} dec={} fb={}] keys=0.0[n=0] cache={:.1}M/{:.1}M)",
+                        tot,
+                        tk.duration_since(tp).as_secs_f64() * 1000.0,
+                        missing_entries_len,
+                        prof_pages_decoded,
+                        prof_pages_fallback,
+                        self.inner.cache().held() as f64 / (1024.0 * 1024.0),
+                        self.inner.cache().directory() as f64 / (1024.0 * 1024.0),
+                    );
+                }
+            }
             return;
         }
         missing_keys.sort_unstable();
@@ -864,13 +884,18 @@ impl<'r> Ctx<'r> {
         }
         if let (Some(tp), Some(tk)) = (t_loc_p, t_loc_k) {
             let tot = tp.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 15.0 {
+            if tot >= 2.0 {
                 eprintln!(
-                    "[PROF batch-loc] {:.1}ms (pages={:.1} keys={:.1}[n={}])",
+                    "[PROF batch-loc] {:.1}ms (pages={:.1}[miss={} dec={} fb={}] keys={:.1}[n={}] cache={:.1}M/{:.1}M)",
                     tot,
                     tk.duration_since(tp).as_secs_f64() * 1000.0,
+                    missing_entries_len,
+                    prof_pages_decoded,
+                    prof_pages_fallback,
                     tk.elapsed().as_secs_f64() * 1000.0,
                     resolved.len(),
+                    self.inner.cache().held() as f64 / (1024.0 * 1024.0),
+                    self.inner.cache().directory() as f64 / (1024.0 * 1024.0),
                 );
             }
         }
@@ -1006,12 +1031,20 @@ impl<'r> Ctx<'r> {
                 };
                 est(&b.2).cmp(&est(&a.2))
             });
+            struct CollectOnDrop;
+            impl Drop for CollectOnDrop {
+                fn drop(&mut self) {
+                    engine_allocation::collect();
+                }
+            }
             let lanes = &mut s.lanes;
             self.inner.threads.run(|| {
-                lanes.par_iter_mut().with_max_len(1).for_each(|lane| {
-                    serve(lane);
-                    engine_allocation::collect();
-                });
+                lanes.par_iter_mut().with_max_len(1).for_each_init(
+                    || CollectOnDrop,
+                    |_, lane| {
+                        serve(lane);
+                    },
+                );
             });
         }
         if let Some(t0) = mat_t0 {

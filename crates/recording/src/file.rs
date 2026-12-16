@@ -1590,7 +1590,7 @@ impl Source for File {
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
         let (_, held) = self.table(run, table)?;
-        Ok(self.file.keys(held)?.keys().to_vec())
+        Ok(self.file.keys(held)?.into_keys())
     }
 
     fn lexicon(&self, run: RunId) -> io::Result<Lexicon> {

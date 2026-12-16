@@ -5075,7 +5075,7 @@ impl Viewer {
         self.counter_view.set_mode(&mode);
         if let Some(t0) = hm_t0 {
             let tot = t0.elapsed().as_secs_f64() * 1000.0;
-            if tot >= 12.0 {
+            if tot >= 3.5 {
                 eprintln!(
                     "[PROF hour-misc] {:.1}ms (win={:.1} settle={:.1} upload={:.1} wait_ov={:.1} install={:.1})",
                     tot, hm_window_ms, hm_settle_ms, hm_upload_ms, hm_wait_ov_ms, hm_install_ms

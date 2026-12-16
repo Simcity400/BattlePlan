@@ -382,13 +382,6 @@ impl Prior {
         cell_of(self.kind, self.states[at], self.numbers[at], &self.heap, &self.spans)
     }
 
-    fn push_bytes(&mut self, value: &[u8]) -> i64 {
-        let start = self.heap.len() as u32;
-        self.heap.extend_from_slice(value);
-        self.spans.push((start, value.len() as u32));
-        (self.spans.len() - 1) as i64
-    }
-
     fn compact(&mut self) {
         let live = self.heap.len().saturating_sub(self.dead);
         let mut next_heap = Vec::with_capacity(live);
@@ -491,13 +484,27 @@ impl Prior {
                         cursor += length;
                     }
                 } else {
-                    self.heap.reserve(part.remaining());
-                    self.spans.reserve(held);
+                    let mut total_bytes = 0usize;
+                    let mut value_count = 0usize;
                     for at in start..start + held {
                         if self.states[at] == VALUE {
                             let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
-                            let value = part.raw(length)?;
-                            self.numbers[at] = self.push_bytes(value);
+                            total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
+                            value_count += 1;
+                        }
+                    }
+                    let chunk_bytes = part.raw(total_bytes)?;
+                    let heap_base = self.heap.len() as u32;
+                    self.heap.extend_from_slice(chunk_bytes);
+                    self.spans.reserve(value_count);
+                    let mut cursor = heap_base;
+                    for at in start..start + held {
+                        if self.states[at] == VALUE {
+                            let length = self.numbers[at] as u32;
+                            let span_idx = self.spans.len() as i64;
+                            self.spans.push((cursor, length));
+                            self.numbers[at] = span_idx;
+                            cursor += length;
                         }
                     }
                 }

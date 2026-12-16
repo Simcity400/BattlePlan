@@ -158,6 +158,24 @@ impl<'a> TokenNames<'a> {
                 (token != 0 && !name.contains('\0')).then_some((token, name))
             })
     }
+
+    pub fn iter_matching<'s>(&'s self, keys: &'s TokenKeys) -> impl Iterator<Item = (u32, &'a str)> + 's {
+        self.rows
+            .keys()
+            .zip(self.rows.texts(|row| &row.literal, LITERAL_COLUMN))
+            .filter_map(|(token, literal)| {
+                let token = token as u32;
+                if token == 0 {
+                    return None;
+                }
+                let bytes = literal.ok()?;
+                if !keys.may_match_bytes(bytes) {
+                    return None;
+                }
+                let name = std::str::from_utf8(bytes).ok()?;
+                (!name.contains('\0')).then_some((token, name))
+            })
+    }
     pub fn tokens_of<const N: usize>(&self, keys: [&str; N]) -> [Result<Option<u32>, String>; N] {
         #[derive(Clone, Copy)]
         enum Found {
@@ -293,18 +311,22 @@ impl TokenKeys {
             .filter(|keys| keys.len() > 1)
     }
 
-    pub fn keys(&self, spelling: &str) -> &[String] {
-        let bytes = spelling.as_bytes();
+    #[inline]
+    pub fn may_match_bytes(&self, bytes: &[u8]) -> bool {
         let len = bytes.len();
         if len < self.min_len
             || len > self.max_len
             || (len < 128 && (self.len_mask & (1u128 << len)) == 0)
         {
-            return &[];
+            return false;
         }
-        if let Some(&b) = bytes.first()
-            && !self.first_lower[b.to_ascii_lowercase() as usize]
-        {
+        bytes.first().is_none_or(|&b| self.first_lower[b.to_ascii_lowercase() as usize])
+    }
+
+    pub fn keys(&self, spelling: &str) -> &[String] {
+        let bytes = spelling.as_bytes();
+        let len = bytes.len();
+        if !self.may_match_bytes(bytes) {
             return &[];
         }
         if !bytes.iter().any(u8::is_ascii_uppercase) {

@@ -1238,9 +1238,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         if self.applied != Some(ask.hour) {
             return Exported::Waiting(vec![read]);
         }
+        let mut preasked_tables = false;
         if self.overlay.as_deref().is_some_and(|overlay| overlay.asked()) && self.vision_refused().is_none() {
             self.post_makers();
-            let _ = self.ask_overlay_step(true, ask.next.is_none(), self.export.moved().unwrap_or_default());
+            preasked_tables = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
         }
         match self.settle_makers() {
             Err(error) => return failed(error),
@@ -1266,7 +1267,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         let prof_t3 = prof_t0.map(|_| std::time::Instant::now());
-        match self.overlay_whole(ask.hour) {
+        match self.overlay_whole(ask.hour, preasked_tables) {
             Err(error) => return failed(error),
             Ok(false) => {
                 if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {

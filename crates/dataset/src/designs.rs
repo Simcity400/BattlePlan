@@ -295,6 +295,7 @@ pub(crate) struct SharedDesignCache {
     aux_icons: RwLock<FastMap<VariantIconQuery, Result<Option<Picture>, String>>>,
     aux_cats: RwLock<FastMap<(String, bool), Result<Option<Category>, String>>>,
     inner: [RwLock<SharedDesignInner>; RESOLVED_SHARDS],
+    has_any_resolved: std::sync::atomic::AtomicBool,
 }
 
 fn design_pool() -> &'static rayon::ThreadPool {
@@ -331,6 +332,7 @@ impl SharedDesignCache {
             guard.resolved.clear();
             guard.resolved.shrink_to(0);
         }
+        self.has_any_resolved.store(false, std::sync::atomic::Ordering::Release);
         {
             let mut guard = self.aux_icons.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.clear();
@@ -1481,19 +1483,23 @@ impl Designs {
                                     (variant, fp_opt, query, digest, token, slots, designer_id, owner_id)
                                 })
                                 .collect();
-                            let guards: Vec<_> = cache
-                                .inner
-                                .iter()
-                                .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner))
-                                .collect();
-                            for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in queries {
-                                let guard = &guards[query_shard(&query)];
-                                if guard.matches_names(&this.names)
-                                    && let Some(hit) = guard.resolved.get(&query)
-                                {
-                                    out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
-                                } else {
-                                    missed.push((variant, fp_opt, query, digest, token, slots, designer_id, owner_id));
+                            if !cache.has_any_resolved.load(std::sync::atomic::Ordering::Acquire) {
+                                missed.extend(queries);
+                            } else {
+                                let guards: Vec<_> = cache
+                                    .inner
+                                    .iter()
+                                    .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+                                    .collect();
+                                for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in queries {
+                                    let guard = &guards[query_shard(&query)];
+                                    if guard.matches_names(&this.names)
+                                        && let Some(hit) = guard.resolved.get(&query)
+                                    {
+                                        out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
+                                    } else {
+                                        missed.push((variant, fp_opt, query, digest, token, slots, designer_id, owner_id));
+                                    }
                                 }
                             }
                             (out, missed)
@@ -1823,6 +1829,7 @@ impl Designs {
                                     guard.resolved.entry(query).or_insert(entry);
                                 }
                             });
+                            cache.has_any_resolved.store(true, std::sync::atomic::Ordering::Release);
                         },
                         || {
                             rayon::join(
@@ -2465,6 +2472,7 @@ pub fn warm_design_keys(names: &Arc<Names>, definitions: &Definitions, keys: &[N
                         guard.resolved.entry(query).or_insert(entry);
                     }
                 });
+                cache.has_any_resolved.store(true, std::sync::atomic::Ordering::Release);
             },
             || {
                 rayon::join(
