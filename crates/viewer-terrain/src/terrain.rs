@@ -58,7 +58,7 @@ pub fn blocks(camera: Camera, viewport: [u32; 2]) -> Vec<Block> {
     }
     let copies = wrap_copies(camera, viewport);
     let planes = camera.frustum_planes(viewport);
-    let steps = steps_for_viewport([columns, rows], camera.eye(), &copies, viewport, map);
+    let steps = steps([columns, rows], camera.eye(), &copies);
     let level = |row: usize, column: usize| steps[row * columns + column];
     let mut out = Vec::new();
     for offset in copies {
@@ -93,18 +93,21 @@ pub fn blocks(camera: Camera, viewport: [u32; 2]) -> Vec<Block> {
     out
 }
 
-fn steps_for_viewport(
-    blocks: [usize; 2],
-    eye: [f32; 3],
-    copies: &[f32],
-    _viewport: [u32; 2],
-    _map: [u32; 2],
-) -> Vec<u8> {
-    steps(blocks, eye, copies)
+fn steps(blocks: [usize; 2], eye: [f32; 3], copies: &[f32]) -> Vec<u8> {
+    steps_with_distances(blocks, eye, copies, &LOD_DISTANCES[..levels(blocks)])
 }
 
-fn steps(blocks: [usize; 2], eye: [f32; 3], copies: &[f32]) -> Vec<u8> {
-    steps_with_distances(blocks, eye, copies, &LOD_DISTANCES)
+fn levels(blocks: [usize; 2]) -> usize {
+    blocks
+        .into_iter()
+        .map(|count| match count {
+            _ if count.is_multiple_of(16) => 4,
+            _ if count.is_multiple_of(8) => 3,
+            _ if count.is_multiple_of(4) => 2,
+            _ => 1,
+        })
+        .min()
+        .unwrap_or(1)
 }
 
 fn steps_with_distances(blocks: [usize; 2], eye: [f32; 3], copies: &[f32], distances: &[f32]) -> Vec<u8> {
@@ -305,17 +308,39 @@ mod tests {
         let steps = steps(blocks, [0.0, TERRAIN_TOP, 0.0], &[0.0]);
         assert_eq!(steps[0], 0, "the block under the eye draws every cell");
         let at = |column: usize, row: usize| steps[row * blocks[0] + column];
-        assert_eq!(at(blocks[0] / 2, blocks[1] / 2), LOD_DISTANCES.len() as u8);
-        for row in 0..16.min(blocks[1]) {
-            for column in 0..16 {
-                assert!(at(column, row) < LOD_DISTANCES.len() as u8, "{column} {row}");
+        let coarsest = levels(blocks) as u8;
+        assert_eq!(at(blocks[0] / 2, blocks[1] / 2), coarsest);
+        for row in 0..8.min(blocks[1]) {
+            for column in 0..8 {
+                assert!(at(column, row) < coarsest, "{column} {row}");
             }
         }
         let mut coarsest = 0;
-        for group in 0..blocks[0] / 16 {
-            let step = at(group * 16, 0);
+        for group in 0..blocks[0] / 8 {
+            let step = at(group * 8, 0);
             assert!(step >= coarsest, "{group}: {step} after {coarsest}");
             coarsest = step;
+        }
+    }
+
+    #[test]
+    fn the_map_size_limits_the_coarsest_step_as_the_game_does() {
+        for ([width, height], coarsest) in [
+            ([5632, 2048], 8),
+            ([5632, 2304], 4),
+            ([5120, 2560], 8),
+            ([4096, 2048], 16),
+            ([64 * 18, 64 * 16], 2),
+            ([64 * 15, 64 * 16], 2),
+        ] {
+            let blocks = [width as usize / 64, height as usize / 64];
+            let eye = [width as f32 * 0.5, 3000.0, height as f32 * 0.5];
+            let steps = steps(blocks, eye, &[0.0]);
+            assert!(
+                steps.iter().all(|&level| 1 << level == coarsest),
+                "{width}x{height}: {:?}",
+                steps.iter().max()
+            );
         }
     }
 
@@ -323,12 +348,9 @@ mod tests {
     fn the_whole_map_view_draws_the_games_coarsest_step() {
         let camera = map_camera([2816.0, 1024.0], 3000.0);
         let drawn = blocks(camera, [2560, 1440]);
-        assert!(
-            drawn.iter().all(|block| block.step == 1 << LOD_DISTANCES.len()),
-            "{drawn:?}"
-        );
+        assert!(drawn.iter().all(|block| block.step == 8), "{drawn:?}");
         let quads = Cover::Blocks(drawn).quads();
-        assert!((20_000..80_000).contains(&quads), "{quads} quads");
+        assert!((100_000..200_000).contains(&quads), "{quads} quads");
     }
 
     #[test]
@@ -420,16 +442,10 @@ mod tests {
     }
 
     #[test]
-    fn steps_for_viewport_preserves_full_terrain_detail_at_every_viewport_size() {
-        let copies = [0.0];
+    fn each_map_is_covered_once_by_aligned_blocks() {
         for map in [[5632, 2048], [5120, 2560], [5632, 2304]] {
             let blocks = map.map(|side| (side / SIDE) as usize);
             let eye = [map[0] as f32 * 0.5, 3000.0, map[1] as f32 * 0.5];
-            let full = steps(blocks, eye, &copies);
-            assert_eq!(full.len(), blocks[0] * blocks[1]);
-            assert_eq!(steps_for_viewport(blocks, eye, &copies, [1920, 1080], map), full);
-            assert_eq!(steps_for_viewport(blocks, eye, &copies, [1280, 720], map), full);
-            assert_eq!(steps_for_viewport(blocks, eye, &copies, [415, 214], map), full);
             let mut camera = map_camera([eye[0], eye[2]], 3000.0);
             camera.map = MapSize { width: map[0], height: map[1] };
             let Cover::Blocks(drawn) = cover_for(camera, [2560, 1440]) else {
