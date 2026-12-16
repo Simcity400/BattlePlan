@@ -242,6 +242,7 @@ pub struct Stockpile {
 #[derive(Clone)]
 enum Classified {
     NoConvoyCategory,
+    Known { convoys: Vec<u32> },
     Read { convoys: Vec<u32>, read: Vec<u32> },
 }
 
@@ -249,12 +250,16 @@ impl Classified {
     fn convoys(&self) -> &[u32] {
         match self {
             Classified::NoConvoyCategory => &[],
-            Classified::Read { convoys, .. } => convoys,
+            Classified::Known { convoys } | Classified::Read { convoys, .. } => convoys,
         }
     }
 
     fn unresolved(&self, token: u32) -> bool {
-        matches!(self, Classified::Read { read, .. } if token != 0 && read.binary_search(&token).is_err())
+        match self {
+            Classified::NoConvoyCategory => false,
+            Classified::Known { .. } => token != 0,
+            Classified::Read { read, .. } => token != 0 && read.binary_search(&token).is_err(),
+        }
     }
 }
 
@@ -296,6 +301,23 @@ impl Stockpile {
     }
 
     fn classify(&self, lexical: &dataset::fold::In<'_>, mask: u64) -> Convoys {
+        match self.definitions.equipment_archetypes_in_category("convoy") {
+            Err(why) => return Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
+            Ok(Some(names)) => {
+                let mut convoys = Vec::new();
+                if !names.is_empty() {
+                    for (row, token) in lexical.rows() {
+                        let Ok(token) = u32::try_from(token) else { continue };
+                        let Some(literal) = lexical.text(self.fields.literal, row) else { continue };
+                        if names.iter().any(|name| name.as_bytes() == literal) {
+                            convoys.push(token);
+                        }
+                    }
+                }
+                return Ok(Classified::Known { convoys });
+            }
+            Ok(None) => {}
+        }
         let mut convoys = Vec::new();
         let mut read = Vec::new();
         let mut unread = None;

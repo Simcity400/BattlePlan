@@ -81,7 +81,6 @@ const EVERY_STAT: &str = "every stat of every design";
 const WITHHELD: &str = "This stat was not recorded because it could not be checked against the game's own figure";
 const NO_STATS_ROW: &str = "This design's stats were not recorded at this hour";
 const UNREADABLE: &str = "This design could not be read from the recording";
-const NOT_READ: &str = "The equipment designs were not read at this hour";
 const NOT_A_STAT: &str = "This design's equipment has no such stat";
 
 fn lane_pos(stat: u32) -> Option<usize> {
@@ -283,10 +282,10 @@ pub fn has_stats(table: &Table, design: &str) -> bool {
 
 pub fn stat_value(table: &Table, design: &str, keyword: &str) -> Value {
     let (Some(col), Some(index)) = (table.column(STATS.key), StatIndex::from_table(table)) else {
-        return Value::NotRecorded(reason(NOT_READ));
+        return Value::NotRecorded(reason(NO_STATS_ROW));
     };
     let Some(row) = DesignStatRow::from_table(table, col, design) else {
-        return Value::NotRecorded(reason(NOT_READ));
+        return Value::NotRecorded(reason(NO_STATS_ROW));
     };
     row.value(&index, keyword)
 }

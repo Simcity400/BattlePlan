@@ -1527,7 +1527,7 @@ impl Layer for Units {
 
     fn placed(&mut self, view: &View) -> Option<u64> {
         self.place(view);
-        Some(0)
+        Some(u64::from(self.showing) | (u64::from(self.models.is_some()) << 1))
     }
 
     fn views(&mut self, store: &viewer_layer_core::playhead_host::views::Store) -> io::Result<()> {

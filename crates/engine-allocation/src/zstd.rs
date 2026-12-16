@@ -368,57 +368,6 @@ impl Decompressor {
         }
     }
 
-    /// Streams decompressed bytes into `out` until either `max_needed` new bytes have been
-    /// written or the frame ends, then resets the session so subsequent calls start fresh.
-    pub fn decompress_prefix_append(
-        &mut self,
-        src: &[u8],
-        max_needed: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<usize, Error> {
-        let at = out.len();
-        let target = max_needed.min(out.capacity() - at);
-        if target == 0 {
-            return Ok(0);
-        }
-        self.reset()?;
-        let mut input = ZSTD_inBuffer {
-            src: src.as_ptr().cast(),
-            size: src.len(),
-            pos: 0,
-        };
-        let mut output = ZSTD_outBuffer {
-            dst: unsafe { out.as_mut_ptr().add(at).cast() },
-            size: target,
-            pos: 0,
-        };
-        let mut res = Ok(());
-        while output.pos < target && input.pos < input.size {
-            let prev_in = input.pos;
-            let prev_out = output.pos;
-            // SAFETY: input/output buffers stay valid for the duration of the call;
-            // output points into `out`'s spare capacity up to `target`.
-            match checked(unsafe {
-                zstd_sys::ZSTD_decompressStream(self.0.as_ptr(), &mut output, &mut input)
-            }) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if input.pos == prev_in && output.pos == prev_out {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    res = Err(err);
-                    break;
-                }
-            }
-        }
-        let _ = self.reset();
-        res?;
-        unsafe { out.set_len(at + output.pos) };
-        Ok(output.pos)
-    }
-
     pub fn decompress_append_prefixed(
         &mut self,
         prefix: &[u8],
