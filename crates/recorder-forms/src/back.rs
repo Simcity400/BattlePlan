@@ -2187,8 +2187,7 @@ impl FormedRead {
             }
             (rows_plain, rows_arc, varying)
         };
-        let row_cap = if has_finish { rows_out_plain.len() } else { rows_out_arc.len() };
-        let mut table = Table::with_capacity(columns, row_cap);
+        let mut table = Table::new(columns);
         let (by_key, slots) = if let Some(finish) = finish {
             let mut plain = rows_out_plain;
             finish(table.columns(), &mut plain);

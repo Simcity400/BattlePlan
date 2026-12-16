@@ -338,7 +338,6 @@ pub struct Decoded {
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
-    state_names: Loaded<BTreeMap<u32, Result<String, String>>>,
     temperature: Loaded<Arc<replay_data::temperature::Content>>,
 }
 
@@ -392,7 +391,6 @@ impl Decoded {
             || self.province_regions.get().is_some()
             || self.province_states.get().is_some()
             || self.province_terrains.get().is_some()
-            || self.state_names.get().is_some()
             || self.temperature.get().is_some()
     }
 
@@ -1325,19 +1323,8 @@ impl Decoded {
         Ok(terrain.category(name.as_bytes()).map(|at| Terrain { minimum_seazone_dominance: terrain.categories[at].minimum_seazone_dominance }))
     }
 
-    fn state_names(&self, from: &dyn Holder) -> Result<&BTreeMap<u32, Result<String, String>>, String> {
-        loaded(from, &self.state_names, || {
-            let layers = from.layers()?;
-            content_reader_states::states::read_names(&layers)
-                .map_err(|error| format!("The recording's state definitions are unreadable: {error}"))
-        })
-    }
-
     pub fn state(&self, from: &dyn Holder, id: u32) -> Result<Option<State>, String> {
-        if let Some(Ok(states)) = self.states.get() {
-            return Ok(states.get(id).map(|state| State { name_key: state.name_key.clone() }));
-        }
-        Ok(self.state_names(from)?.get(&id).map(|name_key| State { name_key: name_key.clone() }))
+        Ok(self.states(from)?.get(id).map(|state| State { name_key: state.name_key.clone() }))
     }
 
     pub fn building(&self, from: &dyn Holder, token: &str) -> Result<Option<Building>, String> {

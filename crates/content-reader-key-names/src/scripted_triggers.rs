@@ -68,14 +68,6 @@ fn read_all_names(triggers: &mut ScriptedTriggers, layers: &ResolvedLayers) -> i
     Ok(())
 }
 
-/// Exact fast scanner for top-level `key = { ... }` names in scripted_triggers / scripted_effects files.
-/// Returns `None` on any unusual construct (`@` variables, quoted keys, non-`=` operators, non-block values,
-/// unbalanced braces) so the caller falls back to `native::read` with zero behavioural difference.
-pub(crate) fn fast_top_level_names(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
-    let spans = fast_top_level_spans(bytes)?;
-    Some(spans.into_iter().map(|(kf, orig, _, _)| (kf, orig)).collect())
-}
-
 /// Exact fast scanner for top-level `key = { ... }` entries with their exact byte spans in `bytes`.
 /// Returns `None` on any `@` anywhere in the file or any unusual top-level syntax so the caller
 /// falls back to `native::read` with zero behavioural difference.

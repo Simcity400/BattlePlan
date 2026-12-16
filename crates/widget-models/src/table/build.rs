@@ -798,10 +798,9 @@ impl TableBuilder {
         let TableBuilder { hour, mut spec, columns, looks, absent, rows, log, dropped, .. } = self;
         let branches: HashSet<RowKey> = rows.iter().filter_map(|p| p.info.parent.clone()).collect();
         let mut built: Vec<(RowKey, Vec<TableCell>)> = Vec::with_capacity(rows.len());
-        let has_branches = !branches.is_empty();
         for p in rows {
             let mut info = p.info;
-            if has_branches && branches.contains(&p.key) {
+            if branches.contains(&p.key) {
                 info.branch = true;
             }
             let mut cells = Vec::with_capacity(columns.len());
@@ -828,7 +827,7 @@ impl TableBuilder {
         spec.looks = looks.into();
         let store = match log {
             None => {
-                let mut t = Table::with_capacity(columns, built.len());
+                let mut t = Table::new(columns);
                 for (k, cells) in built {
                     t.push(k.clone(), cells).map_err(|e| table_error(e, k))?;
                 }

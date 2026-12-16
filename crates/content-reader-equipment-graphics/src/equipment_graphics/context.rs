@@ -51,46 +51,6 @@ impl Content {
             .ok_or_else(|| format!("capital state {state} is absent from content"))
     }
 
-    pub fn load_fast(
-        layers: &ResolvedLayers,
-        default_map: &DefaultMap,
-    ) -> io::Result<Self> {
-        let continents = continent_names(&layers.read(&default_map.file("continent")?)?)?;
-        let def_bytes = layers.read(&default_map.file("definitions")?)?;
-        let rows = crate::map::definition_rows(&def_bytes)?;
-        let max_id = rows.iter().map(|r| usize::from(r.id)).max().unwrap_or(0);
-        let mut province_continent = vec![0u8; max_id + 1];
-        let mut coastal = vec![false; max_id + 1];
-        for row in &rows {
-            let id = usize::from(row.id);
-            province_continent[id] = row.continent;
-            if row.coastal && row.kind() != Some(crate::map::ProvinceKind::Sea) {
-                coastal[id] = true;
-            }
-        }
-        let state_provinces = states::read_provinces(layers, u32::MAX)?;
-        let mut continent_by_state = BTreeMap::new();
-        for (id, provs) in state_provinces {
-            let mut chosen = None;
-            for province in provs {
-                let p = province as usize;
-                if p < province_continent.len() {
-                    if chosen.is_none()
-                        && let Some(index) = province_continent[p].checked_sub(1)
-                        && let Some(name) = continents.get(usize::from(index))
-                    {
-                        chosen = Some(name.clone());
-                    }
-                    if coastal[p] {
-                        break;
-                    }
-                }
-            }
-            continent_by_state.insert(id, chosen);
-        }
-        Ok(Self { continent_by_state })
-    }
-
     pub fn load(
         layers: &ResolvedLayers,
         default_map: &DefaultMap,

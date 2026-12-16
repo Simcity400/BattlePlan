@@ -301,7 +301,9 @@ impl LazyGeography {
                     let key = hasher.finish();
                     layers
                         .cached_serde_lazy("equipment-graphics", "context", 1, key, |layers| {
-                            equipment_graphics::context::Content::load_fast(layers, default_map)
+                            let provinces = content_reader_map::map::load_definitions(layers)?;
+                            let defines = crate::catalogue::defines_for_layers(layers)?;
+                            equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
                         })
                         .map_err(|e| e.to_string())
                 })
