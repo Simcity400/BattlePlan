@@ -585,12 +585,17 @@ mod tests {
     #[test]
     fn the_pointer_wraps_across_and_holds_down_the_picture() {
         let image = [100, 50, 268, 97];
-        assert_eq!(world_point([234.0, 98.5], image, MAP)[0], 5632.0 * 0.5);
-        let wrapped = world_point([90.0, 60.0], image, MAP);
-        assert!((wrapped[0] - 5632.0 * (1.0 - 10.0 / 268.0)).abs() < 0.01);
-        assert_eq!(world_point([150.0, 0.0], image, MAP)[1], 2048.0);
-        assert_eq!(world_point([150.0, 400.0], image, MAP)[1], 0.0);
-        assert_eq!(world_point([150.0, 50.0], image, MAP)[1], 2048.0);
+        for map in [MAP, [5120, 2560], [5632, 2304]] {
+            let [width, height] = map.map(|side| side as f32);
+            assert_eq!(world_point([234.0, 98.5], image, map)[0], width * 0.5);
+            let wrapped = world_point([90.0, 60.0], image, map);
+            assert!((wrapped[0] - width * (1.0 - 10.0 / 268.0)).abs() < 0.01);
+            assert_eq!(world_point([150.0, 0.0], image, map)[1], height);
+            assert_eq!(world_point([150.0, 400.0], image, map)[1], 0.0);
+            assert_eq!(world_point([150.0, 50.0], image, map)[1], height);
+            let middle = world_point([234.0, 98.0], image, map)[1];
+            assert!((middle - height * (1.0 - 48.0 / 97.0)).abs() < 0.01);
+        }
     }
 
     #[test]
