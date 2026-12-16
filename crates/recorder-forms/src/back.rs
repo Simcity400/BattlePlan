@@ -1808,6 +1808,12 @@ enum RowUpdate {
     Dead,
 }
 
+#[derive(Clone, Copy)]
+pub enum CountriesSource<'a> {
+    Ready(Option<&'a State>),
+    Lazy(&'a (dyn Fn() -> Option<Arc<State>> + Sync)),
+}
+
 impl FormedRead {
     pub fn unchanged_since(&self, hour: i32) -> bool {
         (self.hour == hour) || (self.cells.unchanged_since(hour) && self.attrs.unchanged_since(hour))
@@ -1845,6 +1851,10 @@ impl FormedRead {
     }
 
     pub fn assemble_with_cache(self, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, FormCache, Standing), Refusal> {
+        self.assemble_with_cache_lazy(reader, run, CountriesSource::Ready(countries), facts)
+    }
+
+    pub fn assemble_with_cache_lazy(self, reader: &Reader, run: RunId, countries: CountriesSource<'_>, facts: &Facts) -> Result<(Arc<State>, FormCache, Standing), Refusal> {
         let prof_t0 = std::time::Instant::now();
         let name = self.registration.name();
         let text = |id: u32| reader.text(run, StringId(id));
@@ -1900,16 +1910,150 @@ impl FormedRead {
         }
         let prof_after_sort = std::time::Instant::now();
         let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| copies_countries(self.decl, self.registration))).collect();
-        let lookup = match (named.iter().any(Option::is_some) || self.naming.is_some_and(Naming::needs_countries), countries) {
-            (false, _) => None,
-            (true, Some(countries)) => Some(Countries::of(countries)),
-            (true, None) => return Err(refused(NAMES_UNRESOLVED, format!("{name}: who held each country at the hour was not read"))),
-        };
         let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
         let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
         let raw_shard = raw_cache_ds.map(|ds| facts.resolved.raw_shard(ds));
         let last_rows_resolved = ordered.len() as u64;
+        // Pre-warm design and MIO keys before touching `countries` so cold formed tables
+        // overlap unpacking and warming completely with `world.countries`.
+        let sample_indices: Vec<usize> = if ordered.len() >= 64
+            && let Some(shard) = &raw_shard
+            && cache_mode != RawCacheMode::None
+        {
+            let is_lc = cache_mode == RawCacheMode::LeaderCareer;
+            let sample_indices: Vec<usize> = if ordered.len() >= 4_096 {
+                let ordered_ref = &ordered;
+                let scan_chunk = ordered.len().div_ceil(12).max(512);
+                let ranges: Vec<(usize, usize)> = (0..ordered.len())
+                    .step_by(scan_chunk)
+                    .map(|s| (s, (s + scan_chunk).min(ordered.len())))
+                    .collect();
+                let per_chunk = reader.spread(ranges, |(start, end)| {
+                    let guard = shard.read();
+                    let mut local_seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                        std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                    let mut out: Vec<usize> = Vec::new();
+                    for idx in start..end {
+                        if let Some(raw) = ordered_ref[idx].4.as_deref()
+                            && !(is_lc
+                                && raw.len() >= 4
+                                && raw[0] == 5
+                                && raw[1] < 128
+                                && raw[2] == 0
+                                && raw[3] == 0)
+                            && local_seen.insert(raw)
+                            && guard.get(raw).is_none()
+                        {
+                            out.push(idx);
+                        }
+                    }
+                    out
+                });
+                let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                    std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                let mut merged: Vec<usize> = Vec::new();
+                for chunk in per_chunk {
+                    for idx in chunk {
+                        if let Some(raw) = ordered[idx].4.as_deref() && seen.insert(raw) {
+                            merged.push(idx);
+                        }
+                    }
+                }
+                merged
+            } else {
+                let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
+                    std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                let mut sample_indices: Vec<usize> = Vec::new();
+                let guard = shard.read();
+                for (idx, (_, _, _, _, raw_name_key)) in ordered.iter().enumerate() {
+                    if let Some(raw) = raw_name_key.as_deref()
+                        && !(is_lc
+                            && raw.len() >= 4
+                            && raw[0] == 5
+                            && raw[1] < 128
+                            && raw[2] == 0
+                            && raw[3] == 0)
+                        && seen.insert(raw)
+                        && guard.get(raw).is_none()
+                    {
+                        sample_indices.push(idx);
+                    }
+                }
+                sample_indices
+            };
+            if !sample_indices.is_empty() && matches!(name, "production.lines" | "production.produced-models" | "economy.licence-totals") {
+                let mut design_keys: Vec<NameKey> = Vec::with_capacity(sample_indices.len());
+                let mut mio_keys: Vec<NameKey> = Vec::new();
+                let mut seen_mio: std::collections::HashSet<NameKey, crate::chain::FastHash> = std::collections::HashSet::with_hasher(crate::chain::FastHash);
+                for &idx in &sample_indices {
+                    if let Some(raw) = ordered[idx].4.as_deref()
+                        && let Ok(decoded) = NameKey::of(raw)
+                    {
+                        match name {
+                            "production.lines" => {
+                                if let [design, mio] = decoded.list() {
+                                    design_keys.push(design.clone());
+                                    if !matches!(mio, NameKey::Code(_)) && seen_mio.insert(mio.clone()) {
+                                        mio_keys.push(mio.clone());
+                                    }
+                                }
+                            }
+                            "production.produced-models" => {
+                                if let [design, _, ..] = decoded.list() {
+                                    design_keys.push(design.clone());
+                                }
+                            }
+                            "economy.licence-totals" => {
+                                design_keys.push(decoded);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let t_warm0 = (name == "production.lines" && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some()).then(std::time::Instant::now);
+                if mio_keys.is_empty() {
+                    dataset::designs::warm_design_keys(&facts.names, &facts.definitions, &design_keys);
+                } else {
+                    std::thread::scope(|scope| {
+                        let hour = self.hour;
+                        let mio_ref = &mio_keys;
+                        let t_mio = scope.spawn(move || {
+                            let t0 = t_warm0.map(|_| std::time::Instant::now());
+                            native_production::lines::warm_mio_keys(facts, mio_ref, hour);
+                            t0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
+                        });
+                        let td0 = t_warm0.map(|_| std::time::Instant::now());
+                        dataset::designs::warm_design_keys(&facts.names, &facts.definitions, &design_keys);
+                        let d_ms = td0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                        let m_ms = t_mio.join().unwrap_or(0.0);
+                        if let Some(tw) = t_warm0 {
+                            eprintln!(
+                                "[PROF lines-warm] {:.1}ms (designs={:.1} mio={:.1} n_d={} n_m={})",
+                                tw.elapsed().as_secs_f64() * 1000.0, d_ms, m_ms, design_keys.len(), mio_keys.len()
+                            );
+                        }
+                    });
+                }
+            }
+            sample_indices
+        } else {
+            Vec::new()
+        };
+        let needs_lookup = named.iter().any(Option::is_some) || self.naming.is_some_and(Naming::needs_countries);
+        let lazy_countries_arc: Option<Arc<State>> = match (needs_lookup, countries) {
+            (true, CountriesSource::Lazy(get)) => get(),
+            _ => None,
+        };
+        let countries_ref: Option<&State> = match countries {
+            CountriesSource::Ready(c) => c,
+            CountriesSource::Lazy(_) => lazy_countries_arc.as_deref(),
+        };
+        let lookup = match (needs_lookup, countries_ref) {
+            (false, _) => None,
+            (true, Some(countries)) => Some(Countries::of(countries)),
+            (true, None) => return Err(refused(NAMES_UNRESOLVED, format!("{name}: who held each country at the hour was not read"))),
+        };
         let ctx = ResolveCtx {
             name,
             hour: self.hour,
@@ -1923,141 +2067,31 @@ impl FormedRead {
         let finish = crate::named::finish_of(name);
         let has_finish = finish.is_some();
         let (rows_out_plain, rows_out_arc, varying) = if ordered.len() >= 64 {
-            // When resolving a large cold form backed by a raw cache shard (e.g. land.leader-career
-            // with 19k rows sharing ~100-500 distinct trait/leader keys), pre-warm the unique
-            // raw_name_key entries once in parallel so the 12 worker threads don't redundantly
-            // resolve the same keys independently.
             if let Some(shard) = &raw_shard
-                && ctx.cache_mode != RawCacheMode::None
+                && !sample_indices.is_empty()
+                && sample_indices.len() * 2 <= ordered.len()
             {
-                let is_lc = ctx.cache_mode == RawCacheMode::LeaderCareer;
-                let sample_indices: Vec<usize> = if ordered.len() >= 4_096 {
-                    let ordered_ref = &ordered;
-                    let scan_chunk = ordered.len().div_ceil(12).max(512);
-                    let ranges: Vec<(usize, usize)> = (0..ordered.len())
-                        .step_by(scan_chunk)
-                        .map(|s| (s, (s + scan_chunk).min(ordered.len())))
-                        .collect();
-                    let per_chunk = reader.spread(ranges, |(start, end)| {
-                        let guard = shard.read();
-                        let mut local_seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
-                            std::collections::HashSet::with_hasher(crate::chain::FastHash);
-                        let mut out: Vec<usize> = Vec::new();
-                        for idx in start..end {
-                            if let Some(raw) = ordered_ref[idx].4.as_deref()
-                                && !(is_lc
-                                    && raw.len() >= 4
-                                    && raw[0] == 5
-                                    && raw[1] < 128
-                                    && raw[2] == 0
-                                    && raw[3] == 0)
-                                && local_seen.insert(raw)
-                                && guard.get(raw).is_none()
-                            {
-                                out.push(idx);
-                            }
-                        }
-                        out
-                    });
-                    let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
-                        std::collections::HashSet::with_hasher(crate::chain::FastHash);
-                    let mut merged: Vec<usize> = Vec::new();
-                    for chunk in per_chunk {
-                        for idx in chunk {
-                            if let Some(raw) = ordered[idx].4.as_deref() && seen.insert(raw) {
-                                merged.push(idx);
-                            }
+                let ordered_ref = &ordered;
+                let warm_chunk = sample_indices.len().div_ceil(12).max(16);
+                let warm_chunks: Vec<Vec<usize>> = sample_indices.chunks(warm_chunk).map(|c| c.to_vec()).collect();
+                let warmed = reader.spread(warm_chunks, |idxs| -> Result<Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>, Refusal> {
+                    let raw_guard = Some(shard.read());
+                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+                    let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::with_capacity(idxs.len());
+                    for idx in idxs {
+                        let (_, _, key_opt, held, raw_name_key) = &ordered_ref[idx];
+                        if let Some(key) = key_opt.as_ref() {
+                            let mut cells = held.clone();
+                            let _ = resolve_one_row(&ctx, key, &mut cells, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)?;
                         }
                     }
-                    merged
-                } else {
-                    let mut seen: std::collections::HashSet<&[u8], crate::chain::FastHash> =
-                        std::collections::HashSet::with_hasher(crate::chain::FastHash);
-                    let mut sample_indices: Vec<usize> = Vec::new();
-                    let guard = shard.read();
-                    for (idx, (_, _, _, _, raw_name_key)) in ordered.iter().enumerate() {
-                        if let Some(raw) = raw_name_key.as_deref()
-                            && !(is_lc
-                                && raw.len() >= 4
-                                && raw[0] == 5
-                                && raw[1] < 128
-                                && raw[2] == 0
-                                && raw[3] == 0)
-                            && seen.insert(raw)
-                            && guard.get(raw).is_none()
-                        {
-                            sample_indices.push(idx);
-                        }
-                    }
-                    sample_indices
-                };
-                if !sample_indices.is_empty() && matches!(name, "production.lines" | "production.produced-models" | "economy.licence-totals") {
-                    let mut design_keys: Vec<NameKey> = Vec::with_capacity(sample_indices.len());
-                    let mut mio_keys: Vec<NameKey> = Vec::new();
-                    let mut seen_mio: std::collections::HashSet<NameKey, crate::chain::FastHash> = std::collections::HashSet::with_hasher(crate::chain::FastHash);
-                    for &idx in &sample_indices {
-                        if let Some(raw) = ordered[idx].4.as_deref()
-                            && let Ok(decoded) = NameKey::of(raw)
-                        {
-                            match name {
-                                "production.lines" => {
-                                    if let [design, mio] = decoded.list() {
-                                        design_keys.push(design.clone());
-                                        if !matches!(mio, NameKey::Code(_)) && seen_mio.insert(mio.clone()) {
-                                            mio_keys.push(mio.clone());
-                                        }
-                                    }
-                                }
-                                "production.produced-models" => {
-                                    if let [design, _, ..] = decoded.list() {
-                                        design_keys.push(design.clone());
-                                    }
-                                }
-                                "economy.licence-totals" => {
-                                    design_keys.push(decoded);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    if mio_keys.is_empty() {
-                        dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);
-                    } else {
-                        std::thread::scope(|scope| {
-                            let facts = &ctx.facts;
-                            let hour = ctx.hour;
-                            let mio_ref = &mio_keys;
-                            let t_mio = scope.spawn(move || {
-                                native_production::lines::warm_mio_keys(facts, mio_ref, hour);
-                            });
-                            dataset::designs::warm_design_keys(&ctx.facts.names, &ctx.facts.definitions, &design_keys);
-                            let _ = t_mio.join();
-                        });
-                    }
+                    Ok(pending)
+                });
+                let mut all_warmed: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                for part in warmed {
+                    all_warmed.extend(part?);
                 }
-                if !sample_indices.is_empty() && (ctx.cache_mode == RawCacheMode::ProductionLines || sample_indices.len() * 2 <= ordered.len()) {
-                    let ordered_ref = &ordered;
-                    let warm_chunk = sample_indices.len().div_ceil(12).max(16);
-                    let warm_chunks: Vec<Vec<usize>> = sample_indices.chunks(warm_chunk).map(|c| c.to_vec()).collect();
-                    let warmed = reader.spread(warm_chunks, |idxs| -> Result<Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>, Refusal> {
-                        let raw_guard = Some(shard.read());
-                        let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
-                        let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::with_capacity(idxs.len());
-                        for idx in idxs {
-                            let (_, _, key_opt, held, raw_name_key) = &ordered_ref[idx];
-                            if let Some(key) = key_opt.as_ref() {
-                                let mut cells = held.clone();
-                                let _ = resolve_one_row(&ctx, key, &mut cells, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)?;
-                            }
-                        }
-                        Ok(pending)
-                    });
-                    let mut all_warmed: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
-                    for part in warmed {
-                        all_warmed.extend(part?);
-                    }
-                    shard.insert_batch(all_warmed);
-                }
+                shard.insert_batch(all_warmed);
             }
             let chunk_size = ordered.len().div_ceil(12).max(32);
             let n_chunks = ordered.len().div_ceil(chunk_size);
@@ -2167,21 +2201,71 @@ impl FormedRead {
         let prof_after_resolve = std::time::Instant::now();
         let row_cap = if has_finish { rows_out_plain.len() } else { rows_out_arc.len() };
         let mut table = Table::with_capacity(columns, row_cap);
-        let mut by_key: HashMap<Key, (u64, usize), crate::chain::FastHash> = HashMap::with_capacity_and_hasher(rows_out_arc.len(), crate::chain::FastHash);
-        let mut slots: Vec<(Key, u64)> = Vec::with_capacity(rows_out_arc.len());
-        if let Some(finish) = finish {
+        let (by_key, slots) = if let Some(finish) = finish {
             let mut plain = rows_out_plain;
             finish(table.columns(), &mut plain);
             for (key, held) in plain {
                 table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
             }
+            (HashMap::with_hasher(crate::chain::FastHash), Vec::new())
+        } else if rows_out_arc.len() >= 2048 {
+            let mut slots: Vec<(Key, u64)> = Vec::with_capacity(rows_out_arc.len());
+            for &(form_key, rank, ..) in &rows_out_arc {
+                slots.push((form_key, rank));
+            }
+            let slots_ref = &slots;
+            let (mut by_key, table_res) = std::thread::scope(|scope| {
+                let t_keys = scope.spawn(move || {
+                    let mut map: HashMap<Key, (u64, usize), crate::chain::FastHash> =
+                        HashMap::with_capacity_and_hasher(slots_ref.len(), crate::chain::FastHash);
+                    for (at, &(form_key, rank)) in slots_ref.iter().enumerate() {
+                        map.insert(form_key, (rank, at));
+                    }
+                    map
+                });
+                let mut pushed_ats: Vec<usize> = Vec::new();
+                let mut dense_ok = true;
+                for (expected, (_, _, key, held)) in rows_out_arc.into_iter().enumerate() {
+                    let at = match table.push(key, held) {
+                        Ok(at) => at,
+                        Err(why) => {
+                            let _ = t_keys.join();
+                            return (HashMap::with_hasher(crate::chain::FastHash), Err(damaged(name, format!("{why:?}"))));
+                        }
+                    };
+                    if at != expected {
+                        if dense_ok {
+                            dense_ok = false;
+                            pushed_ats.reserve(slots_ref.len());
+                            pushed_ats.extend(0..expected);
+                        }
+                    }
+                    if !dense_ok {
+                        pushed_ats.push(at);
+                    }
+                }
+                let map = t_keys.join().expect("form by_key worker");
+                (map, Ok((dense_ok, pushed_ats)))
+            });
+            let (dense_ok, pushed_ats) = table_res?;
+            if !dense_ok {
+                by_key.clear();
+                for (&(form_key, rank), at) in slots.iter().zip(pushed_ats) {
+                    by_key.insert(form_key, (rank, at));
+                }
+            }
+            (by_key, slots)
         } else {
+            let mut by_key: HashMap<Key, (u64, usize), crate::chain::FastHash> =
+                HashMap::with_capacity_and_hasher(rows_out_arc.len(), crate::chain::FastHash);
+            let mut slots: Vec<(Key, u64)> = Vec::with_capacity(rows_out_arc.len());
             for (form_key, rank, key, held) in rows_out_arc {
                 let at = table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
                 by_key.insert(form_key, (rank, at));
                 slots.push((form_key, rank));
             }
-        }
+            (by_key, slots)
+        };
         let prof_total = prof_t0.elapsed().as_secs_f64() * 1000.0;
         if prof_total >= 15.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
             eprintln!(

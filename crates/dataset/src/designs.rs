@@ -290,7 +290,8 @@ fn query_shard(query: &DesignQuery) -> usize {
 #[derive(Default)]
 pub(crate) struct SharedDesignCache {
     facts: RwLock<SharedFactsInner>,
-    fast: RwLock<SharedFastInner>,
+    fast: [RwLock<SharedFastInner>; RESOLVED_SHARDS],
+    has_any_fast: std::sync::atomic::AtomicBool,
     aux_names: RwLock<SharedNamesInner>,
     aux_icons: RwLock<FastMap<VariantIconQuery, Result<Option<Picture>, String>>>,
     aux_cats: RwLock<FastMap<(String, bool), Result<Option<Category>, String>>>,
@@ -359,11 +360,12 @@ impl SharedDesignCache {
             guard.name_cache.clear();
             guard.name_cache.shrink_to(0);
         }
-        {
-            let mut guard = self.fast.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for shard in &self.fast {
+            let mut guard = shard.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.fast_resolved.clear();
             guard.fast_resolved.shrink_to(0);
         }
+        self.has_any_fast.store(false, std::sync::atomic::Ordering::Release);
         {
             let mut guard = self.facts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.hour_originals = None;
@@ -1388,7 +1390,7 @@ impl Designs {
             let cache = self.definitions.design_cache();
             let mut designer_digests: FastMap<u32, [u8; 16]> = HashMap::with_hasher(FastHash);
             let mut owner_digests: FastMap<(u32, u32), [u8; 16]> = HashMap::with_hasher(FastHash);
-            let has_fast;
+            let mut has_fast = false;
             if self.facts.is_ok() {
                 let mut creators = HashSet::with_hasher(FastHash);
                 let mut pairs = HashSet::with_hasher(FastHash);
@@ -1407,9 +1409,15 @@ impl Designs {
                     }
                 }
                 cache.ensure_designers_and_owners(&self.facts, &creator_list, &pair_list);
-                {
-                    let guard = cache.fast.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    has_fast = guard.matches_names(&self.names) && guard.fast_resolved.len() * 2 >= missing_slots.len();
+                if cache.has_any_fast.load(std::sync::atomic::Ordering::Acquire) {
+                    let mut fast_total = 0usize;
+                    for shard in &cache.fast {
+                        let guard = shard.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if guard.matches_names(&self.names) {
+                            fast_total += guard.fast_resolved.len();
+                        }
+                    }
+                    has_fast = fast_total * 2 >= missing_slots.len();
                 }
                 {
                     let guard = cache.facts.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1424,9 +1432,15 @@ impl Designs {
                         }
                     }
                 }
-            } else {
-                let guard = cache.fast.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                has_fast = guard.matches_names(&self.names) && guard.fast_resolved.len() * 2 >= missing_slots.len();
+            } else if cache.has_any_fast.load(std::sync::atomic::Ordering::Acquire) {
+                let mut fast_total = 0usize;
+                for shard in &cache.fast {
+                    let guard = shard.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.matches_names(&self.names) {
+                        fast_total += guard.fast_resolved.len();
+                    }
+                }
+                has_fast = fast_total * 2 >= missing_slots.len();
             }
             use rayon::prelude::*;
             let chunk = missing_slots.len().div_ceil(12).max(64);
@@ -1447,11 +1461,15 @@ impl Designs {
                             let mut out = Vec::with_capacity(slice.len());
                             let mut slow_variants: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
                             let mut token_bytes_local: FastMap<u32, Option<&[u8]>> = HashMap::with_hasher(FastHash);
-                            let guard = cache.fast.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let fast_ok = guard.matches_names(&this.names) && !guard.fast_resolved.is_empty();
+                            let guards: Vec<_> = cache
+                                .fast
+                                .iter()
+                                .map(|s| s.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+                                .collect();
                             for &(variant, slot) in slice {
                                 let fp_info = this.raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_digests_ref, owner_digests_ref, &mut token_bytes_local);
-                                if fast_ok
+                                let guard = &guards[(variant as usize) & (RESOLVED_SHARDS - 1)];
+                                if guard.matches_names(&this.names)
                                     && let Some((fp, token, slots)) = fp_info
                                     && let Some((hit, digest)) = guard.fast_resolved.get(&(variant, fp))
                                 {
@@ -1840,11 +1858,8 @@ impl Designs {
             let any_fast = resolved.iter().any(|(_, _, fp, ..)| fp.is_some());
             let mut buckets: [Vec<(DesignQuery, Arc<ResolvedDesign>)>; RESOLVED_SHARDS] =
                 std::array::from_fn(|_| Vec::new());
-            let mut fast_entries: Vec<((u64, u128), (Arc<ResolvedDesign>, [u8; 16]))> = if any_fast {
-                Vec::with_capacity(resolved.len())
-            } else {
-                Vec::new()
-            };
+            let mut fast_buckets: [Vec<((u64, u128), (Arc<ResolvedDesign>, [u8; 16]))>; RESOLVED_SHARDS] =
+                std::array::from_fn(|_| Vec::new());
             if any_resolved || any_fast {
                 for (variant, query_opt, fp_opt, entry, digest, _, _) in &mut resolved {
                     if let Some(query) = query_opt.take() {
@@ -1852,7 +1867,8 @@ impl Designs {
                         buckets[sh].push((query, Arc::clone(entry)));
                     }
                     if let Some(fp) = *fp_opt {
-                        fast_entries.push(((*variant, fp), (Arc::clone(entry), *digest)));
+                        let sh = (*variant as usize) & (RESOLVED_SHARDS - 1);
+                        fast_buckets[sh].push(((*variant, fp), (Arc::clone(entry), *digest)));
                     }
                 }
             }
@@ -1935,21 +1951,28 @@ impl Designs {
                                         );
                                     },
                                     || {
-                                        if fast_entries.is_empty() {
+                                        if !any_fast {
                                             return;
                                         }
-                                        let mut guard = cache.fast.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                        guard.ensure_names(names_ref);
-                                        if guard.fast_resolved.len() + fast_entries.len() > SHARED_RESOLVED_LIMIT {
-                                            guard.fast_resolved.clear();
-                                        }
-                                        guard.fast_resolved.reserve(fast_entries.len().min(SHARED_RESOLVED_LIMIT));
-                                        for (key, val) in fast_entries {
-                                            if guard.fast_resolved.len() >= SHARED_RESOLVED_LIMIT {
+                                        use rayon::prelude::*;
+                                        fast_buckets.into_par_iter().enumerate().for_each(|(sh, items)| {
+                                            if items.is_empty() {
+                                                return;
+                                            }
+                                            let mut guard = cache.fast[sh].write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                            guard.ensure_names(names_ref);
+                                            if guard.fast_resolved.len() + items.len() > SHARD_RESOLVED_LIMIT {
                                                 guard.fast_resolved.clear();
                                             }
-                                            guard.fast_resolved.entry(key).or_insert(val);
-                                        }
+                                            guard.fast_resolved.reserve(items.len().min(SHARD_RESOLVED_LIMIT));
+                                            for (key, val) in items {
+                                                if guard.fast_resolved.len() >= SHARD_RESOLVED_LIMIT {
+                                                    guard.fast_resolved.clear();
+                                                }
+                                                guard.fast_resolved.entry(key).or_insert(val);
+                                            }
+                                        });
+                                        cache.has_any_fast.store(true, std::sync::atomic::Ordering::Release);
                                     },
                                 );
                             },

@@ -1011,7 +1011,7 @@ impl Page {
             };
             if let Some(t0) = prof_t0 {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                if ms >= 10.0 {
+                if ms >= 4.0 {
                     let mut top: Vec<(usize, f64, f64, f64, f64, bool)> = done
                         .iter()
                         .filter(|d| d.cost >= 1_000_000 || d.wall_ns >= 2_000_000)

@@ -158,7 +158,17 @@ impl PreparedContent for ScriptedContent {
         self.prepared_environment()?
             .prepared
             .country_tags
-            .get_or_init(|| content_reader_key_names::country_tags::country_tag_index(&self.layers.layers).map_err(|error| format!("common/country_tags is unreadable: {error}")))
+            .get_or_init(|| {
+                let t = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+                let res = content_reader_key_names::country_tags::country_tag_index(&self.layers.layers).map_err(|error| format!("common/country_tags is unreadable: {error}"));
+                if let Some(t) = t {
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 1.0 {
+                        eprintln!("[PROF prep-init] {:.1}ms kind=country_tags", ms);
+                    }
+                }
+                res
+            })
             .as_ref()
             .map_err(String::as_str)
     }
@@ -272,14 +282,42 @@ impl PreparedContent for ScriptedContent {
             .prepared
             .count_triggers
             .get_or_init(|| {
-                let buildings = self.prepared_buildings().ok()?;
-                let ideologies = environment.ideologies().ok()?;
-                let resources = content_reader_key_names::resources::read(&self.layers.layers).ok()?;
-                Some(content_reader_key_names::key_name_products::count_trigger_names(
-                    buildings,
-                    ideologies,
-                    &resources.0,
-                ))
+                use content_reader_key_names::key_name_products::KeyNamesExt as _;
+                let t = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+                if let Ok(tn) = self.layers.layers.trigger_key_names()
+                    && (!tn.counts.buildings.is_empty() || self.prepared_buildings().is_ok())
+                {
+                    if let Some(t) = t {
+                        let ms = t.elapsed().as_secs_f64() * 1000.0;
+                        if ms >= 1.0 {
+                            eprintln!("[PROF prep-init] {:.1}ms kind=count_trigger_names(tn)", ms);
+                        }
+                    }
+                    return Some(tn.counts.clone());
+                }
+                let (buildings, ideologies, resources) = std::thread::scope(|s| {
+                    let t_ide = s.spawn(|| environment.ideologies().ok());
+                    let t_res = s.spawn(|| content_reader_key_names::resources::read(&self.layers.layers).ok());
+                    let b = self.prepared_buildings().ok();
+                    (b, t_ide.join().ok().flatten(), t_res.join().ok().flatten())
+                });
+                let out = (|| {
+                    let buildings = buildings?;
+                    let ideologies = ideologies?;
+                    let resources = resources?;
+                    Some(content_reader_key_names::key_name_products::count_trigger_names(
+                        buildings,
+                        ideologies,
+                        &resources.0,
+                    ))
+                })();
+                if let Some(t) = t {
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 1.0 {
+                        eprintln!("[PROF prep-init] {:.1}ms kind=count_trigger_names", ms);
+                    }
+                }
+                out
             })
             .as_ref())
     }
@@ -316,10 +354,18 @@ impl PreparedContent for ScriptedContent {
             .prepared
             .lazy_scripted_triggers
             .get_or_init(|| {
-                content_reader_key_names::scripted_triggers::LazyScriptedTriggers::load(
+                let t = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+                let res = content_reader_key_names::scripted_triggers::LazyScriptedTriggers::load(
                     &self.layers.layers,
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
+                if let Some(t) = t {
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 1.0 {
+                        eprintln!("[PROF prep-init] {:.1}ms kind=check_triggers_available", ms);
+                    }
+                }
+                res
             })
             .as_ref()
             .map(|_| ())

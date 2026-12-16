@@ -1271,6 +1271,11 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         let prof_t3 = prof_t0.map(|_| std::time::Instant::now());
+        if preasked_tables
+            && self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
+        {
+            preasked_tables = false;
+        }
         match self.overlay_whole(ask.hour, preasked_tables) {
             Err(error) => return failed(error),
             Ok(false) => {

@@ -89,6 +89,8 @@ fn gap(mirror: Option<&Mirror>) -> String {
 pub struct Labels {
     localisation: Arc<Localisation>,
     columns: Option<Columns>,
+    ours_columns: Option<viewer_layer_core::vision::OursColumns>,
+    choice: viewer_foundation::perspective::Choice,
     ours: Option<u32>,
     reads_vision: bool,
     shown: bool,
@@ -139,6 +141,8 @@ impl Labels {
         Self {
             localisation,
             columns: None,
+            ours_columns: None,
+            choice: viewer_foundation::perspective::Choice::default(),
             ours,
             reads_vision: false,
             shown: true,
@@ -186,7 +190,14 @@ impl Labels {
     }
 
     pub fn fresh(&self) -> Self {
-        Self { columns: self.columns, shown: self.shown, reads_vision: self.reads_vision, ..Self::new(Arc::clone(&self.localisation), self.ours) }
+        Self {
+            columns: self.columns,
+            ours_columns: self.ours_columns,
+            choice: self.choice.clone(),
+            shown: self.shown,
+            reads_vision: self.reads_vision,
+            ..Self::new(Arc::clone(&self.localisation), self.ours)
+        }
     }
 
     pub fn drawn_hours(&self) -> Option<std::ops::RangeInclusive<Hour>> {
@@ -197,9 +208,14 @@ impl Labels {
         Self { reads_vision: true, ..self }
     }
 
-    fn take_ours(&mut self, upstream: &Upstream<'_>) -> bool {
-        let Some(vision) = upstream.get::<viewer_layer_core::vision::Vision>() else { return false };
-        let ours = vision.ours();
+    fn take_ours(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> bool {
+        let ours = if let Some(vision) = upstream.get::<viewer_layer_core::vision::Vision>() {
+            vision.ours()
+        } else if self.reads_vision {
+            self.ours_columns.and_then(|cols| cols.resolve(mirrors, &self.choice))
+        } else {
+            return false;
+        };
         let changed = self.ours != ours;
         self.ours = ours;
         changed
@@ -834,7 +850,11 @@ impl Layer for Labels {
             return Ok(());
         }
         if self.reads_vision {
-            inputs.after("vision");
+            if self.choice != view.perspective {
+                self.choice = view.perspective.clone();
+                self.wars_dirty = true;
+            }
+            self.ours_columns = Some(viewer_layer_core::vision::OursColumns::declare(inputs)?);
         }
         for table in CORE.into_iter().chain(OTHERS) {
             inputs.table(table, true)?;
@@ -939,12 +959,12 @@ impl Layer for Labels {
     }
 
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
-        self.take_ours(upstream);
+        self.take_ours(mirrors, upstream);
         self.compose(mirrors)
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        if self.take_ours(upstream) {
+        if self.take_ours(mirrors, upstream) {
             self.wars_dirty = true;
         }
         self.settle(mirrors, settling)

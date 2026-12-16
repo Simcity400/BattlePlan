@@ -4420,11 +4420,27 @@ impl ResolvedLayers {
                 Ok(ResolvedItem::Fallback(out_idx))
             }
         };
-        let resolved: Vec<io::Result<ResolvedItem>> = paths
-            .iter()
-            .enumerate()
-            .map(|(out_idx, raw_path)| resolve_one(out_idx, raw_path.as_ref()))
-            .collect();
+        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 32 {
+            let chunk_size = paths.len().div_ceil(8).max(16);
+            let ranges: Vec<(usize, usize)> = (0..paths.len())
+                .step_by(chunk_size)
+                .map(|start| (start, (start + chunk_size).min(paths.len())))
+                .collect();
+            crate::parallel::map(&ranges, |&(start, end)| {
+                (start..end)
+                    .map(|out_idx| resolve_one(out_idx, paths[out_idx].as_ref()))
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(out_idx, raw_path)| resolve_one(out_idx, raw_path.as_ref()))
+                .collect()
+        };
         let mut by_chunk: std::collections::BTreeMap<(usize, usize), Vec<ChunkItem>> =
             std::collections::BTreeMap::new();
         let mut multi_items: Vec<MultiChunkItem> = Vec::new();

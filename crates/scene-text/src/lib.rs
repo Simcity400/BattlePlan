@@ -286,17 +286,23 @@ impl TextSystem {
         self.write()
     }
 
-    pub fn raster(&self, id: GlyphId, ink: Ink) -> GlyphBitmap {
-        let inner = self.read();
+    fn raster_with(
+        inner: &Inner,
+        darkening: [f32; 2],
+        id: GlyphId,
+        ink: Ink,
+        path: &mut kurbo::BezPath,
+        resources: &mut vello_cpu::Resources,
+    ) -> GlyphBitmap {
         let Some(key) = inner.keys.get(&id.0).copied() else { return GlyphBitmap::default() };
         let face = &inner.fonts.faces[usize::from(key.face)];
         let font = face.font();
         let size = key.size_q as f32 / 64.0;
         let location = face.location(f32::from(key.weight_q));
         let Some(outline) = font.outline_glyphs().get(skrifa::GlyphId::new(key.glyph)) else { return GlyphBitmap::default() };
-        let mut path = kurbo::BezPath::new();
-        let _ = outline.draw(DrawSettings::unhinted(Size::new(size), &location), &mut Pen(&mut path));
-        let darken = self.darkening[usize::from(ink == Ink::Light)] * (size / 12.0).powf(0.4) * ((40.0 - size) / 16.0).clamp(0.0, 1.0);
+        path.truncate(0);
+        let _ = outline.draw(DrawSettings::unhinted(Size::new(size), &location), &mut Pen(path));
+        let darken = darkening[usize::from(ink == Ink::Light)] * (size / 12.0).powf(0.4) * ((40.0 - size) / 16.0).clamp(0.0, 1.0);
         let bounds = path.bounding_box().inflate(f64::from(darken), f64::from(darken));
         if path.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
             return GlyphBitmap::default();
@@ -309,16 +315,34 @@ impl TextSystem {
         let mut ctx = vello_cpu::RenderContext::new(w16, h16);
         ctx.set_transform(kurbo::Affine::translate((-f64::from(left), -f64::from(top))));
         ctx.set_paint(vello_cpu::color::OpaqueColor::<vello_cpu::color::Srgb>::WHITE);
-        ctx.fill_path(&path);
+        ctx.fill_path(path);
         if darken > 0.0 {
             ctx.set_stroke(kurbo::Stroke::new(f64::from(darken)));
-            ctx.stroke_path(&path);
+            ctx.stroke_path(path);
         }
         let mut dest = vello_cpu::Pixmap::new(w16, h16);
-        let mut resources = vello_cpu::Resources::new();
-        ctx.render(&mut dest, &mut resources);
+        ctx.render(&mut dest, resources);
         let data = dest.data_as_u8_slice().chunks_exact(4).map(|p| p[3]).collect();
         GlyphBitmap { width, height, left, top, data }
+    }
+
+    pub fn raster(&self, id: GlyphId, ink: Ink) -> GlyphBitmap {
+        let inner = self.read();
+        let mut path = kurbo::BezPath::new();
+        let mut resources = vello_cpu::Resources::new();
+        Self::raster_with(&inner, self.darkening, id, ink, &mut path, &mut resources)
+    }
+
+    pub(crate) fn raster_batch(&self, ids: &[InkedGlyph]) -> Vec<(InkedGlyph, GlyphBitmap)> {
+        let inner = self.read();
+        let mut path = kurbo::BezPath::new();
+        let mut resources = vello_cpu::Resources::new();
+        let mut out = Vec::with_capacity(ids.len());
+        for &g in ids {
+            let bmp = Self::raster_with(&inner, self.darkening, g.id, g.ink, &mut path, &mut resources);
+            out.push((g, bmp));
+        }
+        out
     }
 
     fn shape_style(&self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {

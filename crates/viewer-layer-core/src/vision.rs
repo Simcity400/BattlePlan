@@ -20,6 +20,76 @@ use viewer_foundation::{
     visibility::{self, FogContent},
 };
 
+#[derive(Clone, Copy)]
+pub struct OursColumns {
+    link_slot: Num<u32>,
+    country_slot: Num<u32>,
+    country_tag: Text,
+    player_country: Num<u32>,
+    player_observer: Num<u32>,
+}
+
+impl OursColumns {
+    pub fn declare(inputs: &mut Inputs<'_>) -> io::Result<Self> {
+        inputs.table(TableId::CountryLinks, true)?;
+        inputs.table(TableId::Countries, true)?;
+        inputs.table(TableId::LocalPlayer, true)?;
+        Ok(Self {
+            link_slot: inputs.number(TableId::CountryLinks, "canonical_slot")?,
+            country_slot: inputs.number(TableId::Countries, "canonical_slot")?,
+            country_tag: inputs.text(TableId::Countries, "tag")?,
+            player_country: inputs.number(TableId::LocalPlayer, "country")?,
+            player_observer: inputs.number(TableId::LocalPlayer, "observer_country")?,
+        })
+    }
+
+    pub fn resolve(&self, mirrors: &Mirrors, choice: &Choice) -> Option<u32> {
+        let links_m = mirrors.get(TableId::CountryLinks).filter(|m| m.status() == Some(Status::Complete))?;
+        let countries_m = mirrors.get(TableId::Countries).filter(|m| m.status() == Some(Status::Complete))?;
+        let mut links: BTreeMap<u32, u32> = BTreeMap::new();
+        for slot in links_m.rows() {
+            if let (Some(key), Some(canonical)) = (links_m.key(slot), links_m.number(self.link_slot, slot).value()) {
+                links.insert(key as u32, canonical);
+            }
+        }
+        let mut tags: BTreeMap<u32, String> = BTreeMap::new();
+        let mut unnamed = false;
+        for slot in countries_m.rows() {
+            if let (Some(_), Some(canonical)) = (countries_m.key(slot), countries_m.number(self.country_slot, slot).value()) {
+                let tag = match countries_m.text(self.country_tag, slot) {
+                    crate::playhead_host::mirror::Cell::Value(id) => match countries_m.string(id) {
+                        Some(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                        None => {
+                            unnamed = true;
+                            String::new()
+                        }
+                    },
+                    _ => String::new(),
+                };
+                tags.insert(canonical, tag);
+            }
+        }
+        let recorded = mirrors
+            .get(TableId::LocalPlayer)
+            .filter(|m| m.status() == Some(Status::Complete))
+            .and_then(|player| {
+                let mut rows = player.rows();
+                let (slot, None) = (rows.next()?, rows.next()) else { return None };
+                let country = player.number(self.player_country, slot).value().unwrap_or(0);
+                let observer = player.number(self.player_observer, slot).value().unwrap_or(0);
+                let raw = if (country as i32) > 0 { country } else { observer };
+                ((raw as i32) > 0).then_some(raw).and_then(|raw| links.get(&raw).copied())
+            });
+        if let perspective::Country::Tag(chosen) = &choice.country
+            && unnamed
+            && !tags.values().any(|tag| tag.eq_ignore_ascii_case(chosen))
+        {
+            return None;
+        }
+        viewer_foundation::fold_tables::resolve(recorded, &tags, &choice.country).map(|(ours, _)| ours)
+    }
+}
+
 pub struct Content {
     fog: Result<FogContent, String>,
     kind: Vec<u8>,

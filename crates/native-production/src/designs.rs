@@ -180,8 +180,13 @@ impl CustomisableKeys {
         if variants_only {
             let mut counts: HashMap<u64, u32, KeyHash> =
                 HashMap::with_capacity_and_hasher(rows.len() / 4, KeyHash);
+            let mut last_v = u64::MAX;
             for (_, key) in rows {
-                counts.insert((key >> 32) as u64, 1);
+                let v = (key >> 32) as u64;
+                if v != last_v {
+                    last_v = v;
+                    counts.insert(v, 1);
+                }
             }
             return Self { keys: HashSet::with_hasher(KeyHash), counts };
         }
@@ -547,51 +552,89 @@ impl EquipmentDesigns {
         let stats = at.input(STATS);
         let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
-        match (modules.complete(), upgrades.complete()) {
-            (true, true) => {
-                self.module_keys = CustomisableKeys::from_input(&modules, at.fresh);
-                self.upgrade_keys = CustomisableKeys::from_input(&upgrades, at.fresh);
+        let mut equip_cache: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash> = HashMap::with_hasher(KeyHash);
+        let prev_scripted = std::mem::take(&mut self.scripted_variants);
+        self.variant_owner.clear();
+        self.unplaced.clear();
+        let variant_fields = *self.designs.variant_fields();
+        let mut creator_slots: HashMap<u32, Result<u32, ()>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        let mut country_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        let mut token_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        let mut origin_slots_map: HashMap<u32, Option<u32>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        let (mod_up, speed_index, mut ordered) = std::thread::scope(|s| {
+            let t_cust = (modules.complete() && upgrades.complete()).then(|| {
+                s.spawn(|| (CustomisableKeys::from_input(&modules, at.fresh), CustomisableKeys::from_input(&upgrades, at.fresh)))
+            });
+            let speed_index = self.speed_index();
+            let def_rows = definitions.rows();
+            let mut ordered: Vec<(u32, u64, u32)> = Vec::with_capacity(def_rows.len());
+            for (slot_row, key) in def_rows {
+                let variant = key as u64;
+                let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
+                if creator == 0 {
+                    continue;
+                }
+                let country_slot = match *creator_slots.entry(creator).or_insert_with(|| self.designs.slot(at, creator).map_err(|_| ())) {
+                    Ok(slot) => slot,
+                    Err(()) => {
+                        self.unplaced.insert(variant);
+                        continue;
+                    }
+                };
+                if holders.country(country_slot).is_none() {
+                    self.unplaced.insert(variant);
+                    continue;
+                }
+                self.variant_owner.insert(variant, country_slot);
+                ordered.push((country_slot, variant, slot_row));
+                country_sigs.entry(country_slot).or_insert_with(|| {
+                    let (mut h1, mut h2) = (0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64);
+                    hash_mix(&mut h1, &mut h2, u64::from(country_slot));
+                    if let Some(c) = holders.country(country_slot) {
+                        hash_bytes_128(&mut h1, &mut h2, c.key.as_str().as_bytes());
+                        hash_cell(&mut h1, &mut h2, &c.cells[COUNTRY_TAG]);
+                        hash_cell(&mut h1, &mut h2, &c.cells[COUNTRY_FLAG]);
+                    }
+                    (u128::from(h1) << 64) | u128::from(h2)
+                });
+                let tok = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
+                token_sigs.entry(tok).or_insert_with(|| {
+                    let (mut th1, mut th2) = (0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64);
+                    hash_mix(&mut th1, &mut th2, u64::from(tok));
+                    if let Some(slot) = lexical.find(u128::from(tok)) {
+                        if let Some(b) = lexical.text(self.literal_col, slot) {
+                            hash_bytes_128(&mut th1, &mut th2, b);
+                        }
+                    }
+                    (u128::from(th1) << 64) | u128::from(th2)
+                });
+                let origin_raw = definitions.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
+                if origin_raw != 0 {
+                    origin_slots_map.entry(origin_raw).or_insert_with(|| {
+                        (*creator_slots.entry(origin_raw).or_insert_with(|| self.designs.slot(at, origin_raw).map_err(|_| ()))).ok()
+                    });
+                }
+            }
+            (t_cust.map(|h| h.join().expect("customisable keys worker")), speed_index, ordered)
+        });
+        match (modules.complete(), upgrades.complete(), mod_up) {
+            (true, true, Some((mk, uk))) => {
+                self.module_keys = mk;
+                self.upgrade_keys = uk;
                 self.customised_err = None;
             }
-            (false, _) => {
+            (false, _, _) => {
                 self.module_keys.clear();
                 self.upgrade_keys.clear();
                 self.customised_err = Some(modules.refusal());
             }
-            (_, false) => {
+            (_, false, _) => {
                 self.module_keys.clear();
                 self.upgrade_keys.clear();
                 self.customised_err = Some(upgrades.refusal());
             }
-        }
-        let speed_index = self.speed_index();
-        let mut equip_cache: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
-        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash> = HashMap::with_hasher(KeyHash);
-        let mut creator_slots: HashMap<u32, Result<u32, ()>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
-        let def_rows = definitions.rows();
-        let mut ordered: Vec<(u32, u64, u32)> = Vec::with_capacity(def_rows.len());
-        let prev_scripted = std::mem::take(&mut self.scripted_variants);
-        self.variant_owner.clear();
-        self.unplaced.clear();
-        for (slot_row, key) in def_rows {
-            let variant = key as u64;
-            let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
-            if creator == 0 {
-                continue;
-            }
-            let country_slot = match *creator_slots.entry(creator).or_insert_with(|| self.designs.slot(at, creator).map_err(|_| ())) {
-                Ok(slot) => slot,
-                Err(()) => {
-                    self.unplaced.insert(variant);
-                    continue;
-                }
-            };
-            if holders.country(country_slot).is_none() {
-                self.unplaced.insert(variant);
-                continue;
-            }
-            self.variant_owner.insert(variant, country_slot);
-            ordered.push((country_slot, variant, slot_row));
+            _ => unreachable!(),
         }
 
         let stats_complete = stats.complete();
@@ -601,41 +644,6 @@ impl EquipmentDesigns {
             && self.customised_err == self.last_customised_err
             && lexical.complete()
             && extra.complete();
-        let variant_fields = *self.designs.variant_fields();
-
-        // Pre-populate per-country, per-token, and origin_slot maps once (~80 countries, ~100 tokens).
-        let mut country_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
-        let mut token_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
-        let mut origin_slots_map: HashMap<u32, Option<u32>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
-        for &(country_slot, _, slot_row) in &ordered {
-            country_sigs.entry(country_slot).or_insert_with(|| {
-                let (mut h1, mut h2) = (0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64);
-                hash_mix(&mut h1, &mut h2, u64::from(country_slot));
-                if let Some(c) = holders.country(country_slot) {
-                    hash_bytes_128(&mut h1, &mut h2, c.key.as_str().as_bytes());
-                    hash_cell(&mut h1, &mut h2, &c.cells[COUNTRY_TAG]);
-                    hash_cell(&mut h1, &mut h2, &c.cells[COUNTRY_FLAG]);
-                }
-                (u128::from(h1) << 64) | u128::from(h2)
-            });
-            let tok = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-            token_sigs.entry(tok).or_insert_with(|| {
-                let (mut th1, mut th2) = (0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64);
-                hash_mix(&mut th1, &mut th2, u64::from(tok));
-                if let Some(slot) = lexical.find(u128::from(tok)) {
-                    if let Some(b) = lexical.text(self.literal_col, slot) {
-                        hash_bytes_128(&mut th1, &mut th2, b);
-                    }
-                }
-                (u128::from(th1) << 64) | u128::from(th2)
-            });
-            let origin_raw = definitions.number(variant_fields[2], slot_row).unwrap_or(0) as u32;
-            if origin_raw != 0 {
-                origin_slots_map.entry(origin_raw).or_insert_with(|| {
-                    (*creator_slots.entry(origin_raw).or_insert_with(|| self.designs.slot(at, origin_raw).map_err(|_| ()))).ok()
-                });
-            }
-        }
         let compute_sig = |country_slot: u32,
                            variant: u64,
                            slot_row: u32,
@@ -1315,21 +1323,41 @@ impl EquipmentDesigns {
                     (out_rows, out_scripted, out_sigs)
                 },
             );
-            let mut rows = Vec::with_capacity(ordered.len());
-            let mut scripted_chunks = Vec::new();
-            let mut sig_chunks = if want_sigs { Vec::with_capacity(ordered.len()) } else { Vec::new() };
+            let mut row_parts = Vec::with_capacity(parts.len());
+            let mut sig_parts = Vec::with_capacity(parts.len());
             for (r, s, sigs) in parts {
-                rows.extend(r);
-                scripted_chunks.extend(s);
-                sig_chunks.extend(sigs);
-            }
-            self.scripted_variants.extend(scripted_chunks);
-            if want_sigs {
-                self.row_sigs.reserve(sig_chunks.len());
-                for (variant, entry) in sig_chunks {
-                    self.row_sigs.insert(variant, entry);
+                row_parts.push(r);
+                self.scripted_variants.extend(s);
+                if want_sigs {
+                    sig_parts.push(sigs);
                 }
             }
+            let rows = if want_sigs {
+                let row_sigs = &mut self.row_sigs;
+                let total_rows = ordered.len();
+                std::thread::scope(|scope| {
+                    let t_sigs = scope.spawn(move || {
+                        row_sigs.reserve(total_rows);
+                        for sigs in sig_parts {
+                            for (variant, entry) in sigs {
+                                row_sigs.insert(variant, entry);
+                            }
+                        }
+                    });
+                    let mut rows = Vec::with_capacity(total_rows);
+                    for r in row_parts {
+                        rows.extend(r);
+                    }
+                    let _ = t_sigs.join();
+                    rows
+                })
+            } else {
+                let mut rows = Vec::with_capacity(ordered.len());
+                for r in row_parts {
+                    rows.extend(r);
+                }
+                rows
+            };
             if let (Some(t1), Some(t_bat)) = (prof_t1, prof_after_batch) {
                 let build_ms = t1.elapsed().as_secs_f64() * 1000.0;
                 if build_ms >= 15.0 {

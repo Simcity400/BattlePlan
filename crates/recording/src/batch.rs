@@ -714,21 +714,77 @@ impl<'r> Ctx<'r> {
             if !unique_pages.is_empty() {
                 unique_pages.sort_unstable();
                 unique_pages.dedup();
-                let decoded_pages: Vec<(Item, Held, u64)> = self.inner.threads.run(|| {
-                    unique_pages
-                        .par_iter()
-                        .with_max_len(2)
-                        .filter_map(|&(run_id, column, year)| {
-                            self.admit().ok()?;
-                            let decoded = self.inner.decode_page(run_id, column, year).ok()?;
-                            let bytes = decoded.held() as u64;
-                            Some((Item::Page { run: run_id, column, year }, Held::Page(decoded), bytes))
-                        })
-                        .collect()
+            }
+            // Overlap decoding missing KeyMaps with decoding missing YearPages in a single
+            // parallel pool invocation so cold/cross-run seeks do not pay both serially.
+            let mut pre_missing_keys: Vec<(RunId, TableId)> = needs
+                .iter()
+                .filter(|need| need.keys.is_none() && self.table(need.run, need.table).is_ok())
+                .map(|need| (need.run, need.table))
+                .collect();
+            pre_missing_keys.sort_unstable();
+            pre_missing_keys.dedup();
+            let do_pre_keys = !pre_missing_keys.is_empty() && self.inner.threads.spread(pre_missing_keys.len(), self.inner.inline);
+            if !unique_pages.is_empty() || do_pre_keys {
+                let (decoded_pages, decoded_keys): (
+                    Vec<(Item, Held, u64)>,
+                    Vec<((RunId, TableId), Option<Arc<KeyMap>>)>,
+                ) = self.inner.threads.run(|| {
+                    rayon::join(
+                        || {
+                            if unique_pages.is_empty() {
+                                return Vec::new();
+                            }
+                            unique_pages
+                                .par_iter()
+                                .with_max_len(2)
+                                .filter_map(|&(run_id, column, year)| {
+                                    self.admit().ok()?;
+                                    let decoded = self.inner.decode_page(run_id, column, year).ok()?;
+                                    let bytes = decoded.held() as u64;
+                                    Some((Item::Page { run: run_id, column, year }, Held::Page(decoded), bytes))
+                                })
+                                .collect()
+                        },
+                        || {
+                            if !do_pre_keys {
+                                return Vec::new();
+                            }
+                            pre_missing_keys
+                                .par_iter()
+                                .with_max_len(1)
+                                .map(|&(run, table)| {
+                                    let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
+                                    ((run, table), keys)
+                                })
+                                .collect()
+                        },
+                    )
                 });
+                let mut to_cache: Vec<(Item, Held, u64)> = Vec::with_capacity(decoded_pages.len() + decoded_keys.len());
                 if !decoded_pages.is_empty() {
                     prof_pages_decoded = decoded_pages.len();
-                    self.inner.cache().insert_many(decoded_pages);
+                    to_cache.extend(decoded_pages);
+                }
+                if !decoded_keys.is_empty() {
+                    for &((run, table), ref keys) in &decoded_keys {
+                        if let Some(k) = keys {
+                            to_cache.push((Item::Keys { run, table }, Held::Keys(Arc::clone(k)), k.held() as u64));
+                        }
+                    }
+                    for need in needs.iter_mut() {
+                        if need.keys.is_none()
+                            && let Ok(idx) = decoded_keys.binary_search_by_key(&(need.run, need.table), |&(k, _)| k)
+                        {
+                            need.keys = decoded_keys[idx].1.clone();
+                        }
+                    }
+                }
+                if !to_cache.is_empty() {
+                    self.inner.cache().insert_many(to_cache);
+                }
+                if do_pre_keys {
+                    engine_allocation::collect();
                 }
             }
             let mut still_missing: Vec<usize> = Vec::new();

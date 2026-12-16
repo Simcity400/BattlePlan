@@ -26,13 +26,14 @@ pub struct Intel {
     frame: u64,
     marked: u64,
     shown: Option<map_display_data::Paged<u8>>,
+    staged: Option<(map_display_data::Paged<u8>, u64)>,
     shown_drawn: bool,
     upload_cells: Vec<u32>,
 }
 
 impl Intel {
     pub fn new(content: Result<Arc<Content>, String>) -> Self {
-        Self { content, bytes: Vec::new(), drawn: false, texels: Vec::new(), fogged: 0, cells: Dirty::default(), frame: 0, marked: 0, shown: None, shown_drawn: false, upload_cells: Vec::new() }
+        Self { content, bytes: Vec::new(), drawn: false, texels: Vec::new(), fogged: 0, cells: Dirty::default(), frame: 0, marked: 0, shown: None, staged: None, shown_drawn: false, upload_cells: Vec::new() }
     }
 
     pub fn map(&self) -> (&[u8], bool, usize) {
@@ -61,6 +62,7 @@ impl Intel {
 
     fn whole(&mut self, content: &Content, drawn: bool, byte: impl Fn(u32) -> u8) {
         self.shown = None;
+        self.staged = None;
         self.upload_cells.clear();
         self.drawn = drawn;
         self.bytes = (0..content.provinces as u32).map(byte).collect();
@@ -139,6 +141,43 @@ impl Intel {
         });
         self.cells = dirty;
     }
+    fn stage_pending(&mut self) -> io::Result<()> {
+        if self.texels.is_empty() {
+            return Ok(());
+        }
+        let base = self.staged.as_ref().map(|(p, _)| p).or(self.shown.as_ref());
+        if let Some(base) = base
+            && base.len() == self.texels.len()
+        {
+            if self.upload_cells.is_empty() {
+                return Ok(());
+            }
+            let texels = &self.texels;
+            let count = self.upload_cells.len() as u64;
+            let prev_count = self.staged.as_ref().map_or(0, |&(_, c)| c);
+            let edited = base.try_edited(self.upload_cells.iter().map(|&cell| (cell as usize, texels[cell as usize])))?;
+            self.upload_cells.clear();
+            self.staged = Some((edited, prev_count + count));
+        } else {
+            let count = self.texels.len() as u64;
+            let built = map_display_data::Paged::try_from_vec(self.texels.clone())?;
+            self.upload_cells.clear();
+            self.staged = Some((built, count));
+        }
+        Ok(())
+    }
+
+    fn take_pending(&mut self) -> io::Result<(map_display_data::Paged<u8>, u64)> {
+        self.stage_pending()?;
+        if let Some(pair) = self.staged.take() {
+            return Ok(pair);
+        }
+        if let Some(shown) = &self.shown {
+            return Ok((shown.clone(), 0));
+        }
+        let count = self.texels.len() as u64;
+        Ok((map_display_data::Paged::try_from_vec(self.texels.clone())?, count))
+    }
 }
 
 impl Layer for Intel {
@@ -189,6 +228,7 @@ impl Layer for Intel {
                     }
                 }
                 self.settle_cells(&content);
+                self.stage_pending()?;
                 return Ok(());
             }
             self.drawn = drawn;
@@ -215,9 +255,11 @@ impl Layer for Intel {
                     }
                 }
             }
+            self.stage_pending()?;
             return Ok(());
         }
         self.whole(&content, drawn, |province| vision.intel_byte(province));
+        self.stage_pending()?;
         Ok(())
     }
 
@@ -245,13 +287,7 @@ impl Layer for Intel {
         if self.uploaded() || self.texels.is_empty() {
             return Ok(());
         }
-        let texels = match &self.shown {
-            Some(shown) if shown.len() == self.texels.len() => {
-                let texels = &self.texels;
-                shown.try_edited(self.upload_cells.iter().map(|&cell| (cell as usize, texels[cell as usize])))?
-            }
-            _ => map_display_data::Paged::try_from_vec(self.texels.clone())?,
-        };
+        let (texels, _) = self.take_pending()?;
         gpu.scene.set_hour_layers(gpu.device, gpu.queue, viewer_world::scene::HourLayers { buildings: None, political: None, border_plans: None, snow_mud: None, fog: Some((&texels, self.drawn)), unit_models: None, rails: None, names: None, orders: None })?;
         self.shown = Some(texels);
         self.shown_drawn = self.drawn;
@@ -263,21 +299,8 @@ impl Layer for Intel {
         if self.uploaded() || self.texels.is_empty() {
             return Ok(UploadReceipt { carried: !self.uploaded(), ..UploadReceipt::default() });
         }
-        let (texels, bytes, instances) = match &self.shown {
-            Some(shown) if shown.len() == self.texels.len() => {
-                let texels = &self.texels;
-                let count = self.upload_cells.len() as u64;
-                (
-                    shown.try_edited(self.upload_cells.iter().map(|&cell| (cell as usize, texels[cell as usize])))?,
-                    count,
-                    count,
-                )
-            }
-            _ => {
-                let count = self.texels.len() as u64;
-                (map_display_data::Paged::try_from_vec(self.texels.clone())?, count, count)
-            }
-        };
+        let (texels, count) = self.take_pending()?;
+        let (bytes, instances) = (count, count);
         self.shown = Some(texels);
         self.shown_drawn = self.drawn;
         self.upload_cells.clear();
@@ -291,7 +314,7 @@ impl Layer for Intel {
     }
 
     fn uploaded(&self) -> bool {
-        self.shown.is_some() && self.upload_cells.is_empty() && self.shown_drawn == self.drawn
+        self.shown.is_some() && self.staged.is_none() && self.upload_cells.is_empty() && self.shown_drawn == self.drawn
     }
 
     fn carried(&self) -> Carried {

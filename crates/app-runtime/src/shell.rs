@@ -5129,7 +5129,8 @@ impl Shell {
                         if clock.playing {
                             std::time::Duration::from_millis(5)
                         } else if let Some(deadline) = discrete_deadline {
-                            deadline.saturating_duration_since(std::time::Instant::now())
+                            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                            if pass > 0 { rem.max(std::time::Duration::from_millis(6)) } else { rem }
                         } else if cold_turn {
                             std::time::Duration::from_millis(12)
                         } else {
@@ -5182,7 +5183,13 @@ impl Shell {
             }
             if self.first_frame_drawn {
                 let more_time = discrete_deadline.is_some_and(|d| std::time::Instant::now() < d);
-                if !more_time || !self.first_pictures_pending() {
+                if !self.first_pictures_pending() {
+                    break;
+                }
+                // If pass 0 settled widgets and only secondary/narrowed follow-up asks remain
+                // (e.g. a country-filtered side log), allow a brief pass-1 follow-up even if
+                // pass 0 ran slightly past `discrete_deadline`, avoiding an unnecessary Frame 2.
+                if !more_time && !(pass == 0 && discrete_settle) {
                     break;
                 }
             } else if self.held_pool.is_some() || !self.first_pictures_pending() {

@@ -119,19 +119,33 @@ struct Reads<'a> {
     prov_present: Option<Vec<bool>>,
     prov_controller: Option<Vec<Option<u32>>>,
     prov_state: Option<Vec<u32>>,
+    raw_to_slot: Vec<Option<u32>>,
 }
 
 impl Reads<'_> {
-    fn slot(&self, raw: u32) -> Result<u32, &'static str> {
-        if raw == 0 { Ok(0) } else { self.global.links.get(&raw).copied().ok_or("visibility country link") }
+    #[inline]
+    fn link_slot(&self, raw: u32) -> Option<u32> {
+        let idx = raw as usize;
+        if idx < self.raw_to_slot.len() {
+            self.raw_to_slot[idx]
+        } else {
+            self.global.links.get(&raw).copied()
+        }
     }
 
+    #[inline]
+    fn slot(&self, raw: u32) -> Result<u32, &'static str> {
+        if raw == 0 { Ok(0) } else { self.link_slot(raw).ok_or("visibility country link") }
+    }
+
+    #[inline]
     fn equal(&self, a: u32, b: u32) -> Result<bool, &'static str> {
         Ok(a == b || (a != 0 && b != 0 && self.slot(a)? == self.slot(b)?))
     }
 
+    #[inline]
     fn owned(&self, raw: u32) -> Result<Option<u32>, &'static str> {
-        if raw == 0 { Ok(None) } else { self.global.links.get(&raw).copied().map(Some).ok_or("visibility country link") }
+        if raw == 0 { Ok(None) } else { self.link_slot(raw).map(Some).ok_or("visibility country link") }
     }
 
     fn controller(&self, province: u32) -> Option<u32> {
@@ -1690,10 +1704,26 @@ impl Fold {
         } else {
             (None, None, None)
         };
-        let reads = Reads { content, global, columns, mirrors, provinces: provinces_mirror, prov_present, prov_controller, prov_state };
+        let prof_vb = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let vb_t0 = prof_vb.then(std::time::Instant::now);
+        let max_raw = global
+            .links
+            .keys()
+            .copied()
+            .filter(|&k| k < 4096)
+            .max()
+            .map_or(0, |m| m as usize + 1);
+        let mut raw_to_slot = vec![None; max_raw];
+        for (&raw, &slot) in global.links.iter() {
+            if (raw as usize) < max_raw {
+                raw_to_slot[raw as usize] = Some(slot);
+            }
+        }
+        let reads = Reads { content, global, columns, mirrors, provinces: provinces_mirror, prov_present, prov_controller, prov_state, raw_to_slot };
         if self.rebuild {
             self.start_over(&reads, frame);
         }
+        let vb_after_start = prof_vb.then(std::time::Instant::now);
         let started = std::time::Instant::now();
         if self.cutoffs_stale {
             self.cutoffs_stale = false;
@@ -1741,6 +1771,7 @@ impl Fold {
             let chunks: Vec<&[Source]> = par_sources.chunks(chunk_len).collect();
             let this_ref = &*self;
             let reads_ref = &reads;
+            let vb_p0 = prof_vb.then(std::time::Instant::now);
             let parts = viewer_runtime::parallel::map(&chunks, |slice| {
                 let mut src_ranges: Vec<(Source, u32, u32)> = Vec::with_capacity(slice.len());
                 let mut chunk_arena: Vec<(u32, Order)> = Vec::with_capacity(slice.len() * 6);
@@ -1774,6 +1805,32 @@ impl Fold {
                 }
                 (src_ranges, chunk_arena, buckets, overflow, chunk_errors)
             });
+            let vb_p1 = prof_vb.then(std::time::Instant::now);
+            // Generate the small sequential sources (Areas, Hosts, Stationed) before the parallel
+            // shard pass so their terms merge and sort in parallel instead of doing O(N) Vec::insert
+            // into already-sorted province term lists.
+            let mut seq_buckets: Vec<Vec<(u32, Order, Action)>> = (0..shard_count).map(|_| Vec::new()).collect();
+            let mut seq_overflow: Vec<(u32, Order, Action)> = Vec::new();
+            let seq_count = seq_sources.len();
+            for source in seq_sources {
+                self.generate(source, &reads, frame, true, &mut terms_buf, &mut errors_buf);
+                if !terms_buf.is_empty() {
+                    let start = self.source_arena.len() as u32;
+                    self.source_arena.reserve(terms_buf.len());
+                    for &(province, order, action) in &terms_buf {
+                        self.source_arena.push((province, order));
+                        let at = province as usize;
+                        if at < cap {
+                            seq_buckets[at / stride].push((province, order, action));
+                        } else {
+                            seq_overflow.push((province, order, action));
+                        }
+                    }
+                    self.sources.insert(source, (start, terms_buf.len() as u32));
+                }
+                self.set_errors(Owner::Source(source), std::mem::take(&mut errors_buf));
+            }
+            let vb_seq = prof_vb.then(std::time::Instant::now);
             let dirty_per_shard = viewer_runtime::parallel::map_slice_mut(
                 &mut self.terms[..cap],
                 stride,
@@ -1788,6 +1845,10 @@ impl Fold {
                             terms_slice[local].push(Term { order, action });
                         }
                     }
+                    for &(province, order, action) in &seq_buckets[shard] {
+                        let local = province as usize - start;
+                        terms_slice[local].push(Term { order, action });
+                    }
                     let mut dirty_provs = Vec::new();
                     for (local, terms) in terms_slice.iter_mut().enumerate() {
                         if !terms.is_empty() {
@@ -1800,20 +1861,47 @@ impl Fold {
                     dirty_provs
                 },
             );
-            for dirty_provs in dirty_per_shard {
-                for province in dirty_provs {
-                    self.mark_province(province, frame);
-                }
+            let vb_p2 = prof_vb.then(std::time::Instant::now);
+            let mut drop_buckets: Vec<Vec<Vec<(u32, Order, Action)>>> = Vec::with_capacity(parts.len() + 1);
+            drop_buckets.push(seq_buckets);
+            let mut meta = Vec::with_capacity(parts.len());
+            for (src_ranges, chunk_arena, buckets, overflow, chunk_errors) in parts {
+                drop_buckets.push(buckets);
+                meta.push((src_ranges, chunk_arena, overflow, chunk_errors));
             }
-            let total_arena: usize = parts.iter().map(|(_, a, ..)| a.len()).sum();
-            self.source_arena.reserve(total_arena);
-            for (src_ranges, chunk_arena, _buckets, overflow, chunk_errors) in parts {
-                let base_arena = self.source_arena.len() as u32;
-                self.source_arena.extend_from_slice(&chunk_arena);
-                for (source, start, len) in src_ranges {
-                    self.sources.insert(source, (base_arena + start, len));
+            let total_arena: usize = meta.iter().map(|(_, a, ..)| a.len()).sum();
+            let total_sources: usize = meta.iter().map(|(s, ..)| s.len()).sum();
+            std::thread::scope(|scope| {
+                let t_drop = scope.spawn(move || drop(drop_buckets));
+                for dirty_provs in dirty_per_shard {
+                    for province in dirty_provs {
+                        self.mark_province(province, frame);
+                    }
                 }
-                for (province, order, action) in overflow {
+                self.source_arena.reserve(total_arena);
+                self.sources.reserve(total_sources);
+                for (src_ranges, chunk_arena, overflow, chunk_errors) in meta {
+                    let base_arena = self.source_arena.len() as u32;
+                    self.source_arena.extend_from_slice(&chunk_arena);
+                    for (source, start, len) in src_ranges {
+                        self.sources.insert(source, (base_arena + start, len));
+                    }
+                    for (province, order, action) in overflow {
+                        let at = province as usize;
+                        if at >= self.terms.len() {
+                            self.terms.resize_with(at + 1, Vec::new);
+                            self.bytes.resize(at + 1, 0);
+                        }
+                        let held = &mut self.terms[at];
+                        let pos = held.partition_point(|term| term.order < order);
+                        held.insert(pos, Term { order, action });
+                        self.mark_province(province, frame);
+                    }
+                    for (source, errs) in chunk_errors {
+                        self.set_errors(Owner::Source(source), errs);
+                    }
+                }
+                for (province, order, action) in seq_overflow {
                     let at = province as usize;
                     if at >= self.terms.len() {
                         self.terms.resize_with(at + 1, Vec::new);
@@ -1824,18 +1912,26 @@ impl Fold {
                     held.insert(pos, Term { order, action });
                     self.mark_province(province, frame);
                 }
-                for (source, errs) in chunk_errors {
-                    self.set_errors(Owner::Source(source), errs);
+                let _ = t_drop.join();
+            });
+            let vb_p3 = prof_vb.then(std::time::Instant::now);
+            if let (Some(t0), Some(ts), Some(p0), Some(p1), Some(pseq), Some(p2), Some(p3)) = (vb_t0, vb_after_start, vb_p0, vb_p1, vb_seq, vb_p2, vb_p3) {
+                let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 3.0 {
+                    eprintln!(
+                        "[PROF vision-bulk] {:.1}ms (start={:.1} parts={:.1} seq={:.1} shards={:.1} merge={:.1}) n_par={} n_seq={} arena={}",
+                        tot,
+                        ts.duration_since(t0).as_secs_f64() * 1000.0,
+                        p1.duration_since(p0).as_secs_f64() * 1000.0,
+                        pseq.duration_since(p1).as_secs_f64() * 1000.0,
+                        p2.duration_since(pseq).as_secs_f64() * 1000.0,
+                        p3.duration_since(p2).as_secs_f64() * 1000.0,
+                        par_sources.len(),
+                        seq_count,
+                        total_arena,
+                    );
                 }
             }
-            self.source_dirty = seq_sources;
-            let mut done = 0;
-            while done < self.source_dirty.len() {
-                let source = self.source_dirty[done];
-                done += 1;
-                self.regenerate(source, &reads, frame, false, &mut terms_buf, &mut errors_buf);
-            }
-            self.source_dirty.drain(..done);
         } else {
             if bulk {
                 for t in &mut self.terms {

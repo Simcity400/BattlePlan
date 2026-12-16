@@ -804,28 +804,25 @@ impl OnDemand {
                 continue;
             }
             // Find the highest unindexed file <= idx whose raw bytes contain `name`,
-            // scanning top-down in parallel batches so early hits avoid reading lower files.
+            // scanning and indexing top-down in parallel batches in one pass (avoiding
+            // copying file bytes and running a second parallel pass + redundant disk stats).
             let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             const SCAN_BATCH: usize = 16;
-            let mut floor = 0usize;
-            let mut scan_hi = idx + 1;
-            let mut prefetched_map: HashMap<
-                usize,
-                (
+            enum ScannedEntry {
+                Indexed(IndexedFile, Option<content_reader_layers::disk_cache::Witnesses>),
+                NeedsNames(
                     content_reader_layers::content::Bytes,
                     content_reader_layers::disk_cache::Witnesses,
                 ),
-            > = HashMap::new();
+            }
+            let mut floor = 0usize;
+            let mut scan_hi = idx + 1;
+            let mut prefetched_map: HashMap<usize, ScannedEntry> = HashMap::new();
             while scan_hi > 0 {
                 let scan_lo = scan_hi.saturating_sub(SCAN_BATCH);
                 let batch_len = scan_hi - scan_lo;
-                let mut results: Vec<(
-                    bool,
-                    Option<(
-                        content_reader_layers::content::Bytes,
-                        content_reader_layers::disk_cache::Witnesses,
-                    )>,
-                )> = (0..batch_len).map(|_| (false, None)).collect();
+                let mut results: Vec<(bool, Option<ScannedEntry>)> =
+                    (0..batch_len).map(|_| (false, None)).collect();
                 let mut to_read: Vec<(usize, usize, Vec<u8>)> = Vec::with_capacity(batch_len);
                 for offset in 0..batch_len {
                     let i = scan_lo + offset;
@@ -837,40 +834,49 @@ impl OnDemand {
                 }
                 if !to_read.is_empty() {
                     let raw_paths: Vec<&[u8]> = to_read.iter().map(|(_, _, p)| p.as_slice()).collect();
+                    let tables = &self.tables;
                     let (batch_res, batch_witnesses) = self.layers.witnessed(|layers| {
                         layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
                             let hit = contains_bytes(bytes, name);
-                            (hit, content_reader_layers::content::Bytes::from(bytes.to_vec()))
+                            let indexed = content_reader_script::scope_tables(tables.clone(), || {
+                                if let Some(Some(key_names)) = self.trigger_names.get() {
+                                    index_file(bytes, key_names)
+                                } else {
+                                    let (first, needs_names) = index_file_opt(bytes, None);
+                                    if needs_names {
+                                        if let Some(key_names) = self.trigger_names() {
+                                            index_file(bytes, &key_names)
+                                        } else {
+                                            first
+                                        }
+                                    } else {
+                                        first
+                                    }
+                                }
+                            });
+                            (hit, indexed)
                         })
                     });
                     if let Ok(scanned) = batch_res {
                         let mut by_path = batch_witnesses.split_by_lower_path();
-                        for ((offset, _, raw_p), (hit, bytes)) in to_read.into_iter().zip(scanned) {
-                            let pre = by_path
-                                .remove(&raw_p.to_ascii_lowercase())
-                                .map(|w| (bytes, w));
-                            results[offset] = (hit, pre);
+                        for ((offset, _, raw_p), (hit, indexed)) in to_read.into_iter().zip(scanned) {
+                            let w = by_path.remove(&raw_p.to_ascii_lowercase());
+                            results[offset] = (hit, Some(ScannedEntry::Indexed(indexed, w)));
                         }
                     } else {
-                        let fallback: Vec<(
-                            usize,
-                            bool,
-                            Option<(
-                                content_reader_layers::content::Bytes,
-                                content_reader_layers::disk_cache::Witnesses,
-                            )>,
-                        )> = content_reader_layers::parallel::map(&to_read, |&(offset, i, _)| {
-                            let Some(path) = self.paths.get(i) else {
-                                return (offset, false, None);
-                            };
-                            let (bytes_opt, witnesses) =
-                                self.layers.witnessed(|layers| path.read(layers).ok());
-                            let Some(bytes) = bytes_opt else {
-                                return (offset, false, None);
-                            };
-                            let hit = contains_bytes(&bytes, name);
-                            (offset, hit, Some((bytes, witnesses)))
-                        });
+                        let fallback: Vec<(usize, bool, Option<ScannedEntry>)> =
+                            content_reader_layers::parallel::map(&to_read, |&(offset, i, _)| {
+                                let Some(path) = self.paths.get(i) else {
+                                    return (offset, false, None);
+                                };
+                                let (bytes_opt, witnesses) =
+                                    self.layers.witnessed(|layers| path.read(layers).ok());
+                                let Some(bytes) = bytes_opt else {
+                                    return (offset, false, None);
+                                };
+                                let hit = contains_bytes(&bytes, name);
+                                (offset, hit, Some(ScannedEntry::NeedsNames(bytes, witnesses)))
+                            });
                         for (offset, hit, pre) in fallback {
                             results[offset] = (hit, pre);
                         }
@@ -880,9 +886,9 @@ impl OnDemand {
                 let keep_from = hit_pos.unwrap_or(0);
                 for (offset, (_, pre)) in results.into_iter().enumerate() {
                     if offset >= keep_from
-                        && let Some(pair) = pre
+                        && let Some(entry) = pre
                     {
-                        prefetched_map.insert(scan_lo + offset, pair);
+                        prefetched_map.insert(scan_lo + offset, entry);
                     }
                 }
                 if let Some(pos) = hit_pos {
@@ -892,20 +898,88 @@ impl OnDemand {
                 scan_hi = scan_lo;
             }
             let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
-            let to_index: Vec<(
+            let mut to_index: Vec<(
                 usize,
                 Option<(
                     content_reader_layers::content::Bytes,
                     content_reader_layers::disk_cache::Witnesses,
                 )>,
-            )> = {
+            )> = Vec::new();
+            let mut ready_indexed: Vec<(usize, Arc<OnDemandFile>)> = Vec::new();
+            let unindexed: Vec<usize> = {
                 let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
                 (floor..=idx)
                     .filter(|&i| guard.get(i).is_some_and(Option::is_none))
-                    .map(|i| (i, prefetched_map.remove(&i)))
                     .collect()
             };
+            for i in unindexed {
+                match prefetched_map.remove(&i) {
+                    Some(ScannedEntry::Indexed(indexed, witnesses_opt)) => {
+                        let Some(path) = self.paths.get(i) else { continue };
+                        let path_str = path.to_string();
+                        let built = Arc::new(match indexed {
+                            IndexedFile::Lazy { spans } => {
+                                let cache_name = format!("spans_{i:04}");
+                                if let (Some(witnesses), Some(cache_path)) = (
+                                    witnesses_opt,
+                                    self.layers.cache_entry_path("scripted_loc", &cache_name),
+                                ) {
+                                    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                                    hasher.update_str("scripted_loc_spans/v1");
+                                    hasher.update_fixed(&self.layers.context_digest());
+                                    hasher.update_str(&path_str);
+                                    let key = hasher.finish();
+                                    let mut map = HashMap::with_capacity(spans.len());
+                                    for (name, start, end) in &spans {
+                                        map.insert(name.clone(), (*start, *end));
+                                    }
+                                    content_reader_layers::disk_cache::write_witnessed_lazy(
+                                        cache_path,
+                                        1,
+                                        key,
+                                        witnesses,
+                                        move || encode_lazy_spans(&spans),
+                                    );
+                                    OnDemandFile::Lazy(map)
+                                } else {
+                                    let mut map = HashMap::with_capacity(spans.len());
+                                    for (name, start, end) in spans {
+                                        map.insert(name, (start, end));
+                                    }
+                                    OnDemandFile::Lazy(map)
+                                }
+                            }
+                            IndexedFile::Eager(file) => {
+                                let unknown = file
+                                    .unknown
+                                    .as_ref()
+                                    .map(|u| format!("{path_str} is unknown from {u}"));
+                                let mut entries = HashMap::with_capacity(file.entries.len());
+                                for (name, entry) in file.entries {
+                                    entries.insert(name, Arc::new(entry));
+                                }
+                                OnDemandFile::Eager { entries, unknown }
+                            }
+                        });
+                        ready_indexed.push((i, built));
+                    }
+                    Some(ScannedEntry::NeedsNames(bytes, witnesses)) => {
+                        to_index.push((i, Some((bytes, witnesses))));
+                    }
+                    None => {
+                        to_index.push((i, None));
+                    }
+                }
+            }
             drop(prefetched_map);
+            if !ready_indexed.is_empty() {
+                let mut guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+                for (i, built) in ready_indexed {
+                    if let Some(slot) = guard.get_mut(i) {
+                        slot.get_or_insert(built);
+                    }
+                }
+            }
             let to_index_len = to_index.len();
             if !to_index.is_empty() {
                 let _ = content_reader_layers::parallel::map(&to_index, |(i, pre)| {
@@ -965,15 +1039,19 @@ impl OnDemand {
                 let bytes = path.read(&self.layers).ok()?;
                 let slice = bytes.get(start..end)?;
                 let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
-                    let (first, needs_names) = read_file_opt(slice, None);
-                    if needs_names {
-                        if let Some(names) = self.trigger_names() {
-                            read_file(slice, &names)
+                    if let Some(Some(names)) = self.trigger_names.get() {
+                        read_file(slice, names)
+                    } else {
+                        let (first, needs_names) = read_file_opt(slice, None);
+                        if needs_names {
+                            if let Some(names) = self.trigger_names() {
+                                read_file(slice, &names)
+                            } else {
+                                first
+                            }
                         } else {
                             first
                         }
-                    } else {
-                        first
                     }
                 });
                 drop(bytes);
@@ -1059,15 +1137,19 @@ impl LazyNames {
         };
         let slice = bytes.get(start..end)?;
         let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
-            let (first, needs_names) = read_file_opt(slice, None);
-            if needs_names {
-                if let Some(key_names) = self.load_trigger_names() {
-                    read_file(slice, &key_names)
+            if let Some(Some(key_names)) = self.key_names.get() {
+                read_file(slice, key_names)
+            } else {
+                let (first, needs_names) = read_file_opt(slice, None);
+                if needs_names {
+                    if let Some(key_names) = self.load_trigger_names() {
+                        read_file(slice, &key_names)
+                    } else {
+                        first
+                    }
                 } else {
                     first
                 }
-            } else {
-                first
             }
         });
         drop(bytes);

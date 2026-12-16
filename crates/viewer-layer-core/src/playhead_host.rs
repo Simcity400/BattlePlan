@@ -710,11 +710,16 @@ fn compose_away(away: &mut Away) {
         ancestors[at].sort_unstable();
     }
     // Critical-path priority: own cost + max dependent priority (computed in reverse topological order since upper < at).
+    // Async worker-kickoff layers (`scripts at the head`, `orders`) take microseconds locally to enqueue work
+    // onto their own background threads, so `away.cost` understates their true wall time (`join()`). Give them
+    // top priority so they launch at t = 0 and overlap with `compose_away`.
     let mut priority: Vec<u64> = vec![0; count];
     for at in (0..count).rev() {
         let own = if away.compose[at] { away.cost.get(at).copied().unwrap_or(0).max(1) } else { 0 };
         let child_max = dependents[at].iter().map(|&d| priority[d]).max().unwrap_or(0);
-        priority[at] = own.saturating_add(child_max);
+        let async_kickoff = away.compose[at]
+            && matches!(away.layers[at].name(), "scripts at the head" | "orders");
+        priority[at] = if async_kickoff { u64::MAX } else { own.saturating_add(child_max) };
     }
     let mut initial_ready: Vec<usize> = (0..count).filter(|&at| away.upstream[at].is_empty()).collect();
     initial_ready.sort_unstable_by_key(|&at| priority[at]);
@@ -2290,16 +2295,6 @@ impl<P: PlaybackProducts> MapSide<P> {
                     frame.layers[at].settle_ns += started.elapsed().as_nanos() as u64;
                 }
             }
-            if overlay_at.is_none()
-                && matches!(&self.feed, Feed::Reader(reader) if reader.strict())
-                && !composing
-                && !self.superseded
-                && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
-                && self.vision_refused().is_none()
-            {
-                self.export_overlay_preasked =
-                    self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
-            }
             let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             timeline::joining();
             watch.lap(&mut frame.stages, 3);
@@ -2324,7 +2319,16 @@ impl<P: PlaybackProducts> MapSide<P> {
                 let published = layer.published();
                 self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
             }
-            if overlay_at.is_some()
+            if overlay_at.is_none()
+                && matches!(&self.feed, Feed::Reader(reader) if reader.strict())
+                && !composing
+                && !self.superseded
+                && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
+                && self.vision_refused().is_none()
+            {
+                self.export_overlay_preasked =
+                    self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
+            } else if overlay_at.is_some()
                 && self.overlay.as_deref().is_some_and(|overlay| {
                     overlay.offered_stale(self.layer_parts(), self.branch)
                 })
@@ -3341,20 +3345,48 @@ impl<P: PlaybackProducts> MapSide<P> {
                 cancel: Arc::default(),
                 results: Vec::new(),
             };
+            let prof_ca = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+            let ca_t0 = prof_ca.then(Instant::now);
+            let mut post_ms = 0.0f64;
+            let mut away_ms = 0.0f64;
             if let Some((hour, branch, epoch, sought_now)) = post {
                 let store = &mut self.views;
                 store.set_posting(true);
                 std::thread::scope(|scope| {
                     let post_handle = job_priority::spawn_in(scope, move || {
+                        let pt0 = prof_ca.then(Instant::now);
                         let _views = replay_frame::cpu::scope("side.views", Some("other"));
                         store.post(&mirrors, hour, branch, epoch, sought_now);
                         store.set_posting(false);
+                        pt0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
                     });
+                    let at0 = prof_ca.then(Instant::now);
                     compose_away(&mut away);
-                    let _ = post_handle.join();
+                    away_ms = at0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                    post_ms = post_handle.join().unwrap_or(0.0);
                 });
             } else {
+                let at0 = prof_ca.then(Instant::now);
                 compose_away(&mut away);
+                away_ms = at0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+            }
+            if let Some(t0) = ca_t0 {
+                let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 8.0 {
+                    let mut top: Vec<(&'static str, f64)> = away
+                        .results
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, ns, did))| *did && *ns >= 500_000)
+                        .map(|(i, (_, ns, _))| (self.names[i], (*ns as f64 / 1e5).round() / 10.0))
+                        .collect();
+                    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    top.truncate(6);
+                    eprintln!(
+                        "[PROF comp-away] {:.1}ms (away={:.1} views_post={:.1}) top={:?}",
+                        tot, away_ms, post_ms, top
+                    );
+                }
             }
             self.layers = away.layers;
             for (at, (result, ns, did)) in away.results.into_iter().enumerate() {

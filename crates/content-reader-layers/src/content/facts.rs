@@ -749,13 +749,21 @@ impl Pack {
     }
 
     pub(crate) fn release_loading(&self) {
-        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
-        if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.keeps.store(KEPT_CHUNKS, Ordering::Release);
-            while kept.len() > KEPT_CHUNKS {
-                kept.remove(0);
+        let evicted = {
+            let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+            if self.loading_holders.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.keeps.store(KEPT_CHUNKS, Ordering::Release);
+                if kept.len() > KEPT_CHUNKS {
+                    let drop_count = kept.len() - KEPT_CHUNKS;
+                    kept.drain(..drop_count).collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
             }
-        }
+        };
+        drop(evicted);
     }
 
     pub fn clear_kept(&self) {

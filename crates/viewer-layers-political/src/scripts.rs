@@ -1094,30 +1094,39 @@ impl Layer for Scripts {
         if let Some(open) = &mut self.open {
             (open.handed, open.handed_whole) = (false, false);
         }
-        if self.shown != (false, false) && self.views.as_ref().is_some_and(Views::is_posting) {
+        if self.shown != (false, false) {
             let can_start = self.open.as_ref().is_some_and(|open| !open.busy);
             if can_start {
-                let campaign = self.campaign();
-                let music = self.music_due(true);
                 let independent = self.policy.may_lag();
-                let open = self.open.as_mut().expect("checked above");
-                let wait = WaitJob {
-                    reader: Arc::clone(&open.reader),
-                    seen_pub: open.reader.published(),
-                    choice: self.choice.clone(),
-                    content: self.content.clone(),
-                    raids: self.shown.0,
-                    music,
-                    whole: true,
-                    revision: self.epoch,
-                    shown: self.shown,
-                    viewer: self.viewer,
-                    campaign,
-                    independent,
-                };
-                if open.jobs.send(Work::WaitAndEvaluate(Box::new(wait))).is_ok() {
-                    (open.busy, open.handed, open.handed_whole) = (true, true, true);
-                    open.evaluating = self.applied;
+                let seen_pub = self.open.as_ref().expect("checked above").reader.published();
+                let ready_now = self.open.as_ref().expect("checked above").reader.newest_seek_with_schema().is_some_and(|(frame, _, seek, _)| {
+                    Some(frame.hour) == self.applied
+                        && (!independent || seek == self.open.as_ref().expect("checked above").reader.source_seek())
+                });
+                if ready_now {
+                    self.offer(true);
+                } else if self.views.as_ref().is_some_and(Views::is_posting) {
+                    let campaign = self.campaign();
+                    let music = self.music_due(true);
+                    let open = self.open.as_mut().expect("checked above");
+                    let wait = WaitJob {
+                        reader: Arc::clone(&open.reader),
+                        seen_pub,
+                        choice: self.choice.clone(),
+                        content: self.content.clone(),
+                        raids: self.shown.0,
+                        music,
+                        whole: true,
+                        revision: self.epoch,
+                        shown: self.shown,
+                        viewer: self.viewer,
+                        campaign,
+                        independent,
+                    };
+                    if open.jobs.send(Work::WaitAndEvaluate(Box::new(wait))).is_ok() {
+                        (open.busy, open.handed, open.handed_whole) = (true, true, true);
+                        open.evaluating = self.applied;
+                    }
                 }
             }
         }
@@ -1181,7 +1190,7 @@ impl Layer for Scripts {
         self.resolve_viewer(upstream);
         self.receive();
         if settling.waits() {
-            if !self.policy.may_lag() {
+            if !self.policy.may_lag() && self.applied.is_none_or(|hour| !self.made_at(hour)) {
                 self.offer(true);
             }
             self.catch_up(settling)?;

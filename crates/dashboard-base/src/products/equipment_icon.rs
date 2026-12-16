@@ -1921,13 +1921,14 @@ impl RecordedIcons {
     }
 
     fn full(&self) -> Result<&IconContent, String> {
-        self.full
+        let mut loading_guard = None;
+        let res = self.full
             .get_or_init(|| {
                 engine_executable::executable_tables::scope(self.stack.tables, || {
                     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
                     recording_facts::definitions::registries()?;
                     let layers = &self.stack.content.layers;
-                    let _loading = layers.loading();
+                    loading_guard = Some(layers.loading());
                     let (units_res, built_res) = std::thread::scope(|scope| {
                         use content_reader_layers::parallel::{join, spawn};
                         let t_units = spawn(scope, || self.units().map(Arc::clone));
@@ -1947,10 +1948,6 @@ impl RecordedIcons {
                         }
                         (Err(e), _) | (_, Err(e)) => Err(e),
                     };
-                    drop(_loading);
-                    if !layers.is_loading() {
-                        layers.release_caches();
-                    }
                     if let Some(t0) = prof_t0 {
                         let ms = t0.elapsed().as_secs_f64() * 1000.0;
                         if ms >= 5.0 {
@@ -1961,7 +1958,14 @@ impl RecordedIcons {
                 })
             })
             .as_ref()
-            .map_err(Clone::clone)
+            .map_err(Clone::clone);
+        if let Some(guard) = loading_guard {
+            drop(guard);
+            if !self.stack.content.layers.is_loading() {
+                self.stack.content.layers.release_caches();
+            }
+        }
+        res
     }
 
     fn choose(&self, query: &VariantIconQuery) -> Result<Option<dataset::definitions::Picture>, String> {

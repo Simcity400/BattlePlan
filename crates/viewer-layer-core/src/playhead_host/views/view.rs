@@ -75,6 +75,96 @@ pub fn sync_research_technologies(
     if live_count >= 16_384 {
         let words = mirror.live_words();
         if !words.is_empty() {
+            // Fast 1-pass dense path: fresh snapshots loaded from columnar storage hold live slots
+            // contiguously at 0..live_count in ascending key order. Write directly into uninitialized
+            // capacity in parallel (parallelizing OS page faults and avoiding 1,024 bucket Vec allocs).
+            let full_words = live_count / 64;
+            let rem_bits = live_count & 63;
+            let dense = full_words <= words.len()
+                && words[..full_words].iter().all(|&w| w == u64::MAX)
+                && (rem_bits == 0
+                    || (full_words < words.len()
+                        && words[full_words] == ((1u64 << rem_bits) - 1)))
+                && words[full_words + usize::from(rem_bits != 0)..].iter().all(|&w| w == 0);
+            let sample_sorted = dense && {
+                let mut ok = true;
+                for base in [0usize, live_count / 4, live_count / 2, (live_count * 3) / 4] {
+                    let end = (base + 4).min(live_count.saturating_sub(1));
+                    for s in base..end {
+                        match (mirror.key(s as u32), mirror.key((s + 1) as u32)) {
+                            (Some(a), Some(b)) if a < b => {}
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+                ok
+            };
+            if sample_sorted {
+                previous.clear();
+                if previous.capacity() < live_count {
+                    previous.reserve_exact(live_count - previous.len());
+                }
+                let spare = &mut previous.spare_capacity_mut()[..live_count];
+                let chunk_len = live_count.div_ceil(8).max(8_192);
+                let chunk_stats: Vec<Option<(bool, u128, u128)>> =
+                    viewer_runtime::parallel::map_slice_mut(spare, chunk_len, |start, dst| {
+                        let mut sorted = true;
+                        let mut first_key = 0u128;
+                        let mut prev_key = 0u128;
+                        for (off, out) in dst.iter_mut().enumerate() {
+                            let slot = (start + off) as u32;
+                            let key = mirror.key(slot)?;
+                            if (key >> 64) != 0 {
+                                return None;
+                            }
+                            if off == 0 {
+                                first_key = key;
+                            } else if key <= prev_key {
+                                sorted = false;
+                            }
+                            prev_key = key;
+                            let cls = match col0.bits(slot) {
+                                Cell::Value(bits) => bits as u32,
+                                _ => 0,
+                            };
+                            out.write(ResearchTechnologyRow {
+                                country: (key >> 32) as u32,
+                                database_index: key as u32 as i32,
+                                classifier: cls,
+                                ..Default::default()
+                            });
+                        }
+                        Some((sorted, first_key, prev_key))
+                    });
+                if chunk_stats.iter().all(Option::is_some) {
+                    // SAFETY: every element in `spare[..live_count]` was initialized above because
+                    // every chunk returned `Some` (only returning `None` on early exit).
+                    unsafe {
+                        previous.set_len(live_count);
+                    }
+                    let mut all_sorted = true;
+                    let mut prev_last: Option<u128> = None;
+                    for stat in chunk_stats.into_iter().flatten() {
+                        let (sorted, first, last) = stat;
+                        if !sorted || prev_last.is_some_and(|p| first <= p) {
+                            all_sorted = false;
+                            break;
+                        }
+                        prev_last = Some(last);
+                    }
+                    if !all_sorted {
+                        previous.sort_unstable_by_key(|r| (r.country, r.database_index as u32));
+                    }
+                    made.rows = live_count;
+                    return Ok(true);
+                }
+            }
             let chunk_words = words.len().div_ceil(8).max(64);
             let ranges: Vec<(usize, usize)> = (0..words.len())
                 .step_by(chunk_words)
@@ -125,9 +215,12 @@ pub fn sync_research_technologies(
                 }
                 offsets[num_buckets] = total;
                 previous.clear();
-                previous.resize(total, ResearchTechnologyRow::default());
-                let mut slices: Vec<(usize, &mut [ResearchTechnologyRow])> = Vec::with_capacity(num_buckets);
-                let mut rest = previous.as_mut_slice();
+                if previous.capacity() < total {
+                    previous.reserve_exact(total - previous.len());
+                }
+                let spare = &mut previous.spare_capacity_mut()[..total];
+                let mut slices: Vec<(usize, &mut [std::mem::MaybeUninit<ResearchTechnologyRow>])> = Vec::with_capacity(num_buckets);
+                let mut rest = spare;
                 for c in 0..num_buckets {
                     let len = offsets[c + 1] - offsets[c];
                     let (head, tail) = rest.split_at_mut(len);
@@ -137,14 +230,14 @@ pub fn sync_research_technologies(
                     }
                 }
                 let parts_ref = &parts;
-                let slice_cells: Vec<std::cell::UnsafeCell<Option<(usize, &mut [ResearchTechnologyRow])>>> =
+                let slice_cells: Vec<std::cell::UnsafeCell<Option<(usize, &mut [std::mem::MaybeUninit<ResearchTechnologyRow>])>>> =
                     slices.into_iter().map(|s| std::cell::UnsafeCell::new(Some(s))).collect();
-                struct SyncSlices<'a>(&'a [std::cell::UnsafeCell<Option<(usize, &'a mut [ResearchTechnologyRow])>>]);
+                struct SyncSlices<'a>(&'a [std::cell::UnsafeCell<Option<(usize, &'a mut [std::mem::MaybeUninit<ResearchTechnologyRow>])>>]);
                 // SAFETY: each index is claimed at most once via atomic index in parallel::map.
                 unsafe impl Sync for SyncSlices<'_> {}
                 impl<'a> SyncSlices<'a> {
                     #[expect(clippy::mut_from_ref, reason = "each index is claimed at most once by parallel::map")]
-                    unsafe fn take(&self, idx: usize) -> (usize, &'a mut [ResearchTechnologyRow]) {
+                    unsafe fn take(&self, idx: usize) -> (usize, &'a mut [std::mem::MaybeUninit<ResearchTechnologyRow>]) {
                         unsafe { (*self.0[idx].get()).take().unwrap() }
                     }
                 }
@@ -157,18 +250,27 @@ pub fn sync_research_technologies(
                     for (b, _) in parts_ref {
                         if let Some(v) = b.get(c) {
                             for &(db_idx, cls) in v {
-                                let out = &mut dst[pos];
-                                out.country = country_u32;
-                                out.database_index = db_idx;
-                                out.classifier = cls;
+                                dst[pos].write(ResearchTechnologyRow {
+                                    country: country_u32,
+                                    database_index: db_idx,
+                                    classifier: cls,
+                                    ..Default::default()
+                                });
                                 pos += 1;
                             }
                         }
                     }
-                    if dst.len() > 1 && !dst.is_sorted_by_key(|r| r.database_index as u32) {
-                        dst.sort_unstable_by_key(|r| r.database_index as u32);
+                    debug_assert_eq!(pos, dst.len());
+                    // SAFETY: `pos == dst.len()` because `offsets` summed `v.len()` across all `parts_ref`.
+                    let init = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<ResearchTechnologyRow>(), dst.len()) };
+                    if init.len() > 1 && !init.is_sorted_by_key(|r| r.database_index as u32) {
+                        init.sort_unstable_by_key(|r| r.database_index as u32);
                     }
                 });
+                // SAFETY: every non-empty country slice in `spare[..total]` was completely initialized above.
+                unsafe {
+                    previous.set_len(total);
+                }
                 made.rows = total;
                 return Ok(true);
             }

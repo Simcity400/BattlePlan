@@ -1417,7 +1417,14 @@ impl Store {
                     })
             })
             .collect();
-        places.sort_by_key(|&at| (std::cmp::Reverse(readers[at].cost_ns), at));
+        let reader_tier = |name: &str| -> u8 {
+            match name {
+                "scripts at the head" => 0,
+                "orders" => 1,
+                _ => 2,
+            }
+        };
+        places.sort_by_key(|&at| (reader_tier(readers[at].name), std::cmp::Reverse(readers[at].cost_ns), at));
         let mut wanted: Vec<(usize, usize, u64, u64)> = Vec::new();
         for (order, &place) in places.iter().enumerate() {
             for &(table, columns) in &readers[place].tables {
@@ -1430,9 +1437,9 @@ impl Store {
                 }
             }
         }
-        wanted.sort_by_key(|&(order, _, columns, cost)| (std::cmp::Reverse(cost), std::cmp::Reverse(columns.count_ones()), order));
+        wanted.sort_by_key(|&(order, _, columns, cost)| (order, std::cmp::Reverse(cost), std::cmp::Reverse(columns.count_ones())));
         let mut primary_wanted: Vec<(usize, usize, u64, u64)> = Vec::with_capacity(wanted.len());
-        let mut deferred_subsets: Vec<(usize, u64)> = Vec::new();
+        let mut deferred_subsets: Vec<(usize, usize, u64)> = Vec::new();
         for &(order, table, columns, cost) in &wanted {
             let can_reuse = kept[table].as_ref().is_some_and(|k| k.exact.is_none());
             let has_superset = can_reuse
@@ -1440,22 +1447,29 @@ impl Store {
                     .iter()
                     .any(|&(_, t2, c2, _)| t2 == table && c2 != columns && (c2 & columns) == columns);
             if has_superset {
-                deferred_subsets.push((table, columns));
+                deferred_subsets.push((order, table, columns));
             } else {
                 primary_wanted.push((order, table, columns, cost));
             }
         }
         let mut covered_by: Vec<Vec<u64>> = vec![Vec::new(); primary_wanted.len()];
-        for (table, sub_cols) in deferred_subsets {
+        for (sub_order, table, sub_cols) in deferred_subsets {
             if let Some(idx) = primary_wanted
                 .iter()
                 .position(|&(_, t2, c2, _)| t2 == table && (c2 & sub_cols) == sub_cols)
             {
+                primary_wanted[idx].0 = primary_wanted[idx].0.min(sub_order);
                 covered_by[idx].push(sub_cols);
             }
         }
+        let mut primary_order: Vec<usize> = (0..primary_wanted.len()).collect();
+        primary_order.sort_by_key(|&idx| {
+            let (order, _, columns, cost) = primary_wanted[idx];
+            (order, std::cmp::Reverse(cost), std::cmp::Reverse(columns.count_ones()))
+        });
         let (mut queue, mut waiting, mut left) = (Vec::with_capacity(primary_wanted.len()), Vec::new(), vec![0_usize; readers.len()]);
-        for (idx, (_, table, columns, _)) in primary_wanted.into_iter().enumerate() {
+        for idx in primary_order {
+            let (_, table, columns, _) = primary_wanted[idx];
             let from = waiting.len();
             let subs = &covered_by[idx];
             for &place in &places {

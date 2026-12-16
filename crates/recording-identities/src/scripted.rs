@@ -379,6 +379,21 @@ fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, script
         .as_ref()
 }
 
+fn default_initial_mask(table: Recorded) -> u64 {
+    use replay_data::rows::{
+        CountryCounterInputRow, CountryLinkRow, CountryRow, ReservedCountryNamingRow, mask,
+    };
+    match table {
+        Recorded::Countries => mask::<CountryRow>(&["canonical_slot", "tag"]),
+        Recorded::CountryLinks => mask::<CountryLinkRow>(&["canonical_slot"]),
+        Recorded::CountryCounterInputs => mask::<CountryCounterInputRow>(&["owned_state_count"]),
+        Recorded::ReservedCountryNaming => {
+            mask::<ReservedCountryNamingRow>(&["owned_state_count", "original_tag_buckets"])
+        }
+        _ => table_full_mask(table),
+    }
+}
+
 fn mask_for_table(table: Recorded, seen: &[(Recorded, u64)], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> u64 {
     let full = table_full_mask(table);
     let mut mask = seen.iter().find(|&&(t, _)| t == table).map_or(0, |&(_, m)| m);
@@ -388,7 +403,7 @@ fn mask_for_table(table: Recorded, seen: &[(Recorded, u64)], learned: Option<&Mu
         mask |= m;
     }
     mask &= full;
-    if mask == 0 { full } else { mask }
+    if mask == 0 { default_initial_mask(table) & full } else { mask }
 }
 
 #[cfg(test)]
@@ -443,16 +458,6 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
-    struct ReleaseGuard<'a>(&'a Scripting);
-    impl Drop for ReleaseGuard<'_> {
-        fn drop(&mut self) {
-            if !self.0.content.layers.is_loading() {
-                self.0.content.layers.release_caches();
-            }
-        }
-    }
-    let _release = ReleaseGuard(scripting);
-    let _loading = scripting.content.layers.loading();
     let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
     let t_total = prof.then(std::time::Instant::now);
     let t_pre = prof.then(std::time::Instant::now);
