@@ -1306,7 +1306,7 @@ where
                 (Body::Picture | Body::Held { .. }, Some(now)) if !self.consistent(decision.hour) || !self.ready(now) => self.hold(&decision),
                 (Body::Picture | Body::Held { .. }, Some(_)) if let Some(reason) = side_updating => {
                     self.clear();
-                    (self.shown_body(Body::NotUpToDate { reason }), decision.chip, decision.generation)
+                    (Body::NotUpToDate { reason }, decision.chip, decision.generation)
                 }
                 (Body::Picture, Some(now)) => match self.draw(&now.clone(), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
                     Ok(b) => {

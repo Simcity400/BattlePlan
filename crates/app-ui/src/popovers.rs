@@ -708,8 +708,7 @@ fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, dr
                 None => stack.iter().position(|part| part.view == view.view),
             };
             let refused = drawn.is_some_and(|d| d.refused(&view.view).is_some());
-            let only = stacked.is_some() && stack.len() == 1;
-            ViewRow { view, item: MenuItem::new(label).icon(*icon).checked(stacked.is_some()).disabled(refused || only), stacked }
+            ViewRow { view, item: MenuItem::new(label).icon(*icon).checked(stacked.is_some()).disabled(refused && stacked.is_none()), stacked }
         })
         .collect();
     if stack.len() > 1 {
@@ -734,8 +733,16 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
         let label = row.item.label;
         m.row(0.0, |m| {
             let movable = shown > 1 && row.stacked.is_some();
-            let grip = m.grip(Id::new(("view grip", placement.id.0, row.view.view.as_str())), &format!("{MOVE_VIEW} {label}"), if movable { Availability::Open } else { Availability::Held("") });
-            if let Some(at) = row.stacked.filter(|_| movable) {
+            let grip = if movable {
+                Some(m.grip(Id::new(("view grip", placement.id.0, row.view.view.as_str())), &format!("{MOVE_VIEW} {label}"), Availability::Open))
+            } else {
+                if shown > 1 {
+                    let room = m.kit.icon_button().hit;
+                    m.space_x(room);
+                }
+                None
+            };
+            if let (Some(grip), Some(at)) = (grip, row.stacked) {
                 if grip.drag_started() {
                     ctx.data_mut(|data| data.insert_temp(held, (at, grip.rect.center().y)));
                 }
@@ -2488,7 +2495,8 @@ pub(crate) mod tests {
         let views = own_views(&view.kind);
         let listed = |placement: &Placement| view_rows(&views, placement, None).into_iter().map(|row| (row.view.view.to_string(), row.item.checked, row.item.disabled)).collect::<Vec<_>>();
         let single = listed(&placement);
-        assert!(single.iter().any(|(id, checked, held)| id == "lines" && *checked && *held), "the one view shown is ticked and cannot be unticked, so a widget always shows a view: {single:?}");
+        assert!(single.iter().any(|(id, checked, held)| id == "lines" && *checked && !*held), "the one view shown is ticked and drawn as plainly as any other, never greyed as if unavailable: {single:?}");
+        assert_eq!(app_base::stack::toggled(&placement, "lines"), placement.stacked(), "and clicking it leaves it shown, so a widget always shows a view");
         assert!(single.iter().any(|(id, checked, held)| id == "race" && !*checked && !*held), "another view can be ticked to stack it: {single:?}");
         placement.stack = vec![Stacked { view: "lines".into(), weight: 1000 }, Stacked { view: "race".into(), weight: 1000 }];
         let stacked = listed(&placement);
@@ -2510,11 +2518,15 @@ pub(crate) mod tests {
             }).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
         }
         let saved = rows(None);
-        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, true), (false, false)), "with nothing said of the drawing, the saved choice is ticked, and held, as the one view a widget cannot be left without");
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, false), (false, false)), "with nothing said of the drawing, the saved choice is ticked, and drawn plainly although it is the one view a widget cannot be left without");
         let why = "Too many small parts to show as a ring at this size.";
         let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
         let fell = rows(Some(&fell));
-        assert_eq!(state(&fell, "parts"), (true, true), "the form drawn is ticked");
+        assert_eq!(state(&fell, "parts"), (true, false), "the form drawn is ticked");
+        let stacked = Placement { stack: vec![app_state::layout::Stacked { view: "ring".into(), weight: 1000 }, app_state::layout::Stacked { view: "parts".into(), weight: 1000 }], ..placement.clone() };
+        let shown = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
+        let shown = view_rows(&views, &stacked, Some(&shown)).into_iter().find(|row| row.view.view == "ring").map(|row| (row.item.checked, row.item.disabled));
+        assert_eq!(shown, Some((true, false)), "a stacked form that falls back at this size can still be unticked, never left ticked and held");
         assert_eq!(state(&fell, "ring"), (false, true), "the saved form that cannot be drawn is held, with no reason on hover or for a screen reader");
         assert_eq!(state(&fell, "mosaic"), (false, false), "a form that can be drawn stays offered");
         assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");

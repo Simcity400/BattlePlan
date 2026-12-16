@@ -4848,7 +4848,7 @@ impl Shell {
         let mut panes = Vec::new();
         for placement in self.app.pages().placements().iter().filter(|placement| placement.stack.len() > 1) {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
-            let Some(laid) = app_base::stack::lay(&placement.stack, rect) else { continue };
+            let Some(laid) = app_base::stack::lay(&placement.stack, rect, self.styles.chrome.stack_least_height) else { continue };
             for (at, part) in laid.parts.iter().enumerate().skip(1) {
                 let id = crate::dashboard::stacked(placement.id, at);
                 let view = app_state::layout::ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() };
@@ -7823,7 +7823,12 @@ impl Shell {
                     }
                 }
                 IntentAction::ChooseColumns => {
-                    if let Some(placement) = placement {
+                    let lifted = placement.and_then(app_base::stack::owner_of).and_then(|(owner, at)| {
+                        let stack = app_base::stack::moved(self.app.pages().placement(owner)?, at, 0);
+                        self.act(AppEvent::Frames(FramesEvent::Set(owner, app_state::layout::Change::Stack(stack))));
+                        Some(owner)
+                    });
+                    if let Some(placement) = lifted.or(placement) {
                         self.icon_menu = None;
                         app_base::table_choices::reveal_columns(self.chrome.context(), placement);
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings)));

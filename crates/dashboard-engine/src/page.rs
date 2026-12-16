@@ -1263,7 +1263,8 @@ impl Page {
             }
             let decision = self.engine.decide(source, playing);
             let key = widget.placement().key;
-            let snap = self.snapping.contains(&key) && !(widget.settled(&decision) && !widget.waiting() && !widget.in_flight());
+            let holding = decision.behind || matches!(decision.body, Body::Held { .. });
+            let snap = self.snapping.contains(&key) && (holding || !(widget.settled(&decision) && !widget.waiting() && !widget.in_flight()));
             if !snap {
                 self.snapping.retain(|held| *held != key);
             }

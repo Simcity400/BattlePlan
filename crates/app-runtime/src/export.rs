@@ -246,6 +246,10 @@ pub fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> 
     app_state::export::auto_scale(size) * config.interface.factor()
 }
 
+fn stack_least(inputs: &Inputs) -> f32 {
+    Tokens::resolve(&inputs.theme, Scale::ONE).styles().chrome.stack_least_height
+}
+
 fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
     if !inputs.job.config.date_stamp {
         return 0.0;
@@ -514,10 +518,10 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
     }
 }
 
-fn stacked(catalogue: &app_state::layout::Catalogue, placements: Vec<Placement>, mut rects: BTreeMap<PlacementId, Rect>) -> (Vec<Placement>, BTreeMap<PlacementId, Rect>) {
+fn stacked(catalogue: &app_state::layout::Catalogue, placements: Vec<Placement>, mut rects: BTreeMap<PlacementId, Rect>, least: f32) -> (Vec<Placement>, BTreeMap<PlacementId, Rect>) {
     let mut panes = Vec::new();
     for placement in placements.iter().filter(|placement| placement.stack.len() > 1) {
-        let Some(laid) = rects.get(&placement.id).and_then(|rect| app_base::stack::lay(&placement.stack, *rect)) else { continue };
+        let Some(laid) = rects.get(&placement.id).and_then(|rect| app_base::stack::lay(&placement.stack, *rect, least)) else { continue };
         for (at, part) in laid.parts.iter().enumerate().skip(1) {
             let id = crate::dashboard::stacked(placement.id, at);
             let view = app_state::layout::ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() };
@@ -548,7 +552,7 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, reader: &crate::
             (chosen, arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
         }
     };
-    let (placements, rects) = stacked(&inputs.catalogue, placements, rects);
+    let (placements, rects) = stacked(&inputs.catalogue, placements, rects, stack_least(inputs) * scale);
     let content = content_of(inputs, page, &placements, reader);
     Drawing::Page { content: Box::new(content), rects, scale }
 }
@@ -573,7 +577,7 @@ fn composed(inputs: &Inputs, reader: &crate::io::Reader, size: [u32; 2]) -> Draw
         }
     }
     let page = layout.slots.iter().flatten().next().map(|(page, _)| page.clone()).unwrap_or_else(|| app_state::layout::PageId(String::new()));
-    let (placements, rects) = stacked(&inputs.catalogue, inputs.placements.clone(), rects);
+    let (placements, rects) = stacked(&inputs.catalogue, inputs.placements.clone(), rects, stack_least(inputs) * scale);
     let content = content_of(inputs, page, &placements, reader);
     Drawing::Map(Some(Box::new(Composed { content, rects, scale, map: rect(regions.map), stamp_left: regions.stamp_left })))
 }

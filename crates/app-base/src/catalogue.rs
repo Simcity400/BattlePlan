@@ -758,7 +758,8 @@ pub fn stacked(catalogue: &Catalogue, widget: &app_state::layout::Placement, vie
         return None;
     }
     let mut pane = catalogue.placement(view, id, None)?;
-    for option in &catalogue.view(view)?.options {
+    let entry = catalogue.view(view)?;
+    for option in &entry.options {
         let held = [widget.options.get(&option.name), widget.aside.get(&option.name)];
         if let Some(value) = held.into_iter().flatten().find(|value| option.kind.holds(value)) {
             pane.options.insert(option.name.clone(), value.clone());
@@ -767,7 +768,9 @@ pub fn stacked(catalogue: &Catalogue, widget: &app_state::layout::Placement, vie
     pane.countries = widget.countries.clone();
     pane.zoom = widget.zoom;
     pane.reads = widget.reads;
-    pane.time = widget.time;
+    pane.time = app_state::layout::kept_time(widget.time, &entry.times_for(&pane.options));
+    pane.table = widget.table.clone();
+    pane.folded = widget.folded.clone();
     pane.cell = widget.cell;
     pane.title = find(view).map(|shown| pane_title(widget, shown, &pane.options));
     Some(pane)
@@ -986,6 +989,13 @@ mod tests {
                         assert_eq!(stacked.as_ref().and_then(|stacked| stacked.options.get(&option.name)), Some(&value), "{shown:?} gives its stacked {pane:?} its {} as {value:?}", own.name);
                     }
                 }
+                let mut placement = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
+                placement.time = app_state::layout::TimeMode::Range { from: 10, to: 20 };
+                placement.table.order = vec!["kept".to_owned()];
+                placement.folded = vec!["folded".to_owned()];
+                let lower = super::stacked(&catalogue, &placement, &pane, PlacementId(2)).expect("a stacked pane");
+                assert!(stacked.times_for(&lower.options).contains(&lower.time.kind()), "{pane:?} stacked under {shown:?} reads a time it can show, not the widget's {:?} copied as is", placement.time);
+                assert_eq!((&lower.table, &lower.folded), (&placement.table, &placement.folded), "{pane:?} stacked under {shown:?} keeps the widget's table choices and folds, so moving it below another view changes nothing it shows");
             }
         }
     }

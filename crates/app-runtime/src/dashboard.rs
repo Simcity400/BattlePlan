@@ -1518,12 +1518,17 @@ impl Dashboard {
         self.hovered.and_then(|at| self.hosted(at)).is_some_and(|widget| widget.column_resize_cursor())
     }
 
+    fn saved_as(&self, at: usize) -> Option<PlacementId> {
+        let placement = self.widgets.get(at)?.placement;
+        Some(stack_owner(placement).unwrap_or(placement))
+    }
+
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {
-        Some((self.widgets.get(at)?.placement, self.hosted(at)?.table_saved()?))
+        Some((self.saved_as(at)?, self.hosted(at)?.table_saved()?))
     }
 
     fn folds_saved(&self, at: usize) -> Option<(PlacementId, Vec<String>)> {
-        Some((self.widgets.get(at)?.placement, self.hosted(at)?.folded()?))
+        Some((self.saved_as(at)?, self.hosted(at)?.folded()?))
     }
 
     fn keep(&mut self, at: usize, before: (Option<(PlacementId, widget_models::table::Saved)>, Option<(PlacementId, Vec<String>)>)) {

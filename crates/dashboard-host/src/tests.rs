@@ -1231,6 +1231,15 @@ fn a_page_turned_to_shows_its_new_readings_in_place_with_no_glide_then_moves_aga
     page.snap();
     assert!(page.snapping(), "a page turned to waits for the readings its hour asks for");
     let after = clock(400.0, 0.0, false, 1);
+    let asked = page.requests(&after);
+    for _ in 0..4 {
+        page.update(&kit.cx(), &after, dt, Fades::NONE, |_, _| {});
+    }
+    assert!(page.snapping(), "while its reading is still on the way the widget holds its old picture and the page keeps snapping");
+    for request in asked {
+        let shows = request.hour;
+        page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
+    }
     show(&mut page, &after);
     assert_eq!(page.panel_of::<Bars>(0).unwrap().model().map(|m| m.hour), Some(400));
     assert_eq!(rows(page.hosted(0).semantics()), settled_rows(&page), "the reading the page was turned to for is drawn with every row already in its place: no glide, no reshuffle");

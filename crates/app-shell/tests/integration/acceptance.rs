@@ -5361,8 +5361,11 @@ fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header
     let top = at(widget(&probe, 1));
     let lines = at(widget(&probe, u64::from(app_runtime::dashboard::stacked(PlacementId(1), 1).0)));
     assert_eq!((lines[0], lines[2], lines[3]), (top[0], top[2], top[3]), "the stacked view lies across its widget's width and ends at its foot: {lines:?} in {top:?}");
-    let share = (lines[1] - top[1]) / (top[3] - top[1]);
-    assert!((share - 0.75).abs() < 0.02, "the race takes three quarters of the widget and the lines the rest, by their weights: {share}");
+    let least = f64::from(scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE).styles().chrome.stack_least_height);
+    let height = top[3] - top[1];
+    let share = (lines[1] - top[1]) / height;
+    let weighed = (least + (height - least - least) * 0.75) / height;
+    assert!((share - weighed).abs() < 0.02, "each view keeps its least height and the race takes three quarters of the rest, by their weights: {share}, not {weighed}");
     let headers = labels(&probe).into_iter().filter(|label| label.starts_with("Configure ")).count();
     assert_eq!(headers, 1, "one header carries the widget's controls; the stacked view has none of its own");
 }
