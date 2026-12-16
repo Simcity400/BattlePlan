@@ -1836,7 +1836,7 @@ impl FormedRead {
                 || (naming.resolver.is_some_and(|resolver| resolver.varies)
                     && !matches!(
                         RawCacheMode::of(self.registration.name(), self.naming).0,
-                        RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer | RawCacheMode::ProductionLines
+                        RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::ProductionLines
                     ))
         })
     }

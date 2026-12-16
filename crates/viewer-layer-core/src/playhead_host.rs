@@ -590,6 +590,9 @@ impl ComposeBatch {
                         }
                     }
                     let mut ready = lock(&self.ready);
+                    if ready.aborted {
+                        break;
+                    }
                     ready.remaining -= 1;
                     if !unlocked.is_empty() {
                         for dep in unlocked {

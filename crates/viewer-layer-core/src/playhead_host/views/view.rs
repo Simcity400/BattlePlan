@@ -54,7 +54,7 @@ pub fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::
                 Some(text) => text,
                 None => return false,
             },
-            _ => &[],
+            _ => return false,
         };
         if row.literal.as_slice() != bytes {
             return false;
@@ -126,10 +126,10 @@ pub fn sync_research_technologies(
                                 sorted = false;
                             }
                             prev_key = key;
-                            let cls = match col0.bits(slot) {
-                                Cell::Value(bits) => bits as u32,
-                                _ => 0,
+                            let Cell::Value(bits) = col0.bits(slot) else {
+                                return None;
                             };
+                            let cls = bits as u32;
                             out.write(ResearchTechnologyRow {
                                 country: (key >> 32) as u32,
                                 database_index: key as u32 as i32,
@@ -179,6 +179,9 @@ pub fn sync_research_technologies(
                             word &= word - 1;
                             let slot = base + bit;
                             let key = mirror.key(slot)?;
+                            if (key >> 64) != 0 {
+                                return None;
+                            }
                             let country = (key >> 32) as usize;
                             if country >= MAX_BUCKETS {
                                 return None;
@@ -186,10 +189,10 @@ pub fn sync_research_technologies(
                             if country >= buckets.len() {
                                 buckets.resize_with(country + 1, Vec::new);
                             }
-                            let cls = match col0.bits(slot) {
-                                Cell::Value(bits) => bits as u32,
-                                _ => 0,
+                            let Cell::Value(bits) = col0.bits(slot) else {
+                                return None;
                             };
+                            let cls = bits as u32;
                             buckets[country].push((key as u32 as i32, cls));
                             count += 1;
                         }
@@ -280,6 +283,9 @@ pub fn sync_research_technologies(
     let mut prefix_ok = true;
     for slot in mirror.rows() {
         let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
+        if (key >> 64) != 0 {
+            return Ok(false);
+        }
         let country = (key >> 32) as usize;
         if country >= MAX_BUCKETS {
             return Ok(false);
@@ -297,10 +303,10 @@ pub fn sync_research_technologies(
         prev_key = Some(key);
         if prefix_ok {
             let db_idx = key as u32 as i32;
-            let cls = match col0.bits(slot) {
-                Cell::Value(bits) => bits as u32,
-                _ => 0,
+            let Cell::Value(bits) = col0.bits(slot) else {
+                return Ok(false);
             };
+            let cls = bits as u32;
             if index < previous.len() {
                 let row = &mut previous[index];
                 if row.country == country as u32 && row.database_index == db_idx {
@@ -336,10 +342,10 @@ pub fn sync_research_technologies(
         }
         for slot in mirror.rows() {
             let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
-            let cls = match col0.bits(slot) {
-                Cell::Value(bits) => bits as u32,
-                _ => 0,
+            let Cell::Value(bits) = col0.bits(slot) else {
+                return Ok(false);
             };
+            let cls = bits as u32;
             previous.push(ResearchTechnologyRow {
                 country: (key >> 32) as u32,
                 database_index: key as u32 as i32,
@@ -369,10 +375,10 @@ pub fn sync_research_technologies(
         let out = &mut previous[dst];
         out.country = country as u32;
         out.database_index = key as u32 as i32;
-        out.classifier = match col0.bits(slot) {
-            Cell::Value(bits) => bits as u32,
-            _ => 0,
+        let Cell::Value(bits) = col0.bits(slot) else {
+            return Ok(false);
         };
+        out.classifier = bits as u32;
     }
     for c in 0..num_buckets {
         let start = offsets[c];
@@ -407,12 +413,11 @@ pub fn build_lexical_tokens_parallel(
         .step_by(chunk_words)
         .map(|s| (s, (s + chunk_words).min(words.len())))
         .collect();
-    let parts: Vec<Option<(Vec<LexicalTokenRow>, bool, u64)>> =
+    let parts: Vec<Option<(Vec<LexicalTokenRow>, bool)>> =
         viewer_runtime::parallel::map(&ranges, |&(w_start, w_end)| {
             let mut rows = Vec::with_capacity(live_count / ranges.len() + 64);
             let mut sorted = true;
             let mut prev_tok: Option<u32> = None;
-            let mut untold = 0u64;
             for wi in w_start..w_end {
                 let mut word = words[wi];
                 let base = (wi as u32) * 64;
@@ -428,20 +433,14 @@ pub fn build_lexical_tokens_parallel(
                         sorted = false;
                     }
                     prev_tok = Some(token);
-                    let literal = match col0.bits(slot) {
-                        Cell::Value(id) => match mirror.string(id as u32) {
-                            Some(text) => text.to_vec(),
-                            None => {
-                                untold += 1;
-                                Vec::new()
-                            }
-                        },
-                        _ => Vec::new(),
+                    let Cell::Value(id) = col0.bits(slot) else {
+                        return None;
                     };
+                    let literal = mirror.string(id as u32)?.to_vec();
                     rows.push(LexicalTokenRow { token, literal });
                 }
             }
-            Some((rows, sorted, untold))
+            Some((rows, sorted))
         });
     if parts.iter().any(Option::is_none) {
         return Ok(None);
@@ -449,12 +448,10 @@ pub fn build_lexical_tokens_parallel(
     let mut total = 0usize;
     let mut all_sorted = true;
     let mut prev_max: Option<u32> = None;
-    let mut untold = 0u64;
-    let parts: Vec<(Vec<LexicalTokenRow>, bool, u64)> =
+    let parts: Vec<(Vec<LexicalTokenRow>, bool)> =
         parts.into_iter().map(Option::unwrap).collect();
-    for (rows, sorted, u) in &parts {
+    for (rows, sorted) in &parts {
         total += rows.len();
-        untold += *u;
         if !*sorted {
             all_sorted = false;
         }
@@ -468,14 +465,13 @@ pub fn build_lexical_tokens_parallel(
         }
     }
     let mut out = Vec::with_capacity(total);
-    for (mut rows, _, _) in parts {
+    for (mut rows, _) in parts {
         out.append(&mut rows);
     }
     if !all_sorted {
         out.sort_unstable_by_key(|r| r.token);
     }
     made.rows = out.len();
-    made.untold += untold;
     Ok(Some(out))
 }
 
@@ -493,11 +489,10 @@ pub fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalToke
         if key != u128::from(row.token) {
             return None;
         }
-        let id = match col0.bits(slot) {
-            Cell::Value(id) => id as u32,
-            _ => u32::MAX,
+        let Cell::Value(id) = col0.bits(slot) else {
+            return None;
         };
-        ids.push(id);
+        ids.push(id as u32);
     }
     rows_iter.next().is_none().then_some((pages_id, ids))
 }
@@ -516,7 +511,6 @@ pub fn sync_lexical_tokens_cached(
         && ids.len() == previous.len()
     {
         let col0 = mirror.resolve(0);
-        let mut untold = 0u64;
         let mut index = 0usize;
         let mut prev_token: Option<u32> = None;
         let mut fast_ok = true;
@@ -534,23 +528,20 @@ pub fn sync_lexical_tokens_cached(
                 break;
             }
             prev_token = Some(token);
-            let id = match col0.bits(slot) {
-                Cell::Value(id) => id as u32,
-                _ => u32::MAX,
+            let Cell::Value(id) = col0.bits(slot) else {
+                fast_ok = false;
+                break;
             };
+            let id = id as u32;
             if index < previous.len() {
                 if previous[index].token != token {
                     diverged = true;
                     break;
                 }
                 if ids[index] != id {
-                    let bytes: &[u8] = if id == u32::MAX {
-                        &[]
-                    } else if let Some(text) = mirror.string(id) {
-                        text
-                    } else {
-                        untold += 1;
-                        &[]
+                    let Some(bytes) = mirror.string(id) else {
+                        fast_ok = false;
+                        break;
                     };
                     if previous[index].literal.as_slice() != bytes {
                         previous[index].literal.clear();
@@ -559,13 +550,9 @@ pub fn sync_lexical_tokens_cached(
                     ids[index] = id;
                 }
             } else {
-                let bytes: &[u8] = if id == u32::MAX {
-                    &[]
-                } else if let Some(text) = mirror.string(id) {
-                    text
-                } else {
-                    untold += 1;
-                    &[]
+                let Some(bytes) = mirror.string(id) else {
+                    fast_ok = false;
+                    break;
                 };
                 previous.push(LexicalTokenRow { token, literal: bytes.to_vec() });
                 ids.push(id);
@@ -578,7 +565,6 @@ pub fn sync_lexical_tokens_cached(
                 ids.truncate(index);
             }
             made.rows = previous.len();
-            made.untold += untold;
             return Ok(true);
         }
     }
@@ -612,19 +598,14 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
         total += 1;
     }
     let col0 = mirror.resolve(0);
-    let mut untold = 0u64;
     let old = std::mem::replace(previous, Vec::with_capacity(total));
     let mut old_iter = old.into_iter().peekable();
-    let mut push_merged = |token: u32, slot: u32, out: &mut Vec<LexicalTokenRow>| {
-        let bytes: &[u8] = match col0.bits(slot) {
-            Cell::Value(id) => match mirror.string(id as u32) {
-                Some(text) => text,
-                None => {
-                    untold += 1;
-                    &[]
-                }
-            },
-            _ => &[],
+    let mut push_merged = |token: u32, slot: u32, out: &mut Vec<LexicalTokenRow>| -> bool {
+        let Cell::Value(id) = col0.bits(slot) else {
+            return false;
+        };
+        let Some(bytes) = mirror.string(id as u32) else {
+            return false;
         };
         while old_iter.peek().is_some_and(|row| row.token < token) {
             old_iter.next();
@@ -639,11 +620,14 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
         } else {
             out.push(LexicalTokenRow { token, literal: bytes.to_vec() });
         }
+        true
     };
     if in_order {
         for slot in mirror.rows() {
             let key = mirror.key(slot).ok_or_else(|| io::Error::other("LexicalTokens is held without keys"))?;
-            push_merged(key as u32, slot, previous);
+            if !push_merged(key as u32, slot, previous) {
+                return Ok(false);
+            }
         }
     } else {
         let mut direct = vec![u32::MAX; max_key + 1];
@@ -655,11 +639,12 @@ pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows
             if slot == u32::MAX {
                 continue;
             }
-            push_merged(token as u32, slot, previous);
+            if !push_merged(token as u32, slot, previous) {
+                return Ok(false);
+            }
         }
     }
     made.rows = previous.len();
-    made.untold += untold;
     Ok(true)
 }
 
@@ -835,10 +820,10 @@ fn direct_unsorted_fast_rows(
                     let out = &mut rows[dst];
                     out.country = country as u32;
                     out.database_index = key as u32 as i32;
-                    out.classifier = match col0.bits(slot) {
-                        Cell::Value(bits) => bits as u32,
-                        _ => 0,
+                    let Cell::Value(bits) = col0.bits(slot) else {
+                        return Ok(None);
                     };
+                    out.classifier = bits as u32;
                 }
                 let mut rem: &mut [ResearchTechnologyRow] = &mut rows;
                 let mut slices: Vec<std::sync::Mutex<&mut [ResearchTechnologyRow]>> = Vec::with_capacity(num_buckets);
@@ -873,10 +858,10 @@ fn direct_unsorted_fast_rows(
                     let out = &mut rows[dst];
                     out.country = country as u32;
                     out.database_index = key as u32 as i32;
-                    out.classifier = match col0.bits(slot) {
-                        Cell::Value(bits) => bits as u32,
-                        _ => 0,
+                    let Cell::Value(bits) = col0.bits(slot) else {
+                        return Ok(None);
                     };
+                    out.classifier = bits as u32;
                 }
                 for c in 0..num_buckets {
                     let start = offsets[c];
@@ -919,7 +904,6 @@ fn direct_unsorted_fast_rows(
                 total += 1;
             }
             let col0 = mirror.resolve(0);
-            let mut untold = 0u64;
             let pairs: Vec<(u32, u32)> = if in_order {
                 let mut pairs = Vec::with_capacity(total);
                 for slot in mirror.rows() {
@@ -951,49 +935,39 @@ fn direct_unsorted_fast_rows(
                 let workers = viewer_runtime::parallel::usable_processors().min(8);
                 let chunk_size = pairs.len().div_ceil(workers);
                 let chunks: Vec<&[(u32, u32)]> = pairs.chunks(chunk_size).collect();
-                let parts: Vec<(Vec<LexicalTokenRow>, u64)> = viewer_runtime::parallel::map(&chunks, |slice| {
+                let parts: Vec<Option<Vec<LexicalTokenRow>>> = viewer_runtime::parallel::map(&chunks, |slice| {
                     let mut local = Vec::with_capacity(slice.len());
-                    let mut local_untold = 0u64;
                     for &(token, slot) in *slice {
-                        let literal = match col0.bits(slot) {
-                            Cell::Value(id) => match mirror.string(id as u32) {
-                                Some(text) => text.to_vec(),
-                                None => {
-                                    local_untold += 1;
-                                    Vec::new()
-                                }
-                            },
-                            _ => Vec::new(),
+                        let Cell::Value(id) = col0.bits(slot) else {
+                            return None;
                         };
+                        let literal = mirror.string(id as u32)?.to_vec();
                         local.push(LexicalTokenRow { token, literal });
                     }
-                    (local, local_untold)
+                    Some(local)
                 });
                 let mut rows = Vec::with_capacity(pairs.len());
-                for (part, u) in parts {
-                    untold += u;
+                for part in parts {
+                    let Some(part) = part else {
+                        return Ok(None);
+                    };
                     rows.extend(part);
                 }
                 rows
             } else {
                 let mut rows = Vec::with_capacity(pairs.len());
                 for (token, slot) in pairs {
-                    let literal = match col0.bits(slot) {
-                        Cell::Value(id) => match mirror.string(id as u32) {
-                            Some(text) => text.to_vec(),
-                            None => {
-                                untold += 1;
-                                Vec::new()
-                            }
-                        },
-                        _ => Vec::new(),
+                    let Cell::Value(id) = col0.bits(slot) else {
+                        return Ok(None);
                     };
-                    rows.push(LexicalTokenRow { token, literal });
+                    let Some(text) = mirror.string(id as u32) else {
+                        return Ok(None);
+                    };
+                    rows.push(LexicalTokenRow { token, literal: text.to_vec() });
                 }
                 rows
             };
             made.rows = total;
-            made.untold += untold;
             Ok(Some(TableRows::LexicalTokens(rows)))
         }
         _ => Ok(None),
@@ -1381,7 +1355,7 @@ fn direct_fast_rows(
                             )
                             .ok()?
                         }
-                        Cell::Missing | Cell::Unrecorded => Vec::new(),
+                        Cell::Missing | Cell::Unrecorded => return None,
                     }
                 } else {
                     Vec::new()

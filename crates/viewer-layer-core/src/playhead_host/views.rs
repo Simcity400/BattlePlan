@@ -366,6 +366,9 @@ impl Columns {
             && matches!(from.0.status(), Some(replay_columnar::manifest::Status::Complete))
             && matches!(since, Err(Whole::Reset | Whole::First))
         {
+            for (_, since) in &mut self.spares {
+                *since = None;
+            }
             let mut candidate: Option<SharedView> = None;
             let mut hold_prev: Option<SharedView> = None;
             if let Some(prev) = previous {
@@ -404,6 +407,9 @@ impl Columns {
             && matches!(from.0.status(), Some(replay_columnar::manifest::Status::Complete))
             && matches!(since, Err(Whole::Reset | Whole::First))
         {
+            for (_, since) in &mut self.spares {
+                *since = None;
+            }
             let mut candidate: Option<SharedView> = None;
             let mut hold_prev: Option<SharedView> = None;
             if let Some(prev) = previous {
@@ -1379,8 +1385,8 @@ impl Store {
         #[cfg(not(test))]
         let has_chosen = false;
         if !has_chosen && self.last_posted == Some((sig, true)) && lock(&self.shared.asked).is_empty() {
-            let readers = lock(&self.shared.readers);
             let kept = reading(&self.shared);
+            let readers = lock(&self.shared.readers);
             let all_current = readers.iter().all(|r| {
                 !r.open
                     || (r.stands() == Some((hour, epoch))

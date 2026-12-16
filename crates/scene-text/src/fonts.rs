@@ -590,7 +590,11 @@ impl Fonts {
             return Some(i);
         }
         let (data, index, name) = Catalogue::shared(db, id)?;
-        if let Some(existing) = self.faces.iter().position(|f| f.name == name && f.index == index) {
+        if let Some(existing) = self
+            .faces
+            .iter()
+            .position(|f| f.index == index && (Arc::ptr_eq(&f.data, &data) || (*f.data).as_ref() == (*data).as_ref()))
+        {
             let idx = u16::try_from(existing).ok()?;
             self.loaded.insert((space, id), idx);
             return Some(idx);

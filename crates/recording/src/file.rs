@@ -94,8 +94,30 @@ impl<T> BlockLru<T> {
     }
 }
 
+enum InFlightError {
+    Refused(io::ErrorKind, recording_format::Refused),
+    Io(io::ErrorKind, String),
+}
+
+impl InFlightError {
+    fn from_io(err: &io::Error) -> Self {
+        if let Some(refused) = err.get_ref().and_then(|inner| inner.downcast_ref::<recording_format::Refused>()) {
+            Self::Refused(err.kind(), refused.clone())
+        } else {
+            Self::Io(err.kind(), err.to_string())
+        }
+    }
+
+    fn to_io(&self) -> io::Error {
+        match self {
+            Self::Refused(kind, refused) => io::Error::new(*kind, refused.clone()),
+            Self::Io(kind, msg) => io::Error::new(*kind, msg.clone()),
+        }
+    }
+}
+
 struct InFlight<T> {
-    done: Mutex<Option<Result<Arc<T>, String>>>,
+    done: Mutex<Option<Result<Arc<T>, InFlightError>>>,
     signal: Condvar,
 }
 
@@ -128,7 +150,7 @@ impl<T> SingleFlight<T> {
             }
             return match guard.as_ref().expect("in-flight result") {
                 Ok(val) => Ok(Arc::clone(val)),
-                Err(msg) => Err(io::Error::other(msg.clone())),
+                Err(err) => Err(err.to_io()),
             };
         }
         struct Cleanup<'a, T>(&'a SingleFlight<T>, BlockKey, Arc<InFlight<T>>, bool);
@@ -137,7 +159,7 @@ impl<T> SingleFlight<T> {
                 if !self.3 {
                     let mut done = self.2.done.lock().unwrap_or_else(PoisonError::into_inner);
                     if done.is_none() {
-                        *done = Some(Err("in-flight block load cancelled".to_owned()));
+                        *done = Some(Err(InFlightError::Io(io::ErrorKind::Other, "in-flight block load cancelled".to_owned())));
                     }
                     self.2.signal.notify_all();
                     drop(done);
@@ -149,7 +171,7 @@ impl<T> SingleFlight<T> {
         let result = make();
         let stored = match &result {
             Ok(val) => Ok(Arc::clone(val)),
-            Err(err) => Err(err.to_string()),
+            Err(err) => Err(InFlightError::from_io(err)),
         };
         {
             let mut done = slot.done.lock().unwrap_or_else(PoisonError::into_inner);

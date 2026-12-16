@@ -803,6 +803,9 @@ impl OnDemand {
                 if let Some(u) = file.unknown() {
                     unknowns_rev.push(u.to_owned());
                 }
+                if file.unreadable() {
+                    break;
+                }
                 if file.contains(name) {
                     defined = Some(idx);
                     break;
@@ -831,7 +834,7 @@ impl OnDemand {
                 for offset in 0..batch_len {
                     let i = scan_lo + offset;
                     if let Some(f) = self.load_cached_index(i) {
-                        results[offset].0 = f.contains(name);
+                        results[offset].0 = f.unreadable() || f.contains(name);
                     } else if let Some(path) = self.paths.get(i) {
                         to_read.push((offset, i, path.as_bytes().to_vec()));
                     }
