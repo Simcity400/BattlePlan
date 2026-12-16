@@ -161,9 +161,6 @@ fn ended_runs_end_in_a_cap_points_take_their_colour_and_spread_apart() {
     for k in 0..9 {
         b.event("caps", &format!("c{k}"), FIRST + 360 * DAY).label(text(&format!("Capitulation {k}"))).paint(Paint::Series(1));
     }
-    for (k, hours) in [(9, 2 * YEAR - 30), (10, 2 * YEAR - 20)] {
-        b.event("caps", &format!("c{k}"), FIRST + hours).label(text(&format!("Capitulation {k}"))).paint(Paint::Series(1));
-    }
     let dense = b.build().unwrap().into_model();
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
     let (least, full) = (9.0 * (half + half), 8.0 * (half + half + st.mark_stroke) + half + half);
@@ -174,7 +171,25 @@ fn ended_runs_end_in_a_cap_points_take_their_colour_and_spread_apart() {
     let plot = narrow.layout.geo.plot;
     let inside: Vec<f32> = xs.iter().copied().filter(|&x| x - half >= plot.0 - 0.5 && x + half <= plot.1 + 0.5).collect();
     assert!(inside.len() >= 9, "in a narrow plot that holds every diamond, the gap between them shrinks so none is pushed past its edge: {xs:?} in {plot:?}");
-    assert!(xs.windows(2).all(|w| w[1] - w[0] >= half - 0.01), "and a diamond at the window's edge never lands on one the squeeze moved: {xs:?}");
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.lane("cmd", text("Command"));
+    b.run("cmd", "a", FIRST, None).label(text("First Army")).paint(Paint::Series(0));
+    b.lane("caps", text("Capitulations"));
+    for k in 0..7 {
+        b.event("caps", &format!("e{k}"), FIRST + (15 + 15 * k) * DAY).label(text(&format!("Capitulation {k}"))).paint(Paint::Series(1));
+    }
+    for (key, day) in [("past", 290), ("later", 292)] {
+        b.event("caps", key, FIRST + day * DAY).label(text(key)).paint(Paint::Series(1));
+    }
+    let edge = b.build().unwrap().into_model();
+    let state = TimelineState { zoom: Some(Zoom { span: 288 * DAY, end: Some(FIRST + 288 * DAY) }), ..TimelineState::default() };
+    let (least, full) = (7.0 * (half + half), 6.0 * (half + half + st.mark_stroke) + half + half);
+    let at_edge = (150..900).step_by(2).map(|w| draw_with(&kit, &kit.cx(), &edge, None, &state, Rect::new(0.0, 0.0, w as f32, 300.0))).find(|d| (least..full).contains(&(d.layout.geo.plot.1 - d.layout.geo.plot.0))).expect("some width squeezes the seven visible diamonds");
+    let lane = at_edge.layout.placed(&RowKey::from("caps")).unwrap();
+    let mut xs: Vec<f32> = lane.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, .. } = mk { Some((p.at, centre.x)) } else { None })).map(|(at, dx)| at_edge.layout.to_panel(lane, Rect::new(at, 0.0, at, 0.0), true).x0 + dx).collect();
+    xs.sort_by(f32::total_cmp);
+    assert!(xs.len() > 7, "the events just past the window's edge are laid out too: {xs:?}");
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= half + half - 0.01), "a diamond just past the window's edge keeps a full diamond clear of the squeezed group beside it: {xs:?} in {:?}", at_edge.layout.geo.plot);
     let war = l.placed(&RowKey::from("war")).unwrap();
     let flags: Vec<Rect> = war.head.iter().filter_map(|mk| if let Mark::Art { rect, .. } = mk { Some(*rect) } else { None }).collect();
     assert_eq!(flags.len(), 2);
