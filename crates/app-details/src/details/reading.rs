@@ -29,7 +29,8 @@ pub struct Handle {
 
 impl Handle {
     pub fn over(branch: &Live) -> Self {
-        let on = Arc::clone(branch.reader());
+        let shared = branch.reader();
+        let on = Arc::new(OnReader::new(shared.reader().clone(), shared.line().clone(), shared.facts().clone()));
         let asker = on.reader().asker();
         Self { live: Live::on_reader(Arc::clone(&on), registered, catalogue::recorded_series), on, asker, declared: Mutex::default(), row_batches: AtomicU64::new(0) }
     }

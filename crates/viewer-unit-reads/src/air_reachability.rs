@@ -24,7 +24,7 @@ use replay_frame::frame::DecodedFrame;
 
 #[cfg(test)]
 use super::air_registry_sources::AirRegistrySources;
-use viewer_foundation::{tables::{Available, rows, rows_fields}, visibility::Families};
+use viewer_foundation::{tables::{Available, rows}, visibility::Families};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -307,15 +307,6 @@ pub fn target_admission(
 
 fn complete<T: TableSchema>(frame: &DecodedFrame) -> io::Result<Option<&[T::Row]>> {
     Ok(match rows::<T>(frame)? {
-        Available::Complete(rows) => Some(rows),
-        Available::Truncated { .. }
-        | Available::Unavailable { .. }
-        | Available::NotRecorded { .. } => None,
-    })
-}
-
-fn complete_fields<T: TableSchema>(frame: &DecodedFrame, fields: u64) -> io::Result<Option<&[T::Row]>> {
-    Ok(match rows_fields::<T>(frame, fields)? {
         Available::Complete(rows) => Some(rows),
         Available::Truncated { .. }
         | Available::Unavailable { .. }
@@ -879,13 +870,7 @@ impl<'a> NavalCombatTargetSources<'a> {
             }
             by_province
         });
-        const DETECTED_SHIP_COLS: u64 = replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
-            "member_source",
-            "group_index",
-            "state",
-            "detection_state",
-        ]);
-        let detected = complete_fields::<tables::NavalCombatShips>(frame, DETECTED_SHIP_COLS)?.map(|members| {
+        let detected = complete::<tables::NavalCombatShips>(frame)?.map(|members| {
             members
                 .iter()
                 .filter(|member| {

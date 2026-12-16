@@ -489,7 +489,6 @@ struct ApmFold {
     dirty_population: bool,
     dirty_rows: BTreeSet<u64>,
     placed_scratch: BTreeSet<u64>,
-    gone_scratch: Vec<u64>,
 }
 
 impl ApmFold {
@@ -516,7 +515,6 @@ impl ApmFold {
             dirty_population: false,
             dirty_rows: BTreeSet::new(),
             placed_scratch: BTreeSet::new(),
-            gone_scratch: Vec::new(),
         }
     }
 
@@ -575,14 +573,11 @@ impl ApmFold {
             }
         });
         if observed {
-            self.gone_scratch.clear();
-            self.gone_scratch.extend(self.series.keys().filter(|key| !self.placed_scratch.contains(key)));
-            for &key in &self.gone_scratch {
+            let gone: Vec<u64> = self.series.keys().filter(|key| !self.placed_scratch.contains(key)).collect();
+            for key in gone {
                 self.series.gone(key);
             }
-            if !self.windows.is_empty() {
-                self.windows.retain(|slot, _| self.placed_scratch.contains(&u64::from(*slot)));
-            }
+            self.windows.retain(|slot, _| self.placed_scratch.contains(&u64::from(*slot)));
         }
     }
 

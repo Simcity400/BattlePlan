@@ -490,9 +490,9 @@ fn short_of(token: &str, name: &TextValue) -> String {
 
 fn tech_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
     let sprite = format!("GFX_{token}_medium");
-    match definitions.sprite_declared(&sprite) {
-        Ok(true) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, name))),
-        Ok(false) | Err(_) => Cell::Empty,
+    match definitions.sprite(&sprite) {
+        Ok(Some(_)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, name))),
+        Ok(None) | Err(_) => Cell::Empty,
     }
 }
 

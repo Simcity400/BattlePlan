@@ -1586,11 +1586,7 @@ pub struct GunInputs {
 
 impl GunInputs {
     pub fn hostility_only(frame: &DecodedFrame, hostility: &counter_action::DestinationHostility<'_>) -> io::Result<Self> {
-        const HOSTILITY_FIELDS: u64 = replay_data::rows::mask::<replay_data::rows::RailwayGunCounterInputRow>(&[
-            "ordinary_path",
-            "logical_owner",
-        ]);
-        let table = viewer_foundation::tables::rows_fields::<tables::RailwayGunCounterInputs>(frame, HOSTILITY_FIELDS)?;
+        let table = rows::<tables::RailwayGunCounterInputs>(frame)?;
         Ok(Self { destination_enemy: destination_enemy(table.rows(), hostility), ..Self::default() })
     }
 

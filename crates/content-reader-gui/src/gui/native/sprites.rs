@@ -535,9 +535,11 @@ pub fn read_one_layer_direct(
 }
 
 pub fn read_layers_direct(layers: &ResolvedLayers) -> io::Result<Vec<(String, Sprites)>> {
+    content_reader_layers::stop::check()?;
     let order = gfx_order(layers)?;
     let dynamic = DynamicTokens::read(layers)?;
     let files = content_reader_layers::parallel::map(&order, |bytes| {
+        content_reader_layers::stop::check()?;
         read_one_layer_direct(layers, bytes, &dynamic)
     });
     files.into_iter().collect()
@@ -566,8 +568,10 @@ pub fn read_object_layers(layers: &ResolvedLayers) -> io::Result<Vec<SpriteFile>
 }
 
 fn read_paths(layers: &ResolvedLayers, order: Vec<Vec<u8>>) -> io::Result<Vec<SpriteFile>> {
+    content_reader_layers::stop::check()?;
     let dynamic = DynamicTokens::read(layers)?;
     let files = content_reader_layers::parallel::map(&order, |bytes| {
+        content_reader_layers::stop::check()?;
         let path = String::from_utf8_lossy(bytes).into_owned();
         let file = layers.product("interface file", 2, bytes, |layers| {
             let mut file = read_sprites_with(&layers.read_path(bytes)?, &dynamic);

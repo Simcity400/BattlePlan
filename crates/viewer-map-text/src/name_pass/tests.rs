@@ -999,13 +999,7 @@ fn authored_localized_name_color_runs_survive_glyph_emission() {
             height: h,
             ids: &map.province_ids,
         }),
-        moments: names::scan_province_moments(&ProvinceMap {
-            width: w,
-            height: h,
-            ids: &map.province_ids,
-        }),
         bridged: HashSet::new(),
-        bridged_bits: Vec::new(),
         localisation: Arc::new(loc),
     };
     let placed = super::world_name(

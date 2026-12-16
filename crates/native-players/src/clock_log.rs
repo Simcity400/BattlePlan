@@ -164,10 +164,6 @@ impl ChangesFold {
 }
 
 impl Fold for ChangesFold {
-    fn window(&self) -> Option<i32> {
-        Some(WINDOW)
-    }
-
     fn hour(&mut self, at: &Hour<'_>) {
         self.step_into(at);
         self.finish_steps();

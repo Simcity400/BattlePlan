@@ -6,18 +6,11 @@ use std::io;
 pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
     layers
         .retained_product("sub-unit database", 1, &[], |layers| {
-            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("combat");
-            hasher.update_str("sub_units");
-            hasher.update_u32(1);
-            hasher.update_fixed(&layers.context_digest());
-            hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
-            layers.cached_serde_lazy(
+            layers.cached_content(
                 "combat",
                 "sub_units",
                 1,
-                hasher.finish(),
-                read_sub_units,
+                |layers| read_sub_units(layers),
             )
         })
         .map(|units| units.as_ref().clone())
@@ -25,18 +18,12 @@ pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
 
 fn read_sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
     let paths = sub_unit_files(layers)?;
-    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
-    let texts: Vec<String> = paths.iter().map(|p| p.text().into_owned()).collect();
-    let tables = engine_executable::executable_tables::current();
-    let parsed: Vec<content_reader_script::sub_units::ParsedSubUnitFile> =
-        layers.scan_paths_uncovered_indexed(&raw_paths, |idx, bytes| {
-            engine_executable::executable_tables::scope(tables, || {
-                SubUnits::parse_file(bytes, &texts[idx])
-            })
-        })?;
+    let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
+        content_reader_layers::parallel::map(&paths, |path| Ok((path.text().into_owned(), path.read(layers)?)));
     let mut indices = SubUnits::default();
-    for file in parsed {
-        indices.apply_file(file);
+    for item in loaded {
+        let (text, bytes) = item?;
+        indices.read(&bytes, &text);
     }
     Ok(indices)
 }

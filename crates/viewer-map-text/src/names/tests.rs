@@ -283,21 +283,18 @@ fn water_only_candidates_survive_the_native_land_trims() {
     let mut canvas = Canvas::new(20, 10);
     canvas.rect(1, 5, 5, 14, 8);
     let area = HashSet::from([1]);
-    let area_set = IdSet::Set(&area);
-    let water = HashSet::from([0]);
-    let dry_set = dry();
     assert_eq!(
         best_run(
             &canvas.map(),
-            &area_set,
-            &IdSet::Set(&water),
+            &area,
+            &HashSet::from([0]),
             [4.0, 8.0],
             [15.0, 8.0],
             None
         ),
         Some((12, [4.0, 8.0], [15.0, 8.0]))
     );
-    assert!(best_run(&canvas.map(), &area_set, &IdSet::Set(&dry_set), [4.0, 8.0], [15.0, 8.0], None).is_none());
+    assert!(best_run(&canvas.map(), &area, &dry(), [4.0, 8.0], [15.0, 8.0], None).is_none());
 }
 
 #[test]
@@ -479,12 +476,10 @@ fn wide_raster_segment_and_degenerate_candidates_stay_raster_bounded() {
     let map = canvas.map();
     let area = HashSet::from([1]);
     let bridged = dry();
-    let area_set = IdSet::Set(&area);
-    let bridged_set = IdSet::Set(&bridged);
     let (score, start, end) = best_run(
         &map,
-        &area_set,
-        &bridged_set,
+        &area,
+        &bridged,
         [0.0, 1.0],
         [(width - 1) as f32, 1.0],
         None,
@@ -502,8 +497,8 @@ fn wide_raster_segment_and_degenerate_candidates_stay_raster_bounded() {
     let small_map = small.map();
     let clipped = best_run(
         &small_map,
-        &area_set,
-        &bridged_set,
+        &area,
+        &bridged,
         [5.0, -2.0e7],
         [5.0, 2.0e7],
         None,
@@ -516,8 +511,8 @@ fn wide_raster_segment_and_degenerate_candidates_stay_raster_bounded() {
     assert!(
         best_run(
             &small_map,
-            &area_set,
-            &bridged_set,
+            &area,
+            &bridged,
             [-1.0e8, 5.0],
             [1.0e8, 5.0],
             None,
@@ -527,8 +522,8 @@ fn wide_raster_segment_and_degenerate_candidates_stay_raster_bounded() {
     assert!(
         best_run(
             &small_map,
-            &area_set,
-            &bridged_set,
+            &area,
+            &bridged,
             [f32::MAX, 0.0],
             [0.0, 0.0],
             None,
@@ -542,8 +537,8 @@ fn wide_raster_segment_and_degenerate_candidates_stay_raster_bounded() {
     let extreme = (i64::MIN as f32, (1i64 << 62) as f32);
     let diag = best_run(
         &tiny_map,
-        &area_set,
-        &bridged_set,
+        &area,
+        &bridged,
         [extreme.0, extreme.0],
         [extreme.1, extreme.1],
         None,

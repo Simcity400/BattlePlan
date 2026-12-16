@@ -309,18 +309,12 @@ pub fn read_country_colors(layers: &ResolvedLayers) -> io::Result<CountryColors>
 }
 
 pub fn load_definitions(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, ProvinceDefinition>> {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("province_definitions/v1");
-    hasher.update_fixed(&layers.context_digest());
-    let key = hasher.finish();
-    layers.cached_serde("map", "province_definitions", 1, key, |layers| {
-        let files = content_reader_key_names::terrain::read_default_map(layers)?;
-        let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
-        let bitmap = NativeBitmap::decode(&layers.read(&files.file("provinces")?)?)?;
-        bitmap.require_rgb()?;
-        read_provinces(&bitmap, &mut definitions, |_, _, _| {})?;
-        Ok(definitions.provinces)
-    })
+    let files = content_reader_key_names::terrain::read_default_map(layers)?;
+    let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
+    let bitmap = NativeBitmap::decode(&layers.read(&files.file("provinces")?)?)?;
+    bitmap.require_rgb()?;
+    read_provinces(&bitmap, &mut definitions, |_, _, _| {})?;
+    Ok(definitions.provinces)
 }
 
 pub fn load(layers: &ResolvedLayers) -> io::Result<MapData> {

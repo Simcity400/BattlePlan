@@ -1781,7 +1781,15 @@ impl Context {
             let gui = context.read(bytes);
             (gui, context.unnamed.wrapping_sub(base))
         };
-        let first = content_reader_layers::parallel::map(files, |bytes| read_from(bytes.as_ref(), 0));
+        let first = content_reader_layers::parallel::map(files, |bytes| {
+            if content_reader_layers::stop::requested() {
+                return (Gui::default(), 0);
+            }
+            read_from(bytes.as_ref(), 0)
+        });
+        if content_reader_layers::stop::requested() {
+            return Vec::new();
+        }
         let mut again = Vec::new();
         let mut guis = Vec::with_capacity(first.len());
         for (index, (gui, named)) in first.into_iter().enumerate() {
@@ -1792,6 +1800,9 @@ impl Context {
             guis.push(gui);
         }
         let reread = content_reader_layers::parallel::map(&again, |&(index, base)| {
+            if content_reader_layers::stop::requested() {
+                return Gui::default();
+            }
             read_from(files[index].as_ref(), base).0
         });
         for ((index, _), gui) in again.into_iter().zip(reread) {
@@ -2116,10 +2127,12 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     }) {
         return Ok(guis);
     }
+    content_reader_layers::stop::check()?;
     let (definitions, witnesses) = layers.witnessed(|layers| {
         layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)
     });
     let definitions = definitions?;
+    content_reader_layers::stop::check()?;
     let mut files = definitions.as_ref().clone();
     let mut tested = inherit::Viewport::new(Some(viewport));
     if let Some((path, gui)) = files.first_mut()
@@ -2131,11 +2144,15 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
         &mut files.iter_mut().map(|(_, gui)| gui).collect::<Vec<_>>(),
         &mut tested,
     );
+    content_reader_layers::stop::check()?;
     let mut guis = Guis::new(files);
     guis.needs_viewport = tested.needed;
     guis.viewport = Some(tested.comparisons);
+    content_reader_layers::stop::check()?;
     if let Some(payload) = guis.to_kept_bytes().map(Arc::new) {
-        if let Some(path) = layers.cache_entry_path("gui", &cache_name) {
+        if !content_reader_layers::stop::requested()
+            && let Some(path) = layers.cache_entry_path("gui", &cache_name)
+        {
             let to_write = Arc::clone(&payload);
             let _ = std::thread::Builder::new()
                 .name("gui windows cache encode".into())
@@ -2191,7 +2208,10 @@ fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gu
         .read_paths(&paths)
         .into_iter()
         .collect::<io::Result<Vec<_>>>()?;
-    for (path, gui) in paths.iter().zip(context.read_all(&texts)) {
+    content_reader_layers::stop::check()?;
+    let read = context.read_all(&texts);
+    content_reader_layers::stop::check()?;
+    for (path, gui) in paths.iter().zip(read) {
         files.push((label(path), gui));
     }
     Ok(files)

@@ -4,7 +4,7 @@ use super::{Conditional, leader_category};
 use content_reader_parser::{crt::{self, Scanned}, parser::{Item, Value}};
 use content_reader_script::modifiers::Modifiers;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Component {
     Attack,
     Defense,
@@ -39,7 +39,7 @@ impl Component {
     }
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct Skills {
     costs: BTreeMap<(i32, i32), i32>,
     components: BTreeMap<(Component, i32, i32), Modifiers>,

@@ -387,31 +387,12 @@ pub fn load_or_build_bytes<T>(
     Ok(value)
 }
 
-const SERDE_FLAT_TAG: &[u8; 4] = b"FLS1";
-const SERDE_RMP_TAG: &[u8; 4] = b"RMP1";
-
 pub(crate) fn encode_serde<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
-    if let Ok(flat) = crate::flat_serde::to_vec(value) {
-        let mut out = Vec::with_capacity(4 + flat.len());
-        out.extend_from_slice(SERDE_FLAT_TAG);
-        out.extend_from_slice(&flat);
-        return Ok(out);
-    }
-    let rmp = rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))?;
-    let mut out = Vec::with_capacity(4 + rmp.len());
-    out.extend_from_slice(SERDE_RMP_TAG);
-    out.extend_from_slice(&rmp);
-    Ok(out)
+    rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))
 }
 
 pub(crate) fn decode_serde<T: DeserializeOwned>(payload: &[u8]) -> Option<T> {
-    if let Some(rest) = payload.strip_prefix(SERDE_FLAT_TAG) {
-        crate::flat_serde::from_slice(rest).ok()
-    } else if let Some(rest) = payload.strip_prefix(SERDE_RMP_TAG) {
-        rmp_serde::from_slice(rest).ok()
-    } else {
-        None
-    }
+    rmp_serde::from_slice(payload).ok()
 }
 
 pub fn read_verified_serde<T: DeserializeOwned>(

@@ -158,14 +158,6 @@ impl<C> Table<C> {
         Self { columns: columns.into(), rows: Vec::new(), index: OnceLock::new() }
     }
 
-    pub fn with_capacity(columns: Vec<Column>, capacity: usize) -> Self {
-        let index = OnceLock::new();
-        if capacity > 0 {
-            let _ = index.set(KeyIndex::with_capacity_and_hasher(capacity, FixedState::default()));
-        }
-        Self { columns: columns.into(), rows: Vec::with_capacity(capacity), index }
-    }
-
     fn build_index(rows: &[Row<C>]) -> KeyIndex {
         let mut index = KeyIndex::with_capacity_and_hasher(rows.len(), FixedState::default());
         index.extend(rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
@@ -217,13 +209,11 @@ impl<C> Table<C> {
             let _ = self.index.set(Self::build_index(&self.rows));
         }
         let index = self.index.get_mut().expect("index initialized");
-        let at = self.rows.len();
-        match index.entry(key.clone()) {
-            std::collections::hash_map::Entry::Occupied(_) => return Err(TableError::DuplicateKey),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(at);
-            }
+        if index.contains_key(&key) {
+            return Err(TableError::DuplicateKey);
         }
+        let at = self.rows.len();
+        index.insert(key.clone(), at);
         self.rows.push(Row { key, cells });
         Ok(at)
     }

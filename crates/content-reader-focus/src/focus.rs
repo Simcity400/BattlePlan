@@ -678,106 +678,12 @@ pub fn read_database(layers: &ResolvedLayers, database: Database) -> io::Result<
     Ok((definitions, warnings))
 }
 
-fn encode_static_focuses(static_focuses: &StaticFocuses) -> Option<Vec<u8>> {
-    if static_focuses.coverage.any_gap().is_some() {
-        return None;
-    }
-    use content_reader_layers::kept::put_bytes;
-    let mut out = Vec::with_capacity(static_focuses.entries.len() * 48);
-    out.extend((static_focuses.entries.len() as u64).to_le_bytes());
-    for (id, focus) in &static_focuses.entries {
-        put_bytes(&mut out, id.as_bytes());
-        match &focus.localisation {
-            Some(loc) => {
-                out.push(1);
-                put_bytes(&mut out, loc.as_bytes());
-            }
-            None => out.push(0),
-        }
-        match focus.cost {
-            Some(cost) => {
-                out.push(1);
-                out.extend(cost.to_bits().to_le_bytes());
-            }
-            None => out.push(0),
-        }
-        out.push(u8::from(focus.icon_present));
-        match &focus.icon {
-            StaticIcon::Chosen(None) => out.push(0),
-            StaticIcon::Chosen(Some(name)) => {
-                out.push(1);
-                put_bytes(&mut out, name.as_bytes());
-            }
-            StaticIcon::TriggerDependent => out.push(2),
-            StaticIcon::Error(why) => {
-                out.push(3);
-                put_bytes(&mut out, why.as_bytes());
-            }
-        }
-    }
-    Some(out)
-}
-
-fn decode_static_focuses(bytes: &[u8]) -> Option<StaticFocuses> {
-    use content_reader_layers::kept::Input;
-    let mut input = Input::new(bytes, 0);
-    let count = usize::try_from(input.u64().ok()?).ok()?;
-    let mut entries = Vec::with_capacity(count);
-    for _ in 0..count {
-        let id: Box<str> = input.text().ok()?.into_boxed_str();
-        let has_loc = input.take(1).ok()?[0];
-        let localisation = if has_loc != 0 {
-            Some(input.text().ok()?.into_boxed_str())
-        } else {
-            None
-        };
-        let has_cost = input.take(1).ok()?[0];
-        let cost = if has_cost != 0 {
-            Some(f64::from_bits(input.u64().ok()?))
-        } else {
-            None
-        };
-        let icon_present = input.take(1).ok()?[0] != 0;
-        let icon = match input.take(1).ok()?[0] {
-            0 => StaticIcon::Chosen(None),
-            1 => StaticIcon::Chosen(Some(input.text().ok()?.into_boxed_str())),
-            2 => StaticIcon::TriggerDependent,
-            3 => StaticIcon::Error(input.text().ok()?.into_boxed_str()),
-            _ => return None,
-        };
-        entries.push((id, StaticFocus { localisation, cost, icon_present, icon }));
-    }
-    if input.at() != bytes.len() {
-        return None;
-    }
-    Some(StaticFocuses { entries, coverage: Coverage::default() })
-}
-
 pub fn read_static(layers: &ResolvedLayers, database: Database) -> io::Result<StaticFocuses> {
-    let cache_name = match database {
-        Database::National => "static_national",
-        Database::Continuous => "static_continuous",
-    };
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("static_focuses/v1");
-    hasher.update_str(cache_name);
-    hasher.update_fixed(&layers.context_digest());
-    let key = hasher.finish();
-    layers.cached_bytes(
-        "focus",
-        cache_name,
-        1,
-        key,
-        |layers| {
-            let paths = database_paths(layers, Some(database))?;
-            let names = layers.key_names()?;
-            let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 16);
-            let (definitions, _) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
-            Ok(definitions.to_static_lookup(database))
-        },
-        encode_static_focuses,
-        decode_static_focuses,
-    )
+    let paths = database_paths(layers, Some(database))?;
+    let names = layers.key_names()?;
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
+    let (definitions, _) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
+    Ok(definitions.to_static_lookup(database))
 }
 
 fn focus_database(path: &[u8]) -> Option<Database> {

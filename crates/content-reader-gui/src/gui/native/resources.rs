@@ -164,10 +164,16 @@ impl Registry {
             }
             return Ok(registry);
         }
+        content_reader_layers::stop::check()?;
         let (files, witnesses) = layers.witnessed(read_files);
-        let registry = Self::from_files(files?);
+        let files = files?;
+        content_reader_layers::stop::check()?;
+        let registry = Self::from_files(files);
+        content_reader_layers::stop::check()?;
         if let Some(payload) = registry.to_kept_bytes().map(Arc::new) {
-            if let Some(path) = layers.cache_entry_path("gui", cache_name) {
+            if !content_reader_layers::stop::requested()
+                && let Some(path) = layers.cache_entry_path("gui", cache_name)
+            {
                 let to_write = Arc::clone(&payload);
                 let _ = std::thread::Builder::new()
                     .name("gui registry cache encode".into())

@@ -712,7 +712,10 @@ impl HourTables {
             answered.push(entry);
         }
         drop(answers);
-        if !pending_logs.is_empty() {
+        let overlap_logs = deadline.is_none()
+            && !pending_logs.is_empty()
+            && pending_logs.len() < wanted.iter().filter(|&&w| w).count();
+        if !pending_logs.is_empty() && !overlap_logs {
             let mut log_batch = reader.batch(generation);
             log_batch.follow(*follow);
             let slots: Vec<_> = pending_logs.iter().map(|&(index, end)| (index, log_batch.log(&at, recorded(declared[index].table), 0..end))).collect();
@@ -727,6 +730,30 @@ impl HourTables {
                 answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
             }
         }
+        let overlapped_log_asks: Vec<(usize, recording::TableId, u64)> = if overlap_logs {
+            read_work.batches += 1;
+            read_work.log_tables_read += pending_logs.len() as u64;
+            #[cfg(test)]
+            {
+                *log_reads += pending_logs.len() as u64;
+            }
+            pending_logs.iter().map(|&(index, end)| (index, recorded(declared[index].table), end)).collect()
+        } else {
+            Vec::new()
+        };
+        let follow_copy = *follow;
+        let reader_ref: &recording::Reader = &*reader;
+        std::thread::scope(|log_scope| {
+        let log_thread = (!overlapped_log_asks.is_empty()).then(|| {
+            let asks = &overlapped_log_asks;
+            log_scope.spawn(move || {
+                let mut log_batch = reader_ref.batch(generation);
+                log_batch.follow(follow_copy);
+                let slots: Vec<_> = asks.iter().map(|&(index, table, end)| (index, log_batch.log(&at, table, 0..end))).collect();
+                let mut log_answers = log_batch.run(None);
+                slots.into_iter().map(|(index, slot)| (index, log_answers.take(slot))).collect::<Vec<_>>()
+            })
+        });
         let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let names = &mut *names_guard;
         let mut event_hours: Vec<Option<Vec<Changes>>> = (0..declared.len()).map(|_| None).collect();
@@ -754,7 +781,7 @@ impl HourTables {
         }
         let mut walks: Vec<Option<Walk>> = declared.iter().map(|_| None).collect();
         if fallback_walk.contains(&true) {
-            let walking = Walking { reader, at: &at, generation, deadline, follow: *follow };
+            let walking = Walking { reader: reader_ref, at: &at, generation, deadline, follow: *follow };
             walking.walk(declared, &froms, &fallback_walk, kinds, mirrors, names, marks, &mut answered, &mut walks);
         }
         let mut gap = false;
@@ -832,7 +859,8 @@ impl HourTables {
             }
             complete.then_some(built)
         };
-        let all_fresh = from_any.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none());
+        let all_fresh = from_any.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none())
+            && (!overlap_logs || pending_logs.iter().all(|&(idx, _)| from_any[idx].is_none()));
         let any_at_same_hour = declared.iter().any(|table| table.at == Some(at));
         let whole = gap || (all_fresh && !any_at_same_hour && (shown.is_none() || only.is_none()));
         if whole {
@@ -845,7 +873,13 @@ impl HourTables {
             filling.set_epoch(*seek);
         }
         if only.is_some() || !whole {
-            let untaken: BTreeSet<TableId> = declared.iter().zip(&taken).filter(|&(_, &t)| !t).map(|(d, _)| d.table).collect();
+            let untaken: BTreeSet<TableId> = declared
+                .iter()
+                .enumerate()
+                .zip(&taken)
+                .filter(|&((idx, _), &t)| !t && (!overlap_logs || !pending_logs.iter().any(|&(p, _)| p == idx)))
+                .map(|((_, d), _)| d.table)
+                .collect();
             standing_in.retain(|(table, _)| untaken.contains(table));
         } else {
             standing_in.clear();
@@ -1172,6 +1206,7 @@ impl HourTables {
                     }
                     filling.insert(mirror);
                 }
+                drop(names_guard);
             } else {
                 let _ = names_guard.seal();
                 drop(names_guard);
@@ -1245,6 +1280,75 @@ impl HourTables {
                     }
                 }
             }
+        } else {
+            drop(names_guard);
+        }
+        if let Some(handle) = log_thread {
+            let log_results = handle.join().unwrap_or_default();
+            let mut names_guard = names_mutex.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let names = &mut *names_guard;
+            for (index, log) in log_results {
+                match &log {
+                    Err(Refusal::Outside { first, last }) => {
+                        let (first, last) = (*first, *last);
+                        *shown = None;
+                        declared.iter_mut().for_each(|table| {
+                            table.at = None;
+                            table.log_state = None;
+                        });
+                        return Err(Unread::Outside { first, last });
+                    }
+                    Err(Refusal::Beyond { through }) => {
+                        let through = *through;
+                        *shown = None;
+                        declared.iter_mut().for_each(|table| {
+                            table.at = None;
+                            table.log_state = None;
+                        });
+                        return Err(Unread::Beyond { through });
+                    }
+                    Err(Refusal::Late | Refusal::Cancelled | Refusal::Superseded) => {
+                        if whole_only {
+                            return Err(Unread::NotReady);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let table = &mut declared[index];
+                table.at = Some(at);
+                let widened_same = table.widened_from.take() == Some(at) && !gap;
+                if !whole {
+                    if widened_same {
+                        widened.insert(table.table.index());
+                    } else {
+                        reset.insert(table.table.index());
+                    }
+                }
+                table.log_state = None;
+                let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
+                let Some(mirror) = filling.get_mut(table.table) else { continue };
+                let table_kinds = kinds.get(table.table.index()).map_or(&[][..], Vec::as_slice);
+                match log {
+                    _ if gap => mirror.fill_gap(hour),
+                    Err(Refusal::Gap(_)) => mirror.fill_gap(hour),
+                    Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
+                    Ok(log) if matches!(log.standing, Standing::NotRecorded(_) | Standing::Unavailable(_)) => {
+                        if log.rows.is_empty() {
+                            table.log_state = Some((log.run, 0, log.standing.clone()));
+                        }
+                        if let Some(from_hour) = mirror.fill_standing_in(&log.standing, hour, names) {
+                            standing_in.push((table.table, from_hour));
+                        }
+                    }
+                    Ok(log) => {
+                        if log.rows.is_empty() {
+                            table.log_state = Some((log.run, 0, log.standing.clone()));
+                        }
+                        mirror.fill_log(table_kinds, &log, hour, names);
+                    }
+                }
+            }
         }
         let behind: BTreeSet<usize> = declared.iter().filter(|table| table.at != Some(at)).map(|table| table.table.index()).collect();
         let moved = if whole {
@@ -1272,6 +1376,7 @@ impl HourTables {
         *visited = seen;
         *shown = Some(at);
         Ok(moved)
+        })
     }
 }
 

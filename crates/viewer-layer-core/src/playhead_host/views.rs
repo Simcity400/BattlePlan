@@ -1121,11 +1121,15 @@ struct Record {
     on: BTreeSet<String>,
 }
 
+type PostSig = (usize, u64, Hour, BranchId, u64, u64, u64);
+
 pub struct Store {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
     order: Vec<(u128, u32)>,
     record: Record,
+    dirty_rev: AtomicU64,
+    last_posted: Option<(PostSig, bool)>,
 }
 
 impl Store {
@@ -1175,7 +1179,7 @@ impl Store {
             #[cfg(test)]
             worker_built: Mutex::default(),
         };
-        Self { shared: Arc::new(shared), threads: Vec::new(), order: Vec::new(), record: Record::default() }
+        Self { shared: Arc::new(shared), threads: Vec::new(), order: Vec::new(), record: Record::default(), dirty_rev: AtomicU64::new(0), last_posted: None }
     }
 
     pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -1272,6 +1276,7 @@ impl Store {
     }
 
     pub fn noting<'a>(&'a self, layers: &'a [bool]) -> Noting<'a> {
+        self.dirty_rev.fetch_add(1, Ordering::Release);
         Noting { kept: writing(&self.shared), layers }
     }
 
@@ -1355,6 +1360,22 @@ impl Store {
     }
 
     pub fn post(&mut self, mirrors: &Arc<Mirrors>, hour: Hour, branch: BranchId, epoch: u64, whole: bool) {
+        let sig: PostSig = (
+            Arc::as_ptr(mirrors) as usize,
+            mirrors.epoch(),
+            hour,
+            branch,
+            epoch,
+            self.demand(),
+            self.dirty_rev.load(Ordering::Acquire),
+        );
+        #[cfg(test)]
+        let has_chosen = lock(&self.shared.chosen).is_some();
+        #[cfg(not(test))]
+        let has_chosen = false;
+        if !has_chosen && self.last_posted == Some((sig, true)) && lock(&self.shared.asked).is_empty() {
+            return;
+        }
         self.settled();
         {
             let mut jobs = lock(&self.shared.jobs);
@@ -1489,6 +1510,16 @@ impl Store {
             self.shared.work.notify_all();
         }
         posted_work_done(&self.shared);
+        let after_sig: PostSig = (
+            Arc::as_ptr(mirrors) as usize,
+            mirrors.epoch(),
+            hour,
+            branch,
+            epoch,
+            self.demand(),
+            self.dirty_rev.load(Ordering::Acquire),
+        );
+        self.last_posted = Some((after_sig, whole));
     }
 
     pub fn settled(&mut self) {
@@ -1496,11 +1527,13 @@ impl Store {
     }
 
     pub(super) fn read_anew(&self) {
+        self.dirty_rev.fetch_add(1, Ordering::Release);
         anew(&mut writing(&self.shared), |_| true);
     }
 
     pub(super) fn read_anew_of(&self, tables: &BTreeSet<usize>) {
         if !tables.is_empty() {
+            self.dirty_rev.fetch_add(1, Ordering::Release);
             anew(&mut writing(&self.shared), |table| tables.contains(&table));
         }
     }

@@ -49,7 +49,7 @@ impl KeyNameProducts {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key_name_products/v1");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
         let wire = layers.cached_serde(
             "key-names",
@@ -91,14 +91,14 @@ impl KeyNameProducts {
             let aliases = spawn(scope, || crate::tag_aliases::names(layers));
             let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
             let columns = spawn(scope, || template_columns(layers));
-            let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
-            let effects = spawn(scope, || crate::scripted_effects::names(layers));
+            let scripted = crate::scripted_triggers::names(layers);
+            let effects = crate::scripted_effects::names(layers);
             let characters = crate::characters::tokens(layers);
             (
                 join(ideologies),
                 join(resources),
-                join(scripted),
-                join(effects),
+                scripted,
+                effects,
                 join(countries),
                 join(aliases),
                 characters,
@@ -164,85 +164,11 @@ impl KeyNameProducts {
             equipment_database: Some(equipment_database),
         })
     }
-    pub fn read_trigger_names(layers: &ResolvedLayers) -> io::Result<KeyNames> {
-        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("trigger_key_names/v2");
-        hasher.update_fixed(&layers.recorded_cache_digest());
-        let key = hasher.finish();
-        layers.cached_serde_lazy("key-names", "trigger_names", 2, key, |layers| {
-            use content_reader_layers::parallel::{join, spawn};
-            let has_buildings = layers.paths()?.any(buildings::is_building_file);
-            let (ideologies, resources, scripted, countries, aliases, sub_units, columns, characters, fast_buildings) =
-                std::thread::scope(|scope| {
-                    let ideologies = spawn(scope, || crate::ideologies::read(layers));
-                    let resources = spawn(scope, || resources::read(layers));
-                    let countries = spawn(scope, || country_tags(layers));
-                    let aliases = spawn(scope, || crate::tag_aliases::names(layers));
-                    let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
-                    let columns = spawn(scope, || template_columns(layers));
-                    let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
-                    let fast_b = has_buildings.then(|| spawn(scope, || buildings::read_trigger_info(layers)));
-                    let characters = crate::characters::tokens(layers);
-                    (
-                        join(ideologies),
-                        join(resources),
-                        join(scripted),
-                        join(countries),
-                        join(aliases),
-                        join(sub_units),
-                        join(columns),
-                        characters,
-                        fast_b.map(join).transpose(),
-                    )
-                });
-            let (ideologies, _) = ideologies?;
-            let (resources, _) = resources?;
-            let mut names = KeyNames {
-                scripted: scripted?,
-                counts: count_trigger_names(&buildings::Buildings::default(), &ideologies, &resources),
-                countries: countries?,
-                aliases: aliases?,
-                characters: characters?,
-                province_buildings: BTreeMap::new(),
-                sub_units: Some(sub_units?),
-                template_columns: Some(columns),
-                ..KeyNames::default()
-            };
-            if has_buildings {
-                if let Some(info) = fast_buildings?.flatten() {
-                    names.counts.buildings = info.keys().cloned().collect();
-                    names.counts.provincial = info.clone();
-                    names.province_buildings = info;
-                } else {
-                    let b = buildings::read_with(layers, &names)?;
-                    names.counts.buildings =
-                        count_trigger_names(&b, &ideologies, &Default::default()).buildings;
-                    for (name, building) in &b.types {
-                        let provincial = building.provincial();
-                        let flag = b
-                            .repeated_types
-                            .get(name)
-                            .map_or(Some(provincial), |repeats| {
-                                repeats
-                                    .iter()
-                                    .all(|other| other.provincial() == provincial)
-                                    .then_some(provincial)
-                            });
-                        names
-                            .province_buildings
-                            .insert(name.as_bytes().to_ascii_lowercase(), flag);
-                    }
-                }
-            }
-            Ok(names)
-        })
-    }
 }
 
 pub trait KeyNamesExt {
     fn key_names(&self) -> io::Result<Arc<KeyNameProducts>>;
     fn key_name_products(&self) -> io::Result<Arc<KeyNameProducts>>;
-    fn trigger_key_names(&self) -> io::Result<Arc<KeyNames>>;
 }
 
 impl KeyNamesExt for ResolvedLayers {
@@ -258,10 +184,6 @@ impl KeyNamesExt for ResolvedLayers {
                 .as_ref()
                 .is_some_and(Result::is_err)
         })
-    }
-
-    fn trigger_key_names(&self) -> io::Result<Arc<KeyNames>> {
-        self.retained_recorded_product("trigger key names", 1, &[], KeyNameProducts::read_trigger_names)
     }
 }
 
@@ -280,14 +202,13 @@ fn template_columns(layers: &ResolvedLayers) -> Result<[i32; 3], String> {
 pub fn country_tags(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     let paths =
         content_reader_layers::script_files::paths(layers, "common/country_tags/", Some(".txt"))?;
-    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
-    let per_file: Vec<Vec<Vec<u8>>> =
-        layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
-            file_tags(bytes).into_iter().collect()
-        })?;
+    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            Ok(file_tags(&path.read(layers)?).into_iter().collect())
+        });
     let mut tags = BTreeSet::new();
     for found in per_file {
-        tags.extend(found);
+        tags.extend(found?);
     }
     Ok(tags)
 }

@@ -2636,18 +2636,9 @@ impl Scene {
             while end < pages.len() && pages[end] == pages[end - 1] + 1 {
                 end += 1;
             }
-            let total_pixels: usize = pages[at..end].iter().map(|&page| texels.page(page).len()).sum();
             scratch.clear();
-            scratch.resize(total_pixels * 4, 0);
-            let mut offset = 0usize;
             for &page in &pages[at..end] {
-                let src = texels.page(page);
-                let dst = &mut scratch[offset..offset + src.len() * 4];
-                let (chunks, _) = dst.as_chunks_mut::<4>();
-                for (px, &alpha) in chunks.iter_mut().zip(src) {
-                    *px = [0, 0, 0, alpha];
-                }
-                offset += src.len() * 4;
+                scratch.extend(texels.page(page).iter().flat_map(|&alpha| [0, 0, 0, alpha]));
             }
             write_range(
                 queue,

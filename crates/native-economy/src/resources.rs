@@ -69,7 +69,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &RESOURCES,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::Hour,
+    seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Resources::new(facts), facts, DATASET.inputs),
 };
@@ -393,13 +393,5 @@ impl Fold for Resources {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
-    }
-
-    fn pure_snapshot(&self) -> bool {
-        true
-    }
-
-    fn direct_snapshot(&self) -> bool {
-        true
     }
 }

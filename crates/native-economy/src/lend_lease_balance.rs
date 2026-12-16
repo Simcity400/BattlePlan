@@ -51,7 +51,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &LEND_LEASE_BALANCE,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::Hour,
+    seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(LendLeaseBalance::new(), facts, DATASET.inputs),
 };
@@ -225,13 +225,5 @@ impl Fold for LendLeaseBalance {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
-    }
-
-    fn pure_snapshot(&self) -> bool {
-        true
-    }
-
-    fn direct_snapshot(&self) -> bool {
-        true
     }
 }

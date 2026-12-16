@@ -91,7 +91,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &TRADE,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::Hour,
+    seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Trade::new(facts), facts, DATASET.inputs),
 };
@@ -566,13 +566,5 @@ impl Fold for Trade {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
-    }
-
-    fn pure_snapshot(&self) -> bool {
-        true
-    }
-
-    fn direct_snapshot(&self) -> bool {
-        true
     }
 }

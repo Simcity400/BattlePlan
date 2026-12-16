@@ -41,12 +41,9 @@ pub(super) fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<(Eff
                 .iter()
                 .map(|category| category.name.as_slice()),
         );
-        let database = match equipment::Database::shared_direct_if_complete(layers)? {
-            Some(db) => db,
-            None => layers.product("equipment database", 1, &[], |layers| {
-                equipment::Database::load_with_names(layers, &names.at(content_reader_script::key_names::Point::BeforeBuildings))
-            })?,
-        };
+        let database = layers.product("equipment database", 1, &[], |layers| {
+            equipment::Database::load_with_names(layers, &names.at(content_reader_script::key_names::Point::BeforeBuildings))
+        })?;
         result.equipment = crate::equipment::equipment_pool_roster(&database);
         result.equipment_upgrades = token_names(database.registered_upgrades());
         result.equipment_gap = database.lost.clone();

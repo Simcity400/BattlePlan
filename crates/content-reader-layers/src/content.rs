@@ -4310,7 +4310,10 @@ impl ResolvedLayers {
     }
 
     pub fn read_paths<P: AsRef<[u8]> + Sync>(&self, paths: &[P]) -> Vec<io::Result<Bytes>> {
-        crate::parallel::map(paths, |path| self.read_path(path.as_ref()))
+        crate::parallel::map(paths, |path| {
+            crate::stop::check()?;
+            self.read_path(path.as_ref())
+        })
     }
 
     /// Scans many paths in parallel without pinning their raw bytes in the generation cache or

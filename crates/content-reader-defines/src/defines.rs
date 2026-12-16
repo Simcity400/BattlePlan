@@ -42,194 +42,14 @@ end
 const MEMORY_LIMIT: usize = 256 << 20;
 
 #[derive(Clone)]
-enum DefineValue {
-    Nil,
-    Bool(bool),
-    Int(i64),
-    Number(f64),
-    Bytes(Vec<u8>),
-    Table(Vec<(DefineValue, DefineValue)>),
-}
-
-impl DefineValue {
-    fn from_lua(value: Value, active: &mut Vec<usize>) -> Option<Self> {
-        match value {
-            Value::Nil => Some(Self::Nil),
-            Value::Boolean(v) => Some(Self::Bool(v)),
-            Value::Integer(v) => Some(Self::Int(v)),
-            Value::Number(v) => Some(Self::Number(v)),
-            Value::String(v) => Some(Self::Bytes(v.as_bytes().to_vec())),
-            Value::Table(table) => {
-                let id = table.to_pointer() as usize;
-                if active.contains(&id) {
-                    return None;
-                }
-                active.push(id);
-                let mut entries = Vec::new();
-                for pair in table.pairs::<Value, Value>() {
-                    let (k, v) = pair.ok()?;
-                    entries.push((Self::from_lua(k, active)?, Self::from_lua(v, active)?));
-                }
-                active.pop();
-                Some(Self::Table(entries))
-            }
-            _ => None,
-        }
-    }
-
-    fn to_lua(&self, lua: &Lua) -> io::Result<Value> {
-        Ok(match self {
-            Self::Nil => Value::Nil,
-            Self::Bool(v) => Value::Boolean(*v),
-            Self::Int(v) => Value::Integer(*v),
-            Self::Number(v) => Value::Number(*v),
-            Self::Bytes(v) => Value::String(lua.create_string(v).map_err(lua_error)?),
-            Self::Table(entries) => {
-                let table = lua.create_table_with_capacity(entries.len(), 0).map_err(lua_error)?;
-                for (k, v) in entries {
-                    table.raw_set(k.to_lua(lua)?, v.to_lua(lua)?).map_err(lua_error)?;
-                }
-                Value::Table(table)
-            }
-        })
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Nil => out.push(0),
-            Self::Bool(v) => {
-                out.push(1);
-                out.push(u8::from(*v));
-            }
-            Self::Int(v) => {
-                out.push(2);
-                out.extend(v.to_le_bytes());
-            }
-            Self::Number(v) => {
-                out.push(3);
-                out.extend(v.to_bits().to_le_bytes());
-            }
-            Self::Bytes(v) => {
-                out.push(4);
-                out.extend((v.len() as u32).to_le_bytes());
-                out.extend_from_slice(v);
-            }
-            Self::Table(entries) => {
-                out.push(5);
-                out.extend((entries.len() as u32).to_le_bytes());
-                for (k, v) in entries {
-                    k.encode(out);
-                    v.encode(out);
-                }
-            }
-        }
-    }
-
-    fn decode(bytes: &[u8], pos: &mut usize) -> Option<Self> {
-        let tag = *bytes.get(*pos)?;
-        *pos += 1;
-        match tag {
-            0 => Some(Self::Nil),
-            1 => {
-                let b = *bytes.get(*pos)?;
-                *pos += 1;
-                Some(Self::Bool(b != 0))
-            }
-            2 => {
-                let end = pos.checked_add(8)?;
-                let raw: [u8; 8] = bytes.get(*pos..end)?.try_into().ok()?;
-                *pos = end;
-                Some(Self::Int(i64::from_le_bytes(raw)))
-            }
-            3 => {
-                let end = pos.checked_add(8)?;
-                let raw: [u8; 8] = bytes.get(*pos..end)?.try_into().ok()?;
-                *pos = end;
-                Some(Self::Number(f64::from_bits(u64::from_le_bytes(raw))))
-            }
-            4 => {
-                let len_end = pos.checked_add(4)?;
-                let len = u32::from_le_bytes(bytes.get(*pos..len_end)?.try_into().ok()?) as usize;
-                *pos = len_end;
-                let end = pos.checked_add(len)?;
-                let slice = bytes.get(*pos..end)?;
-                *pos = end;
-                Some(Self::Bytes(slice.to_vec()))
-            }
-            5 => {
-                let len_end = pos.checked_add(4)?;
-                let len = u32::from_le_bytes(bytes.get(*pos..len_end)?.try_into().ok()?) as usize;
-                *pos = len_end;
-                let mut entries = Vec::with_capacity(len.min(65_536));
-                for _ in 0..len {
-                    let k = Self::decode(bytes, pos)?;
-                    let v = Self::decode(bytes, pos)?;
-                    entries.push((k, v));
-                }
-                Some(Self::Table(entries))
-            }
-            _ => None,
-        }
-    }
-
-    fn get_str(&self, key: &str) -> Option<&Self> {
-        let Self::Table(entries) = self else {
-            return None;
-        };
-        let key_bytes = key.as_bytes();
-        entries.iter().find_map(|(k, v)| match k {
-            Self::Bytes(b) if b.as_slice() == key_bytes => Some(v),
-            _ => None,
-        })
-    }
-
-    fn as_number(&self) -> Option<f64> {
-        match *self {
-            Self::Number(v) => Some(v),
-            Self::Int(v) => Some(v as f64),
-            _ => None,
-        }
-    }
-
-    fn debug_str(&self) -> String {
-        match self {
-            Self::Nil => "nil".into(),
-            Self::Bool(v) => format!("{v:?}"),
-            Self::Int(v) => format!("{v:?}"),
-            Self::Number(v) => format!("{v:?}"),
-            Self::Bytes(v) => format!("string:{v:?}"),
-            Self::Table(entries) => {
-                let mut items: Vec<(String, String)> = entries
-                    .iter()
-                    .map(|(k, v)| (k.debug_str(), v.debug_str()))
-                    .collect();
-                items.sort();
-                format!("table:{items:?}")
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-enum DefinesStorage {
-    Live { lua: Lua, spent: Arc<AtomicBool> },
-    Frozen(Arc<DefineValue>),
-}
-
-#[derive(Clone)]
 pub struct Defines {
-    storage: DefinesStorage,
+    lua: Lua,
     sealed: bool,
+    spent: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Defines {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let DefinesStorage::Frozen(root) = &self.storage {
-            return f.debug_tuple("Defines").field(&Ok::<String, io::Error>(root.debug_str())).finish();
-        }
-        let DefinesStorage::Live { lua, .. } = &self.storage else {
-            unreachable!()
-        };
         fn value(item: Value, active: &mut Vec<usize>) -> io::Result<String> {
             Ok(match item {
                 Value::Nil => "nil".into(),
@@ -260,7 +80,8 @@ impl std::fmt::Debug for Defines {
                 }
             })
         }
-        let values = lua
+        let values = self
+            .lua
             .globals()
             .raw_get::<Value>("NDefines")
             .map_err(lua_error)
@@ -329,55 +150,15 @@ pub fn for_layers(layers: &ResolvedLayers) -> io::Result<Defines> {
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Defines> {
     if layers.is_generation_scoped() {
-        let visual = layers.reads_visual_defines();
         let build = |layers: &ResolvedLayers| {
-            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("defines_snapshot/v1");
-            if visual {
-                hasher.update_fixed(&layers.context_digest());
-            } else {
-                hasher.update_fixed(&layers.recorded_cache_digest());
+            let mut defines = Defines::new()?;
+            for path in script_paths(layers)? {
+                defines.load(&path.text(), &path.read(layers)?)?;
             }
-            let key = hasher.finish();
-            layers.cached_bytes(
-                "defines",
-                "n_defines",
-                1,
-                key,
-                |layers| {
-                    let mut defines = Defines::new()?;
-                    for path in script_paths(layers)? {
-                        defines.load(&path.text(), &path.read(layers)?)?;
-                    }
-                    defines.sealed = true;
-                    if let Some(root) = defines.snapshot_root() {
-                        Ok(Defines {
-                            storage: DefinesStorage::Frozen(Arc::new(root)),
-                            sealed: true,
-                        })
-                    } else {
-                        Ok(defines)
-                    }
-                },
-                |defines| {
-                    let DefinesStorage::Frozen(root) = &defines.storage else {
-                        return None;
-                    };
-                    let mut out = Vec::with_capacity(64 * 1024);
-                    root.encode(&mut out);
-                    Some(out)
-                },
-                |bytes| {
-                    let mut pos = 0;
-                    let root = DefineValue::decode(bytes, &mut pos)?;
-                    (pos == bytes.len()).then(|| Defines {
-                        storage: DefinesStorage::Frozen(Arc::new(root)),
-                        sealed: true,
-                    })
-                },
-            )
+            defines.sealed = true;
+            Ok(defines)
         };
-        let defines = if visual {
+        let defines = if layers.reads_visual_defines() {
             layers.retained_product("defines Lua 5.1", 1, &[], build)?
         } else {
             layers.retained_recorded_product("defines Lua 5.1", 1, &[], build)?
@@ -498,16 +279,17 @@ pub fn load_order_paths<'a>(
         .map(|path| &path[root.len()..])
         .collect();
     paths.sort_by(|a, b| {
-        let mut ai = a.split(|byte| *byte == b'/').peekable();
-        let mut bi = b.split(|byte| *byte == b'/').peekable();
-        while let (Some(x), Some(y)) = (ai.next(), bi.next()) {
-            let x_file = ai.peek().is_none();
-            let y_file = bi.peek().is_none();
+        let (a, b) = (
+            a.split(|byte| *byte == b'/').collect::<Vec<_>>(),
+            b.split(|byte| *byte == b'/').collect::<Vec<_>>(),
+        );
+        for (index, (x, y)) in a.iter().zip(&b).enumerate() {
+            let (x_file, y_file) = (index + 1 == a.len(), index + 1 == b.len());
             if x != y || x_file != y_file {
                 return y_file.cmp(&x_file).then_with(|| x.cmp(y));
             }
         }
-        ai.peek().is_some().cmp(&bi.peek().is_some())
+        a.len().cmp(&b.len())
     });
     paths
         .into_iter()
@@ -554,34 +336,10 @@ impl Defines {
             .call::<()>((check, BUDGET_SPENT))
             .map_err(setup_error)?;
         Ok(Self {
-            storage: DefinesStorage::Live { lua, spent },
+            lua,
             sealed: false,
+            spent,
         })
-    }
-
-    fn snapshot_root(&self) -> Option<DefineValue> {
-        match &self.storage {
-            DefinesStorage::Frozen(root) => Some(root.as_ref().clone()),
-            DefinesStorage::Live { lua, .. } => {
-                let val = lua.globals().raw_get::<Value>("NDefines").ok()?;
-                DefineValue::from_lua(val, &mut Vec::new())
-            }
-        }
-    }
-
-    fn into_live_lua(&self) -> io::Result<Lua> {
-        match &self.storage {
-            DefinesStorage::Live { lua, .. } => Ok(lua.clone()),
-            DefinesStorage::Frozen(root) => {
-                let defines = Defines::new()?;
-                let DefinesStorage::Live { lua, .. } = defines.storage else {
-                    unreachable!()
-                };
-                let val = root.to_lua(&lua)?;
-                lua.globals().raw_set("NDefines", val).map_err(lua_error)?;
-                Ok(lua)
-            }
-        }
     }
 
     pub fn load(&self, path: &str, source: &[u8]) -> io::Result<()> {
@@ -595,67 +353,35 @@ impl Defines {
     }
 
     fn run(&self, name: &str, source: &[u8]) -> io::Result<()> {
-        let DefinesStorage::Live { lua, spent } = &self.storage else {
-            return Err(invalid(
-                "resolved defines are immutable; use Defines::new for a new script load",
-            ));
-        };
-        lua
+        self.lua
             .load(source)
             .set_name(name)
             .exec()
             .map_err(lua_error)?;
-        if spent.load(Ordering::Relaxed) {
+        if self.spent.load(Ordering::Relaxed) {
             return Err(invalid(BUDGET_SPENT));
         }
         Ok(())
     }
 
-    fn frozen_value<'a>(&'a self, section: &str, name: &str) -> Option<io::Result<&'a DefineValue>> {
-        let DefinesStorage::Frozen(root) = &self.storage else {
-            return None;
-        };
-        let missing = || invalid(format!("missing NDefines.{section}.{name}"));
-        let Some(section_val) = root.get_str(section) else {
-            return Some(Err(missing()));
-        };
-        if !matches!(section_val, DefineValue::Table(_)) {
-            return Some(Err(missing()));
-        }
-        Some(Ok(section_val.get_str(name).unwrap_or(&DefineValue::Nil)))
-    }
-
     fn value(&self, section: &str, name: &str) -> io::Result<Value> {
-        let DefinesStorage::Live { lua, .. } = &self.storage else {
-            return Err(invalid("expected live Lua defines"));
-        };
         let missing = || invalid(format!("missing NDefines.{section}.{name}"));
         let table = |value: Value| match value {
             Value::Table(table) => Ok(table),
             _ => Err(missing()),
         };
-        let defines: Table = table(lua.globals().get("NDefines").map_err(lua_error)?)?;
+        let defines: Table = table(self.lua.globals().get("NDefines").map_err(lua_error)?)?;
         let section_table = table(defines.get(section).map_err(lua_error)?)?;
         section_table.get(name).map_err(lua_error)
     }
 
     pub fn number(&self, section: &str, name: &str) -> io::Result<f64> {
-        if let Some(res) = self.frozen_value(section, name) {
-            return res?
-                .as_number()
-                .ok_or_else(|| invalid(format!("NDefines.{section}.{name} is not a number")));
-        }
         number(self.value(section, name)?)
             .ok_or_else(|| invalid(format!("NDefines.{section}.{name} is not a number")))
     }
 
     pub fn int32(&self, section: &str, name: &str) -> io::Result<i32> {
-        let val = if let Some(res) = self.frozen_value(section, name) {
-            res?.as_number()
-        } else {
-            number(self.value(section, name)?)
-        };
-        let Some(value) = val else {
+        let Some(value) = number(self.value(section, name)?) else {
             return Ok(0);
         };
         let value = value.trunc();
@@ -668,12 +394,6 @@ impl Defines {
     }
 
     pub fn boolean(&self, section: &str, name: &str) -> io::Result<bool> {
-        if let Some(res) = self.frozen_value(section, name) {
-            return match res? {
-                DefineValue::Bool(value) => Ok(*value),
-                _ => Err(invalid(format!("NDefines.{section}.{name} is not a boolean"))),
-            };
-        }
         match self.value(section, name)? {
             Value::Boolean(value) => Ok(value),
             _ => Err(invalid(format!(
@@ -683,14 +403,6 @@ impl Defines {
     }
 
     pub fn text(&self, section: &str, name: &str) -> io::Result<String> {
-        if let Some(res) = self.frozen_value(section, name) {
-            return match res? {
-                DefineValue::Bytes(bytes) => std::str::from_utf8(bytes)
-                    .map(str::to_owned)
-                    .map_err(|e| invalid(e.to_string())),
-                _ => Err(invalid(format!("NDefines.{section}.{name} is not a string"))),
-            };
-        }
         match self.value(section, name)? {
             Value::String(text) => Ok(text.to_str().map_err(lua_error)?.to_owned()),
             _ => Err(invalid(format!(
@@ -701,15 +413,6 @@ impl Defines {
 
     pub fn numbers(&self, section: &str, name: &str) -> io::Result<Vec<f64>> {
         let refuse = |what: &str| invalid(format!("NDefines.{section}.{name} {what}"));
-        if let Some(res) = self.frozen_value(section, name) {
-            let DefineValue::Table(entries) = res? else {
-                return Err(refuse("is not a table"));
-            };
-            return entries
-                .iter()
-                .map(|(_, v)| v.as_number().ok_or_else(|| refuse("holds a non-number")))
-                .collect();
-        }
         let Value::Table(table) = self.value(section, name)? else {
             return Err(refuse("is not a table"));
         };
@@ -723,23 +426,6 @@ impl Defines {
 
     pub fn number_lists(&self, section: &str, name: &str) -> io::Result<Vec<Vec<f64>>> {
         let refuse = |what: &str| invalid(format!("NDefines.{section}.{name} {what}"));
-        if let Some(res) = self.frozen_value(section, name) {
-            let DefineValue::Table(entries) = res? else {
-                return Err(refuse("is not a table"));
-            };
-            return entries
-                .iter()
-                .map(|(_, v)| {
-                    let DefineValue::Table(inner) = v else {
-                        return Err(refuse("holds a non-table"));
-                    };
-                    inner
-                        .iter()
-                        .map(|(_, x)| x.as_number().ok_or_else(|| refuse("holds a non-number")))
-                        .collect()
-                })
-                .collect();
-        }
         let Value::Table(table) = self.value(section, name)? else {
             return Err(refuse("is not a table"));
         };
@@ -762,20 +448,6 @@ impl Defines {
 
     pub fn strings(&self, section: &str, name: &str) -> io::Result<Vec<String>> {
         let refuse = |what: &str| invalid(format!("NDefines.{section}.{name} {what}"));
-        if let Some(res) = self.frozen_value(section, name) {
-            let DefineValue::Table(entries) = res? else {
-                return Err(refuse("is not a table"));
-            };
-            return entries
-                .iter()
-                .map(|(_, v)| match v {
-                    DefineValue::Bytes(bytes) => std::str::from_utf8(bytes)
-                        .map(str::to_owned)
-                        .map_err(|e| invalid(e.to_string())),
-                    _ => Err(refuse("holds a non-string")),
-                })
-                .collect();
-        }
         let Value::Table(table) = self.value(section, name)? else {
             return Err(refuse("is not a table"));
         };
@@ -851,14 +523,15 @@ impl Defines {
     }
 
     pub fn with_graphics_of(&self, shown: &Defines) -> io::Result<(Defines, Vec<String>)> {
-        let self_lua = self.into_live_lua()?;
-        let shown_lua = shown.into_live_lua()?;
         let mut graphics = Defines::new()?;
-        let DefinesStorage::Live { lua, .. } = &graphics.storage else {
-            unreachable!()
-        };
-        let root = |src: &Lua| -> io::Result<Option<Table>> {
-            match src.globals().raw_get::<Value>("NDefines").map_err(lua_error)? {
+        let lua = &graphics.lua;
+        let root = |defines: &Defines| -> io::Result<Option<Table>> {
+            match defines
+                .lua
+                .globals()
+                .raw_get::<Value>("NDefines")
+                .map_err(lua_error)?
+            {
                 Value::Table(table) => Ok(Some(table)),
                 _ => Ok(None),
             }
@@ -878,13 +551,13 @@ impl Defines {
                 None => Ok(Value::Nil),
             }
         };
-        let (recorded, mods) = (root(&self_lua)?, root(&shown_lua)?);
+        let (recorded, mods) = (root(self)?, root(shown)?);
         let into = lua.create_table().map_err(lua_error)?;
         let mut from_recording = Copier::new(lua);
         let mut graphics_from_recording = Copier::new(lua);
         let mut from_mods = Copier::new(lua);
-        let mut in_recording = Copier::new(&self_lua);
-        let mut in_mods = Copier::new(&shown_lua);
+        let mut in_recording = Copier::new(&self.lua);
+        let mut in_mods = Copier::new(&shown.lua);
         if let Some(recorded) = &recorded {
             for pair in recorded.pairs::<Value, Value>() {
                 let (key, value) = pair.map_err(lua_error)?;

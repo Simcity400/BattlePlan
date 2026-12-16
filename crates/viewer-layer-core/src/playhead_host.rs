@@ -2169,6 +2169,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             let composed = self.composed.load(Ordering::Acquire);
             let mut joins = vec![false; self.layers.len()];
             let mut dated = vec![false; self.layers.len()];
+            let strict_export = matches!(&self.feed, Feed::Reader(reader) if reader.strict());
+            let layer_settle_mode = if strict_export { Settling::Whole } else { settling };
             for at in 0..self.layers.len() {
             if overlay_at == Some(at) {
                 if let Some(overlay) = self.overlay.as_deref_mut() {
@@ -2181,7 +2183,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 continue;
             }
-            let (settling, bound) = self.layer_settling(at, settling);
+            let (settling, bound) = self.layer_settling(at, layer_settle_mode);
             let (before, rest) = self.layers.split_at_mut(at);
             let (layer, upstream) = (&mut rest[0], Upstream::new(before));
             let part = &mut frame.layers[at];
@@ -2299,7 +2301,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if !joins[at] {
                     continue;
                 }
-                let (settling, bound) = self.layer_settling(at, settling);
+                let (settling, bound) = self.layer_settling(at, layer_settle_mode);
                 let (before, rest) = self.layers.split_at_mut(at);
                 let (layer, upstream) = (&mut rest[0], Upstream::new(before));
                 let part = &mut frame.layers[at];

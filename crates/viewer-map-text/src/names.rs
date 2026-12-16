@@ -109,122 +109,21 @@ pub fn label_alpha(layer_alpha: f32) -> f32 {
     ((max_d2 / span) * layer_alpha).clamp(0.0, 1.0)
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ProvinceMoments {
-    pub n: u32,
-    pub sx: u64,
-    pub sy: u64,
-    pub sxy: u64,
-    pub sxx: u64,
-    pub syy: u64,
-}
-
-pub fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoments> {
-    if !map.is_well_formed() || map.width > 65_536 || map.height > 65_536 {
-        return Vec::new();
-    }
-    let max_id = map.ids.iter().copied().max().unwrap_or(0) as usize;
-    if max_id > 262_144 {
-        return Vec::new();
-    }
-    let mut moments = vec![ProvinceMoments::default(); max_id + 1];
-    let width = map.width as usize;
-    let height = map.height;
-    for y in 0..height {
-        let y_coord = u64::from(height - 1 - y);
-        let yy = y_coord * y_coord;
-        let row = &map.ids[y as usize * width..(y as usize + 1) * width];
-        for (x_idx, &id) in row.iter().enumerate() {
-            let m = &mut moments[id as usize];
-            let x = x_idx as u64;
-            m.n += 1;
-            m.sx += x;
-            m.sy += y_coord;
-            m.sxy += x * y_coord;
-            m.sxx += x * x;
-            m.syy += yy;
-        }
-    }
-    moments
-}
-
-pub fn id_bitset(ids: impl Iterator<Item = u32>) -> Option<Vec<u64>> {
-    let mut max_id = 0u32;
-    let mut collected = Vec::new();
-    for id in ids {
-        if id >= 65_536 {
-            return None;
-        }
-        max_id = max_id.max(id);
-        collected.push(id);
-    }
-    let mut bits = vec![0u64; (max_id as usize / 64) + 1];
-    for id in collected {
-        bits[id as usize / 64] |= 1u64 << (id as usize % 64);
-    }
-    Some(bits)
-}
-
-enum IdSet<'a> {
-    Bits(Vec<u64>),
-    BitsRef(&'a [u64]),
-    Set(&'a HashSet<u32>),
-    OwnedSet(HashSet<u32>),
-}
-
-impl<'a> IdSet<'a> {
-    fn from_slice(ids: &[u32]) -> Self {
-        let max_id = ids.iter().copied().max().unwrap_or(0);
-        if max_id < 65_536 {
-            let mut bits = vec![0u64; (max_id as usize / 64) + 1];
-            for &id in ids {
-                bits[id as usize / 64] |= 1u64 << (id as usize % 64);
-            }
-            Self::Bits(bits)
-        } else {
-            Self::OwnedSet(ids.iter().copied().collect())
-        }
-    }
-
-    #[inline]
-    fn contains(&self, id: u32) -> bool {
-        match self {
-            Self::Bits(bits) => bits.get(id as usize / 64).is_some_and(|&w| w & (1u64 << (id as usize % 64)) != 0),
-            Self::BitsRef(bits) => bits.get(id as usize / 64).is_some_and(|&w| w & (1u64 << (id as usize % 64)) != 0),
-            Self::Set(set) => set.contains(&id),
-            Self::OwnedSet(set) => set.contains(&id),
-        }
-    }
-}
-
 pub fn place_name(input: &NameInput<'_>, metrics: &dyn GlyphMetrics) -> Option<PlacedName> {
-    place_name_with_moments(input, metrics, None, None)
-}
-
-pub fn place_name_with_moments(
-    input: &NameInput<'_>,
-    metrics: &dyn GlyphMetrics,
-    moments: Option<&[ProvinceMoments]>,
-    bridged_bits: Option<&[u64]>,
-) -> Option<PlacedName> {
     let map = input.provinces;
     if !map.is_well_formed() || input.area.is_empty() {
         return None;
     }
-    let area = IdSet::from_slice(input.area);
-    let bridged = match bridged_bits {
-        Some(bits) if !bits.is_empty() => IdSet::BitsRef(bits),
-        _ => IdSet::Set(input.bridged),
-    };
+    let area: HashSet<u32> = input.area.iter().copied().collect();
 
-    let scan = scan_area(&map, input.area, input.bounds, moments)?;
+    let scan = scan_area(&map, input.area, input.bounds)?;
     if scan.n <= 0 {
         return None;
     }
 
     let (horizontal, vertical) = regressions(&scan)?;
 
-    let (fit_h, fit_v) = fit_candidates(&map, &area, &bridged, horizontal, vertical);
+    let (fit_h, fit_v) = fit_candidates(&map, &area, input.bridged, horizontal, vertical);
 
     let mut fit = match (fit_h, fit_v) {
         (Some(h), Some(v)) => {
@@ -389,7 +288,7 @@ pub fn place_name_with_moments(
             medial_sample(
                 &map,
                 &area,
-                &bridged,
+                input.bridged,
                 centre,
                 [fit.end[0] - fit.start[0], fit.end[1] - fit.start[1]],
                 &scan,
@@ -536,7 +435,6 @@ fn scan_area(
     map: &ProvinceMap<'_>,
     area: &[u32],
     bounds: Option<&HashMap<u32, ProvinceBounds>>,
-    moments: Option<&[ProvinceMoments]>,
 ) -> Option<MaskScan> {
     let computed = match bounds {
         Some(_) => None,
@@ -556,43 +454,12 @@ fn scan_area(
     let max_origin = boxes.iter().map(|(_, b)| b.min_x).max()?;
     let half = map.width / 2;
     let wrap = max_origin - min_origin > half;
-    let width_i = i128::from(map.width);
 
     let mut n = 0i128;
     let (mut sx, mut sy, mut sxy, mut sxx, mut syy) = (0i128, 0i128, 0i128, 0i128, 0i128);
     let (mut min_x, mut max_x) = (f64::MAX, f64::MIN);
     let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
     for (id, b) in &boxes {
-        if let Some(m) = moments.and_then(|ms| ms.get(*id as usize)).filter(|m| m.n > 0) {
-            if !wrap || b.min_x >= half {
-                n += i128::from(m.n);
-                sx += i128::from(m.sx);
-                sy += i128::from(m.sy);
-                sxy += i128::from(m.sxy);
-                sxx += i128::from(m.sxx);
-                syy += i128::from(m.syy);
-                min_x = min_x.min(f64::from(b.min_x));
-                max_x = max_x.max(f64::from(b.max_x));
-                min_y = min_y.min(f64::from(map.height - 1 - b.max_y));
-                max_y = max_y.max(f64::from(map.height - 1 - b.min_y));
-                continue;
-            } else if b.max_x < half {
-                let pn = i128::from(m.n);
-                let psx = i128::from(m.sx);
-                let psy = i128::from(m.sy);
-                n += pn;
-                sx += psx + pn * width_i;
-                sy += psy;
-                sxy += i128::from(m.sxy) + psy * width_i;
-                sxx += i128::from(m.sxx) + 2 * width_i * psx + pn * width_i * width_i;
-                syy += i128::from(m.syy);
-                min_x = min_x.min((i128::from(b.min_x) + width_i) as f64);
-                max_x = max_x.max((i128::from(b.max_x) + width_i) as f64);
-                min_y = min_y.min(f64::from(map.height - 1 - b.max_y));
-                max_y = max_y.max(f64::from(map.height - 1 - b.min_y));
-                continue;
-            }
-        }
         for y in b.min_y..=b.max_y {
             let row = y as usize * map.width as usize;
             for x in b.min_x..=b.max_x {
@@ -600,7 +467,7 @@ fn scan_area(
                     continue;
                 }
                 let x_coord = if wrap && x < half {
-                    i128::from(x) + width_i
+                    i128::from(x) + i128::from(map.width)
                 } else {
                     i128::from(x)
                 };
@@ -680,8 +547,8 @@ impl Fitted {
 
 fn fit_candidates(
     map: &ProvinceMap<'_>,
-    area: &IdSet<'_>,
-    bridged: &IdSet<'_>,
+    area: &HashSet<u32>,
+    bridged: &HashSet<u32>,
     horizontal: ([f32; 2], [f32; 2]),
     vertical: ([f32; 2], [f32; 2]),
 ) -> (Option<Fitted>, Option<Fitted>) {
@@ -736,8 +603,8 @@ fn in_image(map: &ProvinceMap<'_>, segment: ([f32; 2], [f32; 2])) -> bool {
 
 fn consider(
     map: &ProvinceMap<'_>,
-    area: &IdSet<'_>,
-    bridged: &IdSet<'_>,
+    area: &HashSet<u32>,
+    bridged: &HashSet<u32>,
     segment: ([f32; 2], [f32; 2]),
     best: &mut Option<Fitted>,
 ) {
@@ -751,8 +618,8 @@ fn consider(
 
 fn best_run(
     map: &ProvinceMap<'_>,
-    area: &IdSet<'_>,
-    bridged: &IdSet<'_>,
+    area: &HashSet<u32>,
+    bridged: &HashSet<u32>,
     a: [f32; 2],
     b: [f32; 2],
     near: Option<[f32; 2]>,
@@ -770,7 +637,7 @@ fn best_run(
         map.id_at(x, y)
     };
     let inside =
-        |point: &(i64, i64)| lookup(point).is_some_and(|id| area.contains(id) && !bridged.contains(id));
+        |point: &(i64, i64)| lookup(point).is_some_and(|id| area.contains(&id) && !bridged.contains(&id));
     let head = all.iter().position(inside).unwrap_or(0);
     let tail = all.iter().rposition(inside).unwrap_or(all.len() - 1);
     let points = &all[head..=tail];
@@ -783,7 +650,7 @@ fn best_run(
     for index in 0..=points.len() {
         let carries = points
             .get(index)
-            .is_some_and(|point| lookup(point).is_some_and(|id| area.contains(id) || bridged.contains(id)));
+            .is_some_and(|point| lookup(point).is_some_and(|id| area.contains(&id) || bridged.contains(&id)));
         if carries {
             if run_len == 0 {
                 run_start = index;
@@ -983,8 +850,8 @@ fn bresenham(map: &ProvinceMap<'_>, a: (i64, i64), b: (i64, i64)) -> Option<Vec<
 
 fn medial_sample(
     map: &ProvinceMap<'_>,
-    area: &IdSet<'_>,
-    bridged: &IdSet<'_>,
+    area: &HashSet<u32>,
+    bridged: &HashSet<u32>,
     centre: [f32; 2],
     right: [f32; 2],
     scan: &MaskScan,

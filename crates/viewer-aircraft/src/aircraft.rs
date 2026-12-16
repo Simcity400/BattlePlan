@@ -1963,9 +1963,7 @@ fn launch_entity(frame: &DecodedFrame, wing: u64) -> Result<String, String> {
     let variant = aircraft_model::wing_primary(frame, wing)?
         .ok_or("its equipment identity is not recorded")?;
     let definitions = frame
-        .complete_fields::<tables::VariantDefinitions>(replay_data::rows::mask::<
-            replay_data::rows::VariantDefinitionRow,
-        >(&["equipment_token"]))
+        .complete::<tables::VariantDefinitions>()
         .map_err(|error| error.to_string())?;
     let row = definitions
         .iter()

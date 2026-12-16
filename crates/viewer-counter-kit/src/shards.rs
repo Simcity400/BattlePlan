@@ -138,22 +138,8 @@ impl<K: Sharded, V: Clone + PartialEq> Shards<K, V> {
 impl<K: Sharded, V: Clone + PartialEq> FromIterator<(K, V)> for Shards<K, V> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(entries: I) -> Self {
         let mut shards: BTreeMap<u32, BTreeMap<K, V>> = BTreeMap::new();
-        let mut active_id: Option<u32> = None;
-        let mut active_map: BTreeMap<K, V> = BTreeMap::new();
         for (key, value) in entries {
-            let id = key.shard();
-            if active_id != Some(id) {
-                if let Some(prev) = active_id.replace(id) {
-                    shards.insert(prev, std::mem::take(&mut active_map));
-                }
-                if let Some(existing) = shards.remove(&id) {
-                    active_map = existing;
-                }
-            }
-            active_map.insert(key, value);
-        }
-        if let Some(prev) = active_id {
-            shards.insert(prev, active_map);
+            shards.entry(key.shard()).or_default().insert(key, value);
         }
         let len = shards.values().map(BTreeMap::len).sum();
         Self { shards: shards.into_iter().map(|(at, shard)| (at, Arc::new(shard))).collect(), len }

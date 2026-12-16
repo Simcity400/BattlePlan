@@ -2487,7 +2487,7 @@ impl Shell {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
-        if self.dashboard.turning() || self.chrome.moving() {
+        if self.dashboard.patched || self.dashboard.turning() || self.chrome.moving() {
             self.gpu_recycle.park_ready((gpu, cache));
             self.redraw = true;
             return None;

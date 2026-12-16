@@ -91,68 +91,24 @@ fn read_file(
     earlier: &BTreeMap<Vec<u8>, (String, TagAlias)>,
     key_names: &KeyNames,
 ) -> (Vec<(String, TagAlias)>, Option<String>) {
-    read_file_opt(input, earlier, Some(key_names)).0
-}
-
-fn read_file_opt(
-    input: &[u8],
-    earlier: &BTreeMap<Vec<u8>, (String, TagAlias)>,
-    key_names: Option<&KeyNames>,
-) -> ((Vec<(String, TagAlias)>, Option<String>), bool) {
     let names = name_pass(input, &|name| earlier.contains_key(name));
     let mut seen = BTreeSet::new();
-    let mut shaper = content_reader_script::trigger_grammar::Shaper::new(key_names);
-    let mut needs_names = false;
+    let mut shaper = content_reader_script::trigger_grammar::Shaper::new(Some(key_names));
     let bodies = native::read(
         input,
         native::Mode::KeepMark,
         native::Top::File(Node::Top),
-        key_names,
+        Some(key_names),
         &mut |node, field| match node {
             Node::Top if duplicate(&mut seen, field, &|name| earlier.contains_key(name)) => {
                 Shape::Skip
             }
             Node::Top => Shape::Object(Node::Alias),
-            Node::Alias => {
-                if key_names.is_none()
-                    && !matches!(
-                        field.keyword().as_deref(),
-                        Some(
-                            b"targets"
-                                | b"target_array"
-                                | b"state"
-                                | b"country"
-                                | b"targets_dynamic"
-                                | b"target_non_existing"
-                                | b"state_target"
-                                | b"variable"
-                                | b"fallback"
-                                | b"original_tag"
-                                | b"event_target"
-                                | b"global_event_target"
-                                | b"target_trigger"
-                                | b"target_root_trigger"
-                                | b"country_score"
-                        )
-                    )
-                    && shaper.needs_names(TriggerNode::Trigger, field)
-                {
-                    needs_names = true;
-                }
-                alias_field(&mut shaper, field)
-            }
-            Node::Trigger(node) => {
-                if key_names.is_none() && shaper.needs_names(node, field) {
-                    needs_names = true;
-                }
-                shaper.shape(node, field).map(Node::Trigger)
-            }
+            Node::Alias => alias_field(&mut shaper, field),
+            Node::Trigger(node) => shaper.shape(node, field).map(Node::Trigger),
         },
     );
     let unsettled = bodies.unsettled.map(|unsettled| unsettled.to_string());
-    if unsettled.is_some() && key_names.is_none() {
-        return ((Vec::new(), None), true);
-    }
     let complete = match unsettled {
         Some(_) => bodies.items.len().saturating_sub(1),
         None => bodies.items.len(),
@@ -192,7 +148,7 @@ fn read_file_opt(
         };
         aliases.push((name, alias));
     }
-    ((aliases, stop), needs_names)
+    (aliases, stop)
 }
 
 fn duplicate(
@@ -272,12 +228,9 @@ fn alias(item: &Item) -> TagAlias {
 const FOLDER: &str = "common/country_tag_aliases/";
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
-    let paths = script_files::paths(layers, FOLDER, Some(".txt"))?;
-    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
-    let files: Vec<Vec<u8>> = layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| bytes.to_vec())?;
     let mut names = BTreeSet::new();
-    for bytes in &files {
-        let read = name_pass(bytes, &|name| names.contains(name));
+    for path in script_files::paths(layers, FOLDER, Some(".txt"))? {
+        let read = name_pass(&path.read(layers)?, &|name| names.contains(name));
         names.extend(
             read.items
                 .iter()
@@ -292,49 +245,17 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<TagAliases> {
 }
 
 fn read_aliases(layers: &ResolvedLayers) -> io::Result<TagAliases> {
-    let paths = script_files::paths(layers, FOLDER, Some(".txt"))?;
-    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
-    let contents: Vec<Vec<u8>> = layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| bytes.to_vec())?;
-    let files: Vec<(String, Vec<u8>)> = paths
-        .into_iter()
-        .zip(contents)
-        .map(|(path, bytes)| (path.to_string(), bytes))
-        .collect();
-    let mut aliases = TagAliases::default();
-    let mut trig_names = None;
-    let mut full_names = None;
-    for (path, bytes) in &files {
-        let ((mut read, mut stop), needs_names) = read_file_opt(bytes, &aliases.entries, None);
-        if needs_names {
-            let names = match &trig_names {
-                Some(n) => n,
-                None => trig_names.insert(layers.trigger_key_names()?),
-            };
-            let (r, s) = read_file(bytes, &aliases.entries, names);
-            if r.iter().any(|(_, a)| a.refused.is_some()) {
-                let full = match &full_names {
-                    Some(n) => n,
-                    None => full_names.insert(layers.key_names()?),
-                };
-                let (r2, s2) = read_file(bytes, &aliases.entries, &**full);
-                read = r2;
-                stop = s2;
-            } else {
-                read = r;
-                stop = s;
-            }
-        }
-        for (name, alias) in read {
-            aliases
-                .entries
-                .entry(name.as_bytes().to_ascii_lowercase())
-                .or_insert((name, alias));
-        }
-        if let Some(cause) = stop {
-            aliases.unknown.push(format!("{path}: {cause}"));
-        }
+    let mut files = Vec::new();
+    for path in script_files::paths(layers, FOLDER, Some(".txt"))? {
+        files.push((path.to_string(), path.read(layers)?));
     }
-    Ok(aliases)
+    Ok(parse(
+        &files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect::<Vec<_>>(),
+        &*layers.key_names()?,
+    ))
 }
 
 pub fn parse(files: &[(&str, &[u8])], names: &KeyNames) -> TagAliases {

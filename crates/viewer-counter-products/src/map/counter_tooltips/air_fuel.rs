@@ -1,5 +1,4 @@
 use content_reader_key_names::unit_leader::AirWings as _;
-use replay_frame::frame::Tables as _;
 use super::{Context, carrier_summary};
 use replay_data::{
     rows::AirBaseRegistrationRow, rows::AirBaseRow, rows::AirWingRow, rows::CarrierAirPool,
@@ -271,16 +270,14 @@ impl<'a, 'b> Reader<'a, 'b> {
             .reads
             .ok_or("state Air forecast geometry unavailable")?;
         let defines = reads.day_night.as_ref().map_err(Clone::clone)?;
-        const WEATHER_DAYLIGHT: u64 =
-            replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&["daylight"]);
         let weather = self
             .context
             .frame
-            .complete_rows::<tables::WeatherProvinces>(WEATHER_DAYLIGHT)
+            .complete::<tables::WeatherProvinces>()
             .map_err(|error| error.to_string())?;
         let zero = weather
-            .get(0)
-            .map_err(|error| error.to_string())?
+            .first()
+            .filter(|row| row.id == 0)
             .ok_or("state Air forecast weather singleton unavailable")?;
         let daylight = zero
             .daylight
@@ -291,15 +288,9 @@ impl<'a, 'b> Reader<'a, 'b> {
         let feather = daylight.feather(defines)?;
         let mut sums = [0_i64; 24];
         for &province in members {
-            if weather
-                .get(u128::from(province))
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                return Err(
-                    "state Air forecast province clock is outside the recorded census".to_owned(),
-                );
-            }
+            weather
+                .binary_search_by_key(&province, |row| row.id)
+                .map_err(|_| "state Air forecast province clock is outside the recorded census")?;
             let centroid = reads
                 .geometry
                 .centroids
