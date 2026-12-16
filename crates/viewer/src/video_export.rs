@@ -206,6 +206,8 @@ pub struct MapVideoRequest {
     pub nato_counters: Option<bool>,
     #[serde(default)]
     pub map_settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
+    #[serde(default)]
+    pub visual_mods: Vec<content_reader_layers::content::visual::Choice>,
     pub date_stamp: bool,
     pub audio_enabled: bool,
     pub allow_unverified: bool,
@@ -657,6 +659,7 @@ pub(crate) struct VideoSession {
     pub mode: VideoMode,
     burner: Option<OverlayBurner>,
     cached_card: Option<(String, Vec<u8>)>,
+    visual_notes: Vec<String>,
 }
 
 impl VideoSession {
@@ -691,6 +694,7 @@ impl VideoSession {
             mode,
             burner: None,
             cached_card: None,
+            visual_notes: Vec::new(),
         }
     }
 
@@ -881,6 +885,7 @@ impl VideoSession {
         audio_frame: Option<viewer_audio::Frame>,
         unverified: Option<&str>,
     ) -> Result<bool, String> {
+        self.visual_notes = document.content.visual_mod_notes();
         if self.cancel.load(Ordering::Acquire) {
             self.finish_cancelled();
             return Ok(true);
@@ -1072,6 +1077,11 @@ impl VideoSession {
                         }
                         if let Some(mixer) = &self.mixer {
                             self.warnings.extend(mixer.notes.iter().cloned());
+                        }
+                        for note in std::mem::take(&mut self.visual_notes) {
+                            if !self.warnings.contains(&note) {
+                                self.warnings.push(note);
+                            }
                         }
                         *outcome.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(MapVideoOutcome::Completed {
@@ -1461,7 +1471,7 @@ fn run_map_video_on_thread(
     let visual_mods = map_settings
         .as_ref()
         .and_then(|s| s.visual_mods.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| request.visual_mods.clone());
 
     let mut options = Options {
         replay: Some(PathBuf::from(&request.path)),
@@ -1585,6 +1595,7 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
     let mut perspective: Option<String> = None;
     let mut fog = true;
     let mut day_night: Option<bool> = None;
+    let mut visual_mods = Vec::new();
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidInput, msg);
 
     while let Some(arg) = iter.next() {
@@ -1669,6 +1680,10 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
             "--game-dir" => game_dir = Some(PathBuf::from(iter.next().ok_or_else(|| invalid("--game-dir requires a path"))?)),
             "--user-dir" => user_dir = Some(PathBuf::from(iter.next().ok_or_else(|| invalid("--user-dir requires a path"))?)),
             "--allow-unverified-content" => allow_unverified = true,
+            "--visual-mod" => {
+                let id = next_str(&mut iter, "--visual-mod")?;
+                visual_mods.push(content_reader_layers::content::visual::Choice { name: id.clone(), id });
+            }
             other => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown --export-video option: {other}"))),
         }
     }
@@ -1719,6 +1734,7 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
         counter_colors_country: None,
         nato_counters: None,
         map_settings: None,
+        visual_mods,
         date_stamp,
         audio_enabled,
         allow_unverified,

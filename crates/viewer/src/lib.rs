@@ -1278,6 +1278,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut warnings = document.warnings.clone();
         warnings.extend(layers.warnings().iter().cloned());
         document.uncovered_reads.append_to(&mut warnings);
+        for note in document.content.visual_mod_notes() {
+            if !warnings.contains(&note) {
+                warnings.push(note);
+            }
+        }
         for warning in &warnings {
             eprintln!("Warning: {warning}");
         }

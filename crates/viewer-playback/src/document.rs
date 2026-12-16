@@ -224,6 +224,14 @@ pub struct ScenePrebuild {
 
 type DeferredAudio = viewer_runtime::deferred::Deferred<Option<Arc<viewer_audio::Source>>>;
 
+impl Content {
+    pub fn visual_mod_notes(&self) -> Vec<String> {
+        let mut notes = self.visual_notes.clone();
+        notes.extend(self.uncovered_reads.overlay_refusals());
+        notes
+    }
+}
+
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
@@ -239,6 +247,7 @@ pub struct Content {
     pub texture_quality: u8,
     pub visual_mods: Option<Vec<content_reader_layers::content::visual::Choice>>,
     pub visual_revision: String,
+    visual_notes: Vec<String>,
     pub fallback: Option<crate::visual_fallback::Built>,
     pub camera_law: CameraLaw,
     pub minimap_defines: Result<combat::minimap::Defines, String>,
@@ -1948,6 +1957,7 @@ impl Document {
         content.append_changed_to(&mut warnings);
         let uncovered_reads = content.layers.report_uncovered_reads();
         let mut visual_revision = String::new();
+        let mut visual_notes = Vec::new();
         let mut fallback = None;
         if let Some(selected) = visual_mods.filter(|selected| !selected.is_empty()) {
             let recorded: Vec<_> = opening
@@ -1967,7 +1977,7 @@ impl Document {
                 Some((key, decision)) => {
                     visual_revision = key.revision.clone();
                     if let Some(reason) = decision.reason() {
-                        warnings.push(format!("Visual mods are not shown: {reason}."));
+                        visual_notes.push(format!("Visual mods are not shown: {reason}."));
                     }
                     fallback = Some(crate::visual_fallback::Built {
                         key,
@@ -2004,7 +2014,7 @@ impl Document {
                         visual_revision = plan.revision;
                         if !plan.order.is_empty() {
                             warnings.push(format!(
-                                "Visual mods shown over the recorded artwork, lowest precedence first: {}. Map geometry and every recorded fact come from the recording.",
+                                "Visual mods shown over the recording, lowest precedence first: {}. Their art, interface layouts and text are drawn; the map's geometry, numbers and rules stay the recording's.",
                                 plan.order
                                     .iter()
                                     .map(|choice| choice.name.as_str())
@@ -2012,9 +2022,9 @@ impl Document {
                                     .join(", ")
                             ));
                         }
-                        warnings.extend(plan.warnings);
+                        visual_notes.extend(plan.warnings);
                     }
-                    Err(error) => warnings.push(format!("Visual mods are not shown: {error}.")),
+                    Err(error) => visual_notes.push(format!("Visual mods are not shown: {error}.")),
                 },
             }
         }
@@ -2038,6 +2048,7 @@ impl Document {
             warnings,
             recorded_language,
             visual_revision,
+            visual_notes,
             fallback,
             uncovered_reads,
             prebuild_gpu,
@@ -2059,6 +2070,7 @@ impl Document {
         mut warnings: Vec<String>,
         recorded_language: String,
         visual_revision: String,
+        visual_notes: Vec<String>,
         fallback: Option<crate::visual_fallback::Built>,
         uncovered_reads: content_reader_layers::content::UncoveredReads,
         prebuild_gpu: Option<ScenePrebuild>,
@@ -3884,6 +3896,7 @@ impl Document {
                 combat,
                 visual_mods: visual_mods.map(<[content_reader_layers::content::visual::Choice]>::to_vec),
                 visual_revision,
+                visual_notes,
                 fallback,
                 texture_quality,
                 camera_law,
