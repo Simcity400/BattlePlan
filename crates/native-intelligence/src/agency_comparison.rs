@@ -39,6 +39,8 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Intelligence Agencies",
     noun: None,
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK  };

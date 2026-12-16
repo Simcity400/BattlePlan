@@ -531,7 +531,7 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_spirit_rain"), col::SUB), Cell::Empty, "a spirit has no data line");
     assert_eq!(words(&at(national_spirits::SECTION, col::COUNT)), Some(keys.iter().filter(|k| k.starts_with("KRR#")).count().to_string()), "the section counts the spirits");
     assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
-    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(widget_data::date::format_day(0)), "by the owner's rule a spirit held at the recording's first read shows that date plain");
+    assert_eq!(at(&id("synth_spirit_rain"), col::FIGURE), Cell::Empty, "a spirit already held when it was first read gives no Since: that day is when the recording began, not when the spirit was taken");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
     assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some() && at(&id("synth_spirit_mill"), col::FIGURE_LED) == widget_data::model::Cell::Int(1), "a spirit's day is led by Since");
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
@@ -647,6 +647,8 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert!(first_ended > 0 && order[first_ended..].iter().all(|k| !in_force(k)) && order.contains(&rain.as_str()), "the spirits in force at the hour come first, so a list that cannot show every lane opens on them: {order:?}");
     let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
     assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
+    let (early, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 3);
+    assert_eq!(lane_cell(&early, &rain, L::Sub), &Cell::Empty, "a spirit held since the recording began gives no Active Since: the recording's first day is not when it was taken");
     assert!(!model.spec.0.gaps.iter().any(|g| g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are not a gap in the recording");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 6 && g.last == Some(6)), "the unread hour is a gap");
 

@@ -28,6 +28,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Active Market Contracts",
     noun: Some(("Contract", "Contracts")),
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 fn contracts_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

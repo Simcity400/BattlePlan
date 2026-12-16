@@ -12,15 +12,10 @@ use widget_data::{Bound, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::meter::{Figure, MeterBuilder, MeterModel, Who};
 
 use crate::doctrine::{
-    COL_ART, COL_BANK, COL_COMPLETED, COL_DAILY, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_NEXT_REWARD,
-    COL_REWARD_COUNT, COL_REWARD_ORDINAL, COL_SUB_NAME, COL_TRACK_NAME, COL_TRACK_ORDINAL, COL_UNLOCKED, DOCTRINE, DOCTRINE_FOLDERS,
+    COL_ART, COL_BANK, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_REWARD_COUNT, COL_REWARD_ORDINAL, COL_SUB_NAME, COL_TRACK_NAME, COL_TRACK_ORDINAL, COL_UNLOCKED, DOCTRINE, DOCTRINE_FOLDERS,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its doctrines.";
-pub const UNITS_DAILY: &str = "Units\u{2019} daily gain";
-pub const BANKED: &str = "Banked mastery";
-pub const UNLOCKED: &str = "Unlocked rewards";
-pub const COMPLETED: &str = "Completed subdoctrines";
 const PER_DAY: &str = "/Day";
 const COMPLETE: &str = "Complete";
 
@@ -55,14 +50,11 @@ struct Columns {
     unlocked: usize,
     mastery: usize,
     bank: usize,
-    daily: usize,
     effective: usize,
-    completed: Option<usize>,
     track_name: Option<usize>,
     art: Option<usize>,
     max: Option<usize>,
     reward_count: Option<usize>,
-    next_reward: Option<usize>,
     reward_ord: Option<usize>,
 }
 
@@ -79,14 +71,11 @@ impl Columns {
             unlocked: at(COL_UNLOCKED)?,
             mastery: at(COL_MASTERY)?,
             bank: at(COL_BANK)?,
-            daily: at(COL_DAILY)?,
             effective: at(COL_EFFECTIVE_DAILY)?,
-            completed: state.table.column(COL_COMPLETED),
             track_name: state.table.column(COL_TRACK_NAME),
             art: state.table.column(COL_ART),
             max: state.table.column(COL_MAX),
             reward_count: state.table.column(COL_REWARD_COUNT),
-            next_reward: state.table.column(COL_NEXT_REWARD),
             reward_ord: state.table.column(COL_REWARD_ORDINAL),
         })
     }
@@ -149,11 +138,6 @@ fn figure_fact(value: Option<&Value>, format: &Format, suffix: &str) -> TextValu
         (Some(why), _) => TextValue::NotRecorded(why.clone()),
         (None, Err(_)) => TextValue::NotRecorded(reason("This figure could not be formatted")),
     }
-}
-
-fn named_list(names: &[TextValue]) -> Option<TextValue> {
-    let said: Vec<&str> = names.iter().filter_map(TextValue::text).map(|t| t.as_str()).collect();
-    (!said.is_empty()).then(|| known(&said.join(", ")))
 }
 
 struct FolderGroup<'a> {
@@ -292,22 +276,8 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                     .unwrap_or_else(|| Value::NotRecorded(reason("Doctrine reward thresholds were not recorded")));
                 let unlocked = whole(&cells[c.unlocked]).unwrap_or(0);
                 let total_steps = c.reward_count.and_then(|col| whole(&cells[col]));
-                let next_name = c.next_reward.and_then(|col| cells[col].text()).and_then(TextValue::text);
-                let sub = match total_steps {
-                    Some(0) => track_label,
-                    Some(total) if unlocked >= total => {
-                        known(&format!("All {} unlocked", widget_data::format::counted(total, "step", "steps")))
-                    }
-                    Some(total) => match next_name {
-                        Some(next) => known(&format!("Step {} Of {total} \u{00b7} {}", unlocked + 1, next.as_str())),
-                        None => known(&format!("Step {} Of {total}", unlocked + 1)),
-                    },
-                    None => {
-                        known(&format!("{} unlocked", widget_data::format::counted(unlocked, "step", "steps")))
-                    }
-                };
                 let complete = total_steps.is_some_and(|total| total > 0 && unlocked >= total);
-                let mut meter = b.meter(key, who, mastery, max).sub(sub);
+                let mut meter = b.meter(key, who, mastery, max);
                 let gaining = cells[c.effective].value().and_then(Value::measured).is_some_and(|gain| !gain.is_zero());
                 if complete && !gaining {
                     meter = meter.note(known(COMPLETE));
@@ -316,39 +286,21 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 {
                     meter = meter.note(note);
                 }
-                let mut unlocked_names = Vec::new();
                 if let Some(mut ticks) = folder.rewards.remove(&t_ord) {
                     ticks.sort_by_key(|(ord, _, _)| *ord);
-                    for (ord, at, label) in ticks {
-                        if i64::from(ord) < unlocked
-                            && let Some(name) = &label
-                        {
-                            unlocked_names.push(name.clone());
-                        }
+                    for (_, at, label) in ticks {
                         meter = meter.threshold(at, label);
                     }
-                }
-                meter = meter
-                    .fact(UNITS_DAILY, figure_fact(cells[c.daily].value(), &Format::Number(NumberFormat::new(2).signed()), PER_DAY))
-                    .fact(BANKED, figure_fact(cells[c.bank].value(), &Format::Number(NumberFormat::new(2)), ""));
-                if let Some(names) = named_list(&unlocked_names) {
-                    meter = meter.fact(UNLOCKED, names);
-                }
-                if let Some(done) = c.completed.and_then(|col| cells[col].text()) {
-                    meter = meter.fact(COMPLETED, done.clone());
                 }
                 let _ = meter;
             } else {
                 let na = Value::NotApplicable(label("No subdoctrine chosen"));
                 let meter = b.meter(key, Who::new(track_label), na.clone(), na);
                 let bank = cells[c.bank].value();
-                let meter = if bank.is_some_and(Value::is_zero) {
-                    meter.note(known("Not Chosen"))
+                if bank.is_some_and(Value::is_zero) {
+                    meter.note(known("Not Chosen"));
                 } else {
-                    meter.sub(known("Not Chosen")).note(figure_fact(bank, &Format::Amount, " Banked"))
-                };
-                if let Some(done) = c.completed.and_then(|col| cells[col].text()) {
-                    meter.fact(COMPLETED, done.clone());
+                    meter.sub(known("Not Chosen")).note(figure_fact(bank, &Format::Amount, " Banked"));
                 }
             }
         }
@@ -436,32 +388,23 @@ mod tests {
         let t0 = m.rows.position(&RowKey::from("KQA#0/f/0/t/0")).unwrap();
         assert_eq!(m.rows.cell(t0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Drill"));
         assert!(matches!(m.rows.cell(t0, art_col), Cell::Art(a) if a.handle.contains("GFX_zz_sub_flank")));
-        assert_eq!(m.rows.cell(t0, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Step 3 Of 3 \u{00b7} Deep Pursuit"));
+        assert_eq!(m.rows.cell(t0, sub_col), &Cell::Empty, "an active track shows its subdoctrine's name alone, with no step count or next reward under it");
         assert_eq!(m.rows.cell(t0, max_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick0_col).value().and_then(Value::measured), Fixed::from_i64(10_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_label).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
         assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55/Day"));
-        let fact = |row: usize, label: &str| {
-            let at = m.rows.columns().iter().position(|c| c.key.starts_with(col::FACT) && &*c.label == label)?;
-            m.rows.cell(row, at).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
-        };
-        assert_eq!(fact(t0, UNITS_DAILY).as_deref(), Some("+0.45/Day"), "the units' own gain beside the effective gain");
-        assert_eq!(fact(t0, BANKED).as_deref(), Some("0"), "banked mastery on an active track");
-        assert_eq!(fact(t0, UNLOCKED).as_deref(), Some("Rapid Advance, Encirclement"), "the two unlocked steps, by name");
-        assert_eq!(fact(t0, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"));
+        assert!(!m.rows.columns().iter().any(|c| c.key.starts_with(col::FACT)), "a doctrine row carries no facts beyond what it draws, so hovering it shows no card");
 
         let t1 = m.rows.position(&RowKey::from("KQA#0/f/0/t/1")).unwrap();
         assert_eq!(m.rows.cell(t1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
         assert_eq!(m.rows.cell(t1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Not Chosen"));
         assert_eq!(m.rows.cell(t1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("34 Banked"));
         assert_eq!(m.rows.cell(t1, action_col), &Cell::Empty);
-        assert_eq!(fact(t1, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"), "an idle track names the folder's completed subdoctrines too");
-        assert_eq!(fact(t1, UNLOCKED), None);
 
         let t2 = m.rows.position(&RowKey::from("KQA#0/f/0/t/2")).unwrap();
         assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("game content")));
-        assert_eq!(m.rows.cell(t2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 step unlocked"));
+        assert_eq!(m.rows.cell(t2, sub_col), &Cell::Empty);
 
         let f1 = m.rows.position(&RowKey::from("folder:1:zz_air_manual")).expect("empty folder heading");
         assert_eq!(m.rows.cell(f1, m.rows.column(col::CAPTION).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Not Chosen"));

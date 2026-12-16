@@ -371,6 +371,7 @@ pub struct Panel<F: Family> {
     scrolled: bool,
     rail_drag: Option<crate::list::RailDrag>,
     plate: Option<crate::natural::Plate>,
+    below: f32,
     shown_hour: Option<i32>,
     whole: Option<Rect>,
     band: Option<Rect>,
@@ -454,6 +455,7 @@ impl<F: Family> Panel<F> {
             scrolled: false,
             rail_drag: None,
             plate: None,
+            below: 0.0,
             shown_hour: None,
             whole: None,
             band: None,
@@ -564,7 +566,7 @@ impl<F: Family> Panel<F> {
 
     pub fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
         if self.plate != plate {
-            F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || self.frame.pane || plate.is_some());
+            F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || plate.is_some());
             self.plate = plate;
             self.detailed = None;
             self.dirty = true;
@@ -579,14 +581,21 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn set_below(&mut self, below: f32) {
+        let below = below.max(0.0);
+        if self.below != below {
+            self.below = below;
+            self.relaid();
+            self.dirty = true;
+        }
+    }
+
     fn expanded(&self) -> bool {
-        self.plate.is_some() || self.frame.pane
+        self.plate.is_some()
     }
 
     fn held_body(&self, body: Rect) -> Rect {
-        let natural = self.natural.filter(|_| self.expanded());
-        let natural = if self.frame.pane { natural.map(|n| crate::natural::Natural { aspect: n.aspect.map(|a| a.max(1.0)), ..n }) } else { natural };
-        natural.map_or(body, |natural| natural.held(body))
+        self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
     }
 
     fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
@@ -599,10 +608,6 @@ impl<F: Family> Panel<F> {
 
     fn spans(&self) -> bool {
         self.plate.and_then(crate::natural::Plate::column).is_some_and(|column| column < self.size.0)
-    }
-
-    pub fn band(&self) -> Option<Rect> {
-        self.band.filter(|_| self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
     }
 
     pub fn says_nothing(&self) -> bool {
@@ -623,6 +628,9 @@ impl<F: Family> Panel<F> {
     }
 
     fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {
+        if !self.expanded() {
+            return full;
+        }
         let below = matches!(self.reserve(), Some((crate::natural::Reserve::Below(_), _)));
         let height = match self.natural.filter(|natural| !natural.grows && !below) {
             Some(natural) if natural.aspect.is_some() && self.expanded() => Some(body.height()),
@@ -767,7 +775,7 @@ impl<F: Family> Panel<F> {
         if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
             self.steady = Some(chip.unwrapped());
         }
-        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore) || frame.pane || self.plate.is_some()) {
+        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore) || self.plate.is_some()) {
             self.dirty = true;
         }
         if self.frame != frame {
@@ -964,7 +972,8 @@ impl<F: Family> Panel<F> {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
             (full, frame::foot_height(&content, cx))
         };
-        let foot_h = if self.frame.pane || !self.footers { 0.0 } else { measured.min(full.height()) };
+        let full = Rect::new(full.x0, full.y0, full.x1, (full.y1 - self.below).max(full.y0));
+        let foot_h = if self.footers { measured.min(full.height()) } else { 0.0 };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let (split, band) = match self.reserve().map(|(reserve, _)| reserve) {
@@ -1432,14 +1441,14 @@ impl<F: Family> Panel<F> {
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
         {
-            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { inside, ..tip });
+            return F::tooltip(model, layout, &target, Some(rect)).filter(Tooltip::adds).map(|tip| Tooltip { inside, ..tip });
         }
         if self.scroll_due.is_some() {
             return None;
         }
         let target = F::pointed(model, &self.state, layout)?;
-        let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
-        Some(Tooltip { click: self.click, inside, ..tip })
+        let tip = Tooltip { click: self.click, inside, ..F::tooltip(model, layout, &target, self.posed(&target))? };
+        (tip.adds() || tip.click.is_some()).then_some(tip)
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {

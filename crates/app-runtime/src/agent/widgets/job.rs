@@ -379,12 +379,12 @@ impl Job<'_> {
             let shell = self.frames.view();
             let census = crate::measure::census(shell, |shown| shown == hour);
             let main_ok = census.widgets.iter().any(|(at, standing)| shell.dashboard.widgets().get(*at).is_some_and(|widget| widget.placement.0 == placement) && standing.settled());
-            let companion_pending = census
+            let stack_pending = census
                 .widgets
                 .iter()
-                .any(|(at, standing)| shell.dashboard.widgets().get(*at).is_some_and(|widget| widget.placement == crate::dashboard::COMPANION) && !standing.settled());
+                .any(|(at, standing)| shell.dashboard.widgets().get(*at).is_some_and(|widget| crate::dashboard::stack_owner(widget.placement).is_some_and(|owner| owner.0 == placement)) && !standing.settled());
             let expanding = shell.app.expanded().is_some() && !shell.still() && expanded_frames < 30 && shell.in_flight() == 0 && !shell.dashboard.waiting();
-            if main_ok && !companion_pending && !expanding {
+            if main_ok && !stack_pending && !expanding {
                 break;
             }
             if Instant::now() >= deadline {

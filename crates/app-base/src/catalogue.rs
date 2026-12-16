@@ -739,28 +739,6 @@ fn ranged(view: &views::View) -> bool {
     RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
 }
 
-const SIBLINGS: &[((&str, &str), (&str, &str))] = &[
-    (("war-contribution", "sides"), ("war-contribution", "measure")),
-    (("war-contribution", "measure"), ("war-contribution", "sides")),
-    (("casualties-between", "matrix"), ("casualties-between", "opponents")),
-    (("who-spies-on-whom", "matrix"), ("who-spies-on-whom", "pairs")),
-    (("decryption", "ciphers"), ("decryption", "matrix")),
-    (("trade-flows", "flow"), ("trade-flows", "table")),
-    (("bombing-damage", "default"), ("bombing-damage-breakdown", "parts")),
-    (("campaign-clock", "default"), ("clock-changes", "default")),
-    (("command-power", "default"), ("command-power-spending", "default")),
-    (("lend-lease-balance", "default"), ("lend-lease-agreements", "default")),
-    (("political-power-spending-breakdown", "parts"), ("political-power-spending", "default")),
-];
-
-pub fn companion(view: &ViewRef) -> Option<ViewRef> {
-    let kin = kin(&view.kind);
-    let shown = kin.iter().find(|other| other.view == view.view)?;
-    let over_time = spans_time(shown.program);
-    let across = kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other));
-    across.or_else(|| SIBLINGS.iter().find(|((kind, at), _)| *kind == view.kind && *at == view.view).and_then(|(_, (kind, at))| find(&ViewRef { kind: (*kind).to_owned(), view: (*at).to_owned() })).map(view_ref))
-}
-
 fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View, options: &std::collections::BTreeMap<String, OptionValue>) -> String {
     let own = find(&widget.view);
     if own.is_none_or(|own| own.kind != pane.kind) {
@@ -775,29 +753,27 @@ fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View,
     }
 }
 
-pub fn lent(catalogue: &Catalogue, widget: &app_state::layout::Placement, shown: &ViewRef, country: Option<&str>, id: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
-    let view = companion(shown)?;
-    let mut lent = catalogue.placement(&view, id, None)?;
-    for option in &catalogue.view(&view)?.options {
-        let Some(value) = widget.options.get(&option.name) else { continue };
-        if !option.kind.holds(value) {
-            return None;
+pub fn stacked(catalogue: &Catalogue, widget: &app_state::layout::Placement, view: &ViewRef, id: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
+    if view.kind != widget.view.kind {
+        return None;
+    }
+    let mut pane = catalogue.placement(view, id, None)?;
+    let entry = catalogue.view(view)?;
+    for option in &entry.options {
+        let held = [widget.options.get(&option.name), widget.aside.get(&option.name)];
+        if let Some(value) = held.into_iter().flatten().find(|value| option.kind.holds(value)) {
+            pane.options.insert(option.name.clone(), value.clone());
         }
-        lent.options.insert(option.name.clone(), value.clone());
     }
-    let one = country.map(str::to_owned).or_else(|| match widget.options.get(views::common::COUNTRY.name) {
-        Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
-        _ => None,
-    });
-    let over_time = find(&view).filter(|shown| shown.family == views::Family::TimeChart && shown.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name));
-    if let (Some(tag), Some(_)) = (one, over_time) {
-        lent.options.insert(views::common::COUNTRIES.name.to_owned(), OptionValue::Countries(vec![tag]));
-    }
-    lent.countries = widget.countries.clone();
-    lent.zoom = widget.zoom;
-    lent.reads = widget.reads;
-    lent.title = find(&view).map(|pane| pane_title(widget, pane, &lent.options));
-    Some(lent)
+    pane.countries = widget.countries.clone();
+    pane.zoom = widget.zoom;
+    pane.reads = widget.reads;
+    pane.time = app_state::layout::kept_time(widget.time, &entry.times_for(&pane.options));
+    pane.table = widget.table.clone();
+    pane.folded = widget.folded.clone();
+    pane.cell = widget.cell;
+    pane.title = find(view).map(|shown| pane_title(widget, shown, &pane.options));
+    Some(pane)
 }
 
 pub fn over_time(view: &ViewRef) -> Option<&'static views::View> {
@@ -972,64 +948,54 @@ mod tests {
     }
 
     #[test]
-    fn a_views_companion_is_its_kinds_first_view_across_the_line_between_one_hour_and_over_time() {
-        use app_state::layout::ViewRef;
-        let of = |kind: &str, view: &str| super::companion(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }).map(|v| (v.kind, v.view));
-        let pair = |kind: &str, view: &str| Some((kind.to_owned(), view.to_owned()));
-        assert_eq!(of("air-superiority", "region"), pair("air-superiority", "timeline"), "a reading by region has its timeline below it");
-        assert_eq!(of("air-superiority", "timeline"), pair("air-superiority", "region"), "and a timeline has the reading at the hour");
-        assert_eq!(of("faction-strength", "race"), pair("faction-strength", "lines"));
-        assert_eq!(of("dockyard-spending", "parts"), pair("dockyard-spending", "months"), "a breakdown with months has them");
-        assert_eq!(of("war-contribution", "sides"), pair("war-contribution", "measure"), "a kind whose views are all at the hour lends the named sibling that shows other figures");
-        assert_eq!(of("political-power-spending-breakdown", "parts"), pair("political-power-spending", "default"), "a mosaic of one hour lends the spending table that names each country's costs");
-        assert_eq!(of("command-power", "default"), pair("command-power-spending", "default"), "a chart with no reading at the hour lends what its points were spent on");
-        assert_eq!(of("lend-lease-balance", "default"), pair("lend-lease-agreements", "default"), "a balance lends the agreements it sums");
-        assert_eq!(of("campaign-clock", "default"), pair("clock-changes", "default"), "a kind of one view lends its named partner");
-        assert_eq!(of("bombing-damage", "default"), pair("bombing-damage-breakdown", "parts"));
-        assert_eq!(of("who-spies-on-whom", "pairs"), None, "a sibling is named one way where only one way shows more");
-        for ((kind, view), (pane_kind, pane_view)) in super::SIBLINGS {
-            assert!(super::find(&ViewRef { kind: (*kind).to_owned(), view: (*view).to_owned() }).is_some() && super::find(&ViewRef { kind: (*pane_kind).to_owned(), view: (*pane_view).to_owned() }).is_some(), "{kind}/{view} and its sibling {pane_kind}/{pane_view} are catalogued views");
-        }
-    }
-
-    #[test]
-    fn a_lent_pane_is_a_section_of_its_widget_named_by_what_it_adds() {
+    fn a_stacked_pane_is_a_section_of_its_widget_named_by_what_it_adds() {
         use app_state::layout::{OptionValue, PlacementId, ViewRef};
         let catalogue = super::build();
-        let head = |kind: &str, view: &str, options: &[(&str, &str)]| {
+        let head = |kind: &str, view: &str, pane: &str, options: &[(&str, &str)]| {
             let shown = ViewRef { kind: kind.to_owned(), view: view.to_owned() };
             let mut widget = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
             for (name, value) in options {
                 widget.options.insert((*name).to_owned(), OptionValue::Choice((*value).to_owned()));
             }
-            super::lent(&catalogue, &widget, &shown, None, PlacementId(2)).and_then(|lent| lent.title)
+            super::stacked(&catalogue, &widget, &ViewRef { kind: kind.to_owned(), view: pane.to_owned() }, PlacementId(2)).and_then(|stacked| stacked.title)
         };
-        assert_eq!(head("army-size", "race", &[]).as_deref(), Some("Over Time \u{b7} Fielded Manpower"), "an over-time pane is a section of its widget, named by what it adds and its measure, never the widget's title again");
-        assert_eq!(head("faction-strength", "lines", &[]).as_deref(), Some("Race"), "a pane at the hour names its view");
-        assert_eq!(head("dockyard-spending", "parts", &[]).as_deref(), Some("Over Time"));
-        assert_eq!(head("campaign-clock", "default", &[]).as_deref(), Some("Pauses & Speed"), "a partner of another kind keeps its own title");
+        assert_eq!(head("army-size", "race", "lines", &[]).as_deref(), Some("Over Time \u{b7} Fielded Manpower"), "an over-time pane is a section of its widget, named by what it adds and its measure, never the widget's title again");
+        assert_eq!(head("faction-strength", "lines", "race", &[]).as_deref(), Some("Race"), "a pane at the hour names its view");
+        assert_eq!(head("dockyard-spending", "parts", "months", &[]).as_deref(), Some("Over Time"));
+        let campaign = ViewRef { kind: "campaign-clock".to_owned(), view: "default".to_owned() };
+        let widget = catalogue.placement(&ViewRef { kind: "army-size".to_owned(), view: "race".to_owned() }, PlacementId(1), None).expect("a placement");
+        assert!(super::stacked(&catalogue, &widget, &campaign, PlacementId(2)).is_none(), "a widget stacks only views of its own kind");
     }
 
     #[test]
-    fn a_companion_pane_takes_every_option_its_widget_shares_and_can_show_each_of_its_values() {
+    fn a_stacked_pane_takes_every_option_its_widget_shares_and_can_show_each_of_its_values() {
         use app_state::layout::{OptionKind, OptionValue, PlacementId, ViewRef};
         let catalogue = super::build();
         for view in catalogue::views() {
             let shown = ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() };
-            let Some(pane) = super::companion(&shown) else { continue };
-            let (widget, lent) = (catalogue.view(&shown).expect("a catalogued view"), catalogue.view(&pane).expect("a catalogued companion"));
-            for option in &lent.options {
-                let Some(own) = widget.options.iter().find(|own| own.name == option.name) else { continue };
-                let values = match &own.kind {
-                    OptionKind::Choice { choices, .. } => choices.iter().map(|choice| OptionValue::Choice(choice.clone())).collect(),
-                    kind => vec![kind.default_value()],
-                };
-                for value in values {
-                    let mut placement = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
-                    placement.options.insert(own.name.clone(), value.clone());
-                    let lent = super::lent(&catalogue, &placement, &shown, None, PlacementId(2));
-                    assert_eq!(lent.as_ref().and_then(|lent| lent.options.get(&option.name)), Some(&value), "{shown:?} lends {pane:?} its {} as {value:?}", own.name);
+            for other in super::kin(view.kind).into_iter().filter(|other| other.view != view.view) {
+                let pane = super::view_ref(other);
+                let (widget, stacked) = (catalogue.view(&shown).expect("a catalogued view"), catalogue.view(&pane).expect("a catalogued view of the kind"));
+                for option in &stacked.options {
+                    let Some(own) = widget.options.iter().find(|own| own.name == option.name) else { continue };
+                    let values = match &own.kind {
+                        OptionKind::Choice { choices, .. } => choices.iter().map(|choice| OptionValue::Choice(choice.clone())).collect(),
+                        kind => vec![kind.default_value()],
+                    };
+                    for value in values.into_iter().filter(|value| option.kind.holds(value)) {
+                        let mut placement = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
+                        placement.options.insert(own.name.clone(), value.clone());
+                        let stacked = super::stacked(&catalogue, &placement, &pane, PlacementId(2));
+                        assert_eq!(stacked.as_ref().and_then(|stacked| stacked.options.get(&option.name)), Some(&value), "{shown:?} gives its stacked {pane:?} its {} as {value:?}", own.name);
+                    }
                 }
+                let mut placement = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
+                placement.time = app_state::layout::TimeMode::Range { from: 10, to: 20 };
+                placement.table.order = vec!["kept".to_owned()];
+                placement.folded = vec!["folded".to_owned()];
+                let lower = super::stacked(&catalogue, &placement, &pane, PlacementId(2)).expect("a stacked pane");
+                assert!(stacked.times_for(&lower.options).contains(&lower.time.kind()), "{pane:?} stacked under {shown:?} reads a time it can show, not the widget's {:?} copied as is", placement.time);
+                assert_eq!((&lower.table, &lower.folded), (&placement.table, &placement.folded), "{pane:?} stacked under {shown:?} keeps the widget's table choices and folds, so moving it below another view changes nothing it shows");
             }
         }
     }

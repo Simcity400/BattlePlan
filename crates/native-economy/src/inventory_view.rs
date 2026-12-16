@@ -21,6 +21,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Equipment On The Market",
     noun: Some(("Listing", "Listings")),
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 fn inventory_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

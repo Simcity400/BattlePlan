@@ -89,6 +89,8 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Player Commands",
     noun: None,
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 
@@ -125,6 +127,8 @@ const PLAYER_LOOK: TableLook = TableLook {
     empty: "No Player Commands",
     noun: Some(("Player", "Players")),
     words: &[],
+    tones: &[],
+    every_bar: false,
 };
 
 

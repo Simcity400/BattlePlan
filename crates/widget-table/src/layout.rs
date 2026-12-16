@@ -1305,7 +1305,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         state,
         sorted,
         scroll_x,
-        scroll_y: scroll,
         scales: &scales,
         next_scales: &next_scales,
         next_shown: next_shown.as_deref(),
@@ -1679,7 +1678,6 @@ struct Step<'a, 'b> {
     state: &'a TableState,
     sorted: Option<usize>,
     scroll_x: f32,
-    scroll_y: f32,
     scales: &'a [Option<Scale>],
     next_scales: &'a [Option<Scale>],
     next_shown: Option<&'a [bool]>,
@@ -1876,7 +1874,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
+            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
         }
         LineKind::Group(_) => {}
     }

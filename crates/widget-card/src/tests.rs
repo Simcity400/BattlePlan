@@ -1657,7 +1657,7 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
         if first {
             b.item("new", text("Newcomer"));
         }
-        b.item("focus", text("Fall Gelb"));
+        let _ = b.item("focus", text("Fall Gelb")).tip(text("The attack through the Ardennes."));
         b.item("plan", text("Weserubung"));
         b.build().unwrap()
     };
@@ -2138,4 +2138,45 @@ fn a_section_whose_items_all_share_one_date_says_it_once_on_its_heading_and_its_
     assert!(!placed(&d.layout, "u1").undated && placed(&d.layout, "upgrades").head.is_none(), "a section whose dates tell its items apart keeps them");
     assert_eq!(placed(&d.layout, "laws").head.as_deref(), Some("Since 1 Jan 1936"), "a figure every item of a section shows heads it once, in place of the bare column head");
     assert!(placed(&d.layout, "l1").undated && placed(&d.layout, "l2").undated, "and its items drop it");
+}
+
+#[test]
+fn a_meter_and_a_card_that_open_on_a_section_set_its_words_as_close_under_the_header_as_a_list_of_bars_sets_its_first_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut c = CardBuilder::new(HOUR, "Held", percent());
+    c.section("spirits", text("Active")).tally(text("2"));
+    c.item("a", text("Neutrality"));
+    c.item("b", text("Civilian Economy"));
+    c.section("laws", text("Laws")).tally(text("1"));
+    c.item("c", text("Volunteer Only"));
+    let card = c.build().unwrap().into_model();
+    let laid = draw(&kit, &card, 600.0, 300.0).layout;
+    let heading = placed(&laid, "spirits");
+    let card_line = heading.marks.iter().find_map(|m| if let crate::draw::Mark::Text { origin, .. } = m { Some(heading.slot.top + origin.y) } else { None }).expect("the section's words");
+    let mut m = crate::meter::MeterBuilder::new(HOUR, "Progress", percent());
+    m.section("researching", text("Researching")).count(text("2 Of 2 Slots"));
+    m.meter("a", Who::new(text("Assembly Line Production")), Value::known(Fixed::integer(40)), Value::known(Fixed::integer(100)));
+    let meters = m.build().unwrap().into_model();
+    let l = crate::meter::Meters::layout(&meters, None, &crate::meter::MeterState::default(), Rect::new(0.0, 0.0, 600.0, 300.0), &cx);
+    let first = l.visible.iter().find(|p| p.heading).expect("the meter's section");
+    let meter_line = first.row.marks.iter().find_map(|mk| if let crate::meter::row::Mark::Text { origin, .. } = mk { Some(l.rows_top + first.top + origin.y) } else { None }).expect("the section's words");
+    assert!((card_line - meter_line).abs() <= 2.0, "a section opening a meter or a card sits at one depth under the header: {card_line} and {meter_line}");
+    assert!(card_line <= 16.0 && meter_line <= 16.0, "and as close under it as a list's first row, not a band's height lower: {card_line} and {meter_line}");
+    let mut i = CardBuilder::new(HOUR, "Held", percent());
+    i.item("civil", text("Civil War")).flag(flag("SPR")).sub(text("Spain"));
+    i.item("spanish", text("Spanish Civil War")).sub(text("Spain"));
+    let items = i.build().unwrap().into_model();
+    let drawn = draw(&kit, &items, 600.0, 300.0);
+    let opening = placed(&drawn.layout, "civil");
+    let item_line = opening.marks.iter().find_map(|m| if let crate::draw::Mark::Text { origin, .. } = m { Some(opening.slot.top + origin.y) } else { None }).expect("the item's title");
+    assert!(item_line <= card_line + 0.5, "a card that opens on a two-line item sets its title no lower than a section's words would sit, not lower by the item's centring: {item_line} and {card_line}");
+    let mut l = CardBuilder::new(HOUR, "Held", percent());
+    l.item("axis", text("Axis")).look(widget_models::card::ItemLook::Lead).sub(text("7 Members"));
+    l.item("rule", text("Non-Communists Only"));
+    let leads = l.build().unwrap().into_model();
+    let drawn = draw(&kit, &leads, 600.0, 300.0);
+    let lead = placed(&drawn.layout, "axis");
+    let lead_line = lead.marks.iter().find_map(|m| if let crate::draw::Mark::Text { origin, .. } = m { Some(lead.slot.top + origin.y) } else { None }).expect("the lead's title");
+    assert!(lead_line <= card_line + 0.5, "a card that opens on a lead, a faction's name over its count, sets the name no lower than a section's words would sit: {lead_line} and {card_line}");
 }

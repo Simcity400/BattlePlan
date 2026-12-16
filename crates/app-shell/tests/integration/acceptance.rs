@@ -983,9 +983,8 @@ fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone
     assert!(gap > 0.0 && (tile[1] - area[1]).abs() < 0.5, "the first tile starts at the top of the grid with space beside it: {tile:?} in {area:?}");
     assert_eq!(expanded["app"]["page"]["expanded"], 1, "Ctrl+Enter on the focused widget expands it");
     assert_eq!(rect(&expanded, 1), vec![area[0] + gap, area[1], area[2] - gap, area[3]], "the expanded widget fills the grid between its two side gutters");
-    let lent = u64::from(app_runtime::dashboard::COMPANION.0);
-    let others: Vec<&Value> = expanded["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["placement"] != 1 && w["placement"] != lent).collect();
-    assert!(!others.is_empty() && others.iter().all(|w| w["excluded"] == true && w["hidden"] == true), "no other widget is laid out or drawn, the pane the expanded widget lends its companion being its own: {others:?}");
+    let others: Vec<&Value> = expanded["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["placement"] != 1).collect();
+    assert!(!others.is_empty() && others.iter().all(|w| w["excluded"] == true && w["hidden"] == true), "no other widget is laid out or drawn, and the expanded widget lends no other view a pane: {others:?}");
     assert!(expanded["focus"].as_str().unwrap().contains("Widget(PlacementId(1))"), "the keys go to the expanded widget: {}", expanded["focus"]);
     let named = |snapshot: &Value, prefix: &str| labels(snapshot).into_iter().filter(|label| label.starts_with(prefix)).collect::<Vec<_>>();
     assert_eq!(named(&expanded, "Configure "), [format!("Configure {title}")], "only the expanded widget's controls are in the accessibility tree");
@@ -1397,12 +1396,13 @@ fn a_view_changes_through_the_popover() {
     let (current, other) = (fixture::entry(&catalogue, 0), fixture::entry(&catalogue, 1));
     assert_eq!(current.view.kind, other.view.kind, "the fixture's first two views are views of one widget");
     let label = app_shell::catalogue::view_label(app_shell::catalogue::find(&other.view).unwrap());
+    let shown = app_shell::catalogue::view_label(app_shell::catalogue::find(&current.view).unwrap());
     let placement = 1;
     let probe = run.play(script([opened(&recording)]), &[]);
     assert_eq!(entry(&probe, placement)["view"], current.view.view.as_str(), "{:#}", entry(&probe, placement));
-    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label }), frames(2), json!({ "press": shown }), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
-    assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "{:#}", entry(&end, placement));
+    assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "ticking the other view and unticking the shown one changes the widget's view: {:#}", entry(&end, placement));
 }
 
 #[test]
@@ -1417,8 +1417,8 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
     let catalogue = app_shell::catalogue::build();
     let label = |at: usize| app_shell::catalogue::view_label(app_shell::catalogue::find(&fixture::entry(&catalogue, at).view).unwrap());
     assert!(fixture::entry(&catalogue, lines).options.iter().all(|option| option.name != "byType"), "the other view does not offer the option");
-    let flip = |at: usize| vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label(at) }), frames(2), json!("settle"), frames(2)];
-    let end = run.play(script([opened(&recording), flip(lines), flip(race)]), &[]);
+    let flip = |to: usize, from: usize| vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label(to) }), frames(2), json!({ "press": label(from) }), frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([opened(&recording), flip(lines, race), flip(race, lines)]), &[]);
     assert_eq!(entry(&end, placement as u64)["view"], "race", "{:#}", entry(&end, placement as u64));
     let saved = written_pages(&run)["pages"][0]["layouts"][0]["placements"].as_array().unwrap().iter().find(|held| held["id"] == placement).cloned().unwrap();
     assert_eq!(saved["options"]["byType"], json!({ "Toggle": true }), "the race view's own option came back after the flip: {saved:#}");
@@ -1536,12 +1536,12 @@ fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_wit
     assert!(view_chip(&added, 1).is_some(), "a widget with four views shows one chip named for its current view: {:#}", widget(&added, 1)["semantics"]);
     let (again, recording) = fresh_run("view-switch-again");
     let mut flip = steps(&recording);
-    flip.push(vec![json!({ "press": format!("{title} view: {current}") }), frames(2), json!({ "snapshot": again.path("menu.json") }), json!({ "press": other }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
+    flip.push(vec![json!({ "press": format!("{title} view: {current}") }), frames(2), json!({ "snapshot": again.path("menu.json") }), json!({ "press": other }), frames(2), json!({ "press": current }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
     let flipped = again.play(script(flip), &[]);
     let shown = labels(&again.snapshot("menu.json"));
     assert_eq!(shown[shown.len() - views.len()..], views[..], "the chip's menu offers each of the widget's views by its own label: {shown:?}");
     let other_view = app_shell::arrange::own_views(&segmented.view.kind).into_iter().find(|(_, label, _)| *label == other).unwrap().0;
-    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "the chip's menu changed the tile's view: {:#}", entry(&flipped, tile));
+    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "ticking the other view in the chip's menu and unticking the shown one changed the tile's view: {:#}", entry(&flipped, tile));
     assert_eq!(view_chip(&flipped, tile).as_deref(), Some(other.as_str()), "and the chip names the other view");
 }
 
@@ -5346,4 +5346,27 @@ fn countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count
     assert_eq!(counts(&end), [5, 15, 9], "only Army Size takes the widget override");
     let reopened = run.play(script([opened(&recording), settle()]), &[]);
     assert_eq!(counts(&reopened), [5, 15, 9], "the override, global setting and World Tension default survive reopening");
+}
+
+#[test]
+fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header() {
+    app_shell::install();
+    use app_state::layout::{Cell, PlacementId, Share, Stacked};
+    let run = Run::new("stacked-views");
+    let recording = run.recording("campaign");
+    let mut stacked = place_view("faction-strength", "race", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(1, 2), h: 16 });
+    stacked.stack = vec![Stacked { view: "race".into(), weight: 3000 }, Stacked { view: "lines".into(), weight: 1000 }];
+    pages_file(&run, &custom_page(vec![stacked]));
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let at = |w: &Value| -> [f64; 4] { std::array::from_fn(|i| w["rect"][i].as_f64().unwrap()) };
+    let top = at(widget(&probe, 1));
+    let lines = at(widget(&probe, u64::from(app_runtime::dashboard::stacked(PlacementId(1), 1).0)));
+    assert_eq!((lines[0], lines[2], lines[3]), (top[0], top[2], top[3]), "the stacked view lies across its widget's width and ends at its foot: {lines:?} in {top:?}");
+    let least = f64::from(scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE).styles().chrome.stack_least_height);
+    let height = top[3] - top[1];
+    let share = (lines[1] - top[1]) / height;
+    let weighed = (least + (height - least - least) * 0.75) / height;
+    assert!((share - weighed).abs() < 0.02, "each view keeps its least height and the race takes three quarters of the rest, by their weights: {share}, not {weighed}");
+    let headers = labels(&probe).into_iter().filter(|label| label.starts_with("Configure ")).count();
+    assert_eq!(headers, 1, "one header carries the widget's controls; the stacked view has none of its own");
 }

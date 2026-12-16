@@ -4,7 +4,7 @@ use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Table, Valid};
 use widget_data::{Direction, TextValue};
-use widget_models::table::TableModel;
+use widget_models::table::{TableModel, Tone};
 
 use crate::occupied_states::OCCUPIED_STATES;
 
@@ -20,7 +20,7 @@ const LOOK: TableLook = TableLook {
         Shown::Percent { key: "resistance", decimals: RESISTANCE_GAME_DECIMALS },
         Shown::Percent { key: "compliance", decimals: COMPLIANCE_GAME_DECIMALS },
         Shown::Text("law"),
-        Shown::Figure("garrison"),
+        Shown::Plain("garrison"),
     ],
     sort: Some(("resistance", Direction::Descending)),
     ranked: false,
@@ -29,6 +29,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Occupied States",
     noun: Some(("State", "States")),
     words: &[],
+    tones: &[("resistance", Tone::Warning), ("compliance", Tone::Accent)],
+    every_bar: true,
 };
 
 const TIPS: &[&str] = &["resistance-speed", "compliance-speed", "required-manpower", "assigned-manpower", "garrison-strength", "occupied"];
