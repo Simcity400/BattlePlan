@@ -287,27 +287,84 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 Err(reason) => used_refused = Some(reason),
             }
         }
+        let prof_sw = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_sw0 = prof_sw.then(std::time::Instant::now);
         let allowed = allowed_types(assets, world, ours, &mut out.reasons);
+        let t_sw1 = prof_sw.then(std::time::Instant::now);
         let country = Scopes::of(Scope::Country(ours));
-        let unlocked: BTreeMap<usize, Eval> = allowed
-            .types
-            .keys()
-            .map(|&index| {
-                let kind = &assets.catalog.types[index];
-                let unlock = world
-                    .evaluate(&kind.visible, country)
-                    .and(|| category_admits_unlock(assets, world, ours, kind))
-                    .and(|| match (kind.fire_only_once, used.contains(&index)) {
-                        (true, true) => Eval::False,
-                        (true, false) if used_refused.is_some() => Eval::unknown(format!(
-                            "a used raid type may be this one: {}",
-                            used_refused.as_deref().unwrap_or_default()
-                        )),
-                        _ => Eval::True,
-                    });
-                (index, unlock)
-            })
-            .collect();
+        let allowed_keys: Vec<usize> = allowed.types.keys().copied().collect();
+        let mut category_unlocks: HashMap<&str, Eval> = HashMap::new();
+        for &index in &allowed_keys {
+            if let Some(name) = assets.catalog.types[index].category.as_deref() {
+                category_unlocks.entry(name).or_insert_with(|| {
+                    category_admits_unlock(assets, world, ours, &assets.catalog.types[index])
+                });
+            }
+        }
+        let cat_eval = |index: usize| -> Eval {
+            let kind = &assets.catalog.types[index];
+            match kind.category.as_deref() {
+                Some(name) => category_unlocks.get(name).cloned().unwrap_or(Eval::True),
+                None => Eval::unknown(format!("raid type {} has no category", kind.name)),
+            }
+        };
+        let unlocked: BTreeMap<usize, Eval> = if allowed_keys.len() >= 4 && out.workers.threads() > 1 {
+            let parts = out.workers.threads().min(allowed_keys.len()).max(1);
+            let discovery = replay_frame::frame::Discovery::current();
+            let chunks: Vec<&[usize]> = allowed_keys.chunks(allowed_keys.len().div_ceil(parts)).collect();
+            let built: Vec<OnceLock<(Vec<(usize, Eval)>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
+            out.workers.run(chunks.len(), &|part| {
+                let (res, found) = discovery.run(|| {
+                    chunks[part]
+                        .iter()
+                        .map(|&index| {
+                            let kind = &assets.catalog.types[index];
+                            let unlock = world
+                                .evaluate(&kind.visible, country)
+                                .and(|| cat_eval(index))
+                                .and(|| match (kind.fire_only_once, used.contains(&index)) {
+                                    (true, true) => Eval::False,
+                                    (true, false) if used_refused.is_some() => Eval::unknown(format!(
+                                        "a used raid type may be this one: {}",
+                                        used_refused.as_deref().unwrap_or_default()
+                                    )),
+                                    _ => Eval::True,
+                                });
+                            (index, unlock)
+                        })
+                        .collect()
+                });
+                let _ = built[part].set((res, found));
+            });
+            let mut map = BTreeMap::new();
+            for part in built {
+                if let Some((items, found)) = part.into_inner() {
+                    replay_frame::frame::Discovery::credit(found);
+                    map.extend(items);
+                }
+            }
+            map
+        } else {
+            allowed_keys
+                .into_iter()
+                .map(|index| {
+                    let kind = &assets.catalog.types[index];
+                    let unlock = world
+                        .evaluate(&kind.visible, country)
+                        .and(|| cat_eval(index))
+                        .and(|| match (kind.fire_only_once, used.contains(&index)) {
+                            (true, true) => Eval::False,
+                            (true, false) if used_refused.is_some() => Eval::unknown(format!(
+                                "a used raid type may be this one: {}",
+                                used_refused.as_deref().unwrap_or_default()
+                            )),
+                            _ => Eval::True,
+                        });
+                    (index, unlock)
+                })
+                .collect()
+        };
+        let t_sw2 = prof_sw.then(std::time::Instant::now);
         let unlocked_types: Vec<usize> = unlocked
             .iter()
             .filter_map(|(&index, eval)| (*eval != Eval::False).then_some(index))
@@ -405,9 +462,10 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 })
                 .collect()
         });
+        let t_sw3 = prof_sw.then(std::time::Instant::now);
         let mut unique_countries: BTreeSet<Option<u32>> = BTreeSet::new();
-        let target_countries: Vec<Option<Result<Option<u32>, String>>> = if targets.len() >= 256 {
-            let parts = out.workers.threads().min(targets.len().div_ceil(128)).max(1);
+        let target_countries: Vec<Option<Result<Option<u32>, String>>> = if targets.len() >= 128 {
+            let parts = out.workers.threads().min(targets.len().div_ceil(64)).max(1);
             if parts > 1 {
                 let discovery = replay_frame::frame::Discovery::current();
                 let chunks: Vec<&[RaidTargetStatusRow]> = targets.chunks(targets.len().div_ceil(parts)).collect();
@@ -449,6 +507,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 unique_countries.insert(*country);
             }
         }
+        let t_sw4 = prof_sw.then(std::time::Instant::now);
         let pairs: Vec<(usize, Option<u32>)> = unlocked_types
             .iter()
             .copied()
@@ -457,7 +516,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .collect();
         let mut country_show = FastMap::with_capacity_and_hasher(pairs.len(), Default::default());
         if !pairs.is_empty() {
-            let parts = out.workers.threads().min(pairs.len().div_ceil(32)).max(1);
+            let parts = out.workers.threads().min(pairs.len().div_ceil(8)).max(1);
             if parts > 1 {
                 let discovery = replay_frame::frame::Discovery::current();
                 let chunks: Vec<&[(usize, Option<u32>)]> = pairs.chunks(pairs.len().div_ceil(parts)).collect();
@@ -495,6 +554,24 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 }
             }
         }
+        let t_sw5 = prof_sw.then(std::time::Instant::now);
+        let launcher = super::launch::Launcher::new(assets, world, ours, paths);
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (t_sw0, t_sw1, t_sw2, t_sw3, t_sw4, t_sw5) {
+            let tot = t0.elapsed().as_secs_f64() * 1000.0;
+            if tot >= 2.0 {
+                eprintln!(
+                    "[PROF raids-sweep] {:.1}ms (allow={:.1} unl={:.1} idx={:.1} tc={:.1} cs={:.1}[p={}] launch={:.1})",
+                    tot,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t4.duration_since(t3).as_secs_f64() * 1000.0,
+                    t5.duration_since(t4).as_secs_f64() * 1000.0,
+                    pairs.len(),
+                    t5.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        }
         out.status = Some(Status {
             allowed,
             unlocked,
@@ -508,7 +585,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             country_only_show: country_only_show.clone(),
             country_show,
             target_countries,
-            launcher: super::launch::Launcher::new(assets, world, ours, paths),
+            launcher,
         });
         out
     }

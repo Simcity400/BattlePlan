@@ -679,6 +679,10 @@ pub struct World<'a> {
     party_leader_rows: Index<Option<CountryRows>>,
     character_rows: Index<Option<CountryRows>>,
     idea_rows: Index<Option<CountryRows>>,
+    tech_defs: Index<TechDefs>,
+    tech_rows: Index<Option<CountryRows>>,
+    tech_unresolved: Index<bool>,
+    tech_unnamed: std::sync::Mutex<HashMap<u32, Option<bool>>>,
     techs: Index<Techs>,
     projects: Index<Linked<BTreeSet<(u32, u32)>>>,
     political_parties: Index<PoliticalParties<'a>>,
@@ -1730,6 +1734,10 @@ impl<'a> World<'a> {
             party_leader_rows: OnceLock::new(),
             character_rows: OnceLock::new(),
             idea_rows: OnceLock::new(),
+            tech_defs: OnceLock::new(),
+            tech_rows: OnceLock::new(),
+            tech_unresolved: OnceLock::new(),
+            tech_unnamed: std::sync::Mutex::new(HashMap::new()),
             techs: OnceLock::new(),
             projects: OnceLock::new(),
             political_parties: OnceLock::new(),
@@ -2471,7 +2479,191 @@ impl<'a> World<'a> {
         )
     }
 
+    fn tech_defs(&self) -> Result<&TechDefs, Failure> {
+        const ID: usize = column::<replay_data::rows::TechnologyDefinitionRow>("id");
+        get(&self.tech_defs, || {
+            let definitions = table::<tables::TechnologyDefinitions>(self.frame, 0)?;
+            let mut first: HashMap<Vec<u8>, i32> = HashMap::new();
+            let mut max_id = 0usize;
+            let mut seen_ids: Vec<(i32, bool)> = Vec::new();
+            for row in definitions.with_text(|row| &row.id, ID) {
+                let (row, id) = row.map_err(walked::<tables::TechnologyDefinitions>)?;
+                let name = content_reader_parser::parser::c_string(id).to_ascii_lowercase();
+                let is_first = match first.entry(name) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(row.database_index);
+                        true
+                    }
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get() == row.database_index,
+                };
+                if row.database_index >= 0 {
+                    max_id = max_id.max(row.database_index as usize + 1);
+                }
+                seen_ids.push((row.database_index, is_first));
+            }
+            let use_dense = max_id <= 65_536;
+            let mut dense_state = if use_dense { vec![0u8; max_id] } else { Vec::new() };
+            let mut sparse_state: HashMap<i32, bool> = if use_dense {
+                HashMap::new()
+            } else {
+                HashMap::with_capacity(seen_ids.len())
+            };
+            for (db_id, is_first) in seen_ids {
+                if use_dense && db_id >= 0 {
+                    dense_state[db_id as usize] = if is_first { 2 } else { 1 };
+                } else {
+                    sparse_state.insert(db_id, is_first);
+                }
+            }
+            Ok(TechDefs {
+                first,
+                dense_state,
+                sparse_state,
+                use_dense,
+            })
+        })
+    }
+
+    fn tech_country_rows(
+        &self,
+        rows: &Rowset<'_, replay_data::rows::ResearchTechnologyRow>,
+    ) -> Result<Option<&CountryRows>, Failure> {
+        let found = get(&self.tech_rows, || {
+            let slice = rows.as_slice();
+            if slice.len() < 1024 {
+                return CountryRows::new(
+                    slice.iter().map(|row| Ok(row.country)),
+                    |raw| self.linked(raw).is_some(),
+                );
+            }
+            let mut runs: Vec<(u32, usize, usize)> = Vec::new();
+            let mut pos = 0usize;
+            while pos < slice.len() {
+                let raw = slice[pos].country;
+                if runs.last().is_some_and(|prev| prev.0 >= raw) {
+                    return Ok(None);
+                }
+                let len = slice[pos..].partition_point(|row| row.country <= raw);
+                let end = pos + len;
+                if end > pos + 1 && slice[end - 1].country != raw {
+                    return Ok(None);
+                }
+                runs.push((raw, pos, end));
+                pos = end;
+            }
+            let mut unlinked = runs
+                .iter()
+                .map(|run| run.0)
+                .filter(|&country| self.linked(country).is_none());
+            let first = unlinked.next();
+            let unlinked = first.map(|first| (first, unlinked.last().unwrap_or(first)));
+            Ok(Some(CountryRows { runs, unlinked }))
+        })?
+        .as_ref();
+        if let Some((_, raw)) = found.and_then(CountryRows::first_unlinked) {
+            self.slot(raw);
+        }
+        Ok(found)
+    }
+
     fn has_tech_unrecorded(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
+        const CLASSIFIER: u64 =
+            mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
+        let defs = self.tech_defs()?;
+        let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
+        let Some(countries) = self.tech_country_rows(&rows)? else {
+            return self.has_tech_indexed(slot, name);
+        };
+        let slice = rows.as_slice();
+        let lower = content_reader_parser::parser::c_string(name).to_ascii_lowercase();
+        if let Some(&db_id) = defs.first.get(&lower)
+            && db_id >= 0
+        {
+            let target_id = db_id as u32;
+            for &raw in self.slot_links(slot) {
+                let run = &slice[countries.of(raw)];
+                if let Ok(at) = run.binary_search_by_key(&target_id, |r| r.database_index as u32)
+                    && run[at].classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        let unresolved = if countries.unlinked.is_none() {
+            false
+        } else {
+            *get(&self.tech_unresolved, || {
+                let mut found = false;
+                for &(raw, start, end) in &countries.runs {
+                    if self.slot(raw).is_none()
+                        && slice[start..end]
+                            .iter()
+                            .any(|r| r.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                Ok(found)
+            })?
+        };
+        if unresolved {
+            return Err(format!(
+                "has_tech {}: a completed technology has no recorded definition or country",
+                String::from_utf8_lossy(name)
+            )
+            .into());
+        }
+        let cached_unnamed = self
+            .tech_unnamed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&slot)
+            .copied();
+        let unnamed = match cached_unnamed {
+            Some(None) => false,
+            Some(Some(non_negative)) => {
+                super::refusal::reference::<()>(None, non_negative, || {
+                    super::refusal::missing_reference(tables::TechnologyDefinitions::ID, None)
+                });
+                true
+            }
+            None => {
+                let mut unnamed_non_neg: Option<bool> = None;
+                for &raw in self.slot_links(slot) {
+                    for row in &slice[countries.of(raw)] {
+                        if row.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                            && defs.def_state(row.database_index).is_none()
+                        {
+                            let non_neg = row.database_index >= 0;
+                            super::refusal::reference::<()>(None, non_neg, || {
+                                super::refusal::missing_reference(
+                                    tables::TechnologyDefinitions::ID,
+                                    None,
+                                )
+                            });
+                            unnamed_non_neg = Some(unnamed_non_neg.unwrap_or(false) || non_neg);
+                        }
+                    }
+                }
+                self.tech_unnamed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(slot, unnamed_non_neg);
+                unnamed_non_neg.is_some()
+            }
+        };
+        if unnamed {
+            return Err(format!(
+                "has_tech {}: a completed technology has no recorded definition or country",
+                String::from_utf8_lossy(name)
+            )
+            .into());
+        }
+        Ok(false)
+    }
+
+    fn has_tech_indexed(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
         const ID: usize = column::<replay_data::rows::TechnologyDefinitionRow>("id");
         const CLASSIFIER: u64 =
             mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
@@ -4948,6 +5140,31 @@ impl<'a> World<'a> {
             .into());
         }
         Ok(Some(level.unwrap_or(0)))
+    }
+}
+
+#[derive(Default)]
+struct TechDefs {
+    first: HashMap<Vec<u8>, i32>,
+    dense_state: Vec<u8>,
+    sparse_state: HashMap<i32, bool>,
+    use_dense: bool,
+}
+
+impl TechDefs {
+    #[inline]
+    fn def_state(&self, db_id: i32) -> Option<bool> {
+        if db_id < 0 {
+            None
+        } else if self.use_dense {
+            match self.dense_state.get(db_id as usize).copied().unwrap_or(0) {
+                2 => Some(true),
+                1 => Some(false),
+                _ => None,
+            }
+        } else {
+            self.sparse_state.get(&db_id).copied()
+        }
     }
 }
 

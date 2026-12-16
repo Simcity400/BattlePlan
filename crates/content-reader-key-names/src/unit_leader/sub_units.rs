@@ -26,10 +26,17 @@ pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
 fn read_sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
     let paths = sub_unit_files(layers)?;
     let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
-    let loaded: Vec<Vec<u8>> = layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| bytes.to_vec())?;
+    let texts: Vec<String> = paths.iter().map(|p| p.text().into_owned()).collect();
+    let tables = engine_executable::executable_tables::current();
+    let parsed: Vec<content_reader_script::sub_units::ParsedSubUnitFile> =
+        layers.scan_paths_uncovered_indexed(&raw_paths, |idx, bytes| {
+            engine_executable::executable_tables::scope(tables, || {
+                SubUnits::parse_file(bytes, &texts[idx])
+            })
+        })?;
     let mut indices = SubUnits::default();
-    for (path, bytes) in paths.iter().zip(&loaded) {
-        indices.read(bytes, &path.text());
+    for file in parsed {
+        indices.apply_file(file);
     }
     Ok(indices)
 }

@@ -290,6 +290,7 @@ const AIR_DEFERRED_BY_KEY: &[TableId] = &[
 const BASE_DEFERRED_EXTRAS: &[TableId] = &[
     TableId::CountryCivilWars,
     TableId::CountryWars,
+    TableId::NavalMissionLedgers,
 ];
 
 #[cfg(test)]
@@ -1722,6 +1723,9 @@ impl Maker {
         target.sort_unstable_by_key(|table| table.index());
         target.dedup();
         if target.len() != before || now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
+            if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                eprintln!("[PROF overlay-learn] missed={missed:?} hover={hover} before={before} after={}", target.len());
+            }
             if now_wide != was_wide || now_tooltips != was_tooltips || already_declared_miss {
                 self.declared.clear();
             }
