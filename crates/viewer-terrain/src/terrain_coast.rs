@@ -132,6 +132,32 @@ impl Coast {
         }
     }
 
+    fn patch_may_have_wet(&self, origin: [u32; 2], step: u32) -> bool {
+        let Some(coarse) = step.checked_mul(SIDE) else {
+            return true;
+        };
+        let Some(level) = self.level(coarse) else {
+            return true;
+        };
+        let col = origin[0] / coarse;
+        let row = origin[1] / coarse;
+        let cols = level.columns;
+        let rows = level.rows;
+        let c_prev = if col == 0 { cols - 1 } else { col - 1 };
+        let c_next = if col + 1 == cols { 0 } else { col + 1 };
+        for r in [row.checked_sub(1), Some(row), (row + 1 < rows).then_some(row + 1)]
+            .into_iter()
+            .flatten()
+        {
+            for c in [c_prev, col, c_next] {
+                if level.wet(c, r) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn cap(
         &self,
         positions: &[[i16; 4]],
@@ -139,17 +165,32 @@ impl Coast {
         step: u32,
         heights: &mut [[i16; 2]],
     ) -> bool {
-        if self.level(step).is_none() {
+        let Some(level) = self.level(step) else {
+            return false;
+        };
+        if !self.patch_may_have_wet(origin, step) {
             return false;
         }
         let patch = Patch { origin, step };
         let mut changed = false;
         for (&position, pair) in positions.iter().zip(heights) {
-            for (height, at) in pair.iter_mut().zip(samples(position)) {
-                let [x, z] = world(patch, at);
-                let capped = self.capped(*height, Some(step), x, z);
-                changed |= capped != *height;
-                *height = capped;
+            let [at, alt] = samples(position);
+            let [x0, z0] = world(patch, at);
+            let h0 = if pair[0] > self.cap && level.near(step, x0, z0) {
+                changed = true;
+                self.cap
+            } else {
+                pair[0]
+            };
+            pair[0] = h0;
+            if position[2] == 0 {
+                pair[1] = h0;
+            } else {
+                let [x1, z1] = world(patch, alt);
+                if pair[1] > self.cap && level.near(step, x1, z1) {
+                    changed = true;
+                    pair[1] = self.cap;
+                }
             }
         }
         changed
@@ -168,27 +209,43 @@ impl Coast {
         patch: Patch,
         cells: [u32; 2],
         copy: i64,
-        capped: Option<&[[i16; 2]]>,
+        is_capped: bool,
     ) -> Option<Vec<[i16; 2]>> {
+        if !is_capped && !self.patch_may_have_wet(patch.origin, patch.step) {
+            let max_step = rim_vertices(cells)
+                .filter_map(|at| steps.at_vertex(patch, cells, copy, at))
+                .max()
+                .unwrap_or(patch.step);
+            if max_step <= patch.step || !self.patch_may_have_wet(patch.origin, max_step) {
+                return None;
+            }
+        }
         let mut heights: Option<Vec<[i16; 2]>> = None;
         for at in rim_vertices(cells) {
             let index = (at[1] * (SIDE + 1) + at[0]) as usize;
             let position = positions[index];
             let sampled = vertex_heights(position, bytes, map, patch);
-            let own = capped.map_or(sampled, |capped| capped[index]);
+            let sample_pts = samples(position);
+            let mut own = sampled;
+            if is_capped {
+                for (height, pt) in own.iter_mut().zip(sample_pts) {
+                    let [x, z] = world(patch, pt);
+                    *height = self.capped(*height, Some(patch.step), x, z);
+                }
+            }
             let mut pair = sampled;
-            for (height, at) in pair.iter_mut().zip(samples(position)) {
-                let [x, z] = world(patch, at);
-                *height = self.capped(*height, steps.at_vertex(patch, cells, copy, at), x, z);
+            for (height, pt) in pair.iter_mut().zip(sample_pts) {
+                let [x, z] = world(patch, pt);
+                *height = self.capped(*height, steps.at_vertex(patch, cells, copy, pt), x, z);
             }
             if pair != own {
-                let heights = heights.get_or_insert_with(|| match capped {
-                    Some(capped) => capped.to_vec(),
-                    None => {
-                        let mut sampled = Vec::with_capacity(positions.len());
-                        heights_into(positions, bytes, map, patch, &mut sampled);
-                        sampled
+                let heights = heights.get_or_insert_with(|| {
+                    let mut base = Vec::with_capacity(positions.len());
+                    heights_into(positions, bytes, map, patch, &mut base);
+                    if is_capped {
+                        self.cap(positions, patch.origin, patch.step, &mut base);
                     }
+                    base
                 });
                 heights[index] = pair;
             }
@@ -569,8 +626,7 @@ mod tests {
             if !steps.alone(i64::from(origin[0] / SIDE), origin[1] / SIDE, step)
                 && steps.rim(patch, cells, 0, &mut rule)
             {
-                let capped = changed.then_some(heights.as_slice());
-                if let Some(rimmed) = coast.rim(&steps, &positions, &bytes, WIDE, patch, cells, 0, capped) {
+                if let Some(rimmed) = coast.rim(&steps, &positions, &bytes, WIDE, patch, cells, 0, changed) {
                     heights = rimmed;
                     rims += 1;
                 }
@@ -599,6 +655,15 @@ mod tests {
             }
         }
         assert!(rims > 0, "a rim was matched to the coarser block beside it");
+        let dry = vec![200u8; (WIDE[0] * WIDE[1]) as usize];
+        let dry_coast = Coast::new(&dry, WIDE, WATER, SCALE, 256);
+        let dry_patch = Patch { origin: [0, 0], step: 2 };
+        let mut dry_heights = Vec::new();
+        heights_into(&positions, &dry, WIDE, dry_patch, &mut dry_heights);
+        let before = dry_heights.clone();
+        assert!(!dry_coast.cap(&positions, dry_patch.origin, dry_patch.step, &mut dry_heights));
+        assert_eq!(dry_heights, before);
+        assert!(dry_coast.rim(&steps, &positions, &dry, WIDE, dry_patch, [SIDE, SIDE], 0, false).is_none());
     }
 
     #[test]
@@ -632,8 +697,7 @@ mod tests {
             let changed = coast.cap(&positions, origin, step, &mut drawn);
             let mut rule = Vec::new();
             if steps.rim(patch, cells, copy, &mut rule) {
-                let capped = changed.then_some(drawn.as_slice());
-                if let Some(rimmed) = coast.rim(&steps, &positions, &bytes, WIDE, patch, cells, copy, capped) {
+                if let Some(rimmed) = coast.rim(&steps, &positions, &bytes, WIDE, patch, cells, copy, changed) {
                     drawn = rimmed;
                 }
                 assert_eq!(drawn, whole(&coast, &steps, &bytes, WIDE, patch, cells, copy), "{origin:?}");

@@ -282,7 +282,6 @@ impl ModelTexture {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn decode(&self, decode: Decode) -> io::Result<dds::Texture> {
         match self.0.as_ref() {
             TextureSource::Held(texture) => Ok(texture.clone()),
@@ -303,12 +302,15 @@ impl ModelTexture {
         match self.0.as_ref() {
             TextureSource::Held(texture) => upload(device, queue, label, texture, space),
             TextureSource::Deferred { path, layers, .. } => {
+                let decode_stage = viewer_runtime::profiling::thread_span("model_art_read_decode");
                 let texture = load_file(path, &|path| layers.read_uncovered_path(path), decode)
                     .map_err(|error| {
                         invalid(format!(
                             "{path} could not be loaded for this map: {error}"
                         ))
                     })?;
+                decode_stage.finish();
+                let _upload = viewer_runtime::profiling::thread_span("model_art_upload");
                 upload(device, queue, label, &texture, space)
             }
         }
@@ -371,6 +373,31 @@ impl Uploads {
 }
 
 impl DeviceTextures {
+    fn get(&self, slot: usize) -> Option<Arc<Bound>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).get(slot)?.clone()
+    }
+
+    fn upload_decoded(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        slot: usize,
+        image: &dds::Texture,
+        space: ColorSpace,
+    ) -> io::Result<Arc<Bound>> {
+        let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(Some(bound)) = slots.get(slot) {
+            return Ok(Arc::clone(bound));
+        }
+        let bound = Arc::new(upload(device, queue, label, image, space)?);
+        if slots.len() <= slot {
+            slots.resize(slot + 1, None);
+        }
+        slots[slot] = Some(Arc::clone(&bound));
+        Ok(bound)
+    }
+
     fn texture(
         &self,
         source: (&ModelTexture, ColorSpace, Decode),
@@ -379,7 +406,9 @@ impl DeviceTextures {
         label: &str,
         slot: usize,
     ) -> io::Result<Arc<Bound>> {
+        let wait = viewer_runtime::profiling::thread_span("model_art_cache_lock");
         let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        wait.finish();
         if let Some(Some(bound)) = slots.get(slot) {
             return Ok(Arc::clone(bound));
         }
@@ -1978,6 +2007,7 @@ pub struct GameCull {
     pub sides: [[f32; 4]; 4],
     pub x: f32,
     pub pad: f32,
+    pub turn: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1993,16 +2023,22 @@ impl GameCull {
 
     pub fn padded(camera: &Camera, viewport: [u32; 2], pad: f32) -> Self {
         let planes = view_cone(camera, viewport);
-        Self { eye: camera.eye(), sides: [planes[0], planes[1], planes[2], planes[3]], x: camera.center[0], pad }
+        Self { eye: camera.eye(), sides: [planes[0], planes[1], planes[2], planes[3]], x: camera.center[0], pad, turn: 0.0 }
+    }
+
+    pub fn held(camera: &Camera, viewport: [u32; 2], slack: viewer_gpu::camera::Slack) -> Self {
+        let planes = view_cone(camera, viewport);
+        Self { eye: camera.eye(), sides: [planes[0], planes[1], planes[2], planes[3]], x: camera.center[0], pad: slack.pad, turn: slack.turn }
     }
 
     pub fn test(&self, centre: [f32; 3], radius: f32, cull_distance_squared: f32) -> Option<Culled> {
         let [dx, dy, dz] = [centre[0] - self.eye[0], centre[1] - self.eye[1], centre[2] - self.eye[2]];
         let distance = cull_distance_squared.sqrt() + self.pad;
-        if dx * dx + dy * dy + dz * dz >= distance * distance {
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if dist_sq >= distance * distance {
             return Some(Culled::Distance);
         }
-        let reach = radius + self.pad;
+        let reach = radius + self.pad + if self.turn > 0.0 { self.turn * dist_sq.sqrt() } else { 0.0 };
         self.sides
             .iter()
             .any(|[a, b, c, d]| a * centre[0] + b * centre[1] + c * centre[2] + d < -reach)
@@ -2211,6 +2247,28 @@ mod clock_record_tests {
     }
 }
 
+type DecodedArt = (usize, ModelTexture, io::Result<dds::Texture>);
+
+struct LiveArt {
+    reads: viewer_runtime::reads::Reads<u64, Vec<DecodedArt>>,
+    pending: bool,
+    batch: u64,
+    ready: std::collections::VecDeque<DecodedArt>,
+    refused: BTreeMap<usize, String>,
+}
+
+impl Default for LiveArt {
+    fn default() -> Self {
+        Self {
+            reads: viewer_runtime::reads::Reads::new("model texture reads"),
+            pending: false,
+            batch: 0,
+            ready: Default::default(),
+            refused: Default::default(),
+        }
+    }
+}
+
 pub struct ModelPass {
     native: RefCell<Option<native::Renderer>>,
     native_walk: native::walk::Layout,
@@ -2224,6 +2282,7 @@ pub struct ModelPass {
     ready: Vec<bool>,
     resident: Vec<bool>,
     field_resident: bool,
+    live_art: Option<LiveArt>,
     settled: Cell<bool>,
     warmed: Cell<usize>,
     material_refusals: BTreeMap<usize, String>,
@@ -2611,14 +2670,27 @@ impl ModelPass {
             .as_ref()
             .is_none_or(|installed| !Arc::ptr_eq(&installed.source, records))
         {
-            let order: BTreeMap<_, _> = records
+            let mut keyed: Vec<(ClockKey, usize)> = records
                 .iter()
                 .enumerate()
                 .map(|(index, record)| (record.key, index))
                 .collect();
+            keyed.sort_unstable_by_key(|&(key, _)| key);
+            let mut order = Vec::with_capacity(keyed.len());
+            let mut i = 0;
+            while i < keyed.len() {
+                let key = keyed[i].0;
+                let mut best = keyed[i].1;
+                i += 1;
+                while i < keyed.len() && keyed[i].0 == key {
+                    best = best.max(keyed[i].1);
+                    i += 1;
+                }
+                order.push(best);
+            }
             self.clock_records = Some(ClockRecords {
                 source: Arc::clone(records),
-                order: order.into_values().collect(),
+                order,
             });
         }
         let installed = self.clock_records.as_ref().unwrap();
@@ -2912,24 +2984,178 @@ impl ModelPass {
         self.rebuild_native_walk();
     }
 
+    fn field_meshes(&self) -> BTreeSet<usize> {
+        self.field
+            .groups
+            .iter()
+            .filter(|group| {
+                self.field.instances[group.range.start as usize..group.range.end as usize]
+                    .iter()
+                    .any(|instance| {
+                        let (seed, identity) = instance.animation_key();
+                        !self.hidden.contains(&(group.mesh, seed, identity))
+                    })
+            })
+            .map(|group| group.mesh)
+            .collect()
+    }
+
     pub fn make_field_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {
-        if self.field_resident {
-            return Ok(());
+        if !self.field_resident {
+            for mesh in self.field_meshes() {
+                self.make_resident(device, queue, mesh)?;
+            }
+            self.field_resident = true;
         }
-        let shown = |group: &&ModelGroup| {
-            self.field.instances[group.range.start as usize..group.range.end as usize]
-                .iter()
-                .any(|instance| {
-                    let (seed, identity) = instance.animation_key();
-                    !self.hidden.contains(&(group.mesh, seed, identity))
-                })
-        };
-        let meshes: BTreeSet<usize> = self.field.groups.iter().filter(shown).map(|group| group.mesh).collect();
-        for mesh in meshes {
-            self.make_resident(device, queue, mesh)?;
-        }
-        self.field_resident = true;
         Ok(())
+    }
+
+    pub fn live_field_pending(&self) -> bool {
+        self.live_art.is_some() && !self.field_resident
+    }
+
+    pub fn make_live_field_resident(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uploads_left: &mut usize,
+    ) -> io::Result<bool> {
+        if self.field_resident {
+            return Ok(true);
+        }
+        let mut meshes = self.field_meshes();
+        for mesh in meshes.clone() {
+            let mut next = self.alternatives.get(&mesh).copied();
+            while let Some(mesh) = next {
+                if !meshes.insert(mesh) {
+                    break;
+                }
+                next = self.alternatives.get(&mesh).copied();
+            }
+        }
+        let pending_meshes: Vec<_> = meshes.into_iter()
+            .filter(|&mesh| !self.resident.get(mesh).copied().unwrap_or(false))
+            .map(|mesh| {
+                let materials: BTreeSet<_> = self.meshes[mesh].native.iter()
+                    .flat_map(|descriptor| descriptor.lods.iter().flatten())
+                    .map(|part| part.material_index)
+                    .collect();
+                (mesh, materials)
+            }).collect();
+        let shared = Arc::clone(self.shared_textures.get_or_insert_with(|| self.uploads.on(device)));
+        let art = self.live_art.get_or_insert_with(LiveArt::default);
+        if let Some((_, result)) = art.reads.take(|_| true) {
+            art.pending = false;
+            art.ready.extend(result.into_inner());
+        }
+        while *uploads_left != 0 {
+            let Some((slot, source, result)) = art.ready.pop_front() else { break };
+            let Some((current, space)) = self.sources.get(slot) else { continue };
+            if !Arc::ptr_eq(&source.0, &current.0) || self.textures[slot].is_some() {
+                continue;
+            }
+            if let Some(bound) = shared.get(slot) {
+                self.textures[slot] = Some(bound);
+                continue;
+            }
+            match result {
+                Ok(image) => {
+                    *uploads_left -= 1;
+                    let texture = shared.upload_decoded(
+                        device, queue, &format!("{} texture {slot}", self.label), slot, &image, *space,
+                    )?;
+                    self.textures[slot] = Some(texture);
+                }
+                Err(error) => {
+                    art.refused.insert(slot, format!(
+                        "{} could not be loaded for this map: {error}", source.path().unwrap_or_default(),
+                    ));
+                }
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        let mut all_ready = true;
+        for (mesh, materials) in pending_meshes {
+            let mut mesh_ready = true;
+            for material in materials {
+                if self.ready[material] || self.material_refusals.contains_key(&material) {
+                    continue;
+                }
+                let ModelMaterial { diffuse, normal, specular, .. } = self.materials[material];
+                let mut material_ready = true;
+                for slot in [diffuse, specular, normal] {
+                    if self.textures[slot].is_some() {
+                        continue;
+                    }
+                    if let Some(bound) = shared.get(slot) {
+                        self.textures[slot] = Some(bound);
+                        continue;
+                    }
+                    if let Some(why) = art.refused.get(&slot) {
+                        self.material_refusals.insert(material, why.clone());
+                        material_ready = false;
+                        break;
+                    }
+                    let (source, space) = &self.sources[slot];
+                    match source.0.as_ref() {
+                        TextureSource::Held(image) if *uploads_left > 0 => {
+                            *uploads_left -= 1;
+                            self.textures[slot] = Some(shared.upload_decoded(
+                                device, queue, &format!("{} texture {slot}", self.label), slot, image, *space,
+                            )?);
+                        }
+                        TextureSource::Held(_) => material_ready = false,
+                        TextureSource::Deferred { .. } => {
+                            wanted.insert(slot);
+                            material_ready = false;
+                        }
+                    }
+                }
+                self.ready[material] = material_ready;
+                mesh_ready &= material_ready || self.material_refusals.contains_key(&material);
+            }
+            if mesh_ready {
+                if self.resident.len() <= mesh {
+                    self.resident.resize(mesh + 1, false);
+                }
+                self.resident[mesh] = true;
+            }
+            all_ready &= mesh_ready;
+        }
+        if !art.pending && art.ready.len() < 8 && !wanted.is_empty() {
+            let queued: BTreeSet<usize> = art.ready.iter().map(|(slot, _, _)| *slot).collect();
+            let batch: Vec<_> = wanted
+                .into_iter()
+                .filter(|slot| !queued.contains(slot))
+                .take(12)
+                .map(|slot| (slot, self.sources[slot].0.clone()))
+                .collect();
+            if !batch.is_empty() {
+                let decode = self.decode;
+                art.batch += 1;
+                art.pending = art
+                    .reads
+                    .try_ask(
+                        art.batch,
+                        move || {
+                            viewer_runtime::worker_priority::enter(
+                                viewer_runtime::worker_priority::Class::Normal,
+                            );
+                            batch
+                                .into_iter()
+                                .map(|(slot, source)| {
+                                    let decoded = source.decode(decode);
+                                    (slot, source, decoded)
+                                })
+                                .collect()
+                        },
+                        || {},
+                    )
+                    .is_ok();
+            }
+        }
+        self.field_resident = all_ready;
+        Ok(all_ready)
     }
 
     pub fn make_all_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {
@@ -3006,6 +3232,7 @@ impl ModelPass {
             ready: vec![false; library.materials.len()],
             resident: Vec::new(),
             field_resident: false,
+            live_art: None,
             settled: Cell::new(false),
             warmed: Cell::new(0),
             material_refusals: BTreeMap::new(),
@@ -3142,6 +3369,9 @@ impl ModelPass {
             );
         if !grew || self.alternatives.len() != library.alternatives.len() {
             self.raise();
+        }
+        if !grew {
+            self.live_art = None;
         }
         let known_meshes = self.meshes.len();
         let route_change = known_meshes < library.meshes.len()

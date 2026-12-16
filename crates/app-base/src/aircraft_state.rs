@@ -33,11 +33,13 @@ pub struct JobSpec {
     pub scope: Scope,
     pub cancel: Arc<AtomicBool>,
     pub cached_recording: Option<Arc<RecordingIndex>>,
+    pub include_installed: bool,
 }
 
 pub enum BuiltCatalogue {
     Presented(Arc<PresentedCatalogue>),
     Index(Arc<CatalogueIndex>),
+    Expanded(Arc<CatalogueIndex>),
 }
 
 pub struct LoadedCatalogue {
@@ -72,6 +74,8 @@ pub struct AircraftPicker {
     scope: Option<Scope>,
     query: String,
     origin: Option<OriginFilter>,
+    include_installed: bool,
+    expanded: Option<Arc<CatalogueIndex>>,
     cache: CatalogueCache,
     recording: Option<Arc<RecordingIndex>>,
     presented: Option<Arc<PresentedCatalogue>>,
@@ -117,6 +121,10 @@ impl AircraftPicker {
     }
 
     pub fn catalogue(&self) -> Option<&CatalogueIndex> {
+        self.include_installed.then_some(self.expanded.as_deref()).flatten().or_else(|| self.recorded_catalogue())
+    }
+
+    fn recorded_catalogue(&self) -> Option<&CatalogueIndex> {
         self.synthetic.as_deref().or_else(|| self.presented.as_deref().map(PresentedCatalogue::index))
     }
 
@@ -147,12 +155,23 @@ impl AircraftPicker {
                 self.visible_tags.clear();
                 true
             }
+            Action::IncludeInstalled(include) => {
+                if self.include_installed == include {
+                    return false;
+                }
+                self.include_installed = include;
+                self.cancel_in_flight();
+                self.failed = None;
+                self.visible_tags.clear();
+                true
+            }
             Action::Retry => {
                 self.failed = None;
                 self.cancel_in_flight();
                 self.cache.invalidate_presented();
                 self.presented = None;
                 self.synthetic = None;
+                self.expanded = None;
                 self.visible_tags.clear();
                 true
             }
@@ -190,7 +209,9 @@ impl AircraftPicker {
             self.recording = None;
             self.query.clear();
             self.origin = None;
+            self.include_installed = false;
         }
+        self.expanded = None;
         self.presented = None;
         self.synthetic = None;
         self.visible_tags.clear();
@@ -201,7 +222,8 @@ impl AircraftPicker {
     }
 
     pub fn next_job(&mut self) -> Option<JobSpec> {
-        if !self.open || self.catalogue().is_some() || self.in_flight.is_some() || self.failed.is_some() {
+        let loaded = if self.include_installed { self.expanded.is_some() } else { self.recorded_catalogue().is_some() };
+        if !self.open || loaded || self.in_flight.is_some() || self.failed.is_some() {
             return None;
         }
         let scope = self.scope.clone()?;
@@ -213,7 +235,7 @@ impl AircraftPicker {
         self.next_job_id += 1;
         let cancel = Arc::new(AtomicBool::new(false));
         self.in_flight = Some(InFlight { job_id, cancel: Arc::clone(&cancel) });
-        Some(JobSpec { job_id, scope, cancel, cached_recording: self.recording.clone() })
+        Some(JobSpec { job_id, scope, cancel, cached_recording: self.recording.clone(), include_installed: self.include_installed })
     }
 
     pub fn finish(&mut self, result: JobResult) -> bool {
@@ -236,6 +258,9 @@ impl AircraftPicker {
                         self.synthetic = None;
                         self.cache.install_presented(Arc::clone(&presented));
                         self.presented = Some(presented);
+                    }
+                    BuiltCatalogue::Expanded(index) => {
+                        self.expanded = Some(index);
                     }
                     BuiltCatalogue::Index(index) => {
                         self.presented = None;
@@ -274,6 +299,7 @@ impl AircraftPicker {
             open: self.open,
             query: &self.query,
             origin: self.origin.as_ref(),
+            include_installed: self.include_installed,
             catalogue: self.catalogue(),
             loading: self.in_flight.is_some(),
             failed: self.failed.as_deref(),
@@ -293,6 +319,20 @@ pub fn load_catalogue(
     cached_recording: Option<Arc<RecordingIndex>>,
     cancel: &AtomicBool,
 ) -> Result<LoadedCatalogue, String> {
+    load_picker_catalogue(recorded, revision, game, user, cache_dir, cached_recording, false, cancel)
+}
+
+#[expect(clippy::too_many_arguments, reason = "the worker verifies one recording and one installed game scope")]
+pub fn load_picker_catalogue(
+    recorded: &Recorded,
+    revision: &str,
+    game: &Path,
+    user: &Path,
+    cache_dir: &Path,
+    cached_recording: Option<Arc<RecordingIndex>>,
+    include_installed: bool,
+    cancel: &AtomicBool,
+) -> Result<LoadedCatalogue, String> {
     crate::pool::off_frame();
     if cancel.load(Ordering::Acquire) {
         return Err(CANCELLED.to_owned());
@@ -305,8 +345,82 @@ pub fn load_catalogue(
                 dashboard_base::catalogue::installed(played, &recorded.identity, recorded.sessions.iter().map(|session| &session.identity), &content).map_err(|error| error.to_string())
             })
             .map_err(|error| format!("Couldn’t read aircraft from the current game installation: {error}"))?;
-        presented(&catalogue, revision, cached_recording, || recorded_designs(recorded, revision, cancel), cancel)
+        let loaded = presented(&catalogue, revision, cached_recording, || recorded_designs(recorded, revision, cancel), cancel)?;
+        if !include_installed {
+            return Ok(loaded);
+        }
+        let BuiltCatalogue::Presented(base) = &loaded.catalogue else { return Ok(loaded) };
+        let Some(recording) = loaded.recording.as_ref() else { return Ok(loaded) };
+        let expanded = installed_preview(base, recording, &catalogue, &content.options, cancel)?;
+        Ok(LoadedCatalogue { recording: loaded.recording, catalogue: BuiltCatalogue::Expanded(Arc::new(expanded)) })
     })
+}
+
+fn installed_preview(
+    base: &PresentedCatalogue,
+    recording: &RecordingIndex,
+    catalogue: &dashboard_base::catalogue::Catalogue,
+    options: &content_reader_layers::ResolveOptions,
+    cancel: &AtomicBool,
+) -> Result<CatalogueIndex, String> {
+    use content_reader_layers::content::visual::{self, Choice};
+    use native_air::aircraft_catalogue::{Origin, Refusal, RefusalKind};
+    let mods = visual::installed(options, cancel).map_err(|error| format!("Couldn't list installed mods: {error}"))?;
+    let mut entries: Vec<_> = base.entries().cloned().collect();
+    let mut origins = base.origins().to_vec();
+    let mut warnings = base.warnings().to_vec();
+    let replay_ids: BTreeSet<_> = base.origins().iter().filter_map(|origin| match origin {
+        Origin::Mod { id, .. } => Some(id.as_str()),
+        _ => None,
+    }).collect();
+    for item in mods {
+        if cancel.load(Ordering::Acquire) {
+            return Err(CANCELLED.to_owned());
+        }
+        if item.problem.is_some() || replay_ids.contains(item.recorded_id.as_str()) || replay_ids.contains(item.id.as_str()) {
+            continue;
+        }
+        let choice = Choice { id: item.id, name: item.name };
+        let id = format!("visual:{}", choice.id);
+        let (scoped, plan) = match visual::mount_aircraft_catalogue(&catalogue.content.layers, options, &choice, &[], cancel) {
+            Ok(scoped) => scoped,
+            Err(error) if cancel.load(Ordering::Acquire) => return Err(error.to_string()),
+            Err(error) => {
+                warnings.push(format!("Couldn't read {}: {error}", choice.name));
+                continue;
+            }
+        };
+        if plan.order.is_empty() {
+            warnings.extend(plan.warnings);
+            continue;
+        }
+        let input = PresentationInput {
+            layers: &scoped,
+            localisation: Some(&catalogue.localisation),
+            language: &catalogue.recorded_language,
+            visual_mods: &[],
+            visual_revision: &plan.revision,
+            visual_warnings: &plan.warnings,
+        };
+        let rows = match native_air::aircraft_catalogue::installed_entries(recording, &input, &id, cancel) {
+            Ok(rows) => rows,
+            Err(error) if cancel.load(Ordering::Acquire) => return Err(error.to_string()),
+            Err(error) => {
+                warnings.push(format!("Couldn't read aircraft from {}: {error}", choice.name));
+                continue;
+            }
+        };
+        for mut entry in rows {
+            if let Some(origin) = entry.origin.clone() {
+                origins.push(origin);
+            }
+            if entry.refusal.is_none() {
+                entry.refusal = Some(Refusal { kind: RefusalKind::OutsideReplay, reason: "This installed model’s mod is outside the recording’s stack.".into() });
+            }
+            entries.push(entry);
+        }
+    }
+    Ok(CatalogueIndex::new(base.version().clone(), entries, origins, warnings))
 }
 
 fn presented(
@@ -468,4 +582,8 @@ pub fn distinct_tags(entries: &[AircraftEntry]) -> Vec<String> {
         }
     }
     out
+}
+
+pub fn fallback_flag_handle(tag: &str) -> std::sync::Arc<str> {
+    dataset::art::flag([tag], tag).handle
 }

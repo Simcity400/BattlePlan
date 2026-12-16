@@ -202,7 +202,9 @@ impl Pages {
             if current == Some(size) {
                 continue;
             }
+            let allocation = viewer_runtime::profiling::thread_span("sprite_fade_allocate");
             let page = self.page(device, size);
+            allocation.finish();
             if index < self.pages.len() {
                 self.pages[index] = page;
             } else {

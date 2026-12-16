@@ -62,6 +62,7 @@ pub fn blocks(camera: Camera, viewport: [u32; 2]) -> Vec<Block> {
     let level = |row: usize, column: usize| steps[row * columns + column];
     let mut out = Vec::new();
     for offset in copies {
+        let copy_start = out.len();
         for row in 0..rows {
             for column in 0..columns {
                 let at = level(row, column);
@@ -87,6 +88,7 @@ pub fn blocks(camera: Camera, viewport: [u32; 2]) -> Vec<Block> {
                 });
             }
         }
+        out[copy_start..].sort_by_key(|block| block.step);
     }
     out
 }

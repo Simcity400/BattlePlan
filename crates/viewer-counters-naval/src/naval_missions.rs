@@ -1307,6 +1307,7 @@ impl MissionView {
         &self,
         windows: &MissionWindows<'_>,
         resources: &dyn native_gui::Resources,
+        stamp: Option<u64>,
         entries_of: &dyn Fn(u32) -> Vec<MissionEntry>,
         defined: &dyn Fn(&str) -> bool,
         report: &mut CounterReport,
@@ -1341,8 +1342,10 @@ impl MissionView {
                     .or_default() += 1;
                 continue;
             }
-            let laid = instance
-                .layout_with_regions(windows.root, resources, None, true)
+            let laid = match stamp {
+                Some(stamp) => instance.layout_kept(windows.root, resources, true, stamp),
+                None => instance.layout_with_regions(windows.root, resources, None, true),
+            }
                 .map(|layout| {
                     layout.map(|layout| {
                         let mut items = vec![Vec::new(); layout.holders.len()];
@@ -1366,7 +1369,10 @@ impl MissionView {
                                         .or_default() += 1;
                                     continue;
                                 }
-                                match window.layout(windows.entry, resources, None) {
+                                match match stamp {
+                                    Some(stamp) => window.layout_kept(windows.entry, resources, false, stamp),
+                                    None => window.layout(windows.entry, resources, None),
+                                } {
                                     Ok(Some(mut entry)) => {
                                         count_noted(
                                             &mut report.naval_mission_gaps,
@@ -1599,7 +1605,7 @@ pub fn draw(
             .cloned()
             .unwrap_or_default()
     };
-    let laid = view.laid(windows, resources, &entries_of, &defined, report);
+    let laid = view.laid(windows, resources, state.stamp, &entries_of, &defined, report);
     let priority = inputs.priority(PriorityIcon::NavalMission);
     for (ordinal, (origin, region, laid)) in laid.into_iter().enumerate() {
         batch.at_anchor(inputs.content.region_icon(region).and_then(|anchor| {

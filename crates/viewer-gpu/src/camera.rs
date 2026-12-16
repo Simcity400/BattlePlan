@@ -385,6 +385,39 @@ impl Camera {
         turn.filter(|_| same).map(|turn| ((dx * dx + dz * dz).sqrt(), turn))
     }
 
+    pub fn free_moved_from(&self, other: &Camera) -> Option<(f32, f32)> {
+        let (Pose::Free(free), Pose::Free(other_free)) = (&self.pose, &other.pose) else {
+            return self.turned_from(other);
+        };
+        if self.map != other.map
+            || self.defines != other.defines
+            || other_free.lens.near < free.lens.near * 0.95
+            || other_free.lens.far > free.lens.far * 1.05
+            || (other_free.lens.fov_y - free.lens.fov_y).abs() > 0.25
+        {
+            return None;
+        }
+        let fov_widen = (other_free.lens.fov_y - free.lens.fov_y).max(0.0) * 0.5;
+        let turn = if free == other_free {
+            0.0
+        } else {
+            let moved: f32 = free
+                .axes()
+                .iter()
+                .zip(other_free.axes())
+                .map(|(a, b)| subtract(*a, b))
+                .map(|d| dot(d, d))
+                .sum();
+            ((moved * 0.5).sqrt() + fov_widen).max(f32::MIN_POSITIVE)
+        };
+        let [dx, dy, dz] = [
+            other.center[0] - self.center[0],
+            other.height - self.height,
+            other.center[1] - self.center[1],
+        ];
+        Some(((dx * dx + dz * dz).sqrt() + dy.abs() * 4.0, turn))
+    }
+
     pub fn look_at(&self) -> [f32; 3] {
         match &self.pose {
             Pose::Map => [self.center[0], WATER_HEIGHT, self.center[1]],
@@ -450,7 +483,10 @@ impl Camera {
     }
 
     pub fn project(&self, world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> {
-        let m = self.view_projection(viewport);
+        Self::project_with(&self.view_projection(viewport), world, viewport)
+    }
+
+    fn project_with(m: &[[f32; 4]; 4], world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> {
         let mut clip = [0.0f32; 4];
         for (column, value) in clip.iter_mut().enumerate() {
             *value = world[0] * m[0][column]
@@ -473,6 +509,15 @@ impl Camera {
         viewport: [u32; 2],
         extent: [i32; 2],
     ) -> Option<MapIconProjection> {
+        self.project_map_icon_with(&self.view_projection(viewport), world, extent)
+    }
+
+    pub fn project_map_icon_with(
+        &self,
+        matrix: &[[f32; 4]; 4],
+        world: [f32; 3],
+        extent: [i32; 2],
+    ) -> Option<MapIconProjection> {
         let width = self.map.x() as i32;
         let (step, half) = (width as f32, (width / 2) as f32);
         let mut x = world[0];
@@ -483,7 +528,6 @@ impl Camera {
                 step
             };
         }
-        let matrix = self.view_projection(viewport);
         let world = [x, world[1], world[2]];
         let w = world[0] * matrix[0][3]
             + world[1] * matrix[1][3]
@@ -492,7 +536,7 @@ impl Camera {
         if w.is_nan() || w <= self.lens().near * 0.5 {
             return None;
         }
-        Some(Self::project_map_icon_matrix(&matrix, world, extent))
+        Some(Self::project_map_icon_matrix(matrix, world, extent))
     }
 
     pub fn project_map_icon_matrix(
@@ -532,12 +576,21 @@ impl Camera {
     }
 
     pub fn wrap_offset(&self, world: [f32; 3], viewport: [u32; 2]) -> f32 {
+        self.wrap_offset_with(&self.view_projection(viewport), world, viewport)
+    }
+
+    pub fn wrap_offset_with(
+        &self,
+        matrix: &[[f32; 4]; 4],
+        world: [f32; 3],
+        viewport: [u32; 2],
+    ) -> f32 {
         let middle = viewport[0].max(1) as f32 * 0.5;
         let width = self.map.x();
         [0.0, -width, width]
             .into_iter()
             .filter_map(|offset| {
-                let screen = self.project([world[0] + offset, world[1], world[2]], viewport)?;
+                let screen = Self::project_with(matrix, [world[0] + offset, world[1], world[2]], viewport)?;
                 Some((offset, (screen[0] - middle).abs()))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -952,6 +1005,58 @@ impl Hold {
         } else {
             Slack::PAN
         };
+        self.held = Some((camera, viewport, slack));
+        (camera, slack)
+    }
+
+    pub fn at_free_slack(
+        &mut self,
+        camera: Camera,
+        viewport: [u32; 2],
+        free_pad: f32,
+        free_turn: f32,
+    ) -> (Camera, Slack) {
+        if camera.free().is_none() {
+            return self.at(camera, viewport);
+        }
+        let last = self.seen.replace((camera, viewport));
+        if last.is_none_or(|last| last == (camera, viewport)) {
+            self.held = Some((camera, viewport, Slack::NONE));
+            return (camera, Slack::NONE);
+        }
+        if let Some((held, held_viewport, slack)) = self.held
+            && slack != Slack::NONE
+            && held_viewport == viewport
+            && held.free_moved_from(&camera).is_some_and(|moved| slack.covers(moved))
+            && (held.height == camera.height
+                || held
+                    .held_ground(held_viewport, 0.0, slack)
+                    .zip(camera.visible_ground(viewport, 0.0))
+                    .is_some_and(|(outer, inner)| {
+                        outer[0] <= inner[0]
+                            && outer[1] <= inner[1]
+                            && inner[2] <= outer[2]
+                            && inner[3] <= outer[3]
+                    }))
+        {
+            return (held, slack);
+        }
+        let turned = last
+            .filter(|(_, last_viewport)| *last_viewport == viewport)
+            .and_then(|(last, _)| last.free_moved_from(&camera))
+            .is_some_and(|(_, turn)| turn > 0.0);
+        let turn = if turned {
+            if frustum::turned_corners(&camera, viewport, 1.0, 1.0, free_turn).is_some() {
+                free_turn
+            } else if frustum::turned_corners(&camera, viewport, 1.0, 1.0, TURN).is_some() {
+                TURN
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let slack = Slack { pad: free_pad, turn };
         self.held = Some((camera, viewport, slack));
         (camera, slack)
     }

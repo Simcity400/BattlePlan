@@ -5,6 +5,9 @@ pub enum Part {
     Rivers,
     Orders,
     Trees,
+    Weather,
+    Trains,
+    Railways,
 }
 
 impl Part {
@@ -15,6 +18,9 @@ impl Part {
             Self::Rivers => "rivers",
             Self::Orders => "orders and arrows",
             Self::Trees => "trees",
+            Self::Weather => "weather",
+            Self::Trains => "supply train assets",
+            Self::Railways => "railway rendering",
         }
     }
 }
@@ -25,6 +31,9 @@ pub enum Late<'a> {
         mesh: &'a RiverBuffers,
     },
     Orders(&'a OrderAssets),
+    Weather(Arc<viewer_weather_effects::weather_effects::Assets>),
+    Trains(Arc<viewer_rail::trains::TrainAssets>),
+    Railways(&'a RailAssets),
     Trees {
         assets: &'a TreeAssets,
         geometry: TreeGeometry,
@@ -38,6 +47,9 @@ impl Late<'_> {
             Self::Rivers { .. } => Part::Rivers,
             Self::Orders(_) => Part::Orders,
             Self::Trees { .. } => Part::Trees,
+            Self::Weather(_) => Part::Weather,
+            Self::Trains(_) => Part::Trains,
+            Self::Railways(_) => Part::Railways,
         }
     }
 }
@@ -50,6 +62,9 @@ enum Made {
     Rivers(RiverPass),
     Orders(OrderPass, [Radar; 3]),
     Trees(TreePass),
+    Weather(viewer_weather_effects::weather_effects::Pass),
+    Trains(ModelPass, Arc<viewer_rail::trains::TrainAssets>),
+    Railways(RailPass),
 }
 
 impl Prepared {
@@ -58,6 +73,9 @@ impl Prepared {
             Made::Rivers(_) => Part::Rivers,
             Made::Orders(..) => Part::Orders,
             Made::Trees(_) => Part::Trees,
+            Made::Weather(_) => Part::Weather,
+            Made::Trains(..) => Part::Trains,
+            Made::Railways(_) => Part::Railways,
         }
     }
 }
@@ -91,6 +109,21 @@ impl Maker {
                     assets,
                 );
                 Made::Orders(OrderPass::new(device, samples, queue, assets, &self.arrow_effect)?, radar)
+            }
+            Late::Railways(assets) => {
+                let pass = RailPass::new(device, samples, queue, SCENE_FORMAT, assets)?;
+                pass.warm(device);
+                Made::Railways(pass)
+            }
+            Late::Trains(assets) => {
+                let mut pass = ModelPass::new(&assets.library, "supply trains");
+                pass.make_all_resident(device, queue)?;
+                Made::Trains(pass, assets)
+            }
+            Late::Weather(assets) => {
+                let mut pass = viewer_weather_effects::weather_effects::Pass::new(device, samples, queue, assets)?;
+                pass.warm(device);
+                Made::Weather(pass)
             }
             Late::Trees { assets, geometry, field } => {
                 let mut pass = TreePass::new(device, samples, queue, SCENE_FORMAT, assets, &self.tree_effect)?;
@@ -151,6 +184,15 @@ impl Scene {
                 }
             }
             Made::Trees(pass) => self.trees = Some(pass),
+            Made::Weather(pass) => self.weather_effects = Some(pass),
+            Made::Railways(pass) => {
+                self.railways.get_or_insert(pass);
+            }
+            Made::Trains(pass, assets) => {
+                if self.trains.is_none() {
+                    self.trains = Some((pass, assets, Default::default()));
+                }
+            }
         }
     }
 }
