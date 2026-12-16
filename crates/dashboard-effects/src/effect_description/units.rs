@@ -207,6 +207,7 @@ impl Renderer<'_, '_, '_> {
         let mut selected = b"".as_slice();
         let mut input = b"".as_slice();
         let mut queued = false;
+        let mut uncertain = None;
         for field in fields {
             let value =
                 parser::c_string(field.value.scalar().ok_or(
@@ -215,14 +216,19 @@ impl Renderer<'_, '_, '_> {
             if !content_reader_parser::tokens::Token::c_str(value).is_rejected() {
                 cached = database.get(value);
                 selected = value;
+                if cached.is_none() {
+                    uncertain = (!value.starts_with(b"var:")).then(|| self.withheld("equipment", value).err()).flatten();
+                }
             }
             if cached.is_none() {
                 input = value;
                 queued |= input.starts_with(b"var:");
             }
         }
-        if queued && !input.starts_with(b"var:") {
-            self.withheld("equipment", input)?;
+        if let Some(why) = uncertain
+            && (queued || cached.is_none())
+        {
+            return Err(why);
         }
         if queued {
             cached = database.get(input);

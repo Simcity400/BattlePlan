@@ -2196,6 +2196,8 @@ fn units_equipment_a_mod_the_game_did_not_prove_could_define_is_withheld() {
     assert!(refused(&ghost), "a spelling only the mod defines misses here but hits in the game, which would keep the variable, so it is withheld: {ghost:?}");
     let later = shown("fixture_warehouse_delivery={type=var:syn_negative type=syn_ghost type=var:syn_type amount=1}", &["syn_ghost"]);
     assert_eq!(later.text, "Store 1/Alpha gear Alpha\n", "a later variable decides whatever the mod-only spelling does, so it is shown: {:?}", later.refusals);
+    let rejected = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_ghost type=0 amount=1}", &["syn_ghost"]);
+    assert!(refused(&rejected), "a rejected token after a mod-only spelling keeps that spelling's outcome deciding, so it is withheld: {rejected:?}");
 }
 
 #[test]
