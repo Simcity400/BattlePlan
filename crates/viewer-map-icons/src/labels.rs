@@ -542,11 +542,21 @@ impl PreparedLabels {
             .map(|label| {
                 let name = label.text.as_deref()?;
                 let (_, text, font, _) = geometry[usize::from(label.capital)].as_ref()?;
-                let glyphs: Vec<_> = name.chars().filter_map(|ch| font.glyphs.glyphs.get(&u32::from(ch))).collect();
-                let advance: i32 = glyphs.iter().map(|glyph| glyph.xadvance).sum();
-                let inked = glyphs.iter().filter(|glyph| glyph.height > 0);
-                let top = inked.clone().map(|glyph| glyph.yoffset).min()?;
-                let bottom = inked.map(|glyph| glyph.yoffset + glyph.height).max()?;
+                let mut advance = 0i32;
+                let mut top: Option<i32> = None;
+                let mut bottom: Option<i32> = None;
+                for ch in name.chars() {
+                    let Some(glyph) = font.glyphs.glyphs.get(&u32::from(ch)) else {
+                        continue;
+                    };
+                    advance += glyph.xadvance;
+                    if glyph.height > 0 {
+                        top = Some(top.map_or(glyph.yoffset, |best| best.min(glyph.yoffset)));
+                        let low = glyph.yoffset + glyph.height;
+                        bottom = Some(bottom.map_or(low, |best| best.max(low)));
+                    }
+                }
+                let (top, bottom) = (top?, bottom?);
                 let [x, y] = placed(label)?;
                 let [left, down] = [x + text.position[0] as f32, y + text.position[1] as f32];
                 Some([left, down + top as f32, left + (advance as f32).min(text.max_width as f32), down + bottom as f32])
@@ -593,7 +603,14 @@ impl PreparedLabels {
         }
         let names = self.uncrowded_names(context, pointed, view);
         view.pointed = pointed;
-        view.named = self.placed.iter().zip(&names).filter(|(_, name)| name.is_some()).map(|(label, _)| label.province).collect();
+        view.named.clear();
+        view.named.extend(
+            self.placed
+                .iter()
+                .zip(&names)
+                .filter(|(_, name)| name.is_some())
+                .map(|(label, _)| label.province),
+        );
         view.drawn.clear();
         let mut report = self.report.clone();
         view.labels.clear();

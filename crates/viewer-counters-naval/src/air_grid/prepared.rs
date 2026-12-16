@@ -12,7 +12,7 @@ use std::{
 use dashboard_text::table_access::TokenNames;
 use viewer_foundation::tooltip_text::Tooltip;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreparedItem {
     pub item: Item,
     pub icon_frame: i32,

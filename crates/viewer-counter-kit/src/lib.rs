@@ -1701,6 +1701,47 @@ impl Countries {
             && self.flag_tags_map().get(&owner) == other.flag_tags_map().get(&owner)
             && self.groups.get(&owner) == other.groups.get(&owner)
     }
+
+    pub fn flags_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.tags_map().hash(&mut hasher);
+        self.flag_tags_map().hash(&mut hasher);
+        self.groups.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub fn wings_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.flags_fingerprint().hash(&mut hasher);
+        self.sides.len().hash(&mut hasher);
+        for (&slot, &side) in &self.sides {
+            (slot, side as u8).hash(&mut hasher);
+        }
+        for &slot in self.tags_map().keys() {
+            (
+                slot,
+                self.ui_color(slot).map(|color| color.map(f32::to_bits)),
+            )
+                .hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    pub fn country_wing_fingerprint(&self, slot: u32) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        slot.hash(&mut hasher);
+        self.tags_map().get(&slot).hash(&mut hasher);
+        self.flag_tags_map().get(&slot).hash(&mut hasher);
+        self.groups.get(&slot).hash(&mut hasher);
+        self.sides.get(&slot).map(|&side| side as u8).hash(&mut hasher);
+        self.ui_color(slot)
+            .map(|color| color.map(f32::to_bits))
+            .hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2880,3 +2921,36 @@ pub const EMBLEM_SUFFIX: &str = "_miniature";
 const ROUTES_BY_KEY: &str = "not recorded: the routes and their estimates are made by key for the divisions the layout admits";
 
 pub const STRATEGIC_LOCATION_SPRITE_PREFIX: &str = "GFX_strategic_location_";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn countries_fingerprints_isolate_per_country_wing_and_flag_changes() {
+        let mut a = Countries::default();
+        a.tags.insert(1, "GER".into());
+        a.tags.insert(2, "FRA".into());
+        a.sides.insert(1, Allegiance::Ours);
+        a.sides.insert(2, Allegiance::Enemy);
+        a.ui_colors.colors.insert(1, Some([0.2, 0.3, 0.4, 1.0]));
+        a.ui_colors.colors.insert(2, Some([0.1, 0.2, 0.8, 1.0]));
+
+        let mut b = a.clone();
+        assert_eq!(a.flags_fingerprint(), b.flags_fingerprint());
+        assert_eq!(a.wings_fingerprint(), b.wings_fingerprint());
+        assert_eq!(a.country_wing_fingerprint(1), b.country_wing_fingerprint(1));
+        assert_eq!(a.country_wing_fingerprint(2), b.country_wing_fingerprint(2));
+
+        b.sides.insert(2, Allegiance::Allied);
+        assert_eq!(a.flags_fingerprint(), b.flags_fingerprint());
+        assert_ne!(a.wings_fingerprint(), b.wings_fingerprint());
+        assert_eq!(a.country_wing_fingerprint(1), b.country_wing_fingerprint(1));
+        assert_ne!(a.country_wing_fingerprint(2), b.country_wing_fingerprint(2));
+
+        b.groups.insert(2, Ok(Some("democratic".into())));
+        assert_ne!(a.flags_fingerprint(), b.flags_fingerprint());
+        assert_eq!(a.country_wing_fingerprint(1), b.country_wing_fingerprint(1));
+        assert_ne!(a.country_wing_fingerprint(2), b.country_wing_fingerprint(2));
+    }
+}

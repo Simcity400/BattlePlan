@@ -174,6 +174,10 @@ impl NativeWindows {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn assets(
         &self,
         localisation: &content_reader_localisation::localisation::Localisation,

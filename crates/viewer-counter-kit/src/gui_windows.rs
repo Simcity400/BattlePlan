@@ -168,12 +168,61 @@ pub fn draw_held(
         target: None,
         boxes: Vec::new(),
         regions: Vec::new(),
+        read_flags: false,
     };
     draw_window(&held, &[parts], origin, resources, batch, key)
 }
 
+pub struct ElementLookup<'w> {
+    window: &'w native::Element,
+    by_name: std::collections::HashMap<String, Vec<(native::Kind, &'w native::Element)>>,
+}
+
+impl<'w> ElementLookup<'w> {
+    pub fn new(window: &'w native::Element) -> Self {
+        let mut by_name: std::collections::HashMap<String, Vec<(native::Kind, &'w native::Element)>> =
+            std::collections::HashMap::with_capacity(window.children.len());
+        let mut insert = |child: &'w native::Element| {
+            let key = child.name().to_ascii_lowercase();
+            let entry = by_name.entry(key).or_default();
+            entry.push((child.kind, child));
+        };
+        if matches!(window.kind, native::Kind::Window | native::Kind::Scrollbar) {
+            for child in window.children.iter().rev() {
+                insert(child);
+            }
+        } else {
+            for child in &window.children {
+                insert(child);
+            }
+        }
+        Self { window, by_name }
+    }
+
+    pub fn find(&self, kind: native::Kind, name: &str) -> Option<&'w native::Element> {
+        if kind == native::Kind::PositionType {
+            return self.window.find(kind, name);
+        }
+        let bytes = name.as_bytes();
+        if !bytes.iter().any(|b| b.is_ascii_uppercase()) {
+            return self.by_name.get(name).and_then(|list| {
+                list.iter()
+                    .find(|(k, el)| *k == kind && el.is_named(bytes))
+                    .map(|(_, el)| *el)
+            });
+        }
+        let lower = name.to_ascii_lowercase();
+        self.by_name.get(&lower).and_then(|list| {
+            list.iter()
+                .find(|(k, el)| *k == kind && el.is_named(bytes))
+                .map(|(_, el)| *el)
+        })
+    }
+}
+
 pub struct Writes<'w> {
     pub window: &'w native::Element,
+    lookup: Option<&'w ElementLookup<'w>>,
     calls: Vec<(String, Call)>,
     controls: Vec<(String, native_gui::Bound)>,
     wrote: Vec<&'static str>,
@@ -186,12 +235,27 @@ impl<'w> Writes<'w> {
     pub fn new(window: &'w native::Element) -> Self {
         Self {
             window,
+            lookup: None,
             calls: Vec::new(),
             controls: Vec::new(),
             wrote: Vec::new(),
             unknown: Vec::new(),
             hidden: Vec::new(),
             kept: Vec::new(),
+        }
+    }
+
+    pub fn with_lookup(window: &'w native::Element, lookup: &'w ElementLookup<'w>) -> Self {
+        Self {
+            lookup: Some(lookup),
+            ..Self::new(window)
+        }
+    }
+
+    fn find(&self, kind: native::Kind, name: &str) -> Option<&'w native::Element> {
+        match self.lookup {
+            Some(lookup) => lookup.find(kind, name),
+            None => self.window.find(kind, name),
         }
     }
 
@@ -214,7 +278,7 @@ impl<'w> Writes<'w> {
     }
 
     fn call(&mut self, kind: native::Kind, name: &str, call: Call) -> bool {
-        let Some(element) = self.window.find(kind, name) else {
+        let Some(element) = self.find(kind, name) else {
             return false;
         };
         self.calls.push((element.path.clone(), call));
@@ -261,7 +325,7 @@ impl<'w> Writes<'w> {
         name: &str,
         set: impl FnOnce(&mut native_gui::Bound),
     ) -> bool {
-        let Some(element) = self.window.find(kind, name) else {
+        let Some(element) = self.find(kind, name) else {
             return false;
         };
         let mut written = native_gui::Bound::default();
@@ -537,6 +601,16 @@ pub fn navy_calls(
     state: &NavyState<'_>,
     report: &mut BTreeMap<Cow<'static, str>, usize>,
 ) -> Update {
+    navy_calls_with_lookup(ctx, window, None, state, report)
+}
+
+pub fn navy_calls_with_lookup<'w>(
+    ctx: &NavyContext<'_>,
+    window: &'w native::Element,
+    lookup: Option<&'w ElementLookup<'w>>,
+    state: &NavyState<'_>,
+    report: &mut BTreeMap<Cow<'static, str>, usize>,
+) -> Update {
     let flotilla = state.flotilla;
     let plate = match (ctx.settings.color_mode, &flotilla.side) {
         (CounterColorMode::Allegiance, Err(missing)) => Err(missing.clone()),
@@ -547,7 +621,10 @@ pub fn navy_calls(
             plate_color(ctx, state.countries, *side, flotilla.logical)
         }
     };
-    let mut writes = Writes::new(window);
+    let mut writes = match lookup {
+        Some(lookup) => Writes::with_lookup(window, lookup),
+        None => Writes::new(window),
+    };
     if flotilla.port {
         mission_item(ctx, window, state, plate, report, &mut writes);
     } else {

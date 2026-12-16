@@ -75,6 +75,7 @@ pub fn presented(
         hovered: None,
         target: None,
         boxes: Vec::new(),
+        read_flags: layout.read_flags,
     };
     placed
         .regions

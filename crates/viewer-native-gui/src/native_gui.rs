@@ -711,6 +711,7 @@ pub struct Layout {
     pub hovered: Option<String>,
     pub target: Option<Target>,
     pub boxes: Vec<String>,
+    pub read_flags: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1282,6 +1283,7 @@ struct Walk<'a> {
     via: Option<Via>,
     region_owner: Option<String>,
     refused: RefCell<Refusals>,
+    read_flags: std::cell::Cell<bool>,
 }
 
 struct Hittable {
@@ -1514,6 +1516,7 @@ impl Walk<'_> {
             hovered: self.hovered,
             target: self.target,
             boxes: self.boxes,
+            read_flags: self.read_flags.get(),
         }
     }
 }
@@ -2596,6 +2599,7 @@ impl<'a> Walk<'a> {
                 let hy = (oh - mh) * 0.5;
                 let bottom = y + oh;
                 let index = bound_shield.unwrap_or(0);
+                self.read_flags.set(true);
                 if let Some((flag, coords)) = self
                     .resources
                     .shield_flag(small, index)
@@ -3253,6 +3257,7 @@ impl<'a> Walk<'a> {
             .is_some_and(|bound| bound.resolved_flags)
         {
             native_text::lay_out_resolved_flags(font, sprite, chars, limits, &|text| {
+                self.read_flags.set(true);
                 self.resources.resolved_text_flag_key(text)
             })
         } else {
@@ -3589,6 +3594,7 @@ impl<'a> Walk<'a> {
                     uv,
                 ),
                 Piece::Flag { tag, at, resolved } => {
+                    self.read_flags.set(true);
                     let cell = if resolved {
                         resources.resolved_text_flag(tag.as_bytes())
                     } else {
@@ -4019,6 +4025,9 @@ impl Walk<'_> {
             None,
         );
         self.refused.borrow_mut().extend(scratch.refused.take());
+        if scratch.read_flags.get() {
+            self.read_flags.set(true);
+        }
         let part = part?.ok_or_else(unknown)?;
         let PartKind::TextSprite { bake, .. } = &scratch.parts[part].kind else {
             unreachable!("a text sprite's part");
@@ -4521,6 +4530,53 @@ pub fn overlap_trait_row(
         item[0] = offset.wrapping_add(rounded as i32);
     }
     Ok(())
+}
+
+pub struct GridPositioner<'a> {
+    grid: &'a native::Grid,
+    size: [i32; 2],
+    cell: [i32; 2],
+    origin: [i32; 2],
+}
+
+impl<'a> GridPositioner<'a> {
+    pub fn new(
+        element: &'a Element,
+        parent: [i32; 2],
+        set: Option<[i32; 2]>,
+    ) -> Result<Self, Refusal> {
+        let path = &element.path;
+        let grid = element
+            .grid()
+            .ok_or_else(|| Refusal::new(path, RefusalKind::Reader, "is not a gridBoxType"))?;
+        let no_parent = |why: String| Refusal::new(path, RefusalKind::NoParent, why);
+        let (_, size, cell) = grid_geometry(element, grid, parent).map_err(no_parent)?;
+        let origin = grid_origin(element, grid, parent, [0, 0], set).map_err(no_parent)?;
+        Ok(Self {
+            grid,
+            size,
+            cell,
+            origin,
+        })
+    }
+
+    pub fn origin(&self) -> [i32; 2] {
+        self.origin
+    }
+
+    pub fn item_offset(item: &Element, viewport: [i32; 2]) -> Result<[i32; 2], Refusal> {
+        container_frame(item, Some(viewport))
+            .map(|frame| frame.at)
+            .map_err(|why| Refusal::new(&item.path, RefusalKind::NoParent, why))
+    }
+
+    pub fn place_slot(&self, slot: [i32; 2], offset: [i32; 2]) -> [i32; 2] {
+        let place = slot_place(self.grid, self.size, self.cell, slot);
+        [
+            place[0].wrapping_add(offset[0]),
+            place[1].wrapping_add(offset[1]),
+        ]
+    }
 }
 
 pub fn finalize_grid_positions<'a>(

@@ -677,8 +677,23 @@ fn retained_window_packets_match_fresh_gpu_render_across_shifts_additions_and_in
     let w2_repainted = Arc::new(make_native("root/w2", 9., 1., Some(0), 0.5));
     let mut frame3 = Batch::default();
     frame3.at_window_standing(w2, sprites::WindowStamp { painting: 5, taken: 2 }, [0, 0]);
-    frame3.push(make_quad(w2_repainted, 9., 1.));
+    frame3.push(make_quad(Arc::clone(&w2_repainted), 9., 1.));
     frame3.no_window();
     assert!(sprites::stream_self_contained(&frame3));
     assert_eq!(render_pass(&mut kept, &frame3), render_fresh(&frame3));
+
+    let w2_moved_in_place = Arc::new(make_native("root/w2", 3., 4., Some(0), 0.5));
+    let mut frame4 = Batch::default();
+    frame4.at_window_standing(w2, sprites::WindowStamp { painting: 5, taken: 2 }, [-6, 3]);
+    frame4.push(make_quad(Arc::clone(&w2_moved_in_place), 3., 4.));
+    frame4.no_window();
+    assert_eq!(render_pass(&mut kept, &frame4), render_fresh(&frame4));
+
+    let mut frame5 = Batch::default();
+    frame5.at_window_standing(w2, sprites::WindowStamp { painting: 5, taken: 3 }, [-6, 3]);
+    frame5.push(make_quad(Arc::clone(&w2_moved_in_place), 3., 4.));
+    frame5.at_window_standing(w3, sprites::WindowStamp { painting: 6, taken: 1 }, [0, 0]);
+    frame5.push(make_quad(Arc::clone(&w3_added), 9., 9.));
+    frame5.no_window();
+    assert_eq!(render_pass(&mut kept, &frame5), render_fresh(&frame5));
 }

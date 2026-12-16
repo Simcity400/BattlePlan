@@ -835,7 +835,7 @@ fn retained_port_plans_preserve_ordered_calls_across_thresholds_and_roster_occur
                     }
                     hits += counts.semantic_plan_hits;
                     let updates = cached.get(&7).unwrap().as_ref().unwrap();
-                    for update in updates {
+                    for update in updates.iter() {
                         assert!(
                             update
                                 .selectable
@@ -914,26 +914,28 @@ fn port_grouping_keeps_distinct_foreign_owners_apart_when_relations_are_unavaila
                 };
                 let mut out = CounterFrame::<(), crate::base_windows::PreparedBases, (), crate::naval_windows::Plan>::default();
                 let items = port_items(&inputs, &frame, &|raw| Some(raw), &tables, context, &ports, None, &mut out)
-                    .unwrap()
-                    .remove(&7)
-                    .unwrap()
                     .unwrap();
                 let grouped: Vec<Vec<u64>> = items
-                    .into_iter()
-                    .map(|item| item.selectable.map_or_else(Vec::new, |(_, members)| members.to_vec()))
+                    .get(&7)
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item.selectable.as_ref().map_or_else(Vec::new, |(_, members)| members.to_vec()))
                     .collect();
                 assert_eq!(grouped, vec![vec![1, 2], vec![3]]);
 
                 inputs.visibility.political_mode = false;
                 let mut out = CounterFrame::<(), crate::base_windows::PreparedBases, (), crate::naval_windows::Plan>::default();
                 let non_allegiance_items = port_items(&inputs, &frame, &|raw| Some(raw), &tables, context, &ports, None, &mut out)
-                    .unwrap()
-                    .remove(&7)
-                    .unwrap()
                     .unwrap();
                 let non_allegiance_grouped: Vec<Vec<u64>> = non_allegiance_items
-                    .into_iter()
-                    .map(|item| item.selectable.map_or_else(Vec::new, |(_, members)| members.to_vec()))
+                    .get(&7)
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item.selectable.as_ref().map_or_else(Vec::new, |(_, members)| members.to_vec()))
                     .collect();
                 assert_eq!(non_allegiance_grouped, vec![vec![1, 2, 3]]);
             });
@@ -1020,4 +1022,76 @@ fn non_finite_fleet_color_refuses_group_marker_by_name() {
             }
         }
     }
+}
+
+#[test]
+fn whole_port_cache_reuses_arc_across_cloned_windows_and_invalidates_on_table_or_selection_change() {
+    content_reader_script::test_game::enter();
+    viewer_counter_kit::fixtures::with_counter_inputs_fixture(
+        viewer_counter_kit::fixtures::action_gui(false),
+        |_| {},
+        |_| {},
+        |mut inputs| {
+            let forces = vec![TaskForceRow {
+                id: 1,
+                province: 7,
+                roster_owner: 0,
+                ..Default::default()
+            }];
+            with_port_context(&forces, |context| {
+                context.ships = Arc::new([(1u64, (1usize, 100_000i64))].into());
+                let countries = Arc::new(Countries {
+                    sides: [(0, Allegiance::Ours)].into(),
+                    ..Default::default()
+                });
+                let vision = Arc::new(Vision::default());
+                let tables = NavalLinks {
+                    countries: &countries,
+                    vision: &vision,
+                    order: None,
+                    task_forces: &Default::default(),
+                };
+                let frame = DecodedFrame {
+                    branch: 1,
+                    hour: 1,
+                    metrics: Default::default(),
+                    tables: TableId::ALL
+                        .map(|table| TableView::Complete(TableRows::empty(table)).into()),
+                };
+                let mut ports = PortTables::with_rosters([(7, vec![(1, 0)])].into()).with_fresh_id();
+                let mut memo = PortPlans::default();
+                inputs.camera.height = 50.0;
+                let mut out = CounterFrame::<(), crate::base_windows::PreparedBases, (), crate::naval_windows::Plan>::default();
+                let first = port_items(&inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                let first_windows_ptr = std::ptr::from_ref(inputs.windows);
+
+                let cloned_windows = inputs.windows.clone();
+                let other_stack_inputs = viewer_counter_kit::CounterInputs {
+                    windows: &cloned_windows,
+                    ..inputs
+                };
+                assert_ne!(
+                    first_windows_ptr,
+                    std::ptr::from_ref(other_stack_inputs.windows)
+                );
+                let second = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(Arc::ptr_eq(&first, &second));
+
+                ports = ports.with_fresh_id();
+                let third = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(!Arc::ptr_eq(&second, &third));
+
+                let fourth = port_items(&other_stack_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(Arc::ptr_eq(&third, &fourth));
+
+                let selected = BTreeSet::from([Unit::TaskForce(1)]);
+                let selected_inputs = viewer_counter_kit::CounterInputs {
+                    selected: &selected,
+                    ..other_stack_inputs
+                };
+                let with_selection = port_items(&selected_inputs, &frame, &|raw| Some(raw), &tables, context, &ports, Some(&mut memo), &mut out).unwrap();
+                assert!(!Arc::ptr_eq(&fourth, &with_selection));
+            });
+        },
+    );
 }

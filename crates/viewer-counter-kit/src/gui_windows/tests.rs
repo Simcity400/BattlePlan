@@ -1225,4 +1225,58 @@ fn port_items_are_placed_in_box_ships() {
         .finalize(grid, VIEWPORT, &[tile, tile, tile])
         .unwrap();
     assert_eq!(places, [[-15, 35], [-15, 67]]);
+    let positioner = native_gui::GridPositioner::new(grid, holder.content, holder.position).unwrap();
+    let tile_offset = native_gui::GridPositioner::item_offset(tile, VIEWPORT).unwrap();
+    let expected = native_gui::finalize_grid_positions(
+        grid,
+        holder.content,
+        VIEWPORT,
+        [(tile, [0, 32]), (tile, [0, 64])],
+        holder.position,
+    )
+    .unwrap();
+    assert_eq!(positioner.origin(), expected.origin);
+    assert_eq!(
+        vec![
+            positioner.place_slot([0, 32], tile_offset),
+            positioner.place_slot([0, 64], tile_offset),
+        ],
+        expected.items
+    );
+}
+
+#[test]
+fn element_lookup_matches_element_find_across_kinds_reversals_and_case() {
+    content_reader_script::test_game::enter();
+    let gui = read_gui(
+        br#"guiTypes = {
+            containerWindowType = { name = "host" size = { width = 100 height = 100 }
+                iconType = { name = "dup" position = { x = 1 y = 2 } }
+                iconType = { name = "DUP" position = { x = 3 y = 4 } }
+                buttonType = { name = "dup" position = { x = 5 y = 6 } }
+                positionType = { name = "pos_exact" position = { x = 7 y = 8 } } }
+            windowType = { name = "legacy_win" size = { width = 100 height = 100 }
+                iconType = { name = "dup" position = { x = 10 y = 20 } }
+                iconType = { name = "DUP" position = { x = 30 y = 40 } } } }"#,
+    );
+    for template in ["host", "legacy_win"] {
+        let root = gui.template(template).unwrap();
+        let lookup = super::ElementLookup::new(root);
+        for kind in [
+            native::Kind::Icon,
+            native::Kind::Button,
+            native::Kind::PositionType,
+            native::Kind::TextBox,
+        ] {
+            for name in ["dup", "DUP", "Dup", "pos_exact", "POS_EXACT", "missing"] {
+                let expected = root.find(kind, name);
+                let actual = lookup.find(kind, name);
+                assert_eq!(
+                    actual.map(std::ptr::from_ref),
+                    expected.map(std::ptr::from_ref),
+                    "template {template} kind {kind:?} name {name}"
+                );
+            }
+        }
+    }
 }

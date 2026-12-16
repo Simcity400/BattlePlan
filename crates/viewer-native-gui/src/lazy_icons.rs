@@ -272,6 +272,7 @@ pub struct LazyFlags {
     state: Mutex<FlagState>,
     loading: Mutex<()>,
     warming: Mutex<()>,
+    own_version: AtomicU64,
     textures: Arc<LazyTextures>,
 }
 
@@ -295,6 +296,7 @@ impl LazyFlags {
             state: Mutex::default(),
             loading: Mutex::default(),
             warming: Mutex::default(),
+            own_version: AtomicU64::new(0),
             textures: Arc::clone(textures),
         });
         let weak: Weak<dyn PendingLoad> = Arc::downgrade(&flags) as Weak<dyn PendingLoad>;
@@ -304,6 +306,10 @@ impl LazyFlags {
 
     pub fn version(&self) -> u64 {
         self.textures.version()
+    }
+
+    pub fn own_version(&self) -> u64 {
+        self.own_version.load(Ordering::Acquire)
     }
 
     pub fn len(&self) -> usize {
@@ -521,6 +527,7 @@ impl PendingLoad for LazyFlags {
             state.keys.push(key);
         }
         drop(state);
+        self.own_version.fetch_add(1, Ordering::AcqRel);
         self.textures.bump();
         true
     }
@@ -1256,8 +1263,22 @@ mod tests {
         );
         let textures = foreground();
         let flags = super::flag_set(&layers, FlagSet::Normal, cell, |_| {}, &textures).unwrap();
+        let version_before_image = flags.own_version();
+        let read: ImageReader = Arc::new(|_| {
+            Ok(dds::Texture::from_rgba8(Rgba8Image {
+                width: 2,
+                height: 2,
+                pixels: vec![9; 16],
+            }))
+        });
+        let images = LazyImages::new("test portrait", read, &textures);
+        let shared_before = textures.version();
+        assert!(matches!(images.acquire("gfx/portrait.dds"), Lookup::Loaded { .. }));
+        assert!(textures.version() > shared_before);
+        assert_eq!(flags.own_version(), version_before_image);
         assert_eq!(flags.len(), 3);
         let (texture, uv) = flags.acquire(&["GER"]).expect("folder flag GER.TGA");
+        assert!(flags.own_version() > version_before_image);
         assert_eq!(flags.key_at(texture, uv).as_deref(), Some("GER"));
         let (texture, uv) = flags
             .acquire(&["SOV_communism", "SOV"])

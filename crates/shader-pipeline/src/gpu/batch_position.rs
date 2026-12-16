@@ -787,6 +787,18 @@ impl Plan {
             )
         };
         values.clear();
+        let mut fast_buffers: [Option<&[u8]>; 8] = [None; 8];
+        for (slot, bytes) in constants {
+            if let Some(entry) = fast_buffers.get_mut(*slot as usize) {
+                *entry = Some(bytes.as_slice());
+            }
+        }
+        let mut fast_inputs: [Option<(usize, usize)>; 8] = [None; 8];
+        for &(key, start, count) in inputs {
+            if let Some(entry) = fast_inputs.get_mut(key as usize) {
+                *entry = Some((start, count));
+            }
+        }
         for node in &self.nodes {
             let mut value = match *node {
                 Node::Literal(value) => {
@@ -794,8 +806,16 @@ impl Plan {
                     (value, value)
                 }
                 Node::Input(location, component) => {
-                    let (_, start, count) = inputs.iter().find(|(key, _, _)| *key == location)?;
-                    if component >= *count {
+                    let (start, count) = fast_inputs
+                        .get(location as usize)
+                        .and_then(|entry| *entry)
+                        .or_else(|| {
+                            inputs
+                                .iter()
+                                .find(|(key, _, _)| *key == location)
+                                .map(|&(_, start, count)| (start, count))
+                        })?;
+                    if component >= count {
                         return None;
                     }
                     let mut low = f64::INFINITY;
@@ -811,7 +831,15 @@ impl Plan {
                     (low, high)
                 }
                 Node::Buffer(binding, offset) => {
-                    let bytes = &constants.iter().find(|(slot, _)| *slot == binding)?.1;
+                    let bytes = fast_buffers
+                        .get(binding as usize)
+                        .and_then(|entry| *entry)
+                        .or_else(|| {
+                            constants
+                                .iter()
+                                .find(|(slot, _)| *slot == binding)
+                                .map(|(_, bytes)| bytes.as_slice())
+                        })?;
                     let at = offset as usize;
                     let value =
                         f64::from(f32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));

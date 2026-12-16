@@ -1968,11 +1968,14 @@ fn prepare_with(
     }
     out.naval.countries = Some(Arc::clone(&tables.countries));
     let span = viewer_runtime::profiling::span("pc_land");
-    let layered_divisions = layered.land.as_deref().map(land::division_counters_of);
+    let layered_divisions = layered.land.as_ref().map(|stacks| match retained.as_deref_mut() {
+        Some(retained) => retained.divisions(stacks),
+        None => Arc::new(land::division_counters_of(stacks)),
+    });
     let prepared_land = match &naval {
         Some(naval) => Some(land_counters(
             inputs,
-            layered_divisions.as_ref().unwrap_or(&tables.divisions),
+            layered_divisions.as_deref().unwrap_or(&tables.divisions),
             layered.land.as_deref(),
             layered.guns.as_deref(),
             &owner,

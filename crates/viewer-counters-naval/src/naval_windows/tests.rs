@@ -3,29 +3,19 @@ use viewer_unit_reads::counter_order;
 use viewer_counter_kit::gui_windows::{BG_FRAME, FRAME_BTN, GRIDS, PROGRESS};
 
 #[test]
-fn a_written_base_takes_a_new_countries_table_only_with_the_same_flags() {
-    let written = |countries: &Arc<Countries>| BaseWritten {
+fn a_written_base_matches_identical_items_by_arc_or_value() {
+    let items: Arc<[viewer_counter_kit::gui_windows::Update]> = Vec::new().into();
+    let written = BaseWritten {
         province: 7,
         glyph: None,
         scale: 0,
         strategic: false,
-        items: Ok(Vec::new()),
-        art: 0,
-        countries: Some(Arc::clone(countries)),
+        items: Ok(Arc::clone(&items)),
         settled: true,
         overflow: 0,
     };
-    let tagged = |tag: &str| Countries { tags: [(1, tag.to_owned())].into(), ..Countries::default() };
-    let held = Arc::new(tagged("GER"));
-    let same = Arc::new(tagged("GER"));
-    let other = Arc::new(tagged("ITA"));
-    let mut bases = [written(&held), written(&held)];
-    adopt_countries(bases.iter_mut(), Some(&other));
-    assert!(bases.iter().all(|base| Arc::ptr_eq(base.countries.as_ref().unwrap(), &held)));
-    assert!(!bases[0].same(7, None, 0, false, Ok(&[]), 0, Some(&other)));
-    adopt_countries(bases.iter_mut(), Some(&same));
-    assert!(bases.iter().all(|base| Arc::ptr_eq(base.countries.as_ref().unwrap(), &same)));
-    assert!(bases[1].same(7, None, 0, false, Ok(&[]), 0, Some(&same)));
+    assert!(written.same(7, None, 0, false, Ok(&items)));
+    assert!(!written.same(8, None, 0, false, Ok(&items)));
 }
 
 #[test]
@@ -36,9 +26,7 @@ fn a_base_stands_once_written_twice_alike_and_keeps_counting_what_its_grid_left_
         glyph: None,
         scale: 0,
         strategic: false,
-        items: Ok(Vec::new()),
-        art: 0,
-        countries: None,
+        items: Ok(Vec::new().into()),
         settled,
         overflow,
     };
@@ -292,9 +280,9 @@ fn a_naval_icon_kept_off_screen_asks_only_while_its_province_will_be_cleaned() {
 use super::{
     Admission, Arc, BTreeMap, BaseDue, BaseInputs, BaseWritten, COMBAT_KEPT,
     COUNTER_SOURCE_UNRECORDED, CombatIcon, CombatOwner, CombatPass, CounterColorMode, CounterReport,
-    CounterSettings, Countries, Cow, Forces, GROWTH_FRAME, GridFill, IconSlot, Instance, ItemKey,
+    CounterSettings, Cow, Forces, GROWTH_FRAME, GridFill, IconSlot, Instance, ItemKey,
     ItemPool, Marked, NAVAL_BASE_WINDOW, NativeWindows, PLACE, Pool, Registered, ResultPass,
-    Schedule, SlotId, TRANSITION, Tick, Windows, adopt_countries, allocate, base_due, base_items,
+    Schedule, SlotId, TRANSITION, Tick, Windows, allocate, base_due, base_items,
     combat_owners, combat_parts, combat_resolves, counter_window, fill_grids_in, fill_ports, frame,
     gui_windows, held_presentation, keeps_asking, kept_frame, native, native_gui, naval,
     naval_markers, planned_update, port_parts, result_empty, result_owners, settle_counters,
@@ -591,7 +579,13 @@ impl View {
                     &mut pool,
                     self.native.naval_base().unwrap(),
                     slot,
-                    BaseInputs { province: 1, glyph: None, scale: 0.0, strategic: false, items, art: 0, countries: None },
+                    BaseInputs {
+                        province: 1,
+                        glyph: None,
+                        scale: 0.0,
+                        strategic: false,
+                        items: items.map(|items| items.to_vec().into()),
+                    },
                     &self.fixture,
                     &mut report,
                 )
@@ -1465,7 +1459,7 @@ fn the_windows_run_on_the_presentation_clock_they_are_given() {
         .unwrap();
         let kept = visible_layout_kept(&visible, window, NAVAL_BASE_WINDOW, &view.fixture, &mut report.icon_gui_notes, 1)
             .unwrap();
-        assert_eq!(kept.layout.as_drawn(), drawn.layout.clone().as_drawn(), "capture {capture}: the kept layout draws as a fresh one");
+        assert_eq!((*kept.layout).clone().as_drawn(), (*drawn.layout).clone().as_drawn(), "capture {capture}: the kept layout draws as a fresh one");
         let (reused_holder, reused_items) = port_parts(
             &view.windows,
             &visible,

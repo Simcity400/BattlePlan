@@ -14,7 +14,6 @@ use viewer_counters_naval::naval::NavalContext;
 use viewer_foundation::mode_visibility::Visibility;
 use viewer_native_gui::native_windows::NativeWindows as SharedNativeWindows;
 use viewer_runtime::unit_handle::Unit;
-#[cfg(test)]
 use viewer_counters_land::members::LandStacks;
 
 #[derive(Default)]
@@ -27,6 +26,7 @@ pub struct Preparation {
     waiting: Option<Arc<BaseValues>>,
     drawing: Kinds,
     air: Option<(Arc<AirValues>, Arc<air_missions::Prepared>)>,
+    layered_divisions: Option<(Arc<LandStacks>, Arc<land::DivisionCounters>)>,
 }
 
 impl std::fmt::Debug for Preparation {
@@ -109,10 +109,12 @@ impl Preparation {
             if let Some(newest) = self.waiting.take() {
                 layered.bases = Some(newest);
             }
+            let layered_divisions = self.layered_divisions.take();
             *self = Self {
                 key: Some(Key::new(inputs, tables, resources)),
                 layered,
                 drawing: self.drawing,
+                layered_divisions,
                 ..Self::default()
             };
         }
@@ -148,6 +150,17 @@ impl Preparation {
         self.layered = from.layered.clone();
         self.waiting.clone_from(&from.waiting);
         self.drawing = from.drawing;
+    }
+
+    pub(super) fn divisions(&mut self, stacks: &Arc<LandStacks>) -> Arc<land::DivisionCounters> {
+        if let Some((held, prepared)) = &self.layered_divisions
+            && Arc::ptr_eq(held, stacks)
+        {
+            return Arc::clone(prepared);
+        }
+        let prepared = Arc::new(land::division_counters_of(stacks));
+        self.layered_divisions = Some((Arc::clone(stacks), Arc::clone(&prepared)));
+        prepared
     }
 
     pub(super) fn air(&mut self, values: &Arc<AirValues>, make: impl FnOnce() -> air_missions::Prepared) -> Arc<air_missions::Prepared> {
