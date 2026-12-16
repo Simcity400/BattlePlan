@@ -517,12 +517,22 @@ impl DrawConstants {
     }
 }
 
-fn same_packet_bindings(a: &DrawPacket, b: &DrawPacket) -> bool {
+fn same_packet_bindings(a: &DrawPacket, b: &DrawPacket, reads_time: bool) -> bool {
     a.page == b.page
         && bytemuck::bytes_of(&a.constants.world) == bytemuck::bytes_of(&b.constants.world)
         && bytemuck::bytes_of(&a.constants.scale) == bytemuck::bytes_of(&b.constants.scale)
         && a.constants.tiles == b.constants.tiles
-        && a.constants.time.to_bits() == b.constants.time.to_bits()
+        && (!reads_time || a.constants.time.to_bits() == b.constants.time.to_bits())
+}
+
+fn reads_object_time(compiled: &shader_pipeline::Compiled) -> bool {
+    let reads_in = |buffers: &[shader_pipeline::Buffer], slot: u32| {
+        buffers
+            .iter()
+            .any(|b| b.binding == slot && b.reads.iter().any(|r| r.start < 84 && r.end > 80))
+    };
+    reads_in(&compiled.vertex.buffers, binding(3, Stage::Vertex))
+        || reads_in(&compiled.pixel.buffers, binding(3, Stage::Pixel))
 }
 
 struct QuadUpload {
@@ -801,6 +811,7 @@ struct Program {
     state: gpu::State,
     raster: content_reader_gui::pdxshader::RasterizerState,
     batchable: bool,
+    reads_time: bool,
 }
 
 impl Program {
@@ -821,13 +832,22 @@ impl Program {
             });
             let batchable = !gpu::vertex_reads_instance_index(&compiled.vertex.wgsl)
                 && !recorded_reads_instance;
+            let recorded_reads_time = selection.recorded().is_some_and(|fallback| {
+                fallback
+                    .effect
+                    .compiled(fallback.index)
+                    .map_or(true, |c| reads_object_time(&c))
+            });
+            let reads_time = reads_object_time(&compiled) || recorded_reads_time;
+            let state = gpu::State::authored(&effect.source, technique).map_err(io::Error::other)?;
             Ok(Some(Self {
                 packing,
                 layouts,
-                state: gpu::State::authored(&effect.source, technique).map_err(io::Error::other)?,
+                state,
                 raster: effect.source.rasterizer(technique),
                 selection,
                 batchable,
+                reads_time,
             }))
         })
     }
@@ -838,23 +858,29 @@ fn adjacent_batch_end(
     cached_ids: &[usize],
     index: usize,
     cached: usize,
+    reads_time: bool,
     max_particles: usize,
 ) -> usize {
     let packet = ordered[index];
     let mut end = index + 1;
+    let mut cursor = index + 1;
     let mut total = packet.instances.len();
-    while end < ordered.len() {
-        let next = ordered[end];
-        if next.instances.is_empty()
-            || next.descriptor.trail
-            || cached_ids[end] != cached
-            || !same_packet_bindings(packet, next)
+    while cursor < ordered.len() {
+        let next = ordered[cursor];
+        if next.instances.is_empty() {
+            cursor += 1;
+            continue;
+        }
+        if next.descriptor.trail
+            || cached_ids[cursor] != cached
+            || !same_packet_bindings(packet, next, reads_time)
             || total.saturating_add(next.instances.len()) > max_particles
         {
             break;
         }
         total += next.instances.len();
-        end += 1;
+        cursor += 1;
+        end = cursor;
     }
     end
 }
@@ -1116,18 +1142,27 @@ impl Renderer {
             );
             let mut end = if !tracing
                 && trail.is_none()
-                && program
+                && let Some(program) = program
                     .as_ref()
-                    .is_some_and(|p| p.batchable && p.packing.is_some())
+                    .filter(|p| p.batchable && p.packing.is_some())
             {
-                adjacent_batch_end(&ordered, &cached_ids, index, cached, self.max_particles)
+                adjacent_batch_end(
+                    &ordered,
+                    &cached_ids,
+                    index,
+                    cached,
+                    program.reads_time,
+                    self.max_particles,
+                )
             } else {
                 index + 1
             };
             let direct_merged = if end > index + 1 {
                 merged_instances.clear();
                 for p in &ordered[index..end] {
-                    merged_instances.extend_from_slice(&p.instances);
+                    if !p.instances.is_empty() {
+                        merged_instances.extend_from_slice(&p.instances);
+                    }
                 }
                 let plan = program
                     .as_ref()
@@ -1143,7 +1178,8 @@ impl Renderer {
             } else {
                 None
             };
-            let constants = DrawConstants::new(&packet.constants);
+            let rep = ordered[end - 1];
+            let constants = DrawConstants::new(&rep.constants);
             let scale = bytemuck::bytes_of(&constants.scale);
             let object = constants.object.as_slice();
             if applied.program != Some(cached) {
@@ -1209,8 +1245,10 @@ impl Renderer {
                         ordinary_offset = ring.append(instances)?;
                         uploads.begin(ordinary_offset, ring.cursor);
                     }
-                    packet_offset = ordinary_offset;
-                    ordinary_offset += (next.instances.len() * 48) as u64;
+                    if !next.instances.is_empty() {
+                        packet_offset = ordinary_offset;
+                        ordinary_offset += (next.instances.len() * 48) as u64;
+                    }
                 }
                 self.retained
                     .bind_partial_vertex(1, 48, ring.allocation.clone(), packet_offset);
@@ -1267,7 +1305,7 @@ impl Renderer {
                     program.is_some()
                         && last.cached == cached
                         && last.trail == trail.is_some()
-                        && same_packet_bindings(packet, ordered[last.packet])
+                        && same_packet_bindings(rep, ordered[last.packet], true)
                 })
                 .map(|last| &last.pass);
             let template = if trail.is_some() { &strip } else { &list };
@@ -2191,11 +2229,17 @@ mod tests {
         let trail = packet(0, true, 2, 1.0);
         let ordered = [&a1, &a2, &b1, &a3, &empty, &a1, &trail, &a1];
         let cached = [0, 0, 0, 0, 0, 0, 1, 0];
-        assert_eq!(adjacent_batch_end(&ordered, &cached, 0, 0, 100), 2, "merges contiguous A1+A2 without skipping B1 to reach A3");
-        assert_eq!(adjacent_batch_end(&ordered, &cached, 0, 0, 5), 1, "respects max_particles cap");
-        assert_eq!(adjacent_batch_end(&ordered, &cached, 2, 0, 100), 3, "B1 does not merge with A3");
-        assert_eq!(adjacent_batch_end(&ordered, &cached, 3, 0, 100), 4, "empty packet breaks batch");
-        assert_eq!(adjacent_batch_end(&ordered, &cached, 5, 0, 100), 6, "trail packet breaks batch");
+        let a2_t = packet(0, false, 4, 2.5);
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 0, 0, true, 100), 2, "merges contiguous A1+A2 without skipping B1 to reach A3");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 0, 0, true, 5), 1, "respects max_particles cap");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 2, 0, true, 100), 3, "B1 does not merge with A3");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 3, 0, true, 100), 6, "skips intervening empty packet to merge compatible A3+A1");
+        assert_eq!(adjacent_batch_end(&ordered, &cached, 5, 0, true, 100), 6, "trail packet breaks batch");
+        let trailing_empty = [&a1, &empty];
+        assert_eq!(adjacent_batch_end(&trailing_empty, &[0, 0], 0, 0, true, 100), 1, "trailing empty packet is not swallowed");
+        let diff_time = [&a1, &a2_t];
+        assert_eq!(adjacent_batch_end(&diff_time, &[0, 0], 0, 0, true, 100), 1, "reads_time keeps differing times separate");
+        assert_eq!(adjacent_batch_end(&diff_time, &[0, 0], 0, 0, false, 100), 2, "unread time merges differing times");
     }
 }
 

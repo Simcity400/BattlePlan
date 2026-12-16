@@ -118,11 +118,16 @@ pub fn present(
     };
     let mut seen: HashMap<[u32; 6], Option<(Present, f32)>> = HashMap::with_capacity(batch.quads.len() / 4);
     let mut shown: Vec<[u32; 6]> = Vec::with_capacity(batch.quads.len() / 8);
+    let mut prev_key: Option<[u32; 6]> = None;
     for quad in &batch.quads {
         let Some(anchor) = &quad.anchor else {
             continue;
         };
         let key = anchor.key();
+        if prev_key == Some(key) {
+            continue;
+        }
+        prev_key = Some(key);
         if seen.contains_key(&key) {
             continue;
         }
@@ -147,17 +152,32 @@ pub fn present(
     };
     out.quads.reserve(batch.quads.len());
     let mut unanchored: Vec<&Quad> = Vec::new();
+    let mut cached_key: Option<([u32; 6], Option<Present>)> = None;
+    let mut last_shown: Option<([u32; 6], IconFamily, u64)> = None;
     for quad in &batch.quads {
         let Some(anchor) = &quad.anchor else {
             unanchored.push(quad);
             continue;
         };
-        let Some(Some((present, _))) = seen.get(&anchor.key()) else {
+        let key = anchor.key();
+        let present = match cached_key {
+            Some((k, present)) if k == key => present,
+            _ => {
+                let present = seen.get(&key).and_then(|entry| entry.map(|(p, _)| p));
+                cached_key = Some((key, present));
+                present
+            }
+        };
+        let Some(present) = present else {
             continue;
         };
-        looks.show(anchor.family, quad.layer, *present);
+        let slot = (key, anchor.family, quad.layer / u64::from(CHILD_SLOTS));
+        if last_shown != Some(slot) {
+            looks.show(anchor.family, quad.layer, present);
+            last_shown = Some(slot);
+        }
         out.quads.push(Quad {
-            present: Some(*present),
+            present: Some(present),
             ..quad.clone()
         });
     }

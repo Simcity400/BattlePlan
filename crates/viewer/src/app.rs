@@ -5258,7 +5258,7 @@ impl Viewer {
             pixels,
             ui_scale,
         );
-        let reaches = !free_mode || (interface && !self.input.captured());
+        let reaches = interface && (!free_mode || !self.input.captured());
         let ((changes, change_modifiers), held, input_time) =
             ctx.input(|input| (pointer_changes::changes(input), input.pointer.primary_down(), input.time));
         let frame_modifiers = ctx.input(|input| input.modifiers);
@@ -5316,14 +5316,18 @@ impl Viewer {
             self.confirmation_keys(ctx, document, extent, &filter);
             self.picker_keys(ctx, document, extent, &filter);
         }
-        let picker_controls = match &self.picker_controls {
-            Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
-                controls.clone()
-            }
-            _ => {
-                match self.draw_picker(document, extent, false, animation_time, false, None) {
-                    Some(Ok(drawn)) => drawn.controls,
-                    _ => Vec::new(),
+        let picker_controls = if !reaches {
+            Vec::new()
+        } else {
+            match &self.picker_controls {
+                Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
+                    controls.clone()
+                }
+                _ => {
+                    match self.draw_picker(document, extent, false, animation_time, false, None) {
+                        Some(Ok(drawn)) => drawn.controls,
+                        _ => Vec::new(),
+                    }
                 }
             }
         };

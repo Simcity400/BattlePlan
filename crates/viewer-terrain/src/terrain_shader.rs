@@ -270,6 +270,7 @@ struct Geometry {
 struct PatchSlot {
     index: usize,
     capped: bool,
+    min_height: i16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +298,7 @@ type BlockRim = Option<(Arc<[u8]>, Option<Arc<[u8]>>)>;
 struct Cut {
     cover: Cover,
     views: Vec<(u32, Arc<[Drawn]>)>,
+    underwater_views: Vec<(u32, Arc<[Drawn]>)>,
     patches: BTreeMap<Patch, PatchSlot>,
     patch_stream: Option<wgpu::Buffer>,
     rims: Vec<Rim>,
@@ -305,6 +307,7 @@ struct Cut {
 
 fn kept_view(
     before: &Cut,
+    before_views: &[(u32, Arc<[Drawn]>)],
     offset: u32,
     drawn: &[Drawn],
     patches: &BTreeMap<Patch, PatchSlot>,
@@ -312,7 +315,7 @@ fn kept_view(
     slots: &[Rim],
     stream: &Option<wgpu::Buffer>,
 ) -> Option<Arc<[Drawn]>> {
-    let (_, was) = before.views.iter().find(|(view, _)| *view == offset)?;
+    let (_, was) = before_views.iter().find(|(view, _)| *view == offset)?;
     let same_heights = drawn.iter().all(|block| match block.heights {
         Heights::Rim(slot) => {
             before.stream == *stream
@@ -363,6 +366,7 @@ fn widest_step(map: [u32; 2]) -> u32 {
 struct Coasts {
     from: Arc<Effect>,
     coast: Result<super::terrain_coast::Coast, String>,
+    underwater_clip: Option<f32>,
 }
 
 impl Coasts {
@@ -376,9 +380,11 @@ impl Coasts {
                 widest_step(map),
             )
         });
+        let underwater_clip = underwater_clip_ceiling(effect);
         Self {
             from: Arc::clone(effect),
             coast,
+            underwater_clip,
         }
     }
 
@@ -518,6 +524,88 @@ fn water_height(effect: &Effect) -> Result<f32, String> {
                 .then_some(height)
                 .ok_or_else(|| format!("WATER_HEIGHT is {height}"))
         })
+}
+
+fn compact_shader_code(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch = bytes[i];
+        if !ch.is_ascii_whitespace() {
+            out.push(ch as char);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn underwater_clip_ceiling(effect: &Effect) -> Option<f32> {
+    let water = water_height(effect).ok()?;
+    let margin = effect
+        .source
+        .static_float("TERRAIN_WATER_CLIP_HEIGHT", &effect.defines)
+        .ok()
+        .filter(|v| v.is_finite())?;
+    let tech = effect
+        .source
+        .techniques
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case("underwater"))?;
+    let pixel = effect
+        .source
+        .common
+        .entries
+        .iter()
+        .chain(&effect.source.pixel.entries)
+        .find(|e| e.name.eq_ignore_ascii_case(&tech.pixel))?;
+    let vertex = effect
+        .source
+        .common
+        .entries
+        .iter()
+        .chain(&effect.source.vertex.entries)
+        .find(|e| e.name.eq_ignore_ascii_case(&tech.vertex))?;
+    let pixel_compact = compact_shader_code(&pixel.source.text);
+    let (_, pixel_body) = pixel_compact.split_once('{')?;
+    if !pixel_body.starts_with("clip(WATER_HEIGHT-Input.prepos.y+TERRAIN_WATER_CLIP_HEIGHT);") {
+        return None;
+    }
+    let vertex_compact = compact_shader_code(&vertex.source.text);
+    let vertex_unconditional = vertex_compact.split('#').next().unwrap_or("");
+    let exact_snap = "floatvSatPosZ=saturate(VertexIn.position.z);floatvUseAltHeight=vSatPosZ*vSnap[int(VertexIn.position.z-1.0f)];";
+    let exact_height = "floatvHeight=VertexIn.height.x*(1.0f-vUseAltHeight)+VertexIn.height.y*vUseAltHeight;vHeight*=0.01f;VertexOut.prepos=float3(pos.x,vHeight,pos.y);";
+    let single_assign = |code: &str, ident: &str| {
+        code.matches(&format!("{ident}=")).count() == 1
+            && !["+=", "-=", "*=", "/="]
+                .iter()
+                .any(|op| code.contains(&format!("{ident}{op}")))
+    };
+    if !vertex_unconditional.contains(exact_snap)
+        || !vertex_unconditional.contains(exact_height)
+        || !single_assign(&vertex_compact, "vUseAltHeight")
+        || !single_assign(&vertex_compact, "prepos")
+        || vertex_compact.contains("prepos.")
+        || vertex_compact.contains("prepos[")
+    {
+        return None;
+    }
+    Some(water + margin + 1e-3)
 }
 
 pub const SHADOW_SLOT: u32 = 12;
@@ -983,7 +1071,16 @@ impl Terrain {
                     && self.coasts.coast.as_ref().is_ok_and(|coast| {
                         coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
                     });
-                let slot = PatchSlot { index, capped };
+                let min_height = heights
+                    .iter()
+                    .flat_map(|pair| pair.iter().copied())
+                    .min()
+                    .unwrap_or(0);
+                let slot = PatchSlot {
+                    index,
+                    capped,
+                    min_height,
+                };
                 self.patch_slots.insert(patch, slot);
                 self.patch_slot_lru[index] = Some((patch, tick));
                 slots.insert(patch, slot);
@@ -1145,31 +1242,66 @@ impl Terrain {
         }
         let slots = self.place_rims(device, arena, &rims);
         let stream = self.rim_stream.clone().filter(|_| !rims.is_empty());
-        let views = views
-            .into_iter()
-            .map(|(offset, mut drawn)| {
-                for block in &mut drawn {
-                    if let Heights::Rim(index) = &mut block.heights {
-                        *index = slots[*index];
+        let underwater_clip = self.coasts.underwater_clip;
+        let mut built_views = Vec::with_capacity(views.len());
+        let mut underwater_views = Vec::with_capacity(views.len());
+        for (offset, mut drawn) in views {
+            for block in &mut drawn {
+                if let Heights::Rim(index) = &mut block.heights {
+                    *index = slots[*index];
+                }
+            }
+            let kept = before.and_then(|before| {
+                kept_view(
+                    before,
+                    &before.views,
+                    offset,
+                    &drawn,
+                    &cut_patches,
+                    &patch_stream,
+                    &self.rim_slots,
+                    &stream,
+                )
+            });
+            let kept_arc = kept.unwrap_or_else(|| Arc::from(drawn));
+            let wet_arc = match underwater_clip {
+                Some(ceiling) => {
+                    let filtered: Vec<Drawn> = kept_arc
+                        .iter()
+                        .copied()
+                        .filter(|block| {
+                            !matches!(block.heights, Heights::Sampled)
+                                || f32::from(cut_patches[&block.patch].min_height) * 0.01
+                                    <= ceiling
+                        })
+                        .collect();
+                    if filtered.len() == kept_arc.len() {
+                        Arc::clone(&kept_arc)
+                    } else {
+                        let kept_wet = before.and_then(|before| {
+                            kept_view(
+                                before,
+                                &before.underwater_views,
+                                offset,
+                                &filtered,
+                                &cut_patches,
+                                &patch_stream,
+                                &self.rim_slots,
+                                &stream,
+                            )
+                        });
+                        kept_wet.unwrap_or_else(|| Arc::from(filtered))
                     }
                 }
-                let kept = before.and_then(|before| {
-                    kept_view(
-                        before,
-                        offset,
-                        &drawn,
-                        &cut_patches,
-                        &patch_stream,
-                        &self.rim_slots,
-                        &stream,
-                    )
-                });
-                (offset, kept.unwrap_or_else(|| Arc::from(drawn)))
-            })
-            .collect();
+                None => Arc::clone(&kept_arc),
+            };
+            built_views.push((offset, kept_arc));
+            underwater_views.push((offset, wet_arc));
+        }
         Ok(Cut {
             cover: cover.clone(),
-            views,
+            views: built_views,
+            underwater_views,
             patches: cut_patches,
             patch_stream,
             rims: self.rim_slots.clone(),
@@ -1240,13 +1372,17 @@ impl Terrain {
         }
         slots
     }
-    fn views(&mut self, arena: &gpu::Arena, inputs: &Inputs<'_>) -> io::Result<Views> {
+    fn views(&mut self, arena: &gpu::Arena, mode: Mode, inputs: &Inputs<'_>) -> io::Result<Views> {
         let none = Arc::clone(&self.no_blocks);
         let cut = self.cut(arena.device(), Some(arena), inputs.cover)?;
+        let source_views = if mode == Mode::Underwater {
+            &cut.underwater_views
+        } else {
+            &cut.views
+        };
         let mut views = Vec::with_capacity(inputs.offsets.len());
         for offset in inputs.offsets {
-            let blocks = cut
-                .views
+            let blocks = source_views
                 .iter()
                 .find(|(view, _)| *view == offset.to_bits())
                 .map_or_else(|| Arc::clone(&none), |(_, blocks)| Arc::clone(blocks));
@@ -1306,7 +1442,7 @@ impl Terrain {
     ) -> io::Result<Prepared> {
         let pipeline = self.pipeline(arena.device(), mode)?;
         self.retained.retain(|kept| kept.used + 2 > arena.frame());
-        let views = self.views(arena, &inputs)?;
+        let views = self.views(arena, mode, &inputs)?;
         self.prepare_views(arena, mode, inputs, &pipeline, views)
     }
 
@@ -1326,7 +1462,7 @@ impl Terrain {
             }
         }
         self.retained.retain(|kept| kept.used + 2 > frame);
-        let views = self.views(arena, &inputs)?;
+        let views = self.views(arena, mode, &inputs)?;
         let samples = attachments(mode, self.samples).2;
         let reads = pipeline.constant_reads();
         let sampled = pipeline.sampled_slots().map(|physical| {
@@ -2283,30 +2419,31 @@ mod tests {
         let far: Arc<[Drawn]> = Arc::from([block(4, Heights::Coast)]);
         let slots = vec![rim(7), rim(9)];
         let patches = BTreeMap::from([
-            (near[1].patch, PatchSlot { index: 0, capped: false }),
-            (far[0].patch, PatchSlot { index: 1, capped: true }),
+            (near[1].patch, PatchSlot { index: 0, capped: false, min_height: 0 }),
+            (far[0].patch, PatchSlot { index: 1, capped: true, min_height: 0 }),
         ]);
         let before = Cut {
             cover: Cover::Blocks(Vec::new()),
             views: vec![(0, Arc::clone(&near)), (1, Arc::clone(&far))],
+            underwater_views: vec![(0, Arc::clone(&near)), (1, Arc::clone(&far))],
             patches: patches.clone(),
             patch_stream: None,
             rims: slots.clone(),
             stream: None,
         };
-        let kept = kept_view(&before, 0, &near, &patches, &None, &slots, &None).expect("the same blocks and rims");
+        let kept = kept_view(&before, &before.views, 0, &near, &patches, &None, &slots, &None).expect("the same blocks and rims");
         assert!(Arc::ptr_eq(&kept, &near));
-        assert!(Arc::ptr_eq(&kept_view(&before, 1, &far, &patches, &None, &slots, &None).unwrap(), &far));
+        assert!(Arc::ptr_eq(&kept_view(&before, &before.views, 1, &far, &patches, &None, &slots, &None).unwrap(), &far));
         let moved = [block(0, Heights::Rim(0)), block(2, Heights::Coast)];
-        assert!(kept_view(&before, 0, &moved, &patches, &None, &slots, &None).is_none(), "a changed block");
+        assert!(kept_view(&before, &before.views, 0, &moved, &patches, &None, &slots, &None).is_none(), "a changed block");
         let refilled = vec![rim(7), slots[1].clone()];
-        assert!(kept_view(&before, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
-        assert!(kept_view(&before, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
-        assert!(kept_view(&before, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
+        assert!(kept_view(&before, &before.views, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
+        assert!(kept_view(&before, &before.views, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
+        assert!(kept_view(&before, &before.views, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
         let mut shifted = patches;
         shifted.get_mut(&near[1].patch).unwrap().index = 2;
-        assert!(kept_view(&before, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
-        assert!(kept_view(&before, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");
+        assert!(kept_view(&before, &before.views, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
+        assert!(kept_view(&before, &before.views, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");
     }
 
     #[test]
@@ -2466,6 +2603,126 @@ mod tests {
         let coasts = Coasts::new(&drawn, &bytes, map);
         assert!(coasts.follows(&drawn));
         assert!(lowest(&coasts).iter().all(|&height| height == 940), "under the recorded 9.5");
+    }
+
+    #[test]
+    fn underwater_clip_ceiling_requires_exact_unconditional_clip() {
+        content_reader_script::test_game::enter();
+        let make = |text: &str| {
+            let owned = text.to_owned();
+            let program = Arc::new(
+                content_reader_gui::pdxshader::program::read_with(b"terrain.shader", &|path| {
+                    Some(if path == b"terrain.shader" {
+                        owned.clone().into_bytes()
+                    } else {
+                        Vec::new()
+                    })
+                })
+                .unwrap(),
+            );
+            Effect::from_compiled(program, Vec::new(), Vec::new())
+        };
+        let vanilla_like = make(
+            r#"
+            Code [[
+                static const float WATER_HEIGHT = 9.5f;
+                static const float TERRAIN_WATER_CLIP_HEIGHT = 3.0f;
+            ]]
+            VertexShader = {
+                MainCode VertexShader [[
+                    VS_OUTPUT main( VS_INPUT VertexIn ) {
+                        float vSatPosZ = saturate( VertexIn.position.z );
+                        float vUseAltHeight = vSatPosZ * vSnap[ int( VertexIn.position.z - 1.0f ) ];
+                        float vHeight = VertexIn.height.x * ( 1.0f - vUseAltHeight ) + VertexIn.height.y * vUseAltHeight;
+                        vHeight *= 0.01f;
+                        VertexOut.prepos = float3( pos.x, vHeight, pos.y );
+                        return VertexOut;
+                    }
+                ]]
+            }
+            PixelShader = {
+                MainCode PixelShaderUnderwater [[
+                    float4 main( VS_OUTPUT Input ) : PDX_COLOR {
+                        // comment before clip
+                        clip( WATER_HEIGHT - Input.prepos.y + TERRAIN_WATER_CLIP_HEIGHT );
+                        return float4(0, 0, 0, 1);
+                    }
+                ]]
+            }
+            Effect underwater {
+                VertexShader = "VertexShader"
+                PixelShader = "PixelShaderUnderwater"
+            }
+            "#,
+        );
+        let ceiling = underwater_clip_ceiling(&vanilla_like).expect("exact underwater clip detected");
+        assert!((ceiling - 12.501).abs() < 1e-4, "got {ceiling}");
+
+        let mod_shifted_height = make(
+            r#"
+            Code [[
+                static const float WATER_HEIGHT = 9.5f;
+                static const float TERRAIN_WATER_CLIP_HEIGHT = 3.0f;
+            ]]
+            VertexShader = {
+                MainCode VertexShader [[
+                    VS_OUTPUT main( VS_INPUT VertexIn ) {
+                        float vSatPosZ = saturate( VertexIn.position.z );
+                        float vUseAltHeight = vSatPosZ * vSnap[ int( VertexIn.position.z - 1.0f ) ];
+                        float vHeight = VertexIn.height.x * ( 1.0f - vUseAltHeight ) + VertexIn.height.y * vUseAltHeight;
+                        vHeight *= 0.01f;
+                        vHeight -= 4.0f;
+                        VertexOut.prepos = float3( pos.x, vHeight, pos.y );
+                        return VertexOut;
+                    }
+                ]]
+            }
+            PixelShader = {
+                MainCode PixelShaderUnderwater [[
+                    float4 main( VS_OUTPUT Input ) : PDX_COLOR {
+                        clip( WATER_HEIGHT - Input.prepos.y + TERRAIN_WATER_CLIP_HEIGHT );
+                        return float4(0, 0, 0, 1);
+                    }
+                ]]
+            }
+            Effect underwater {
+                VertexShader = "VertexShader"
+                PixelShader = "PixelShaderUnderwater"
+            }
+            "#,
+        );
+        assert!(underwater_clip_ceiling(&mod_shifted_height).is_none());
+
+        let mod_no_clip = make(
+            r#"
+            Code [[
+                static const float WATER_HEIGHT = 9.5f;
+                static const float TERRAIN_WATER_CLIP_HEIGHT = 3.0f;
+            ]]
+            VertexShader = {
+                MainCode VertexShader [[
+                    VS_OUTPUT main( VS_INPUT VertexIn ) {
+                        float vHeight = VertexIn.height.x;
+                        vHeight *= 0.01f;
+                        VertexOut.prepos = float3( pos.x, vHeight, pos.y );
+                        return VertexOut;
+                    }
+                ]]
+            }
+            PixelShader = {
+                MainCode PixelShaderUnderwater [[
+                    float4 main( VS_OUTPUT Input ) : PDX_COLOR {
+                        return float4(0, 0, 0, 1);
+                    }
+                ]]
+            }
+            Effect underwater {
+                VertexShader = "VertexShader"
+                PixelShader = "PixelShaderUnderwater"
+            }
+            "#,
+        );
+        assert!(underwater_clip_ceiling(&mod_no_clip).is_none());
     }
 }
 

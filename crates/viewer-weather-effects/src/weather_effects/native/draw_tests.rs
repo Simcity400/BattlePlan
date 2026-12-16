@@ -59,7 +59,7 @@ fn stack_constants_match_expected_native_bytes_bit_for_bit() {
 fn binding_reuse_key_compares_bytes_not_float_equality() {
     let a = packet(0, 0, "Fixture", 1);
     let mut b = packet(0, 1, "Fixture", 4);
-    assert!(same_packet_bindings(&a, &b));
+    assert!(same_packet_bindings(&a, &b, true));
     let changes: &[fn(&mut DrawPacket)] = &[
         |p| p.page += 1,
         |p| p.constants.world[3][0] = -0.,
@@ -70,14 +70,20 @@ fn binding_reuse_key_compares_bytes_not_float_equality() {
     for change in changes {
         let mut b = packet(0, 0, "Fixture", 1);
         change(&mut b);
-        assert!(!same_packet_bindings(&a, &b));
+        assert!(!same_packet_bindings(&a, &b, true));
     }
     let mut a = a;
     a.constants.time = f32::from_bits(0x7fc0_0123);
     b.constants.time = a.constants.time;
-    assert!(same_packet_bindings(&a, &b));
+    assert!(same_packet_bindings(&a, &b, true));
     b.constants.time = f32::from_bits(0x7fc0_0124);
-    assert!(!same_packet_bindings(&a, &b));
+    assert!(!same_packet_bindings(&a, &b, true));
+    assert!(same_packet_bindings(&a, &b, false));
+    content_reader_script::test_game::enter();
+    let mut compiled = effect(false).compiled(0).unwrap().as_ref().clone();
+    assert!(reads_object_time(&compiled));
+    compiled.vertex.buffers[1].reads = std::iter::once(0..80).collect();
+    assert!(!reads_object_time(&compiled));
 }
 
 #[test]
@@ -404,6 +410,9 @@ fn frame_packets(frame: usize) -> Vec<DrawPacket> {
             .enumerate()
         {
             let mut p = packet(frame, actor, shader, 1 + (frame + ordinal) % 2);
+            if ordinal == 1 && actor == 3 {
+                p.constants.time += 10.0;
+            }
             p.page = usize::from(ordinal == 4);
             if ordinal == 4 {
                 p.constants.world[3][0] = 0.05;
