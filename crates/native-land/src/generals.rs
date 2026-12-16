@@ -4,7 +4,7 @@ use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_data::date::format_date_time;
-use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
 use widget_models::table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 
@@ -71,29 +71,73 @@ fn tag_of(text: &TextValue) -> Option<&str> {
     text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag))
 }
 
-fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
+fn trait_date_cached(
+    t: &Table,
+    row: usize,
+    date: usize,
+    gain: usize,
+    cache: &mut FastMap<(Option<i32>, Option<i32>), TextValue>,
+) -> TextValue {
     let whole = |column: usize| t.cell(row, column).value().and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok());
-    let text = match (whole(date), whole(gain)) {
+    let key = (whole(date), whole(gain));
+    if let Some(hit) = cache.get(&key) {
+        return hit.clone();
+    }
+    let text = match key {
         (Some(hour), Some(0)) => format!("{HELD_BEFORE} {}", format_date_time(hour)),
         (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
         _ => UNDATED.to_owned(),
     };
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(dataset::rows::label(UNDATED)), TextValue::Known)
+    let val = Text::new(text).map_or_else(|_| TextValue::NotRecorded(dataset::rows::label(UNDATED)), TextValue::Known);
+    cache.insert(key, val.clone());
+    val
 }
 
-type Held = (HashMap<String, Vec<Icon>>, HashMap<String, Vec<TipLine>>, HashMap<String, Art>);
+#[derive(Default)]
+struct FnvHasher(u64);
 
-fn icons(t: &Table, columns: &[usize; 5]) -> Held {
+impl std::hash::Hasher for FnvHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FnvBuild;
+
+impl std::hash::BuildHasher for FnvBuild {
+    type Hasher = FnvHasher;
+    fn build_hasher(&self) -> Self::Hasher {
+        FnvHasher::default()
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, FnvBuild>;
+
+type Held<'a> = (FastMap<&'a str, (Vec<Icon>, Vec<TipLine>)>, HashMap<&'a str, Art>);
+
+fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
     let [parent, name, art, date, gain] = *columns;
-    let mut traits: HashMap<String, Vec<Icon>> = HashMap::new();
-    let mut dated: HashMap<String, Vec<TipLine>> = HashMap::new();
-    let mut skill_sprites: HashMap<String, Art> = HashMap::new();
+    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>)> = HashMap::with_capacity_and_hasher((t.len() / 6).max(64), FnvBuild);
+    let mut skill_sprites: HashMap<&'a str, Art> = HashMap::new();
+    let mut date_cache: FastMap<(Option<i32>, Option<i32>), TextValue> = HashMap::with_hasher(FnvBuild);
+    let fallback_name = Text::new(NO_TRAITS_NAMED).expect("fixed text");
     for row in 0..t.len() {
         let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
         let Cell::Art(art) = t.cell(row, art) else { continue };
-        if of.as_str() == SKILL_PARENT {
+        let parent_str = of.as_str();
+        if parent_str == SKILL_PARENT {
             if let Cell::Text(TextValue::Known(key)) = t.cell(row, name) {
-                skill_sprites.insert(key.as_str().to_owned(), art.clone());
+                skill_sprites.insert(key.as_str(), art.clone());
             }
             continue;
         }
@@ -101,17 +145,17 @@ fn icons(t: &Table, columns: &[usize; 5]) -> Held {
             Cell::Text(text) => text.text().cloned().or_else(|| Text::new(&*art.short).ok()),
             _ => None,
         };
-        let name = named.unwrap_or_else(|| Text::new(NO_TRAITS_NAMED).expect("fixed text"));
-        let lines = dated.entry(of.as_str().to_owned()).or_default();
-        let line = TipLine::text(name.as_str(), trait_date(t, row, date, gain)).indent();
+        let name = named.unwrap_or_else(|| fallback_name.clone());
+        let (icons_vec, lines) = by_parent.entry(parent_str).or_default();
+        let line = TipLine::text(name.as_str(), trait_date_cached(t, row, date, gain, &mut date_cache)).indent();
         lines.push(if lines.is_empty() { line.divider() } else { line });
-        traits.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
+        icons_vec.push(Icon { art: art.clone(), name, count: None });
     }
-    (traits, dated, skill_sprites)
+    (by_parent, skill_sprites)
 }
 
 struct Battles<'a> {
-    career: Result<(&'a Table, [usize; 3]), Reason>,
+    career: Result<(&'a Table, [usize; 3], FastMap<&'a str, usize>), Reason>,
 }
 
 impl<'a> Battles<'a> {
@@ -121,7 +165,21 @@ impl<'a> Battles<'a> {
                 Some(why) => Err(reason(why)),
                 None => {
                     let t = &state.table;
-                    [FOUGHT.key, WON.key, LOST.key].map(|key| t.column(key)).into_iter().collect::<Option<Vec<usize>>>().map(|at| (t, [at[0], at[1], at[2]])).ok_or_else(|| reason(NO_CAREER))
+                    [FOUGHT.key, WON.key, LOST.key]
+                        .map(|key| t.column(key))
+                        .into_iter()
+                        .collect::<Option<Vec<usize>>>()
+                        .map(|at| {
+                            let mut pos = HashMap::with_capacity_and_hasher((t.len() / 8).max(64), FnvBuild);
+                            for (row, entry) in t.rows().iter().enumerate() {
+                                let key = entry.key.as_str();
+                                if !key.as_bytes().contains(&b'/') {
+                                    pos.insert(key, row);
+                                }
+                            }
+                            (t, [at[0], at[1], at[2]], pos)
+                        })
+                        .ok_or_else(|| reason(NO_CAREER))
                 }
             },
             Some(Side::Without(why)) => Err(reason(why)),
@@ -132,8 +190,8 @@ impl<'a> Battles<'a> {
 
     fn counts(&self, key: &str) -> [Value; 3] {
         match &self.career {
-            Ok((t, columns)) => match t.position(&RowKey::from(key)) {
-                Some(row) => columns.map(|at| value(t, row, at)),
+            Ok((t, columns, pos)) => match pos.get(key) {
+                Some(&row) => columns.map(|at| value(t, row, at)),
                 None => [(); 3].map(|()| Value::NotRecorded(reason(NOT_IN_CAREER))),
             },
             Err(why) => [(); 3].map(|()| Value::NotRecorded(why.clone())),
@@ -150,7 +208,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
     let (date, gain) = (at(TRAIT_DATE.key).map_err(views::not_recorded)?, at(TRAIT_GAIN.key).map_err(views::not_recorded)?);
-    let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
+    let (mut by_parent, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     b.media_rows();
@@ -178,13 +236,16 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         b.warn(&why);
     }
     let chosen = options.countries(COUNTRIES.name);
+    let mut label_cache: FastMap<&str, Option<Text>> = HashMap::with_hasher(FnvBuild);
     for row in 0..t.len() {
         if !matches!(t.cell(row, parent), Cell::Empty) {
             continue;
         }
-        let tag = text(t, row, country);
-        let owner = tag_of(&tag).map(str::to_owned);
-        if !chosen.is_empty() && !owner.as_deref().is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
+        let owner = match t.cell(row, country) {
+            Cell::Text(tv) => tag_of(tv),
+            _ => None,
+        };
+        if !chosen.is_empty() && !owner.is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
             continue;
         }
         let key = t.rows()[row].key.as_str();
@@ -192,11 +253,18 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         if let Cell::Art(portrait) = t.cell(row, art) {
             commander = commander.art(portrait.clone());
         }
-        if let Some(rank) = text(t, row, rank).text() {
+        if let Cell::Text(tv) = t.cell(row, rank)
+            && let Some(rank) = tv.text()
+        {
             commander = commander.sub(TextValue::Known(rank.clone()));
         }
-        let named = owner.as_deref().and_then(|owner| labels.tag_name(owner)).and_then(|name| Text::new(name).ok());
-        let mut flagged = Who::new(named.map_or(tag, TextValue::Known));
+        let named = owner.and_then(|o| {
+            label_cache
+                .entry(o)
+                .or_insert_with(|| labels.tag_name(o).and_then(|n| Text::new(n).ok()))
+                .clone()
+        });
+        let mut flagged = Who::new(named.map_or_else(|| text(t, row, country), TextValue::Known));
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }
@@ -210,8 +278,9 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
                 vec![TipLine::text(TRAITS_LABEL, TextValue::NotRecorded(why.clone())).divider()]
             }
             _ => {
-                r = r.icons(strip, held.remove(key).unwrap_or_default());
-                dated.remove(key).unwrap_or_default()
+                let (icons_vec, lines) = by_parent.remove(key).unwrap_or_default();
+                r = r.icons(strip, icons_vec);
+                lines
             }
         };
         let [f, w, l] = battles.counts(key);
@@ -225,7 +294,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             .tips(tips)
             .detail(DETAIL, "Dossier", key);
         if let Some(owner) = owner {
-            r.country(&owner);
+            r.country(owner);
         }
     }
     b.empty("No Commanders");
@@ -252,6 +321,7 @@ pub static LAND: View = View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use widget_data::RowKey;
     use widget_data::model::Column;
 
     #[test]

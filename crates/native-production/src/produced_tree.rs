@@ -135,6 +135,32 @@ fn absent(why: ProducedUnknown) -> Value {
 }
 
 impl Produced {
+    pub fn read_cached(state: &Arc<State>, hour: i32) -> Result<Arc<Produced>, String> {
+        use std::sync::{Mutex, OnceLock, Weak};
+        type Entry = (Weak<State>, i32, Arc<Produced>);
+        static CACHE: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        let key = Arc::downgrade(state);
+        {
+            let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.retain(|(w, _, _)| w.strong_count() > 0);
+            if let Some((_, _, hit)) = guard.iter().find(|(w, h, _)| *h == hour && w.ptr_eq(&key)) {
+                return Ok(Arc::clone(hit));
+            }
+        }
+        let built = Arc::new(Self::read(state, hour)?);
+        let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|(w, _, _)| w.strong_count() > 0);
+        if let Some((_, _, hit)) = guard.iter().find(|(w, h, _)| *h == hour && w.ptr_eq(&key)) {
+            return Ok(Arc::clone(hit));
+        }
+        if guard.len() >= 2 {
+            guard.remove(0);
+        }
+        guard.push((key, hour, Arc::clone(&built)));
+        Ok(built)
+    }
+
     pub fn read(state: &State, hour: i32) -> Result<Produced, String> {
         if let Some(why) = state.missing.as_deref() {
             return Err(why.to_owned());
@@ -600,7 +626,26 @@ impl Scope<'_> {
     fn tally(&self, node: &Node, cells: &[Node], rows: &[usize]) -> Vec<(usize, Figures)> {
         let p = self.produced;
         let factory = self.counting.factory;
-        let at: HashMap<usize, usize> = rows.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+        let mut at = vec![usize::MAX; p.countries.len()];
+        for (i, &c) in rows.iter().enumerate() {
+            if c < at.len() {
+                at[c] = i;
+            }
+        }
+        let kind_cell: Vec<[Option<usize>; 2]> = (0..p.kinds.len())
+            .map(|k| {
+                let cat = p.kinds[k].category;
+                let find = |purpose: Purpose| {
+                    cells.iter().position(|n| match n {
+                        Node::Top => cat.factory() == factory,
+                        Node::Category(c) => cat == *c,
+                        Node::Kind(nk) => *nk == k,
+                        Node::Purpose(nk, np) => *nk == k && *np == purpose,
+                    })
+                };
+                [find(Purpose::New), find(Purpose::Conversions)]
+            })
+            .collect();
         #[derive(Default)]
         struct Acc {
             total: Sum,
@@ -612,17 +657,25 @@ impl Scope<'_> {
         }
         let mut acc: Vec<Acc> = rows.iter().map(|_| Acc { parts: vec![Sum::default(); cells.len()], ..Acc::default() }).collect();
         for l in p.leaves.iter().filter(|l| self.counted(l) && p.holds(node, factory, l)) {
-            let Some(&i) = at.get(&p.designs[l.design].country) else { continue };
+            let design = &p.designs[l.design];
+            let i = at[design.country];
+            if i == usize::MAX {
+                continue;
+            }
             let a = &mut acc[i];
             a.total.add(&l.ic);
-            match l.purpose {
+            let p_idx = match l.purpose {
                 Purpose::New => {
                     a.new.add(&l.ic);
                     a.units.add(&l.units);
+                    0
                 }
-                Purpose::Conversions => a.conversions.add(&l.ic),
-            }
-            if let Some(cell) = cells.iter().position(|n| p.holds(n, factory, l)) {
+                Purpose::Conversions => {
+                    a.conversions.add(&l.ic);
+                    1
+                }
+            };
+            if let Some(cell) = kind_cell[design.kind][p_idx] {
                 a.parts[cell].add(if self.counting.units { &l.units } else { &l.ic });
             }
             *a.designs.entry(l.design).or_default() += l.ic.measured().map_or(0, Fixed::units);

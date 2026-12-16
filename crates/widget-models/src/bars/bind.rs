@@ -289,11 +289,13 @@ fn withheld(why: String) -> Value {
 
 fn breakdown(table: &Table, row: usize, columns: &[usize], declared: &[PartSpec]) -> Vec<(Arc<str>, Value)> {
     let cells = &table.rows()[row].cells;
-    let values: Vec<Value> = columns.iter().map(|&c| value_of(&cells[c])).collect();
-    let negative = columns.iter().zip(&values).find_map(|(&c, v)| below_zero(v).map(|n| (table.columns()[c].label.clone(), n)));
+    let negative = columns.iter().find_map(|&c| cells[c].value().and_then(below_zero).map(|n| (table.columns()[c].label.clone(), n)));
     match negative {
-        Some((label, n)) => declared.iter().map(|p| (p.key.clone(), withheld(format!("{label} is below zero here ({n}), so this row's breakdown is not shown.")))).collect(),
-        None => declared.iter().map(|p| p.key.clone()).zip(values).collect(),
+        Some((label, n)) => {
+            let reason = withheld(format!("{label} is below zero here ({n}), so this row's breakdown is not shown."));
+            declared.iter().map(|p| (p.key.clone(), reason.clone())).collect()
+        }
+        None => declared.iter().zip(columns).map(|(p, &c)| (p.key.clone(), value_of(&cells[c]))).collect(),
     }
 }
 

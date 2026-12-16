@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::banked::Banked;
 use dataset::categories;
 use dataset::definitions::Definitions;
-use dataset::designs::{self, Designs, design_of_key};
+use dataset::designs::{self, Designs, design_of_key_cached};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
@@ -178,10 +178,10 @@ fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextVa
     }
 }
 
-fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<[Cell; NAMED]> {
+fn model_cells(names: &Arc<Names>, definitions: &Definitions, key: &NameKey) -> Option<[Cell; NAMED]> {
     match key.list() {
         [design, kind, targets @ ..] => {
-            let design = design_of_key(names, definitions, design)?;
+            let design = design_of_key_cached(names, definitions, design)?;
             let [factory, category, art, token] = design.category_cells(names);
             let (type_name, type_key) = type_look(names, definitions, kind);
             let reworks = match type_key.text() {

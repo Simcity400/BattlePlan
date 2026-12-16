@@ -218,8 +218,30 @@ impl SubUnits {
             })),
         }
     }
+}
 
-    pub fn read(&mut self, bytes: &[u8], path: &str) {
+pub struct ParsedSubUnitFile {
+    path: String,
+    categories: Vec<(Vec<u8>, Vec<u8>)>,
+    modifier_names: Vec<Vec<u8>>,
+    entries: Vec<ParsedSubUnitEntry>,
+    keys: Vec<Vec<u8>>,
+    misreads: Vec<String>,
+    unsettled: Option<String>,
+}
+
+struct ParsedSubUnitEntry {
+    unit: Vec<u8>,
+    artillery: bool,
+    special_forces: bool,
+    categories: u64,
+    support_bit: Result<u64, String>,
+    air_wing: AirWing,
+    group: Option<Option<Vec<u8>>>,
+}
+
+impl SubUnits {
+    pub fn parse_file(bytes: &[u8], path: &str) -> ParsedSubUnitFile {
         #[derive(Clone, Copy)]
         enum Node {
             Top,
@@ -280,6 +302,7 @@ impl SubUnits {
                 Node::Body => Shape::ByKey,
             },
         );
+        let mut categories_out = Vec::new();
         for item in read
             .items
             .iter()
@@ -289,13 +312,11 @@ impl SubUnits {
                 if let Some(bytes) = category.value.scalar()
                     && let content_reader_parser::tokens::Token::Name(name) = content_reader_parser::tokens::Token::c_str(bytes)
                 {
-                    self.category_spellings
-                        .entry(name.clone())
-                        .or_insert_with(|| c_string(bytes).to_vec());
-                    self.categories.insert(name);
+                    categories_out.push((name, c_string(bytes).to_vec()));
                 }
             }
         }
+        let mut modifier_names = Vec::new();
         for item in read
             .items
             .iter()
@@ -305,26 +326,23 @@ impl SubUnits {
                 if let Some(bytes) = modifier.value.read_string()
                     && let content_reader_parser::tokens::Token::Name(name) = content_reader_parser::tokens::Token::c_str(bytes)
                 {
-                    self.modifier_names.insert(name);
+                    modifier_names.push(name);
                 }
             }
         }
-        let entries = read
+        let entries_iter = read
             .items
             .iter()
             .filter(|item| item.keyword_is("sub_units"))
             .flat_map(|item| item.value.items().unwrap_or_default());
-        for (index, entry) in entries.enumerate() {
+        let mut entries = Vec::with_capacity(keys.len());
+        for (index, entry) in entries_iter.enumerate() {
             let mut artillery = false;
             let mut special_forces = false;
             let mut categories = scalar_categories[index];
             let mut air_wing = AirWing::default();
             let unit = identity(entry.key.as_deref().unwrap_or_default());
-            let mut group = self.groups.get(&unit).cloned().unwrap_or_else(|| {
-                self.uncertain
-                    .as_ref()
-                    .map_or(Ok(None), |why| Err(why.clone()))
-            });
+            let mut group: Option<Option<Vec<u8>>> = None;
             for field in entry.value.items().unwrap_or_default() {
                 let wing_size = [
                     "land_air_wing_size",
@@ -368,42 +386,82 @@ impl SubUnits {
                     }
                 } else if field.keyword_is("group") {
                     let spelling = c_string(field.value.scalar().unwrap_or_default());
-                    group = Ok((!content_reader_parser::tokens::Token::register(spelling).is_rejected())
+                    group = Some((!content_reader_parser::tokens::Token::register(spelling).is_rejected())
                         .then(|| spelling.to_vec()));
                 }
             }
-            self.groups.insert(unit, group);
-            self.air_wings.insert(
-                identity(entry.key.as_deref().unwrap_or_default()),
-                Ok(air_wing),
-            );
-            self.artillery.insert(
-                identity(entry.key.as_deref().unwrap_or_default()),
-                Ok(artillery),
-            );
-            self.special_forces.insert(
-                identity(entry.key.as_deref().unwrap_or_default()),
-                Ok(special_forces),
-            );
-            self.support.insert(
-                identity(entry.key.as_deref().unwrap_or_default()),
-                support_bit
-                    .as_ref()
-                    .map(|bit| categories & bit != 0)
-                    .map_err(Clone::clone),
-            );
-            self.categories_by_unit.insert(
-                identity(entry.key.as_deref().unwrap_or_default()),
-                support_bit.as_ref().map(|_| categories).map_err(Clone::clone),
-            );
+            entries.push(ParsedSubUnitEntry {
+                unit,
+                artillery,
+                special_forces,
+                categories,
+                support_bit: support_bit.clone(),
+                air_wing,
+                group,
+            });
         }
-        for misread in &read.misreads {
-            self.warnings.push(format!(
-                "Sub-unit database content: {path} {misread}; the database follows the game's reading."
-            ));
+        let misreads = read
+            .misreads
+            .iter()
+            .map(|misread| {
+                format!(
+                    "Sub-unit database content: {path} {misread}; the database follows the game's reading."
+                )
+            })
+            .collect();
+        let unsettled = read.unsettled.map(|u| format!("{path} {u}"));
+        ParsedSubUnitFile {
+            path: path.to_owned(),
+            categories: categories_out,
+            modifier_names,
+            entries,
+            keys,
+            misreads,
+            unsettled,
         }
+    }
+
+    pub fn apply_file(&mut self, parsed: ParsedSubUnitFile) {
+        let _ = &parsed.path;
+        for (name, spelling) in parsed.categories {
+            self.category_spellings
+                .entry(name.clone())
+                .or_insert(spelling);
+            self.categories.insert(name);
+        }
+        for name in parsed.modifier_names {
+            self.modifier_names.insert(name);
+        }
+        for entry in parsed.entries {
+            let group = match entry.group {
+                Some(g) => Ok(g),
+                None => self.groups.get(&entry.unit).cloned().unwrap_or_else(|| {
+                    self.uncertain
+                        .as_ref()
+                        .map_or(Ok(None), |why| Err(why.clone()))
+                }),
+            };
+            let support = entry
+                .support_bit
+                .as_ref()
+                .map(|bit| entry.categories & bit != 0)
+                .map_err(Clone::clone);
+            let cats = entry
+                .support_bit
+                .as_ref()
+                .map(|_| entry.categories)
+                .map_err(Clone::clone);
+            self.groups.insert(entry.unit.clone(), group);
+            self.air_wings.insert(entry.unit.clone(), Ok(entry.air_wing));
+            self.artillery.insert(entry.unit.clone(), Ok(entry.artillery));
+            self.special_forces
+                .insert(entry.unit.clone(), Ok(entry.special_forces));
+            self.support.insert(entry.unit.clone(), support);
+            self.categories_by_unit.insert(entry.unit, cats);
+        }
+        self.warnings.extend(parsed.misreads);
         if self.uncertain.is_none() {
-            for key in &keys {
+            for key in &parsed.keys {
                 let identity = identity(key);
                 if !self.indices.contains_key(&identity) {
                     let next = self.indices.len() as u32 + 1;
@@ -411,8 +469,7 @@ impl SubUnits {
                 }
             }
         }
-        if let Some(unsettled) = read.unsettled {
-            let reason = format!("{path} {unsettled}");
+        if let Some(reason) = parsed.unsettled {
             let indices = if self.uncertain.is_none() {
                 "every sub-unit first named after it has an unknown index, and "
             } else {
@@ -439,7 +496,7 @@ impl SubUnits {
             for value in self.air_wings.values_mut() {
                 *value = Err(reason.clone());
             }
-            if let Some(key) = keys.last() {
+            if let Some(key) = parsed.keys.last() {
                 self.artillery.insert(identity(key), Err(reason.clone()));
                 self.special_forces
                     .insert(identity(key), Err(reason.clone()));
@@ -451,6 +508,11 @@ impl SubUnits {
             }
             self.uncertain.get_or_insert(reason);
         }
+    }
+
+    pub fn read(&mut self, bytes: &[u8], path: &str) {
+        let parsed = Self::parse_file(bytes, path);
+        self.apply_file(parsed);
     }
 }
 

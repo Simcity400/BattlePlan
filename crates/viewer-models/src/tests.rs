@@ -191,6 +191,7 @@ fn merging_a_shard_rebases_every_palette_slot() {
         convoy_radius: None,
         attachments: 0,
         cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+        pick_shape: None,
     };
     let mut shard = ModelLibrary {
         palette: vec![joint; 3],

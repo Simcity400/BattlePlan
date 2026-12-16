@@ -14,7 +14,7 @@ use super::{
     operands::{Selected, Selector, compare, scope_selector, shown, trigger_boolean},
     saved_event_targets::Reader,
     variables::{TEMP_WRITERS, Temps, Value},
-    world::{CHARACTER_FLAGS, NULL_STATE, World, table},
+    world::{CHARACTER_FLAGS, NULL_STATE, TemplateRef, World, table},
 };
 use crate::{
     character_scope::TraitNames,
@@ -117,7 +117,7 @@ pub(super) enum Child<'t> {
     Coded(u32, String),
     Scope(Parsed),
     Count(Count),
-    Scripted(&'t Template),
+    Scripted(TemplateRef<'t>),
 }
 
 struct LoadNames<'n> {
@@ -364,7 +364,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
                 count.describe()
             ))),
             Child::Count(count) => self.count(count, item, scopes),
-            Child::Scripted(template) => self.scripted(template, item, scopes),
+            Child::Scripted(template) => self.scripted(&template, item, scopes),
         }
     }
 
@@ -757,6 +757,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
         };
         let count = |keyword: &[u8]| self.count_kind(&name, keyword);
         let keyword = item.keyword();
+        let lookup_err = RefCell::new(None);
         let Dispatched {
             dispatch,
             unless_scope,
@@ -769,16 +770,12 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             },
             scope,
             count,
-            |text| {
-                self.world
-                    .triggers
-                    .ok()
-                    .and_then(|triggers| match triggers.scripted.lookup(text) {
-                        content_reader_script::scripted_trigger_grammar::Lookup::Template(template) => {
-                            Some(template)
-                        }
-                        content_reader_script::scripted_trigger_grammar::Lookup::Missing => None,
-                    })
+            |text| match self.world.lookup_scripted_trigger(text) {
+                Ok(found) => found,
+                Err(why) => {
+                    *lookup_err.borrow_mut() = Some(why);
+                    None
+                }
             },
         )?;
         if let Some(why) = unless_scope {
@@ -793,8 +790,11 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             Dispatch::Count(count) => Some(Child::Count(count)),
             Dispatch::Scripted(template) => Some(Child::Scripted(template)),
             Dispatch::Absent => {
-                self.world.triggers.map_err(|why| {
-                    Failure::from(why).context(|why| format!("trigger {name}: {why}"))
+                if let Some(why) = lookup_err.into_inner() {
+                    return Err(why.context(|why| format!("trigger {name}: {why}")));
+                }
+                self.world.check_triggers_available().map_err(|why| {
+                    why.context(|why| format!("trigger {name}: {why}"))
                 })?;
                 None
             }
@@ -802,13 +802,20 @@ impl<'e, 'a> Evaluator<'e, 'a> {
     }
 
     fn count_kind(&self, name: &str, keyword: &[u8]) -> Result<Option<Count>, Failure> {
+        if let Ok(Some(counts)) = self.world.count_trigger_names()
+            && counts.resources_gap.is_none()
+            && !counts.resources.is_empty()
+            && matches!(counts.count_kind(keyword), Ok(None))
+        {
+            return Ok(None);
+        }
         let Some(id) = self.world.token_of(keyword).map_err(|why| why.context(|why| format!(
                 "whether trigger {name} is a token (count lookups are keyed by token ID) is unknown: {why}"
             )))?
         else {
             return Ok(None);
         };
-        let counts = self.world.triggers.map_err(Failure::from)?.counts.as_ref().ok_or_else(|| -> Failure {
+        let counts = self.world.count_trigger_names()?.ok_or_else(|| -> Failure {
             format!(
                 "whether trigger {name} names a building or an ideology is unknown: the content's building and ideology databases are not loaded"
             ).into()

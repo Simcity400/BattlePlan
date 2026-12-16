@@ -33,6 +33,7 @@ pub type Seen = (Choice, Option<Arc<Vision>>);
 pub trait Build: Send + Sync + 'static {
     type Product: Send + Sync + 'static;
     fn exact_columns(&self) -> &[TableId] { &[] }
+    fn lagging(&self) -> bool { false }
     fn row_tables(&self, _view: &crate::layers::View) -> Vec<TableId> { Vec::new() }
     fn hold_picture(&self) -> bool { false }
     fn tables(&self) -> Option<Tables>;
@@ -144,6 +145,7 @@ fn add(sums: &mut Vec<(&'static str, u64)>, name: &'static str, value: u64) {
 
 struct State<P> {
     name: &'static str,
+    lagging: bool,
     source: Option<(RowsFrom, Recording)>,
     seen: Option<Seen>,
     generation: u64,
@@ -154,6 +156,7 @@ struct State<P> {
     reader: Option<Arc<views::Reader>>,
     built: PublishedSlot<Option<Arc<Built<P>>>>,
     tables: Vec<TableId>,
+    widened: Vec<TableId>,
     builds: Builds,
     seen_hour: Option<Hour>,
     settled: Option<(Hour, u64)>,
@@ -196,11 +199,64 @@ pub struct Rebuilt<P> {
     timed: bool,
 }
 
+const REBUILT_LEXICAL_LITERAL: u64 =
+    replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+const REBUILT_VARIANT_COLS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+    "equipment_token",
+    "creator_link",
+    "origin_link",
+    "append_variant_name",
+    "obsolete",
+    "classifier_flags",
+    "mission_mask",
+    "display_name",
+    "variant_name",
+    "explicit_entity",
+    "archetype_token",
+]);
+const REBUILT_CLOCK_COLS: u64 =
+    replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed", "seed"]);
+const REBUILT_NAVAL_COMBAT_SHIP_COLS: u64 =
+    replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
+        "ship",
+        "state",
+        "member_source",
+        "group_index",
+        "member_index",
+        "live_ship",
+        "live_convoy",
+        "strength",
+        "maximum_hit_points",
+        "formation_flags",
+        "detection_state",
+    ]);
+
+fn rebuilt_needs(tables: &[TableId], widened: &[TableId]) -> Vec<Need> {
+    tables
+        .iter()
+        .copied()
+        .map(|table| {
+            if widened.contains(&table) {
+                return Need::every(table);
+            }
+            match table {
+                TableId::LexicalTokens => Need::columns(table, REBUILT_LEXICAL_LITERAL),
+                TableId::VariantDefinitions => Need::columns(table, REBUILT_VARIANT_COLS),
+                TableId::Clock => Need::columns(table, REBUILT_CLOCK_COLS),
+                TableId::NavalCombatShips => Need::columns(table, REBUILT_NAVAL_COMBAT_SHIP_COLS),
+                _ => Need::every(table),
+            }
+        })
+        .collect()
+}
+
 impl<P: Send + Sync + 'static> Rebuilt<P> {
     pub fn new<B: Build<Product = P>>(name: &'static str, build: Arc<B>, tables: &[TableId], timed: bool) -> io::Result<Self> {
+        let lagging = build.lagging();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 name,
+                lagging,
                 source: None,
                 seen: None,
                 generation: 0,
@@ -217,6 +273,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
                     }
                     tables
                 },
+                widened: Vec::new(),
                 builds: Builds::default(),
                 seen_hour: None,
                 settled: None,
@@ -262,9 +319,13 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
 
     pub fn set_views(&self, store: &views::Store) {
         let mut state = self.shared.lock();
-        let needs: Vec<Need> = state.tables.iter().copied().map(Need::every).collect();
+        let needs = rebuilt_needs(&state.tables, &state.widened);
         if state.refused.is_none() {
-            state.reader = Some(Arc::new(store.reader(self.name, &needs)));
+            let reader = store.reader(self.name, &needs);
+            if state.lagging {
+                reader.set_lagging(true);
+            }
+            state.reader = Some(Arc::new(reader));
             state.awaiting = state.tables.clone();
         }
         state.views = Some(store.handle());
@@ -324,7 +385,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         state.tables.sort_unstable_by_key(|table| table.index());
         state.tables.dedup();
         if let Some(reader) = row_reader(&mut state, &self.shared.built) {
-            reader.declare_only(&state.tables);
+            reader.declare_only_needs(&rebuilt_needs(&state.tables, &state.widened));
         }
         self.shared.wake.notify_all();
     }
@@ -539,8 +600,12 @@ fn refuse<P>(shared: &Shared<P>, state: &mut State<P>, why: String) {
 fn row_reader<P>(state: &mut State<P>, built: &Condvar) -> Option<Arc<views::Reader>> {
     if state.reader.is_none() {
         let store = state.views.as_ref()?;
-        let needs: Vec<Need> = state.tables.iter().copied().map(Need::every).collect();
-        state.reader = Some(Arc::new(store.reader(state.name, &needs)));
+        let needs = rebuilt_needs(&state.tables, &state.widened);
+        let reader = store.reader(state.name, &needs);
+        if state.lagging {
+            reader.set_lagging(true);
+        }
+        state.reader = Some(Arc::new(reader));
         state.awaiting = state.tables.clone();
         built.notify_all();
     }
@@ -638,13 +703,18 @@ fn work<B: Build>(shared: &Shared<B::Product>, build: &B, rules: &Rules) {
                 shared.notify_product(&state);
                 continue;
             }
+            for &table in &missed {
+                if state.tables.contains(&table) && !state.widened.contains(&table) {
+                    state.widened.push(table);
+                }
+            }
             state.tables.extend(missed.iter().copied());
             state.tables.sort_unstable_by_key(|table| table.index());
             state.tables.dedup();
             state.awaiting = missed;
             state.builds.discovered += 1;
             state.generation += 1;
-            reader.declare_only(&state.tables);
+            reader.declare_only_needs(&rebuilt_needs(&state.tables, &state.widened));
             drop(state);
             shared.built.notify_all();
             continue;

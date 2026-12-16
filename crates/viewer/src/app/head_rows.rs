@@ -15,6 +15,9 @@ pub(crate) type Head<'a> = Option<&'a Views>;
 
 const PACE: Pace = Pace::Step;
 
+const CLOCK_SPEED: u64 = replay_data::rows::mask::<replay_data::rows::ClockRow>(&["speed"]);
+const SIMULATION_DLC_MASK: u64 = replay_data::rows::mask::<replay_data::rows::SimulationFeatureRow>(&["dlc_mask"]);
+
 const CLICKS: &[TableId] = &[
     TableId::Provinces,
     TableId::States,
@@ -117,7 +120,7 @@ impl Default for HeadRows {
             learned: Vec::new(),
             click_at: None,
             walk: AtHead::new("walk figure", &[], PACE).keeps_its_answer(),
-            map: AtHead::new("clock and picker", &[TableId::Clock, TableId::SimulationFeatures], PACE).keeps_its_answer(),
+            map: AtHead::with("clock and picker", &[Need::columns(TableId::Clock, CLOCK_SPEED), Need::columns(TableId::SimulationFeatures, SIMULATION_DLC_MASK)], PACE).keeps_its_answer(),
             find: AtHead::new("find view", &[], PACE).keeps_its_answer(),
             cursor: AtHead::new("order cursor", &[], PACE).keeps_its_answer(),
             order: AtHead::new("unit order", &[TableId::LandUnitOrder, TableId::LocalPlayer, TableId::CountryLinks], PACE).keeps_its_answer(),

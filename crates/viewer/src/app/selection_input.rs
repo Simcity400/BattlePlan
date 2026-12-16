@@ -311,6 +311,9 @@ impl super::Viewer {
     pub(super) fn model_at(&mut self, document: &Document, point: [f32; 2], click: bool) -> Result<Option<Picked>, &'static str> {
         use viewer_map_modes::map_mode::{MapMode, Stock};
         let Some(scene) = self.scene.as_ref() else { return Ok(None) };
+        if !scene.unit_history.has_land_figures() {
+            return Ok(None);
+        }
         let strategic = matches!(self.shown_mode(), MapMode::Stock(Stock::StrategicAir | Stock::StrategicNavy));
         let Some(view) = self.last_view.as_ref() else { return Ok(None) };
         let screen = point.map(|value| value * view.ui_scale);
@@ -325,12 +328,12 @@ impl super::Viewer {
         let Some(side) = self.playhead_map.as_mut().filter(|side| side.on_screen().is_some()) else { return Ok(None) };
         let ours = side.products().ours;
         let divisions = if click {
-            side.pick_divisions().clone()
+            side.pick_divisions()
         } else {
             let Some(divisions) = side.try_pick_divisions() else {
                 return Ok(None);
             };
-            divisions.clone()
+            divisions
         };
         let library = document.content.unit_models.library();
         let pass = scene.unit_pass();

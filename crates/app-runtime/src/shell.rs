@@ -962,7 +962,8 @@ struct Routing {
 
 #[derive(Default)]
 struct LiveLaneState {
-    active: bool,
+    active: usize,
+    running_pages: Vec<u64>,
     clock_hour: i32,
     clock_speed: f64,
     ema_sec: f64,
@@ -1058,6 +1059,7 @@ pub struct Shell {
     watcher: Option<crate::watch::Watcher>,
     shared_known: SharedKnown,
     header_reads: Vec<Option<usize>>,
+    header_measures: Vec<Option<String>>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_theme_rev: u64,
@@ -1122,6 +1124,7 @@ pub struct Shell {
     live_walked: Arc<LiveLane>,
     live_windows: Arc<LiveLane>,
     tab_prewarm: TabPrewarm,
+    refresh_idle_since: Option<std::time::Instant>,
     art_held: Option<(RecordingId, f64)>,
     art_told: Option<u64>,
     unconfirmed: BTreeMap<Doc, String>,
@@ -1513,7 +1516,7 @@ impl Shell {
         }
         let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
         let wake_pool = Arc::clone(&wake);
-        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 4);
+        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 6);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
             let projector = dashboard_engine::projector(crate::dashboard::projection_threads(), Arc::clone(&wake)).map_err(|error| error.to_string())?;
@@ -1528,6 +1531,7 @@ impl Shell {
         let initial_analytics = resumed_location.unwrap_or_else(|| app.location()) == Location::Analytics;
         let launch_target = overrides.launch.as_ref().or_else(|| resumed.as_ref().map(|(launch, _)| launch));
         crate::native::show_hidden(app.settings().value().show_hidden);
+        recording_facts::set_cache_dir(folders.content_cache.clone());
         for effect in effects {
             match effect {
                 AppEffect::Library(LibraryEffect::List { token, folder }) => {
@@ -1860,6 +1864,7 @@ impl Shell {
             live_walked: Arc::default(),
             live_windows: Arc::default(),
             tab_prewarm: TabPrewarm::default(),
+            refresh_idle_since: None,
             art_held: None,
             art_told: None,
             unconfirmed: BTreeMap::new(),
@@ -1893,6 +1898,7 @@ impl Shell {
             watch_failed: None,
             countries_requests: 0,
             header_reads: Vec::new(),
+            header_measures: Vec::new(),
             chrome_art: BTreeMap::new(),
             header_shield: crate::shield_flag::HeaderShield::default(),
             releases: Vec::new(),
@@ -2481,7 +2487,7 @@ impl Shell {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
-        if self.dashboard.turning() || self.chrome.moving() {
+        if self.dashboard.patched || self.dashboard.turning() || self.chrome.moving() {
             self.gpu_recycle.park_ready((gpu, cache));
             self.redraw = true;
             return None;
@@ -2754,6 +2760,9 @@ impl Shell {
     }
 
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
+        if !input.events.is_empty() {
+            self.refresh_idle_since = None;
+        }
         self.passes.begin();
         let _in = InFrame::enter();
         let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
@@ -2912,8 +2921,30 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
-        if !self.map.loading() && !self.analytics_refreshes.is_empty() && matches!(self.app.export().state(), app_state::export::Exporting::Idle) {
-            self.start_next_refresh();
+        if !self.analytics_refreshes.is_empty() {
+            let idle_for_refresh = self.first_frame_drawn
+                && !self.map.loading()
+                && !self.map.showing().is_some_and(|s| matches!(s.shown, Some((_, _, true))))
+                && !self.first_pictures_pending()
+                && self.opening.is_empty()
+                && !self.dashboard.turning()
+                && matches!(self.app.export().state(), app_state::export::Exporting::Idle)
+                && self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+                && self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+                && self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0;
+            if idle_for_refresh {
+                let now = std::time::Instant::now();
+                let since = *self.refresh_idle_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= std::time::Duration::from_secs(4) {
+                    self.start_next_refresh();
+                } else {
+                    self.due_for("updating recording", 0.5);
+                }
+            } else {
+                self.refresh_idle_since = None;
+            }
+        } else {
+            self.refresh_idle_since = None;
         }
         if self.opening.values().any(|entry| entry.latest.is_some()) || !self.analytics_refreshes.is_empty() {
             self.due_for("updating recording", 0.05);
@@ -3092,13 +3123,9 @@ impl Shell {
                         self.caches_releasing.insert(ptr);
                         let branch_id = branch.id;
                         let reader_bg = Arc::clone(&reader);
-                        let keep_caches = self.keep_shared_caches;
                         self.pool.run(
                             move || {
                                 let presets = reader_bg.idea_presets(branch_id);
-                                if !keep_caches {
-                                    reader_bg.release_content_caches();
-                                }
                                 Done::IdeaPresets { key, presets }
                             },
                             move |_| Done::IdeaPresets { key, presets: Vec::new() },
@@ -4676,29 +4703,42 @@ impl Shell {
                     entry.items.retain(|(_, r)| entry.wanted.wants(r));
                 }
                 state.queue.retain(|e| !e.items.is_empty());
-                if state.active {
+                let can_spawn = state.active == 0
+                    || (state.active < 2 && !state.queue.is_empty() && state.running_pages.iter().all(|&g| g != generation));
+                if !can_spawn {
                     false
                 } else {
-                    state.active = true;
+                    state.active += 1;
                     true
                 }
             };
             if spawn {
-                struct ClearActive(Option<Arc<LiveLane>>);
+                struct ClearActive(Option<Arc<LiveLane>>, Option<u64>);
                 impl Drop for ClearActive {
                     fn drop(&mut self) {
                         if let Some(lane) = self.0.take() {
-                            lane.state.lock().unwrap_or_else(PoisonError::into_inner).active = false;
+                            let mut st = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.active = st.active.saturating_sub(1);
+                            if let Some(pg) = self.1.take()
+                                && let Some(pos) = st.running_pages.iter().position(|&g| g == pg)
+                            {
+                                st.running_pages.swap_remove(pos);
+                            }
                         }
                     }
                 }
-                let mut guard = ClearActive(Some(Arc::clone(&lane)));
+                let mut guard = ClearActive(Some(Arc::clone(&lane)), None);
                 self.pool.run_each(lane_name.to_owned(), move |emit| {
                     let guard = &mut guard;
                     loop {
                         let (next, refused) = {
                             let mut held = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                             let state = &mut *held;
+                            if let Some(pg) = guard.1.take()
+                                && let Some(pos) = state.running_pages.iter().position(|&g| g == pg)
+                            {
+                                state.running_pages.swap_remove(pos);
+                            }
                             let playing = state.clock_speed > 0.0;
                             let mut refused: Vec<(u64, u64, Vec<dashboard_engine::Request>)> = Vec::new();
                             for entry in &mut state.queue {
@@ -4719,14 +4759,17 @@ impl Shell {
                             let queued: Vec<dashboard_engine::cadence::Queued> = state.queue.iter().map(|e| dashboard_engine::cadence::Queued { paused: e.req_gen == 0, page: e.page_gen, generation: e.req_gen, hour: e.hour }).collect();
                             let next = dashboard_engine::cadence::next_read(&queued, state.clock_hour, state.clock_speed, state.ema_sec).map(|i| state.queue.swap_remove(i));
                             match &next {
-                                Some(next) if playing => {
-                                    for (_, request) in &next.items {
-                                        state.reads.read(next.page_gen, request);
+                                Some(next) => {
+                                    state.running_pages.push(next.page_gen);
+                                    guard.1 = Some(next.page_gen);
+                                    if playing {
+                                        for (_, request) in &next.items {
+                                            state.reads.read(next.page_gen, request);
+                                        }
                                     }
                                 }
-                                Some(_) => {}
                                 None => {
-                                    state.active = false;
+                                    state.active = state.active.saturating_sub(1);
                                     guard.0 = None;
                                 }
                             }
@@ -4973,7 +5016,44 @@ impl Shell {
         };
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").3);
         let header_reads = self.header_reads(&placements);
-        if self.dashboard.holds(&shown) && header_reads == self.header_reads {
+        let held_layout = self.dashboard.holds(&shown);
+        let mut same_headers = header_reads == self.header_reads;
+        if held_layout && !same_headers {
+            let measures: Vec<Option<String>> = placements
+                .iter()
+                .map(|placement| {
+                    let (spec, _) = crate::catalogue::header_rows(&placement.view)?;
+                    let choices = spec.kind.choices()?;
+                    let read = match self.dashboard.side(placement.id, choices.dataset) {
+                        Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
+                        _ => None,
+                    };
+                    let listed = read.as_ref().map(|state| views::choices::listed(choices, state)).unwrap_or_default();
+                    let name_of = |key: &str| listed.iter().find(|row| row.key == key).map(|row| row.label.clone());
+                    let unset = matches!(spec.kind, views::OptionKind::Row(_)) && !matches!(placement.options.get(spec.name), Some(app_state::layout::OptionValue::Row(Some(_))));
+                    let country = self.dashboard.shown().and_then(|held| held.effective_options.get(&placement.id)).and_then(|options| {
+                        options.values().find_map(|value| match value {
+                            app_state::layout::OptionValue::Country(Some(tag)) => Some(tag.clone()),
+                            _ => None,
+                        })
+                    });
+                    let followed = match (unset, choices.unset, country, read.as_ref()) {
+                        (true, views::Unset::Follow(follow), Some(tag), Some(state)) => match follow(&tag, state) {
+                            Ok(views::Followed::Row(key)) => name_of(&key),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let shown = self.dashboard.lanes_shown(placement.id);
+                    followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown))
+                })
+                .collect();
+            if measures == self.header_measures {
+                self.header_reads = header_reads.clone();
+                same_headers = true;
+            }
+        }
+        if held_layout && same_headers {
             self.dashboard.show_held(rects, area, arrangement.height * ppp, &mut self.renderer);
         } else {
             let source = |placement: &app_state::layout::Placement| sources.get(&self.app.role_for(placement.reads));
@@ -5004,9 +5084,16 @@ impl Shell {
                 presentation.expand_key = None;
                 presentation.views = None;
             }
+            let mut header_measures: Vec<Option<String>> = Vec::with_capacity(placements.len());
             for placement in placements.iter() {
-                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
-                let Some(choices) = spec.kind.choices() else { continue };
+                let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else {
+                    header_measures.push(None);
+                    continue;
+                };
+                let Some(choices) = spec.kind.choices() else {
+                    header_measures.push(None);
+                    continue;
+                };
                 let read = match self.dashboard.side(placement.id, choices.dataset) {
                     Some(views::Side::Read(state)) if state.missing.is_none() => Some(state),
                     _ => None,
@@ -5027,11 +5114,13 @@ impl Shell {
                 };
                 let shown = self.dashboard.lanes_shown(placement.id);
                 let label = followed.or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, name_of, shown));
+                header_measures.push(label.clone());
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
                     presentation.measure = label;
                 }
             }
             self.header_reads = header_reads;
+            self.header_measures = header_measures;
             for placement in placements.iter() {
                 let app_state::layout::Reads::Role(other) = placement.reads else { continue };
                 let Some(track) = compared.iter().find(|track| track.role == other && other != role) else { continue };
@@ -5072,7 +5161,16 @@ impl Shell {
         let reduced = self.look.reduced;
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let fades = if dt > 0.0 && !reduced { scene_controls::runtime::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let max_passes = if self.first_frame_drawn { 1 } else { 3 };
+        let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+        let discrete_settle = self.first_frame_drawn && !clock.playing && !scrubbing;
+        let discrete_deadline = discrete_settle.then(|| std::time::Instant::now() + std::time::Duration::from_millis(45));
+        let max_passes = if !self.first_frame_drawn {
+            3
+        } else if discrete_settle {
+            2
+        } else {
+            1
+        };
         for pass in 0..max_passes {
             let mut waits: Vec<u64> = Vec::new();
             if let Some(mut asks) = self.dashboard.asks(&clock) {
@@ -5118,6 +5216,9 @@ impl Shell {
                     self.answer_wait.unwrap_or_else(|| {
                         if clock.playing {
                             std::time::Duration::from_millis(5)
+                        } else if let Some(deadline) = discrete_deadline {
+                            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                            if pass > 0 { rem.max(std::time::Duration::from_millis(6)) } else { rem }
                         } else if cold_turn {
                             std::time::Duration::from_millis(12)
                         } else {
@@ -5125,7 +5226,13 @@ impl Shell {
                         }
                     })
                 };
-                self.answered_in_frame(&waits, budget);
+                if !budget.is_zero() {
+                    self.answered_in_frame(&waits, budget);
+                }
+            }
+            {
+                let queue = self.gpu.queue().clone();
+                self.art.register(&mut self.renderer, &queue);
             }
             let collected = self.collected();
             let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details()).collecting(&collected);
@@ -5133,7 +5240,7 @@ impl Shell {
             if pass == 0 {
                 self.passes.end(Pass::Dashboard);
             }
-            let budget = if !self.first_frame_drawn {
+            let budget = if !self.first_frame_drawn || discrete_settle {
                 u64::MAX
             } else {
                 crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns())
@@ -5144,7 +5251,15 @@ impl Shell {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 break;
             }
-            if self.first_frame_drawn || self.held_pool.is_some() || !self.first_pictures_pending() {
+            if self.first_frame_drawn {
+                let more_time = discrete_deadline.is_some_and(|d| std::time::Instant::now() < d);
+                if !self.first_pictures_pending() {
+                    break;
+                }
+                if !more_time && !(pass == 0 && discrete_settle) {
+                    break;
+                }
+            } else if self.held_pool.is_some() || !self.first_pictures_pending() {
                 break;
             }
         }
@@ -5185,9 +5300,9 @@ impl Shell {
             && self.analytics_refreshes.is_empty()
             && self.held_pool.is_none()
             && (self.tab_prewarm.in_flight.is_some() || self.pool.in_flight() == 0)
-            && !self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active
-            && !self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active
-            && !self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active;
+            && self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+            && self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+            && self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0;
         if !idle_ok {
             self.tab_prewarm.cancel();
             self.tab_prewarm.settled_since = None;
@@ -8260,7 +8375,11 @@ impl Shell {
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = io::refresh_analytics(&path, &reader, &joins, &control, on_waiting);
+            let result = job_priority::confined(|| {
+                job_priority::background_thread();
+                job_priority::lowest_thread();
+                io::refresh_analytics(&path, &reader, &joins, &control, on_waiting)
+            });
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });

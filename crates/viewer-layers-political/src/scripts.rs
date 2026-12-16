@@ -61,6 +61,33 @@ impl Clock {
     }
 }
 
+static RAIDS_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
+static MUSIC_LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
+
+fn raids_learned() -> Vec<Need> {
+    RAIDS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+fn music_learned() -> Vec<Need> {
+    MUSIC_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+fn remember_raids_learned(missed: &[(TableId, u64)]) {
+    if missed.is_empty() {
+        return;
+    }
+    let mut held = RAIDS_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined(&mut held, missed.iter().copied());
+}
+
+fn remember_music_learned(missed: &[(TableId, u64)]) {
+    if missed.is_empty() {
+        return;
+    }
+    let mut held = MUSIC_LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined(&mut held, missed.iter().copied());
+}
+
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
     for (table, fields) in missed {
         match needs.iter_mut().find(|need| need.table == table) {
@@ -133,14 +160,31 @@ struct Job {
     independent: bool,
 }
 
+struct WaitJob {
+    reader: Arc<ViewReader>,
+    seen_pub: u64,
+    choice: perspective::Choice,
+    content: Held,
+    raids: bool,
+    music: bool,
+    whole: bool,
+    revision: u64,
+    shown: (bool, bool),
+    viewer: Option<Option<u32>>,
+    campaign: bool,
+    independent: bool,
+}
+
 enum Work {
     Evaluate(Box<Job>),
+    WaitAndEvaluate(Box<WaitJob>),
     Free(Box<dyn Send>),
 }
 
 struct Done {
     product: Option<Product>,
-    missed: Missed,
+    missed_raids: Missed,
+    missed_music: Missed,
     ns: u64,
     request: Request,
     independent: bool,
@@ -179,23 +223,53 @@ impl Open {
             for work in receive {
                 let mut job = match work {
                     Work::Evaluate(job) => job,
+                    Work::WaitAndEvaluate(wait) => {
+                        let next_pub = wait.reader.wait_newer(wait.seen_pub, Duration::from_millis(250));
+                        let Some((frame, _, seek, schema)) = (next_pub != wait.seen_pub)
+                            .then(|| wait.reader.newest_seek_with_schema())
+                            .flatten()
+                        else {
+                            let stale = Request { revision: 0, seek: 0, schema: 0, shown: wait.shown };
+                            if send.send(Done { product: None, missed_raids: Missed::new(), missed_music: Missed::new(), ns: 0, request: stale, independent: wait.independent }).is_err() {
+                                return;
+                            }
+                            progress();
+                            continue;
+                        };
+                        Box::new(Job {
+                            frame,
+                            choice: wait.choice,
+                            content: wait.content,
+                            raids: wait.raids,
+                            music: wait.music,
+                            whole: wait.whole,
+                            request: Request { revision: wait.revision, seek, schema, shown: wait.shown },
+                            viewer: wait.viewer,
+                            campaign: wait.campaign,
+                            independent: wait.independent,
+                        })
+                    }
                     Work::Free(held) => {
                         drop(held);
                         continue;
                     }
                 };
                 let started = Instant::now();
-                let mut missed = Missed::new();
+                let mut missed_raids = Missed::new();
+                let mut missed_music = Missed::new();
                 if job.campaign {
                     views.require_script_variables(Arc::make_mut(&mut job.frame));
                 }
                 let tables = job.content.tables;
                 let product = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine_executable::executable_tables::scope(tables, || evaluating.evaluate(&job, &mut missed))
+                    engine_executable::executable_tables::scope(tables, || {
+                        evaluating.evaluate(&job, &mut missed_raids, &mut missed_music)
+                    })
                 }));
                 let product = product.unwrap_or_else(|_| {
                     evaluating.failed(&job);
-                    missed.clear();
+                    missed_raids.clear();
+                    missed_music.clear();
                     Some(Product {
                         raids: Some(Arc::new(RaidIcons { report: RaidReport { worker_failed: true, ..Default::default() }, ..Default::default() })),
                         notes: None,
@@ -209,7 +283,7 @@ impl Open {
                 });
                 let (request, independent, ns) = (job.request, job.independent, started.elapsed().as_nanos() as u64);
                 drop(job);
-                if send.send(Done { product, missed, ns, request, independent }).is_err() {
+                if send.send(Done { product, missed_raids, missed_music, ns, request, independent }).is_err() {
                     return;
                 }
                 progress();
@@ -256,6 +330,7 @@ struct Evaluating {
     memo: Memo,
     kept: Option<map_products::music_inputs::Kept>,
     failed: Option<u64>,
+    name_indexes: dashboard_text::triggers::world::NameIndexes,
 }
 
 struct Memo(map_products::music_inputs::Memo);
@@ -273,22 +348,22 @@ impl Evaluating {
         self.failed = Some(job.request.seek);
     }
 
-    fn evaluate(&mut self, job: &Job, missed: &mut Missed) -> Option<Product> {
+    fn evaluate(&mut self, job: &Job, missed_raids: &mut Missed, missed_music: &mut Missed) -> Option<Product> {
         let frame: &DecodedFrame = &job.frame;
         let ours = if job.viewer == Some(None) {
             Err("the map's vision did not resolve a viewing country".to_owned())
         } else {
-            learning(missed, || ours(frame, &job.choice)).map_err(|error| error.to_string())
+            learning(missed_raids, || ours(frame, &job.choice)).map_err(|error| error.to_string())
         };
         let viewer = ours.as_ref().ok().copied().or(job.viewer.flatten());
-        let music = if job.music { self.music(job, ours.clone(), missed) } else { None };
+        let music = if job.music { self.music(job, ours.clone(), missed_music) } else { None };
         let (raids, notes, complete) = if job.raids {
-            self.raids(job, ours, missed)
+            self.raids(job, ours, missed_raids)
         } else {
             self.chain = None;
             (None, None, true)
         };
-        if !missed.is_empty() {
+        if !missed_raids.is_empty() || !missed_music.is_empty() {
             return None;
         }
         Some(Product { raids, notes, music, hour: frame.hour, complete, request: job.request, viewer, music_evaluated: job.music })
@@ -302,7 +377,7 @@ impl Evaluating {
             return None;
         };
         let (chances, kept) = learning(missed, || {
-            let world = World::read(frame, job.content.triggers.facts());
+            let world = World::read(frame, job.content.triggers.facts()).with_name_indexes(&self.name_indexes);
             self.memo.0.chances_kept(frame, audio, ours, &world)
         });
         if !missed.is_empty() {
@@ -338,7 +413,7 @@ impl Evaluating {
         if restart {
             self.chain = Some(Chain { request: job.request, content: Arc::downgrade(assets), country: job.choice.country.clone(), hour: frame.hour, cycle: Cycle::new(frame.branch, ours), icons: IconCache::default() });
         }
-        let world = match learning(missed, || World::new(frame, assets.trigger_content.facts())) {
+        let world = match learning(missed, || World::new(frame, assets.trigger_content.facts()).map(|w| w.with_name_indexes(&self.name_indexes))) {
             Ok(world) => world,
             Err(reason) => {
                 if job.independent {
@@ -429,7 +504,9 @@ pub struct Scripts {
     views: Option<Views>,
     shown: (bool, bool),
     choice: perspective::Choice,
+    base_needs: Vec<Need>,
     needs: Vec<Need>,
+    use_learned: bool,
     open: Option<Open>,
     product: Option<Landed<Product>>,
     policy: OrdersPolicy,
@@ -515,15 +592,11 @@ impl Scripts {
 
     pub fn new(held: Held) -> Self {
         use replay_data::rows::{
-            BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow,
+            BuildingRow, CountryBuildingResourceRow, LexicalTokenRow, ProjectRow,
             ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
         };
         let mut needs = Vec::new();
         joined(&mut needs, [
-            (TableId::Countries, u64::MAX),
-            (TableId::CountryLinks, u64::MAX),
-            (TableId::Provinces, u64::MAX),
-            (TableId::States, u64::MAX),
             (TableId::LocalPlayer, u64::MAX),
             (TableId::RaidPathDistances, u64::MAX),
             (TableId::RaidCountries, u64::MAX),
@@ -532,62 +605,46 @@ impl Scripts {
             (TableId::Raids, u64::MAX),
             (TableId::RaidPlayerAllowedTypes, u64::MAX),
             (TableId::RaidTargets, u64::MAX),
+            (TableId::RaidCooldowns, u64::MAX),
             (TableId::RaidAirSites, u64::MAX),
-            (TableId::ScriptVariables, u64::MAX),
-            (TableId::ScriptVariableNames, u64::MAX),
-            (TableId::ScriptFlags, u64::MAX),
-            (TableId::Politics, u64::MAX),
-            (TableId::PoliticalParties, u64::MAX),
-            (TableId::CountryAppearance, u64::MAX),
             (TableId::CountryCommandPower, u64::MAX),
-            (TableId::CountryCounterInputs, u64::MAX),
-            (TableId::CountryStabilityInputs, u64::MAX),
-            (TableId::FactionMembers, u64::MAX),
-            (TableId::GlobalSavedEventTargets, u64::MAX),
-            (TableId::CountryWars, u64::MAX),
-            (TableId::CountryCivilWars, u64::MAX),
-            (TableId::WarRelations, u64::MAX),
-            (TableId::Subjects, u64::MAX),
-            (TableId::LexicalTokens, u64::MAX),
-            (TableId::UnitLeaders, u64::MAX),
+            (TableId::Nukes, u64::MAX),
             (TableId::CompletedFocuses, u64::MAX),
-            (TableId::ModifierDefinitions, u64::MAX),
-            (TableId::AdvisorTokens, u64::MAX),
-            (TableId::ReservedCountryNaming, u64::MAX),
-            (TableId::ActiveIdeas, u64::MAX),
+            (TableId::ScriptFlags, u64::MAX),
+            (TableId::GlobalSavedEventTargets, u64::MAX),
+            (TableId::FactionMembers, u64::MAX),
             (TableId::ResourceDefinitions, u64::MAX),
             (TableId::StateDynamicModifiers, u64::MAX),
-            (TableId::ProvinceBuildings, u64::MAX),
+            (TableId::WarRelations, u64::MAX),
             (TableId::StateResourceInputs, u64::MAX),
             (TableId::StateResources, u64::MAX),
             (TableId::SliceReads, u64::MAX),
+            (TableId::ScriptVariables, u64::MAX),
+            (TableId::ScriptVariableNames, u64::MAX),
+            (TableId::LexicalTokens, mask::<LexicalTokenRow>(&["literal"])),
             (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
             (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
             (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
-            (TableId::DivisionEquipment, mask::<DivisionEquipmentRow>(&["variant_handle", "amount_raw"])),
-            (TableId::WingEquipment, u64::MAX),
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
-            (TableId::Nukes, u64::MAX),
-            (TableId::RaidCooldowns, u64::MAX),
-            (TableId::Divisions, u64::MAX),
-            (TableId::AirBases, u64::MAX),
-            (TableId::AirWings, u64::MAX),
-            (TableId::VariantDefinitions, u64::MAX),
             (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
             (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
         ]);
-        Self::with(held, needs)
+        let mut scripts = Self::with(held, needs);
+        scripts.use_learned = true;
+        scripts
     }
 
     pub fn with(content: Held, mut needs: Vec<Need>) -> Self {
         joined(&mut needs, CORE.iter().map(|&table| (table, 0)));
-        joined(&mut needs, [(TableId::Clock, u64::MAX)]);
+        joined(&mut needs, [(TableId::Clock, replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed", "seed"]))]);
         Self {
             content,
             views: None,
             shown: (false, false),
             choice: perspective::Choice::default(),
+            base_needs: needs.clone(),
             needs,
+            use_learned: false,
             open: None,
             product: None,
             policy: OrdersPolicy::Bounded,
@@ -700,15 +757,33 @@ impl Scripts {
         }
     }
 
+    fn sync_needs_for_shown(&mut self) {
+        if !self.use_learned {
+            return;
+        }
+        let mut next = self.base_needs.clone();
+        if self.shown.0 {
+            joined(&mut next, raids_learned().into_iter().map(|need| (need.table, need.columns)));
+        }
+        if self.shown.1 {
+            joined(&mut next, music_learned().into_iter().map(|need| (need.table, need.columns)));
+        }
+        self.needs = next;
+    }
+
     fn open_worker(&mut self) -> io::Result<()> {
         if self.open.is_some() || self.shown == (false, false) {
             return Ok(());
         }
-        let Some(views) = &self.views else { return Ok(()) };
         #[cfg(any(test, feature = "test-support"))]
         if self.fail_worker_start {
             return Err(io::Error::other("fixture refused the Scripts worker"));
         }
+        if self.views.is_none() {
+            return Ok(());
+        }
+        self.sync_needs_for_shown();
+        let views = self.views.as_ref().expect("checked");
         self.open = Some(Open::new(views, &self.needs)?);
         self.stats.opened += 1;
         Ok(())
@@ -744,7 +819,10 @@ impl Scripts {
         let done = done.into_inner();
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
-        joined(&mut self.needs, done.missed);
+        remember_raids_learned(&done.missed_raids);
+        remember_music_learned(&done.missed_music);
+        joined(&mut self.needs, done.missed_raids);
+        joined(&mut self.needs, done.missed_music);
         let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);
         open.see(None);
@@ -918,6 +996,14 @@ impl Layer for Scripts {
         if shown != self.shown {
             self.shown = shown;
             self.show(None);
+            if self.use_learned {
+                self.sync_needs_for_shown();
+                if let Some(open) = &mut self.open {
+                    open.reader.declare_only_needs(&self.needs);
+                    open.see(None);
+                    (open.handed, open.handed_whole) = (false, false);
+                }
+            }
         }
         if shown == (false, false) {
             drop(self.close());
@@ -943,6 +1029,42 @@ impl Layer for Scripts {
         self.asked_at = None;
         if let Some(open) = &mut self.open {
             (open.handed, open.handed_whole) = (false, false);
+        }
+        if self.shown != (false, false) {
+            let can_start = self.open.as_ref().is_some_and(|open| !open.busy);
+            if can_start {
+                let independent = self.policy.may_lag();
+                let seen_pub = self.open.as_ref().expect("checked above").reader.published();
+                let ready_now = self.open.as_ref().expect("checked above").reader.newest_seek_with_schema().is_some_and(|(frame, _, seek, _)| {
+                    Some(frame.hour) == self.applied
+                        && (!independent || seek == self.open.as_ref().expect("checked above").reader.source_seek())
+                });
+                if ready_now {
+                    self.offer(true);
+                } else if self.views.as_ref().is_some_and(Views::is_posting) {
+                    let campaign = self.campaign();
+                    let music = self.music_due(true);
+                    let open = self.open.as_mut().expect("checked above");
+                    let wait = WaitJob {
+                        reader: Arc::clone(&open.reader),
+                        seen_pub,
+                        choice: self.choice.clone(),
+                        content: self.content.clone(),
+                        raids: self.shown.0,
+                        music,
+                        whole: true,
+                        revision: self.epoch,
+                        shown: self.shown,
+                        viewer: self.viewer,
+                        campaign,
+                        independent,
+                    };
+                    if open.jobs.send(Work::WaitAndEvaluate(Box::new(wait))).is_ok() {
+                        (open.busy, open.handed, open.handed_whole) = (true, true, true);
+                        open.evaluating = self.applied;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -978,14 +1100,20 @@ impl Layer for Scripts {
         false
     }
 
-    fn ask(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
+    fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
+        self.ask_settling(mirrors, upstream, Settling::Step { late: false })
+    }
+
+    fn ask_settling(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<bool> {
         if self.shown == (false, false) {
             return Ok(false);
         }
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(!self.policy.may_lag() && self.product.is_none());
+        if self.applied.is_none_or(|hour| !self.made_at(hour)) {
+            self.offer(settling.waits() || self.product.is_none());
+        }
         self.ask_rows();
         Ok(true)
     }
@@ -998,7 +1126,7 @@ impl Layer for Scripts {
         self.resolve_viewer(upstream);
         self.receive();
         if settling.waits() {
-            if !self.policy.may_lag() {
+            if !self.policy.may_lag() && self.applied.is_none_or(|hour| !self.made_at(hour)) {
                 self.offer(true);
             }
             self.catch_up(settling)?;
@@ -1012,7 +1140,7 @@ impl Layer for Scripts {
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        self.ask(mirrors, upstream)?;
+        self.ask_settling(mirrors, upstream, settling)?;
         self.join(mirrors, upstream, settling)
     }
 

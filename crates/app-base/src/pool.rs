@@ -54,7 +54,10 @@ pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 struct Queue<D> {
+    urgent: VecDeque<Task<D>>,
     tasks: VecDeque<Task<D>>,
+    normal_running: usize,
+    normal_limit: usize,
     closed: bool,
 }
 
@@ -81,21 +84,44 @@ pub const BACKGROUND: &str = "a background job";
 
 impl<D: Send + 'static> Pool<D> {
     pub fn new(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
-        let queue = Arc::new((Mutex::new(Queue { tasks: VecDeque::new(), closed: false }), Condvar::new()));
+        let count = threads.max(1);
+        let normal_limit = if count >= 3 { count - 2 } else { count };
+        let queue = Arc::new((
+            Mutex::new(Queue {
+                urgent: VecDeque::new(),
+                tasks: VecDeque::new(),
+                normal_running: 0,
+                normal_limit,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
         let (finished, done) = mpsc::channel();
         let (waiter, ringer) = platform::wait::Waiter::new()?;
-        let mut spawned = Vec::with_capacity(threads);
-        let cpu: Arc<[AtomicU64]> = (0..threads.max(1)).map(|_| AtomicU64::new(0)).collect();
-        for at in 0..threads.max(1) {
+        let mut spawned = Vec::with_capacity(count);
+        let cpu: Arc<[AtomicU64]> = (0..count).map(|_| AtomicU64::new(0)).collect();
+        for at in 0..count {
             let (queue, finished, wake, cpu, ringer) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu), ringer.clone());
             spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).stack_size(FRAME_STACK).spawn(move || {
                 let mut trimmed = std::time::Instant::now();
                 let mut dirty = false;
                 loop {
-                    let task = {
+                    let (task, is_normal) = {
                         let mut guard = queue.0.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Some(task) = guard.tasks.pop_front() {
-                            task
+                        let pop_next = |guard: &mut Queue<D>| -> Option<(Task<D>, bool)> {
+                            if let Some(task) = guard.urgent.pop_front() {
+                                return Some((task, false));
+                            }
+                            if guard.normal_running < guard.normal_limit
+                                && let Some(task) = guard.tasks.pop_front()
+                            {
+                                guard.normal_running += 1;
+                                return Some((task, true));
+                            }
+                            None
+                        };
+                        if let Some(pair) = pop_next(&mut guard) {
+                            pair
                         } else if guard.closed {
                             return;
                         } else {
@@ -107,8 +133,8 @@ impl<D: Send + 'static> Pool<D> {
                             }
                             let mut guard = queue.0.lock().unwrap_or_else(PoisonError::into_inner);
                             loop {
-                                if let Some(task) = guard.tasks.pop_front() {
-                                    break task;
+                                if let Some(pair) = pop_next(&mut guard) {
+                                    break pair;
                                 }
                                 if guard.closed {
                                     return;
@@ -118,6 +144,15 @@ impl<D: Send + 'static> Pool<D> {
                         }
                     };
                     let done = task();
+                    if is_normal {
+                        let mut guard = queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard.normal_running = guard.normal_running.saturating_sub(1);
+                        let has_more = !guard.tasks.is_empty();
+                        drop(guard);
+                        if has_more {
+                            queue.1.notify_one();
+                        }
+                    }
                     dirty = true;
                     if trimmed.elapsed() >= std::time::Duration::from_millis(500) {
                         engine_heap::return_freed();
@@ -138,12 +173,16 @@ impl<D: Send + 'static> Pool<D> {
         Ok(Self { queue, finished, done, threads: spawned, sent: Arc::new(AtomicU64::new(0)), active_lanes: Arc::new(AtomicU64::new(0)), received: 0, failing: 0, doing: Arc::default(), cpu, waiter, ringer, wake, clock: platform::wait::Monotonic::new() })
     }
 
-    fn push_task(&self, task: Task<D>) -> bool {
+    fn push_task(&self, task: Task<D>, urgent: bool) -> bool {
         let mut guard = self.queue.0.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.closed {
             return false;
         }
-        guard.tasks.push_back(task);
+        if urgent {
+            guard.urgent.push_back(task);
+        } else {
+            guard.tasks.push_back(task);
+        }
         drop(guard);
         self.queue.1.notify_one();
         true
@@ -167,7 +206,7 @@ impl<D: Send + 'static> Pool<D> {
             doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(running, _)| *running != id);
             Some(done)
         };
-        if self.push_task(Box::new(guarded)) {
+        if self.push_task(Box::new(guarded), false) {
             self.sent.fetch_add(1, Ordering::Relaxed);
         } else {
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
@@ -197,7 +236,7 @@ impl<D: Send + 'static> Pool<D> {
             wake();
             None
         };
-        if !self.push_task(Box::new(guarded)) {
+        if !self.push_task(Box::new(guarded), true) {
             self.active_lanes.fetch_sub(1, Ordering::Relaxed);
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }

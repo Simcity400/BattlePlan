@@ -351,11 +351,19 @@ fn terrain_speed(hour: &Hour<'_>, handle: u64, class: i32) -> Fact<i64> {
 }
 
 fn night(hour: &Hour<'_>, province: u32) -> Fact<bool> {
-    let rows = data::<tables::WeatherProvinces>(hour.frame)?;
+    use replay_frame::frame::Tables as _;
+    const CLOCK_MASK: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&[
+        "clock.local_hour",
+        "clock.night_factor",
+        "clock.source",
+    ]);
+    let rows = hour
+        .frame
+        .complete_rows::<tables::WeatherProvinces>(CLOCK_MASK)
+        .map_err(|error| error.to_string())?;
     let row = rows
-        .binary_search_by_key(&province, |row| row.id)
-        .ok()
-        .map(|at| &rows[at])
+        .get(u128::from(province))
+        .map_err(|error| error.to_string())?
         .ok_or("convoy spotting source day/night record is unavailable")?;
     let clock = match row.clock.state(province).map_err(str::to_owned)? {
         ClockState::NotRecorded => {

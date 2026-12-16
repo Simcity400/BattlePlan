@@ -12,7 +12,7 @@ use replay_data::{rows::NavalBaseRow, rows::ProvinceSupplyRow, rows::RailEdgeRow
 use replay_frame::frame::DecodedFrame;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     ops::Range,
     sync::{Arc, Mutex},
@@ -207,6 +207,14 @@ struct Boundary {
 
 type RiverPoint = ([f32; 2], [f32; 2]);
 
+type CrossingsCache = Box<[std::sync::RwLock<HashMap<(u32, u32, u8), Crossing>>]>;
+
+const CROSSING_SHARDS: usize = 64;
+
+fn new_crossings_cache() -> CrossingsCache {
+    (0..CROSSING_SHARDS).map(|_| std::sync::RwLock::new(HashMap::new())).collect()
+}
+
 pub struct RailGeometry {
     id: u64,
     identity: Arc<()>,
@@ -216,6 +224,7 @@ pub struct RailGeometry {
     ports: BTreeMap<u32, [f32; 3]>,
     boundaries: BTreeMap<(u32, u32), Boundary>,
     river_points: BTreeMap<u32, Vec<RiverPoint>>,
+    crossings_cache: CrossingsCache,
     last: Mutex<Option<Arc<RailBase>>>,
 }
 
@@ -677,6 +686,7 @@ impl RailGeometry {
             ports,
             boundaries,
             river_points,
+            crossings_cache: new_crossings_cache(),
             last: Mutex::new(None),
         })
     }
@@ -687,11 +697,25 @@ impl RailGeometry {
         key: (u32, u32),
         heights: &HeightField<'_>,
     ) -> Option<Crossing> {
+        let port_mask = u8::from(network.ports.contains(&key.0))
+            | (u8::from(network.ports.contains(&key.1)) << 1);
+        let cache_key = (key.0, key.1, port_mask);
+        let shard = (key.0.wrapping_mul(0x9e37_79b1) ^ key.1.wrapping_mul(0x85eb_ca77)) as usize
+            & (CROSSING_SHARDS - 1);
+        if let Ok(guard) = self.crossings_cache[shard].read()
+            && let Some(&cached) = guard.get(&cache_key)
+        {
+            return Some(cached);
+        }
         let (Some(&a), Some(&b)) = (self.anchor(network, key.0), self.anchor(network, key.1))
         else {
             return None;
         };
-        Some(self.crossing(key, a, b, heights))
+        let computed = self.crossing(key, a, b, heights);
+        if let Ok(mut guard) = self.crossings_cache[shard].write() {
+            guard.insert(cache_key, computed);
+        }
+        Some(computed)
     }
 
     fn bridge_at(&self, key: (u32, u32), c: &Crossing) -> Option<Bridge> {
@@ -798,19 +822,18 @@ impl RailGeometry {
         neighbors: &BTreeMap<u32, i32>,
         heights: &HeightField<'_>,
     ) -> io::Result<ProvinceRun> {
-        let crossings: BTreeMap<u32, Crossing> = neighbors
-            .keys()
-            .filter_map(|&other| {
-                self.pair_crossing(network, pair(other, province), heights)
-                    .map(|c| (other, c))
-            })
-            .collect();
+        let mut crossings: Vec<(u32, Crossing)> = Vec::with_capacity(neighbors.len());
+        for &other in neighbors.keys() {
+            if let Some(c) = self.pair_crossing(network, pair(other, province), heights) {
+                crossings.push((other, c));
+            }
+        }
         let mut mesh = RailMesh::default();
         self.emit_province(
             network,
             province,
             neighbors,
-            |other| crossings.get(&other).copied(),
+            |other| crossings.iter().find(|&&(id, _)| id == other).map(|&(_, c)| c),
             &mut mesh,
             heights,
         )?;
@@ -1308,64 +1331,105 @@ impl Curve {
         }
         let inv = 1.0 / self.length;
         let begin = self.start.half_width * inv;
+        let finish = self.end.half_width * inv;
         let curved = self.curve_length * inv;
-        let ts = self.samples();
-        let mut vertices =
-            engine_allocation::vec(engine_allocation::mul(ts.len(), 2)?)?;
+        let bend = ((1.0 / (self.length * 0.2) + 1.0)
+            * (dot(self.start.direction, self.end.direction) + 1.0)
+            * 0.5)
+            .min(1.0)
+            * -0.35;
+        let count = ((self.curve_length / (bend + 0.5)) as usize).max(2);
+        let has_begin = begin > 0.0;
+        let has_finish = finish > 0.0;
+        let n_samples = count + usize::from(has_begin) + usize::from(has_finish);
+        let vert_count = engine_allocation::mul(n_samples, 2)?;
+        engine_allocation::reserve(&mut mesh.native_vertices, vert_count + 4)?;
+        #[cfg(test)]
+        let test_base = mesh.vertices.len() as u32;
+        #[cfg(test)]
+        mesh.vertices.reserve(vert_count);
         let repeats = self.length.round().max(1.0);
         let levels = defines.levels as i32;
         let band = (level.clamp(1, levels) - 1) as f32 / levels as f32;
-        mesh.samples += ts.len();
-        for t in ts {
+        let band_next = band + 1.0 / levels as f32;
+        mesh.samples += n_samples;
+        let start_idx = mesh.native_vertices.len();
+        mesh.native_vertices.push([0.0; 6]);
+        mesh.native_vertices.push([0.0; 6]);
+        let start_delta = sub(self.controls[0], self.start.position);
+        let end_delta = sub(self.controls[3], self.end.position);
+        let mut emit_t = |t: f32| {
             let u = ((t - begin) / curved).clamp(0.0, 1.0);
             let s = 1.0 - u;
-            let center = self.center(t);
-            let derivative: [f32; 3] = std::array::from_fn(|i| {
-                self.controls[0][i] * (-3.0 * s * s)
-                    + self.controls[1][i] * (3.0 * s * s - 6.0 * s * u)
-                    + self.controls[2][i] * (6.0 * s * u - 3.0 * u * u)
-                    + self.controls[3][i] * (3.0 * u * u)
-            });
-            let normal = normalized([derivative[2], 0.0, -derivative[0]]);
+            let s2 = s * s;
+            let u2 = u * u;
+            let center = if t < begin {
+                add(self.start.position, start_delta, t / begin)
+            } else if finish > 0.0 && 1.0 - t < finish {
+                add(self.end.position, end_delta, (1.0 - t) / finish)
+            } else {
+                let b0 = s2 * s;
+                let b1 = 3.0 * s2 * u;
+                let b2 = 3.0 * s * u2;
+                let b3 = u2 * u;
+                [
+                    self.controls[0][0] * b0 + self.controls[1][0] * b1 + self.controls[2][0] * b2 + self.controls[3][0] * b3,
+                    self.controls[0][1] * b0 + self.controls[1][1] * b1 + self.controls[2][1] * b2 + self.controls[3][1] * b3,
+                    self.controls[0][2] * b0 + self.controls[1][2] * b1 + self.controls[2][2] * b2 + self.controls[3][2] * b3,
+                ]
+            };
+            let c0 = -3.0 * s2;
+            let c1 = 3.0 * s2 - 6.0 * s * u;
+            let c2 = 6.0 * s * u - 3.0 * u2;
+            let c3 = 3.0 * u2;
+            let dx = self.controls[0][0] * c0
+                + self.controls[1][0] * c1
+                + self.controls[2][0] * c2
+                + self.controls[3][0] * c3;
+            let dz = self.controls[0][2] * c0
+                + self.controls[1][2] * c1
+                + self.controls[2][2] * c2
+                + self.controls[3][2] * c3;
+            let normal = normalized([dz, 0.0, -dx]);
             let y = rail_height(heights, center[0], center[2]) + defines.y_offset;
-            for (side, v) in [
-                (RAIL_WIDTH * 0.5, band),
-                (-RAIL_WIDTH * 0.5, band + 1.0 / levels as f32),
-            ] {
+            let u_coord = t * repeats;
+            for (side, v) in [(RAIL_WIDTH * 0.5, band), (-RAIL_WIDTH * 0.5, band_next)] {
                 let mut position = add(center, normal, side);
                 position[1] = y;
                 mesh.bounds[0] = mesh.bounds[0].min(position[0]);
                 mesh.bounds[1] = mesh.bounds[1].min(position[2]);
                 mesh.bounds[2] = mesh.bounds[2].max(position[0]);
                 mesh.bounds[3] = mesh.bounds[3].max(position[2]);
-                vertices.push(RailVertex {
+                mesh.native_vertices
+                    .push([position[0], position[1], position[2], 1.0, u_coord, v]);
+                #[cfg(test)]
+                mesh.vertices.push(RailVertex {
                     position,
-                    uv: [t * repeats, v],
+                    uv: [u_coord, v],
                 });
             }
-        }
-        let pack = |v: &RailVertex| {
-            [
-                v.position[0],
-                v.position[1],
-                v.position[2],
-                1.0,
-                v.uv[0],
-                v.uv[1],
-            ]
         };
-        engine_allocation::reserve(&mut mesh.native_vertices, vertices.len() + 4)?;
-        mesh.native_vertices.extend([pack(&vertices[0]); 2]);
-        mesh.native_vertices.extend(vertices.iter().map(pack));
-        mesh.native_vertices
-            .extend([pack(vertices.last().expect("curve samples")); 2]);
+        if has_begin {
+            emit_t(self.start.half_gap * inv);
+        }
+        let denom = (count - 1) as f32;
+        for i in 0..count {
+            emit_t(i as f32 / denom * curved + begin);
+        }
+        if has_finish {
+            emit_t(1.0 - self.end.half_gap * inv);
+        }
+        let first_v = mesh.native_vertices[start_idx + 2];
+        mesh.native_vertices[start_idx] = first_v;
+        mesh.native_vertices[start_idx + 1] = first_v;
+        let last_v = *mesh.native_vertices.last().expect("curve samples");
+        mesh.native_vertices.push(last_v);
+        mesh.native_vertices.push(last_v);
         #[cfg(test)]
         {
-            let base = mesh.vertices.len() as u32;
-            let count = vertices.len() as u32 / 2;
-            mesh.vertices.extend(vertices);
+            let count = vert_count as u32 / 2;
             for i in 0..count.saturating_sub(1) {
-                let q = base + i * 2;
+                let q = test_base + i * 2;
                 mesh.indices
                     .extend_from_slice(&[q, q + 1, q + 2, q + 2, q + 1, q + 3]);
             }

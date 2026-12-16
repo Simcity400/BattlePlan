@@ -106,7 +106,6 @@ pub fn layouts() -> Layouts {
         font: Some("Main_14".into()),
         order: 0,
         at,
-        scale: 1.0,
         max_width,
         align: text::Align::Centre,
         truncate: true,

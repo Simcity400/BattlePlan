@@ -297,7 +297,9 @@ fn meshes_equal(left: &ModelMesh, right: &ModelMesh) {
         convoy_radius,
         attachments,
         cull_distance_squared,
+        pick_shape,
     } = left;
+    assert_eq!(pick_shape, &right.pick_shape);
     assert_eq!(cull_distance_squared.to_bits(), right.cull_distance_squared.to_bits());
     assert_eq!(asset, &right.asset);
     assert_eq!(

@@ -712,19 +712,27 @@ impl ScriptedContent {
         allow_names: bool,
     ) -> Result<Self, String> {
         let layers = &content.layers;
-        let (env_res, tag_aliases) = std::thread::scope(|scope| {
+        let (env_res, tag_aliases, names_res) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_aliases = spawn(scope, || {
                 content_reader_key_names::tag_aliases::read(layers)
                     .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))
             });
+            let t_names = allow_names.then(|| {
+                spawn(scope, || {
+                    content_reader_scripted_localisation::scripted_localisation::lazy_names(layers)
+                        .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
+                })
+            });
             let env_res = Environment::read(layers).map_err(|error| {
                 format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}")
             });
-            (env_res, join(t_aliases))
+            (env_res, join(t_aliases), t_names.map(join))
         });
         let names = std::sync::OnceLock::new();
-        if !allow_names {
+        if let Some(res) = names_res {
+            let _ = names.set(res);
+        } else {
             let _ = names.set(Ok(
                 content_reader_scripted_localisation::scripted_localisation::LazyNames::default(),
             ));

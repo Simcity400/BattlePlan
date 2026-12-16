@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasher, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,8 +8,42 @@ use timeline::Span;
 use widget_data::model::series::flag;
 
 use crate::chart_read::Changes;
-use crate::level::{Bucket, Held, RECORDED, Sum, bucket_start, unlike};
+use crate::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start, unlike};
 use crate::stream::Dark;
+
+#[derive(Clone, Copy, Default)]
+struct FastU64BuildHasher;
+
+#[derive(Default)]
+struct FastU64Hasher(u64);
+
+impl Hasher for FastU64Hasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x517cc1b727220a95).wrapping_add(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value.wrapping_mul(0x9e3779b97f4a7c15);
+    }
+
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h
+    }
+}
+
+impl BuildHasher for FastU64BuildHasher {
+    type Hasher = FastU64Hasher;
+
+    fn build_hasher(&self) -> FastU64Hasher {
+        FastU64Hasher(0)
+    }
+}
+
+type FastMap<V> = HashMap<u64, V, FastU64BuildHasher>;
 
 pub const CHUNK_BUCKETS: usize = 64;
 const COMPRESS_THRESHOLD_BYTES: usize = 4 << 10;
@@ -27,9 +62,13 @@ struct DecompressedCache {
 static DECOMPRESSED_CACHE: Mutex<DecompressedCache> = Mutex::new(DecompressedCache { tick: 0, bytes: 0, entries: Vec::new() });
 static CLOSED_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("closed-series");
 
-fn compress_bytes(src: &[u8]) -> Option<Vec<u8>> {
-    let mut compressor = engine_allocation::zstd::Compressor::new(&CLOSED_ZSTD, 1).ok()?;
-    let _ = compressor.cap_window(1, 17);
+fn compress_with(compressor: &mut Option<engine_allocation::zstd::Compressor>, src: &[u8]) -> Option<Vec<u8>> {
+    if compressor.is_none() {
+        let mut made = engine_allocation::zstd::Compressor::new(&CLOSED_ZSTD, 1).ok()?;
+        let _ = made.cap_window(1, 17);
+        *compressor = Some(made);
+    }
+    let compressor = compressor.as_mut()?;
     let mut out = vec![0u8; engine_allocation::zstd::bound(src.len())];
     let len = compressor.compress(&mut out, src).ok()?;
     out.truncate(len);
@@ -429,13 +468,39 @@ impl ClosedChunk {
         }
     }
 
-    fn freeze(len: u8, recorded: Vec<(u8, u8, Bucket)>, by_key: BTreeMap<u64, Vec<KeyRun>>, full_sums: Vec<Sum>, mut extras: Vec<ExtraRun>) -> Self {
-        let mut keys = Vec::with_capacity(by_key.len());
-        let mut offsets = Vec::with_capacity(by_key.len() + 1);
-        let total_runs: usize = by_key.values().map(Vec::len).sum();
+    fn freeze(len: u8, recorded: Vec<(u8, u8, Bucket)>, by_key: BTreeMap<u64, Vec<KeyRun>>, full_sums: Vec<Sum>, extras: Vec<ExtraRun>) -> Self {
+        let mut compressor = None;
+        let ordered: Vec<(u64, Vec<KeyRun>)> = by_key.into_iter().collect();
+        Self::freeze_ordered(&mut compressor, len, recorded, ordered, full_sums, extras)
+    }
+
+    fn freeze_fast(
+        compressor: &mut Option<engine_allocation::zstd::Compressor>,
+        len: u8,
+        recorded: Vec<(u8, u8, Bucket)>,
+        by_key: FastMap<Vec<KeyRun>>,
+        full_sums: Vec<Sum>,
+        extras: Vec<ExtraRun>,
+    ) -> Self {
+        let mut ordered: Vec<(u64, Vec<KeyRun>)> = by_key.into_iter().collect();
+        ordered.sort_unstable_by_key(|(k, _)| *k);
+        Self::freeze_ordered(compressor, len, recorded, ordered, full_sums, extras)
+    }
+
+    fn freeze_ordered(
+        compressor: &mut Option<engine_allocation::zstd::Compressor>,
+        len: u8,
+        recorded: Vec<(u8, u8, Bucket)>,
+        ordered: Vec<(u64, Vec<KeyRun>)>,
+        full_sums: Vec<Sum>,
+        mut extras: Vec<ExtraRun>,
+    ) -> Self {
+        let mut keys = Vec::with_capacity(ordered.len());
+        let mut offsets = Vec::with_capacity(ordered.len() + 1);
+        let total_runs: usize = ordered.iter().map(|(_, runs)| runs.len()).sum();
         let mut runs = Vec::with_capacity(total_runs);
         offsets.push(0);
-        for (key, key_runs) in by_key {
+        for (key, key_runs) in ordered {
             if key_runs.is_empty() {
                 continue;
             }
@@ -458,8 +523,8 @@ impl ClosedChunk {
         {
             let keys_raw = data.encode_keys();
             let body_raw = data.encode_body();
-            let keys_zstd = compress_bytes(&keys_raw);
-            let body_zstd = compress_bytes(&body_raw);
+            let keys_zstd = compress_with(compressor, &keys_raw);
+            let body_zstd = compress_with(compressor, &body_raw);
             match (keys_zstd, body_zstd, u32::try_from(keys_raw.len()), u32::try_from(body_raw.len())) {
                 (Some(kz), Some(bz), Ok(keys_raw_len), Ok(body_raw_len)) if kz.len() + bz.len() < raw_bytes => {
                     ChunkStorage::Compressed {
@@ -680,7 +745,10 @@ impl ClosedChunk {
         }
 
         let mut next_change = 0usize;
-        let mut state: BTreeMap<u64, Held> = BTreeMap::new();
+        let mut state: FastMap<Held> = FastMap::default();
+        let mut open_start: FastMap<u8> = FastMap::default();
+        let mut active: FastMap<(Sum, Held, i32, Option<Arc<str>>, Option<Dark>, bool)> = FastMap::default();
+        let mut compressor: Option<engine_allocation::zstd::Compressor> = None;
         let mut out = Vec::new();
         let mut chunk_start = a;
 
@@ -688,13 +756,10 @@ impl ClosedChunk {
             let chunk_end = (chunk_start + CHUNK_BUCKETS as i64).min(b);
             let chunk_len = (chunk_end - chunk_start) as u8;
             let mut recorded: Vec<(u8, u8, Bucket)> = Vec::new();
-            let mut by_key: BTreeMap<u64, Vec<KeyRun>> = BTreeMap::new();
+            let mut by_key: FastMap<Vec<KeyRun>> = FastMap::default();
             let mut full_sums: Vec<Sum> = Vec::new();
             let mut extras: Vec<ExtraRun> = Vec::new();
-
-            let mut open_start: BTreeMap<u64, u8> = BTreeMap::new();
-            let mut touched: Vec<u64> = Vec::new();
-            let mut active: BTreeMap<u64, (Sum, Held, i32, Option<Arc<str>>, Option<Dark>, bool)> = BTreeMap::new();
+            open_start.clear();
 
             let first_lo = i32::try_from(bucket_start(chunk_start, shift)).unwrap_or(i32::MIN).max(branch.first());
             while let Some((at, list)) = changes.get(next_change).filter(|(at, _)| *at <= first_lo) {
@@ -712,7 +777,7 @@ impl ClosedChunk {
                 open_start.insert(key, 0);
             }
 
-            let flush_constant = |key: u64, from_local: u8, to_local: u8, held: &Held, recorded: &mut Vec<(u8, u8, Bucket)>, by_key: &mut BTreeMap<u64, Vec<KeyRun>>, full_sums: &mut Vec<Sum>, extras: &mut Vec<ExtraRun>| {
+            let flush_constant = |key: u64, from_local: u8, to_local: u8, held: &Held, recorded: &mut Vec<(u8, u8, Bucket)>, by_key: &mut FastMap<Vec<KeyRun>>, full_sums: &mut Vec<Sum>, extras: &mut Vec<ExtraRun>| {
                 if from_local >= to_local || *held == Held::Absent {
                     return;
                 }
@@ -746,7 +811,6 @@ impl ClosedChunk {
                     continue;
                 }
 
-                let mut lo_touched: Vec<u64> = Vec::new();
                 while let Some((at, list)) = changes.get(next_change).filter(|(at, _)| *at <= lo) {
                     let _ = at;
                     for (key, held) in list {
@@ -762,14 +826,11 @@ impl ClosedChunk {
                             state.insert(*key, held.clone());
                             open_start.insert(*key, local);
                         }
-                        lo_touched.push(*key);
                     }
                     next_change += 1;
                 }
-                let _ = lo_touched;
 
                 active.clear();
-                touched.clear();
                 while let Some((at, list)) = changes.get(next_change).filter(|(at, _)| *at <= hi) {
                     let h = *at;
                     for (key, next) in list {
@@ -778,10 +839,8 @@ impl ClosedChunk {
                                 if let Some(&since) = open_start.get(key) {
                                     flush_constant(*key, since, local, prev, &mut recorded, &mut by_key, &mut full_sums, &mut extras);
                                 }
-                                touched.push(*key);
                                 (Sum::EMPTY, prev.clone(), lo, prev.missing().cloned(), dark_of(prev), false)
                             } else {
-                                touched.push(*key);
                                 (Sum::EMPTY, Held::Absent, lo, None, None, false)
                             }
                         });
@@ -811,7 +870,7 @@ impl ClosedChunk {
                     next_change += 1;
                 }
 
-                for (key, (sum, end_state, _, reason, dark, varied)) in std::mem::take(&mut active) {
+                for (key, (sum, end_state, _, reason, dark, varied)) in active.drain() {
                     let sum = sum.then(Sum::held(&end_state)).vary(varied);
                     if !shown_only || has_content(&sum) {
                         if key == RECORDED {
@@ -837,11 +896,199 @@ impl ClosedChunk {
                 }
             }
 
-            out.push((chunk_start, Arc::new(Self::freeze(chunk_len, recorded, by_key, full_sums, extras))));
+            out.push((chunk_start, Arc::new(Self::freeze_fast(&mut compressor, chunk_len, recorded, by_key, full_sums, extras))));
             chunk_start = chunk_end;
         }
 
         Ok(out)
+    }
+
+    pub fn coarsen(
+        src: &[(i64, Arc<ClosedChunk>)],
+        src_shift: u32,
+        dst_shift: u32,
+        branch_first: i32,
+        coarse_range: Range<i64>,
+        shown_only: bool,
+    ) -> Vec<(i64, Arc<ClosedChunk>)> {
+        if coarse_range.is_empty() || dst_shift <= src_shift {
+            return Vec::new();
+        }
+        let d = dst_shift - src_shift;
+        let fine_branch_first = bucket_of(branch_first, src_shift);
+        let absent = Sum::held(&Held::Absent);
+        let mut compressor: Option<engine_allocation::zstd::Compressor> = None;
+        let mut out = Vec::new();
+        let mut chunk_start = coarse_range.start;
+
+        let fold_in = |acc: &mut (Sum, Held, Option<Arc<str>>, Option<Dark>, bool), sum: Sum, end: Held, reason: Option<&Arc<str>>, dark: Option<&Dark>| {
+            let varied = acc.4 || sum.varied() || unlike((acc.2.as_ref(), acc.3.as_ref()), (reason, dark));
+            if acc.2.is_none() {
+                acc.2 = reason.cloned();
+            }
+            if acc.3.is_none() {
+                acc.3 = dark.cloned();
+            }
+            acc.0 = acc.0.then(sum).vary(varied);
+            acc.1 = end;
+            acc.4 = varied;
+        };
+
+        while chunk_start < coarse_range.end {
+            let chunk_end = (chunk_start + CHUNK_BUCKETS as i64).min(coarse_range.end);
+            let chunk_len = (chunk_end - chunk_start) as u8;
+            let span_fine_lo = (chunk_start << d).max(fine_branch_first);
+            let span_fine_hi = chunk_end << d;
+
+            let first_src = src.partition_point(|(first, chunk)| first + chunk.len() as i64 <= span_fine_lo);
+            let mut covering: Vec<(i64, &Arc<ClosedChunk>, Arc<ChunkData>)> = Vec::new();
+            for (first, chunk) in &src[first_src..] {
+                if *first >= span_fine_hi {
+                    break;
+                }
+                covering.push((*first, chunk, chunk.data()));
+            }
+
+            let mut recorded: Vec<(u8, u8, Bucket)> = Vec::new();
+            for local in 0..chunk_len {
+                let coarse = chunk_start + i64::from(local);
+                let fine_lo = (coarse << d).max(fine_branch_first);
+                let fine_hi = (coarse + 1) << d;
+                let mut acc = (Sum::EMPTY, Held::Absent, None, None, false);
+                let mut cursor = fine_lo;
+                for &(src_first, chunk, _) in &covering {
+                    let src_end = src_first + chunk.len() as i64;
+                    if src_end <= fine_lo {
+                        continue;
+                    }
+                    if src_first >= fine_hi {
+                        break;
+                    }
+                    let lo = (fine_lo.max(src_first) - src_first) as u8;
+                    let hi = (fine_hi.min(src_end) - src_first) as u8;
+                    let start_pos = chunk.recorded.partition_point(|(_, end, _)| *end <= lo);
+                    for (rs, re, bucket) in &chunk.recorded[start_pos..] {
+                        if *rs >= hi {
+                            break;
+                        }
+                        let seg_lo = src_first + i64::from((*rs).max(lo));
+                        let seg_hi = src_first + i64::from((*re).min(hi));
+                        if seg_lo > cursor {
+                            fold_in(&mut acc, absent, Held::Absent, None, None);
+                        }
+                        fold_in(&mut acc, bucket.sum, bucket.end.clone(), bucket.reason.as_ref(), bucket.dark.as_ref());
+                        cursor = seg_hi;
+                    }
+                }
+                if cursor < fine_hi {
+                    fold_in(&mut acc, absent, Held::Absent, None, None);
+                }
+                if !shown_only || has_content(&acc.0) {
+                    push_recorded(&mut recorded, local, local + 1, Bucket { sum: acc.0, end: acc.1, reason: acc.2, dark: acc.3 });
+                }
+            }
+
+            let mut all_keys: BTreeSet<u64> = BTreeSet::new();
+            for &(_, _, ref data) in &covering {
+                all_keys.extend(data.keys.iter().copied());
+            }
+
+            let mut ordered: Vec<(u64, Vec<KeyRun>)> = Vec::with_capacity(all_keys.len());
+            let mut full_sums: Vec<Sum> = Vec::new();
+            let mut extras: Vec<ExtraRun> = Vec::new();
+
+            for key in all_keys {
+                let mut key_runs: Vec<KeyRun> = Vec::new();
+                let mut src_hits: Vec<(i64, &Arc<ClosedChunk>, &Arc<ChunkData>, &[KeyRun], &[ExtraRun])> = Vec::new();
+                for &(src_first, chunk, ref data) in &covering {
+                    if let Ok(idx) = data.keys.binary_search(&key) {
+                        let runs = &data.runs[data.offsets[idx] as usize..data.offsets[idx + 1] as usize];
+                        let ex_lo = chunk.extras.partition_point(|e| e.key < key);
+                        let ex_hi = ex_lo + chunk.extras[ex_lo..].partition_point(|e| e.key == key);
+                        src_hits.push((src_first, chunk, data, runs, &chunk.extras[ex_lo..ex_hi]));
+                    }
+                }
+                if src_hits.is_empty() {
+                    continue;
+                }
+                for local in 0..chunk_len {
+                    let coarse = chunk_start + i64::from(local);
+                    let fine_lo = (coarse << d).max(fine_branch_first);
+                    let fine_hi = (coarse + 1) << d;
+                    let mut acc = (Sum::EMPTY, Held::Absent, None, None, false);
+                    let mut cursor = fine_lo;
+                    let mut any_present = false;
+                    for &(src_first, chunk, data, runs, key_extras) in &src_hits {
+                        let src_end = src_first + chunk.len() as i64;
+                        if src_end <= fine_lo {
+                            continue;
+                        }
+                        if src_first >= fine_hi {
+                            break;
+                        }
+                        let lo = (fine_lo.max(src_first) - src_first) as u8;
+                        let hi = (fine_hi.min(src_end) - src_first) as u8;
+                        if lo >= hi {
+                            continue;
+                        }
+                        let mut rpos = runs.partition_point(|r| r.end <= lo);
+                        let mut epos = key_extras.partition_point(|e| e.end <= lo);
+                        while rpos < runs.len() {
+                            let run = runs[rpos];
+                            if run.start >= hi {
+                                break;
+                            }
+                            let r_lo = run.start.max(lo);
+                            let r_hi = run.end.min(hi);
+                            let g_lo = src_first + i64::from(r_lo);
+                            if g_lo > cursor {
+                                fold_in(&mut acc, absent, Held::Absent, None, None);
+                            }
+                            any_present = true;
+                            let run_sum = run.to_sum(&data.full_sums);
+                            let mut sub = r_lo;
+                            while sub < r_hi {
+                                while epos < key_extras.len() && key_extras[epos].end <= sub {
+                                    epos += 1;
+                                }
+                                if let Some(ex) = key_extras.get(epos).filter(|e| e.start < r_hi) {
+                                    if ex.start > sub {
+                                        fold_in(&mut acc, run_sum, Held::Value(run_sum.last), None, None);
+                                    }
+                                    let ex_end = ex.end.min(r_hi);
+                                    fold_in(&mut acc, run_sum, ex.end_held.clone(), ex.reason.as_ref(), ex.dark.as_ref());
+                                    sub = ex_end;
+                                } else {
+                                    fold_in(&mut acc, run_sum, Held::Value(run_sum.last), None, None);
+                                    sub = r_hi;
+                                }
+                            }
+                            cursor = src_first + i64::from(r_hi);
+                            rpos += 1;
+                        }
+                    }
+                    if !any_present {
+                        continue;
+                    }
+                    if cursor < fine_hi {
+                        fold_in(&mut acc, absent, Held::Absent, None, None);
+                    }
+                    if !shown_only || has_content(&acc.0) {
+                        push_run(&mut key_runs, &mut full_sums, local, local + 1, acc.0);
+                        if needs_extra(&acc.0, &acc.1, &acc.2, &acc.3) {
+                            push_extra(&mut extras, key, local, local + 1, acc.1, acc.2, acc.3);
+                        }
+                    }
+                }
+                if !key_runs.is_empty() {
+                    ordered.push((key, key_runs));
+                }
+            }
+
+            out.push((chunk_start, Arc::new(Self::freeze_ordered(&mut compressor, chunk_len, recorded, ordered, full_sums, extras))));
+            chunk_start = chunk_end;
+        }
+        out
     }
 }
 
@@ -1078,5 +1325,28 @@ mod tests {
         assert!(cached_bytes <= MAX_DECOMPRESSED_BYTES || cached_chunks <= 1);
         clear_decompressed_cache();
         assert_eq!(decompressed_cache_stats(), (0, 0));
+    }
+
+    #[test]
+    fn coarsen_matches_from_changes_bit_for_bit() {
+        let changes = sample_changes();
+        for (first, last) in [(0, 300), (13, 300)] {
+            let span = Span::new(first, last).unwrap();
+            for (src_shift, dst_shift) in [(0u32, 2u32), (0, 4), (2, 4), (1, 3)] {
+                let dst_a = bucket_of(first, dst_shift);
+                let dst_b = bucket_of(256, dst_shift);
+                let src_a = bucket_of(first, src_shift);
+                let src_b = dst_b << (dst_shift - src_shift);
+                let fine = ClosedChunk::from_changes(span, 0, &changes, src_shift, src_a..src_b, true).unwrap();
+                let coarsened = ClosedChunk::coarsen(&fine, src_shift, dst_shift, first, dst_a..dst_b, true);
+                let direct = ClosedChunk::from_changes(span, 0, &changes, dst_shift, dst_a..dst_b, true).unwrap();
+                let got_buckets = ClosedBuckets::from_slices(coarsened.into_iter().map(|(_, c)| { let n = c.len() as u8; (c, 0, n) }).collect());
+                let want_buckets = ClosedBuckets::from_slices(direct.into_iter().map(|(_, c)| { let n = c.len() as u8; (c, 0, n) }).collect());
+                assert_eq!(got_buckets.len(), want_buckets.len(), "first={first} {src_shift}->{dst_shift}");
+                for i in 0..want_buckets.len() {
+                    assert_eq!(got_buckets.to_map(i), want_buckets.to_map(i), "first={first} {src_shift}->{dst_shift} bucket {i}");
+                }
+            }
+        }
     }
 }

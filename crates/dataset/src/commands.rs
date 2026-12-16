@@ -867,25 +867,52 @@ impl Commands {
             Placed(u32),
             Unplaced(u32),
         }
+        enum UnpausedAcc {
+            Empty,
+            One(Ticks),
+            Many(Vec<Ticks>),
+        }
+        impl UnpausedAcc {
+            fn push(&mut self, t: Ticks) {
+                match self {
+                    Self::Empty => *self = Self::One(t),
+                    Self::One(first) => *self = Self::Many(vec![*first, t]),
+                    Self::Many(v) => v.push(t),
+                }
+            }
+            fn as_slice(&self) -> &[Ticks] {
+                match self {
+                    Self::Empty => &[],
+                    Self::One(t) => std::slice::from_ref(t),
+                    Self::Many(v) => v.as_slice(),
+                }
+            }
+        }
+        enum TlRanges {
+            None,
+            Single { range: (u64, u64), measured: Ticks },
+            Multi(Vec<(u64, u64)>),
+        }
         struct Acc<'a> {
             key: Key,
             country: CountryKey<'a>,
             counts: Counts,
             counts_incomplete: bool,
-            unpaused: Vec<Ticks>,
+            unpaused: UnpausedAcc,
             pause_unknown: bool,
-            ranges: Vec<(u64, u64)>,
+            tl: TlRanges,
         }
         let inner = self.inner();
         let mut placements: Option<&'a Placements> = None;
         let mut entries: Vec<Acc<'a>> = Vec::new();
-        let mut index: std::collections::HashMap<Key, usize> = std::collections::HashMap::new();
+        let mut index: Option<std::collections::HashMap<Key, usize>> = None;
         for timeline in &inner.timelines {
             if !timeline.contains(hour) {
                 continue;
             }
             let pause_unknown_hour = timeline.paused_unknown(hour);
             let hour_spans = timeline.hour_spans(hour);
+            let mut any_tl_ranges = false;
             for actor in &timeline.actors {
                 for obs in &actor.observations {
                     let unpaused = hour_spans.as_ref().and_then(|b| timeline.measure_in(b, obs.at_qpc, obs.end_qpc));
@@ -899,19 +926,42 @@ impl Commands {
                         ActorCountry::Placed { slot, tag } => (Key::Placed(slot), CountryKey::Placed { slot, tag }),
                         ActorCountry::Unplaced { raw, tag, reason } => (Key::Unplaced(raw), CountryKey::Unplaced { raw, tag, reason }),
                     };
-                    let idx = *index.entry(group_key).or_insert_with(|| {
+                    let idx = if let Some(map) = index.as_mut() {
+                        *map.entry(group_key).or_insert_with(|| {
+                            let idx = entries.len();
+                            entries.push(Acc {
+                                key: group_key,
+                                country: country_key,
+                                counts: Counts::default(),
+                                counts_incomplete: false,
+                                unpaused: UnpausedAcc::Empty,
+                                pause_unknown: false,
+                                tl: TlRanges::None,
+                            });
+                            idx
+                        })
+                    } else if let Some(pos) = entries.iter().position(|e| e.key == group_key) {
+                        pos
+                    } else {
                         let idx = entries.len();
                         entries.push(Acc {
                             key: group_key,
                             country: country_key,
                             counts: Counts::default(),
                             counts_incomplete: false,
-                            unpaused: Vec::new(),
+                            unpaused: UnpausedAcc::Empty,
                             pause_unknown: false,
-                            ranges: Vec::new(),
+                            tl: TlRanges::None,
                         });
+                        if entries.len() == 32 {
+                            let mut map = std::collections::HashMap::with_capacity(64);
+                            for (i, e) in entries.iter().enumerate() {
+                                map.insert(e.key, i);
+                            }
+                            index = Some(map);
+                        }
                         idx
-                    });
+                    };
                     let entry = &mut entries[idx];
                     if let (CountryKey::Placed { tag: held, .. }, CountryKey::Placed { tag: Some(tag), .. }) = (&mut entry.country, country_key)
                         && held.is_none()
@@ -920,42 +970,59 @@ impl Commands {
                     }
                     entry.counts.add(counts);
                     entry.counts_incomplete |= counts_incomplete;
-                    if unpaused.is_some() {
-                        entry.ranges.push((obs.at_qpc, obs.end_qpc));
+                    if let Some(measured) = unpaused {
+                        any_tl_ranges = true;
+                        match &mut entry.tl {
+                            TlRanges::None => {
+                                entry.tl = TlRanges::Single { range: (obs.at_qpc, obs.end_qpc), measured };
+                            }
+                            TlRanges::Single { range, .. } => {
+                                let first = *range;
+                                entry.tl = TlRanges::Multi(vec![first, (obs.at_qpc, obs.end_qpc)]);
+                            }
+                            TlRanges::Multi(ranges) => {
+                                ranges.push((obs.at_qpc, obs.end_qpc));
+                            }
+                        }
                     }
                 }
             }
-            if let Some(bounds) = hour_spans.as_ref() {
+            if any_tl_ranges && let Some(bounds) = hour_spans.as_ref() {
                 for entry in &mut entries {
-                    if entry.ranges.is_empty() {
-                        continue;
-                    }
-                    if entry.ranges.len() > 1 {
-                        merge_intervals(&mut entry.ranges);
-                    }
-                    let mut total_ticks = 0u128;
-                    let mut total_present = 0u128;
-                    let mut complete = true;
-                    let mut measured_any = false;
-                    for &(from, to) in &entry.ranges {
-                        if let Some(measured) = timeline.measure_in(bounds, from, to) {
-                            total_ticks += measured.ticks;
-                            total_present += measured.present;
-                            complete &= measured.complete;
-                            measured_any = true;
+                    match std::mem::replace(&mut entry.tl, TlRanges::None) {
+                        TlRanges::None => {}
+                        TlRanges::Single { measured, .. } => {
+                            entry.unpaused.push(measured);
+                            entry.pause_unknown |= pause_unknown_hour;
                         }
-                    }
-                    entry.ranges.clear();
-                    if measured_any {
-                        entry.unpaused.push(Ticks { ticks: total_ticks, present: total_present, frequency: timeline.frequency, complete });
-                        entry.pause_unknown |= pause_unknown_hour;
+                        TlRanges::Multi(mut ranges) => {
+                            merge_intervals(&mut ranges);
+                            let mut total_ticks = 0u128;
+                            let mut total_present = 0u128;
+                            let mut complete = true;
+                            let mut measured_any = false;
+                            for (from, to) in ranges {
+                                if let Some(measured) = timeline.measure_in(bounds, from, to) {
+                                    total_ticks += measured.ticks;
+                                    total_present += measured.present;
+                                    complete &= measured.complete;
+                                    measured_any = true;
+                                }
+                            }
+                            if measured_any {
+                                entry.unpaused.push(Ticks { ticks: total_ticks, present: total_present, frequency: timeline.frequency, complete });
+                                entry.pause_unknown |= pause_unknown_hour;
+                            }
+                        }
                     }
                 }
             }
         }
-        entries.sort_unstable_by_key(|e| e.key);
-        for entry in entries {
-            f(entry.country, entry.counts, entry.counts_incomplete, &entry.unpaused, entry.pause_unknown);
+        if entries.len() > 1 {
+            entries.sort_unstable_by_key(|e| e.key);
+        }
+        for entry in &entries {
+            f(entry.country, entry.counts, entry.counts_incomplete, entry.unpaused.as_slice(), entry.pause_unknown);
         }
     }
 

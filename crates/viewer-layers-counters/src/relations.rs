@@ -167,6 +167,8 @@ pub enum WarUnknown {
 
 pub struct Relations {
     columns: Option<Columns>,
+    ours_columns: Option<vision::OursColumns>,
+    choice: viewer_foundation::perspective::Choice,
     index: Arc<Index>,
     changed: Changed,
     dirty: bool,
@@ -195,6 +197,8 @@ impl Relations {
     pub fn new() -> Self {
         Self {
             columns: None,
+            ours_columns: None,
+            choice: viewer_foundation::perspective::Choice::default(),
             index: Arc::new(Index::unavailable_for("not composed yet".into())),
             changed: Changed::default(),
             dirty: true,
@@ -215,7 +219,7 @@ impl Relations {
     }
 
     pub fn fresh(&self) -> Self {
-        Self { columns: self.columns, ..Self::new() }
+        Self { columns: self.columns, ours_columns: self.ours_columns, choice: self.choice.clone(), ..Self::new() }
     }
 
     pub fn index(&self) -> &Arc<Index> {
@@ -466,13 +470,18 @@ impl Layer for Relations {
         Some(0)
     }
 
-    fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
+    fn follows_perspective(&self) -> bool {
+        self.ours_columns.is_some()
+    }
+
+    fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
         #[cfg(test)]
         let reads_vision = self.viewer.is_none();
         #[cfg(not(test))]
         let reads_vision = true;
+        self.choice = view.perspective.clone();
         if reads_vision {
-            inputs.after("vision");
+            self.ours_columns = Some(vision::OursColumns::declare(inputs)?);
         }
         for table in READ {
             inputs.table(table, true)?;
@@ -609,7 +618,11 @@ impl Layer for Relations {
         if self.columns.is_none() {
             return Ok(());
         }
-        let ours = upstream.get::<vision::Vision>().and_then(vision::Vision::ours);
+        let ours = if let Some(vision) = upstream.get::<vision::Vision>() {
+            vision.ours()
+        } else {
+            self.ours_columns.and_then(|cols| cols.resolve(mirrors, &self.choice))
+        };
         #[cfg(any(test, feature = "test-support"))]
         let ours = ours.or(self.viewer);
         if ours != self.ours {

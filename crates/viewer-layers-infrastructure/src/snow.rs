@@ -298,7 +298,18 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: landed::Sender<Made>, d
             match job {
                 Job::Reset { epoch: next, table, columns, stamp } => {
                     epoch = next;
-                    work = Some((Fold::new(Arc::clone(&content), columns), table.map(|table| *table), [0; 3], stamp));
+                    let table = table.map(|table| *table);
+                    match &mut work {
+                        Some((fold, prev_table, reported, prev_stamp)) => {
+                            fold.reset(columns, table.as_ref());
+                            *prev_table = table;
+                            *reported = fold.marked();
+                            *prev_stamp = stamp;
+                        }
+                        None => {
+                            work = Some((Fold::new(Arc::clone(&content), columns), table, [0; 3], stamp));
+                        }
+                    }
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some((fold, table, _, stamp)) = &mut work else { continue };
@@ -601,11 +612,13 @@ impl Layer for Snow {
         }
         self.epoch += 1;
         self.fed.compose(mirrors.get(TableId::WeatherProvinces).and_then(Mirror::head));
-        let table = mirrors.get(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_mirror(mirror, &columns.shape())));
+        let table = mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape())));
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: None });
         }
-        (self.shown, self.reset, self.owed, self.parting) = (None, true, Changed::Unknown, None);
+        if self.shown.is_none() {
+            (self.reset, self.owed, self.parting) = (true, Changed::Unknown, None);
+        }
         self.exchange(true);
         Ok(())
     }
@@ -624,7 +637,7 @@ impl Layer for Snow {
         let (Some(columns), Some(jobs)) = (self.columns, &self.jobs) else { return };
         self.epoch += 1;
         self.fed.void();
-        let table = mirrors.get(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_mirror(mirror, &columns.shape())));
+        let table = mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape())));
         let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: self.fed.applied_hour() });
     }
 

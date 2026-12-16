@@ -144,12 +144,28 @@ impl UnitModelAssets {
                 }
             }
         }
-        let members = rows::<tables::NavalCombatShips>(frame)?;
+        let members = viewer_foundation::tables::rows_fields::<tables::NavalCombatShips>(
+            frame,
+            replay_data::rows::mask::<NavalCombatShipRow>(&[
+                "ship",
+                "state",
+                "member_source",
+                "group_index",
+                "member_index",
+                "live_ship",
+                "strength",
+                "maximum_hit_points",
+                "formation_flags",
+            ]),
+        )?;
         let details = rows::<tables::NavalCombatDetails>(frame)?;
         let models = rows::<tables::ShipModels>(frame)?;
         let ships = rows::<tables::Ships>(frame)?;
         let forces = rows::<tables::TaskForces>(frame)?;
-        let variants = rows::<tables::VariantDefinitions>(frame)?;
+        let variants = viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+            frame,
+            replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["explicit_entity"]),
+        )?;
         if !members.is_complete()
             || !details.is_complete()
             || !models.is_complete()

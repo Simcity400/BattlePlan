@@ -520,8 +520,11 @@ fn raid_entity(
         .iter()
         .map(|link| (link.id, link.canonical_slot))
         .collect();
+    const VARIANT_FIELDS: u64 =
+        replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["classifier_flags"]);
     let definitions: BTreeMap<u64, &replay_data::rows::VariantDefinitionRow> = frame
-        .complete::<tables::VariantDefinitions>()
+        .decoded_frame()
+        .complete_fields::<tables::VariantDefinitions>(VARIANT_FIELDS)
         .map_err(complete)?
         .iter()
         .map(|row| (row.id, row))
@@ -545,7 +548,8 @@ fn raid_entity(
         .collect::<Result<Vec<_>, String>>()?;
     let wing = (raid.air_wing != 0
         && frame
-            .complete::<tables::AirWings>()
+            .decoded_frame()
+            .complete_fields::<tables::AirWings>(0)
             .map_err(complete)?
             .iter()
             .any(|wing| wing.id == raid.air_wing))

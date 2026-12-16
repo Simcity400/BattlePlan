@@ -303,6 +303,12 @@ impl SideThread {
         Some(Window { turn, signal: &self.shared.signal, products: &mut self.products })
     }
 
+    pub fn window_blocking(&mut self) -> Window<'_> {
+        let turn = lock(&self.shared.held);
+        self.products.missed = None;
+        Window { turn, signal: &self.shared.signal, products: &mut self.products }
+    }
+
     pub fn stepped_window(&mut self, hour: Hour) -> Option<Window<'_>> {
         self.whole_at(hour, LATE, GIVEN_UP)
     }
@@ -591,26 +597,32 @@ impl SideThread {
         &self.products.names
     }
 
-    pub fn pick_divisions(&mut self) -> &std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>> {
+    pub fn pick_divisions(&mut self) -> Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>> {
+        if !self.products.has_pick_divisions {
+            return Arc::clone(&self.products.pick_divisions);
+        }
         let made = self.products.frame.made;
         if self.products.pick_divisions_of != Some(made) {
             let (same, divisions) = self.with_side(|side| {
                 let divisions = if side.draws("units")
                     && let Some(units) = viewer_layers_forces::units::of(side)
                 {
-                    units.pick_divisions()
+                    Arc::new(units.pick_divisions())
                 } else {
-                    std::collections::HashMap::new()
+                    Arc::default()
                 };
                 (side.last_frame().made == made, divisions)
             });
             self.products.pick_divisions_of = same.then_some(made);
             self.products.pick_divisions = divisions;
         }
-        &self.products.pick_divisions
+        Arc::clone(&self.products.pick_divisions)
     }
 
-    pub fn try_pick_divisions(&mut self) -> Option<&std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>> {
+    pub fn try_pick_divisions(&mut self) -> Option<Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>>> {
+        if !self.products.has_pick_divisions {
+            return Some(Arc::clone(&self.products.pick_divisions));
+        }
         let made = self.products.frame.made;
         if self.products.pick_divisions_of != Some(made) {
             let divisions = self.try_with_side(|side| {
@@ -621,16 +633,16 @@ impl SideThread {
                     if side.draws("units")
                         && let Some(units) = viewer_layers_forces::units::of(side)
                     {
-                        units.pick_divisions()
+                        Arc::new(units.pick_divisions())
                     } else {
-                        std::collections::HashMap::new()
+                        Arc::default()
                     },
                 )
             })??;
             self.products.pick_divisions_of = Some(made);
             self.products.pick_divisions = divisions;
         }
-        Some(&self.products.pick_divisions)
+        Some(Arc::clone(&self.products.pick_divisions))
     }
 
     pub fn with_side<T>(&self, read: impl FnOnce(&MapSide) -> T) -> T {
@@ -645,8 +657,44 @@ impl SideThread {
         }
     }
 
-    pub fn export(&self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
-        lock(&self.shared.held).side.export(ask)
+    fn sync_export_products(products: &mut Products, side: &MapSide) {
+        products.on_screen = side.on_screen();
+        products.composing = side.composing();
+        products.applied = side.applied();
+        if let Some(overlay) = side.overlay() {
+            products.overlay_generation = Some(overlay.generation());
+            products.overlay_hour = overlay.hour();
+        }
+        if let Some(mode) = side.mode_on_screen() {
+            products.mode = Some(mode.clone());
+        }
+    }
+
+    pub fn export_check(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+        let mut held = lock(&self.shared.held);
+        let result = held.side.export_check_after_paint(ask);
+        if matches!(
+            result,
+            viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)
+                | viewer_layer_core::playhead_host::fixed_turn::Exported::Waiting(_)
+        ) {
+            Self::sync_export_products(&mut self.products, &held.side);
+        }
+        result
+    }
+
+    pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+        let mut held = lock(&self.shared.held);
+        *lock(&self.shared.ask) = None;
+        let result = held.side.export(ask);
+        if matches!(
+            result,
+            viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)
+                | viewer_layer_core::playhead_host::fixed_turn::Exported::Waiting(_)
+        ) {
+            Self::sync_export_products(&mut self.products, &held.side);
+        }
+        result
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -944,7 +992,35 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
     match made {
         Made::Playing => side.frame(head).map(drop),
         Made::SamplePlaying => side.frame_playing(head).map(drop),
-        Made::Still => side.frame_still(head).map(drop),
+        Made::Still => {
+            let settle_in_turn = side.on_screen().is_some_and(|on| on.drawn.is_some() && on.drawn != Some(head));
+            let deadline = Instant::now() + Duration::from_millis(45);
+            side.frame_still(head)?;
+            if settle_in_turn && side.worker_composing() {
+                while side.worker_composing() && !side.compose_ready() && Instant::now() < deadline {
+                    if shared.asked().is_some_and(|newer| newer.serial != ask.serial) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_micros(500));
+                }
+                if side.compose_ready() {
+                    side.frame_still(head)?;
+                }
+            }
+            if settle_in_turn {
+                while !side.worker_composing() && side.cpu_unsettled(&ask.view, head) && Instant::now() < deadline {
+                    if shared.asked().is_some_and(|newer| newer.serial != ask.serial) {
+                        return Ok(());
+                    }
+                    if side.answers_waiting() {
+                        side.frame_still(head)?;
+                    } else {
+                        std::thread::sleep(Duration::from_micros(500));
+                    }
+                }
+            }
+            Ok(())
+        }
         Made::AtPlayingEnd => side.frame_at_playing_end(head).map(drop),
         Made::Stepped => side.catch_up(head),
     }
@@ -1074,7 +1150,7 @@ pub struct Products {
     movement_of: Option<u64>,
     pub has_pick_divisions: bool,
     pick_divisions_of: Option<u64>,
-    pub pick_divisions: std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>,
+    pub pick_divisions: Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>>,
     pub ours: Option<u32>,
     pub engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
     pub highlight: Option<(u64, crate::highlight::Over<Arc<crate::highlight::Picture>>)>,
@@ -1302,15 +1378,24 @@ impl Products {
         let made = side.last_frame().made;
         if self.movement_of != Some(made) {
             self.movement_of = Some(made);
-            self.pick_divisions_of = None;
             if side.draws("units")
                 && let Some(units) = viewer_layers_forces::units::of(side)
             {
                 self.movement = units.movement_snapshot();
                 self.has_pick_divisions = units.has_figures();
+                if self.has_pick_divisions {
+                    self.pick_divisions = Arc::new(units.pick_divisions());
+                } else if !self.pick_divisions.is_empty() {
+                    self.pick_divisions = Arc::default();
+                }
+                self.pick_divisions_of = Some(made);
             } else {
                 self.movement = Arc::new(Vec::new());
                 self.has_pick_divisions = false;
+                if !self.pick_divisions.is_empty() {
+                    self.pick_divisions = Arc::default();
+                }
+                self.pick_divisions_of = Some(made);
             }
         }
         self.ours = viewer_layer_core::vision::drawn(side.layer_parts()).and_then(viewer_layer_core::vision::Vision::ours);

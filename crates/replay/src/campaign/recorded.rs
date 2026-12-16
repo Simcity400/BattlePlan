@@ -190,13 +190,13 @@ pub fn is_development_build(error: &io::Error) -> bool {
 }
 
 struct TempReadFile {
-    file: Option<File>,
+    file: Option<file::PooledFile>,
     path: PathBuf,
 }
 
 impl TempReadFile {
     fn open(path: PathBuf) -> io::Result<Self> {
-        let file = File::open(&path)?;
+        let file = file::PooledFile::from_file(File::open(&path)?)?;
         Ok(Self { file: Some(file), path })
     }
 }
@@ -489,7 +489,7 @@ impl Recorded {
     fn open_revision(path: &Path, fallback: Option<PathBuf>, which: Which, threads: Threads, views: Option<Views>) -> io::Result<Self> {
         let file: Arc<dyn ReadAt + Send + Sync> = match fallback {
             Some(temp) => Arc::new(TempReadFile::open(temp)?),
-            None => Arc::new(file::reading(path)?),
+            None => Arc::new(file::PooledFile::open(path)?),
         };
         let recording = recording_format::RecordingFile::open(Arc::clone(&file))?;
         if which == Which::IntactNewest {

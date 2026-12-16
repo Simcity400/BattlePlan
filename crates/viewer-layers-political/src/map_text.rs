@@ -352,8 +352,9 @@ impl Layer for MapText {
         }
         self.own = Mirrors::default();
         self.epoch = mirrors.epoch();
-        let Some(mirror) = mirrors.get(TableId::MapEvents) else { return Ok(()) };
-        self.own.insert(Box::new(mirror.clone()));
+        let Some(mirror_arc) = mirrors.get_arc(TableId::MapEvents) else { return Ok(()) };
+        self.own.insert_arc(Arc::clone(&mirror_arc));
+        let mirror = &*mirror_arc;
         let Some(hour) = mirror.head() else { return Ok(()) };
         self.applied = Some(hour);
         self.status = Some(mirror.status());

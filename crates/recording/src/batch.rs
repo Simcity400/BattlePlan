@@ -73,7 +73,7 @@ impl From<Keys<'_>> for Scope {
 pub(crate) enum Ask {
     Column { at: At, column: ColumnId, scope: Scope, events: bool },
     Alive { at: At, table: TableId, scope: Scope, events: bool },
-    Rows { at: At, tables: Vec<TableId>, since: Option<Hour> },
+    Rows { at: At, tables: Vec<(TableId, u64)>, since: Option<Hour> },
     Changed { from: At, to: At, columns: Vec<ColumnId> },
     TableChanges { from: At, to: At, watched: Vec<(TableId, u64)> },
     Moves { from: At, to: At, column: ColumnId },
@@ -82,7 +82,8 @@ pub(crate) enum Ask {
     Born { line: Line, table: TableId, hours: RangeInclusive<Hour> },
     Lifetimes { line: Line, table: TableId, hours: RangeInclusive<Hour> },
     Log { at: At, table: TableId, rows: Range<u64> },
-    LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64> },
+    LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64>, fields: Option<Box<[u16]>> },
+    LineLogRows { at: At, table: TableId, stretch: usize, rows: Vec<u64> },
     Spans { at: At, form: FormId, scope: Scope },
     Carried { at: At, form: FormId },
     CarriedView { at: At, form: FormId },
@@ -101,6 +102,7 @@ impl Ask {
             | Ask::Next { at, .. }
             | Ask::Log { at, .. }
             | Ask::LineLog { at, .. }
+            | Ask::LineLogRows { at, .. }
             | Ask::Spans { at, .. }
             | Ask::Carried { at, .. }
             | Ask::CarriedView { at, .. }
@@ -269,11 +271,15 @@ impl<'r> Batch<'r> {
     }
 
     pub fn rows(&mut self, at: &At, tables: &[TableId]) -> Slot<HourRows> {
+        self.ask(Ask::Rows { at: *at, tables: tables.iter().map(|&t| (t, u64::MAX)).collect(), since: None })
+    }
+
+    pub fn rows_masked(&mut self, at: &At, tables: &[(TableId, u64)]) -> Slot<HourRows> {
         self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: None })
     }
 
     pub fn rows_since(&mut self, at: &At, tables: &[TableId], since: Hour) -> Slot<HourRows> {
-        self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: Some(since) })
+        self.ask(Ask::Rows { at: *at, tables: tables.iter().map(|&t| (t, u64::MAX)).collect(), since: Some(since) })
     }
 
     pub fn changed(&mut self, from: &At, to: &At, columns: &[ColumnId]) -> Slot<Changed> {
@@ -309,7 +315,15 @@ impl<'r> Batch<'r> {
     }
 
     pub fn line_log(&mut self, at: &At, table: TableId, stretch: usize, rows: Range<u64>) -> Slot<LogAt> {
-        self.ask(Ask::LineLog { at: *at, table, stretch, rows })
+        self.ask(Ask::LineLog { at: *at, table, stretch, rows, fields: None })
+    }
+
+    pub fn line_log_fields(&mut self, at: &At, table: TableId, stretch: usize, rows: Range<u64>, fields: &[u16]) -> Slot<LogAt> {
+        self.ask(Ask::LineLog { at: *at, table, stretch, rows, fields: Some(fields.into()) })
+    }
+
+    pub fn line_log_rows(&mut self, at: &At, table: TableId, stretch: usize, rows: Vec<u64>) -> Slot<LogAt> {
+        self.ask(Ask::LineLogRows { at: *at, table, stretch, rows })
     }
 
     pub fn spans(&mut self, at: &At, form: FormId, keys: Keys<'_>) -> Slot<SpansAt> {
@@ -460,13 +474,16 @@ fn holding(epochs: &[EpochEntry], hour: Hour) -> Option<usize> {
     }
 }
 
-fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
+fn located(source: &dyn crate::source::Source, view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
     let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
     if table.years == 0 {
         return Some(Err(none()));
     }
-    let mut year = run.year_of(hour).min(table.years - 1);
+    let mut cap = run.year_of(hour).min(table.years - 1);
     loop {
+        let Some(year) = source.latest_year_at(run.id, column, cap) else {
+            return Some(Err(none()));
+        };
         let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
         if let Some(at) = holding(&page.epochs, hour) {
             return Some(if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) });
@@ -474,7 +491,7 @@ fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, 
         if year == 0 {
             return Some(Err(none()));
         }
-        year -= 1;
+        cap = year - 1;
     }
 }
 
@@ -555,8 +572,11 @@ impl<'r> Ctx<'r> {
         if table.years == 0 {
             return Err(none());
         }
-        let mut year = run.year_of(hour).min(table.years - 1);
+        let mut cap = run.year_of(hour).min(table.years - 1);
         loop {
+            let Some(year) = self.inner.source.latest_year_at(run.id, column, cap) else {
+                return Err(none());
+            };
             let page = self.page(run.id, column, year)?;
             if let Some(at) = holding(&page.epochs, hour) {
                 return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
@@ -564,7 +584,7 @@ impl<'r> Ctx<'r> {
             if year == 0 {
                 return Err(none());
             }
-            year -= 1;
+            cap = year - 1;
         }
     }
 
@@ -626,7 +646,7 @@ impl<'r> Ctx<'r> {
         if let Some(Held::Keys(keys)) = view.get(&Item::Keys { run: need.run, table: need.table }) {
             need.keys = Some(keys);
         }
-        need.entry = located(view, run, table, need.column, need.hour);
+        need.entry = located(&*self.inner.source, view, run, table, need.column, need.hour);
         if let Some(Ok(entry)) = &need.entry
             && let Some(Held::Epoch(epoch)) = view.get(&Item::Epoch { run: need.run, column: need.column, first: entry.first, chunks: need.chunks })
         {
@@ -635,12 +655,241 @@ impl<'r> Ctx<'r> {
     }
 
     fn locate_rest(&self, needs: &mut [Need]) {
-        for need in needs.iter_mut() {
-            if need.entry.is_none() {
+        let missing_entries: Vec<usize> = needs.iter().enumerate().filter(|(_, need)| need.entry.is_none()).map(|(at, _)| at).collect();
+        if !self.inner.threads.spread(missing_entries.len(), self.inner.inline) {
+            for at in missing_entries {
+                let need = &mut needs[at];
                 need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
             }
-            if need.keys.is_none() && matches!(need.entry, Some(Ok(_))) {
-                need.keys = self.keys(need.run, need.table).ok();
+        } else {
+            let mut unique_queries: Vec<(RunId, TableId, ColumnId, Hour)> = Vec::with_capacity(missing_entries.len());
+            for &at in &missing_entries {
+                let need = &needs[at];
+                unique_queries.push((need.run, need.table, need.column, need.hour));
+            }
+            unique_queries.sort_unstable();
+            unique_queries.dedup();
+            let mut unique_pages: Vec<(RunId, ColumnId, u32)> = Vec::new();
+            {
+                let view = self.inner.cache().read();
+                for &(run_id, table_id, column, hour) in &unique_queries {
+                    if let Ok((run, table)) = self.table(run_id, table_id)
+                        && table.years > 0
+                    {
+                        let cap = run.year_of(hour).min(table.years - 1);
+                        if let Some(year) = self.inner.source.latest_year_at(run_id, column, cap)
+                            && view.get(&Item::Page { run: run_id, column, year }).is_none()
+                        {
+                            unique_pages.push((run_id, column, year));
+                        }
+                    }
+                }
+            }
+            if !unique_pages.is_empty() {
+                unique_pages.sort_unstable();
+                unique_pages.dedup();
+            }
+            let mut pre_missing_keys: Vec<(RunId, TableId)> = needs
+                .iter()
+                .filter(|need| need.keys.is_none() && self.table(need.run, need.table).is_ok())
+                .map(|need| (need.run, need.table))
+                .collect();
+            pre_missing_keys.sort_unstable();
+            pre_missing_keys.dedup();
+            let do_pre_keys = !pre_missing_keys.is_empty() && self.inner.threads.spread(pre_missing_keys.len(), self.inner.inline);
+            if !unique_pages.is_empty() || do_pre_keys {
+                let (decoded_pages, decoded_keys): (
+                    Vec<(Item, Held, u64)>,
+                    Vec<((RunId, TableId), Option<Arc<KeyMap>>)>,
+                ) = self.inner.threads.run(|| {
+                    rayon::join(
+                        || {
+                            if unique_pages.is_empty() {
+                                return Vec::new();
+                            }
+                            unique_pages
+                                .par_iter()
+                                .with_max_len(2)
+                                .filter_map(|&(run_id, column, year)| {
+                                    self.admit().ok()?;
+                                    let decoded = self.inner.decode_page(run_id, column, year).ok()?;
+                                    let bytes = decoded.held() as u64;
+                                    Some((Item::Page { run: run_id, column, year }, Held::Page(decoded), bytes))
+                                })
+                                .collect()
+                        },
+                        || {
+                            if !do_pre_keys {
+                                return Vec::new();
+                            }
+                            pre_missing_keys
+                                .par_iter()
+                                .with_max_len(1)
+                                .map(|&(run, table)| {
+                                    let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
+                                    ((run, table), keys)
+                                })
+                                .collect()
+                        },
+                    )
+                });
+                let mut to_cache: Vec<(Item, Held, u64)> = Vec::with_capacity(decoded_pages.len() + decoded_keys.len());
+                if !decoded_pages.is_empty() {
+                    to_cache.extend(decoded_pages);
+                }
+                if !decoded_keys.is_empty() {
+                    for &((run, table), ref keys) in &decoded_keys {
+                        if let Some(k) = keys {
+                            to_cache.push((Item::Keys { run, table }, Held::Keys(Arc::clone(k)), k.held() as u64));
+                        }
+                    }
+                    for need in needs.iter_mut() {
+                        if need.keys.is_none()
+                            && let Ok(idx) = decoded_keys.binary_search_by_key(&(need.run, need.table), |&(k, _)| k)
+                        {
+                            need.keys = decoded_keys[idx].1.clone();
+                        }
+                    }
+                }
+                if !to_cache.is_empty() {
+                    self.inner.cache().insert_many(to_cache);
+                }
+                if do_pre_keys {
+                    engine_allocation::collect();
+                }
+            }
+            let mut still_missing: Vec<usize> = Vec::new();
+            {
+                let view = self.inner.cache().read();
+                for &at in &missing_entries {
+                    let need = &mut needs[at];
+                    if let Ok((run, table)) = self.table(need.run, need.table) {
+                        need.entry = located(&*self.inner.source, &view, run, table, need.column, need.hour);
+                    }
+                    if need.entry.is_none() {
+                        still_missing.push(at);
+                    }
+                }
+            }
+            if !still_missing.is_empty() {
+                let mut fallback_queries: Vec<(RunId, TableId, ColumnId, Hour)> = still_missing
+                    .iter()
+                    .map(|&at| {
+                        let need = &needs[at];
+                        (need.run, need.table, need.column, need.hour)
+                    })
+                    .collect();
+                fallback_queries.sort_unstable();
+                fallback_queries.dedup();
+                let (resolved_entries, all_new_pages): (
+                    Vec<((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>)>,
+                    Vec<(Item, Held, u64)>,
+                ) = {
+                    let parts: Vec<(((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>), Vec<(Item, Held, u64)>)> =
+                        self.inner.threads.run(|| {
+                            fallback_queries
+                                .par_iter()
+                                .with_max_len(4)
+                                .map(|&(run_id, table_id, column, hour)| {
+                                    let mut local_pages: Vec<(Item, Held, u64)> = Vec::new();
+                                    let res = self.table(run_id, table_id).and_then(|(run, table)| {
+                                        let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
+                                        if table.years == 0 {
+                                            return Err(none());
+                                        }
+                                        let mut cap = run.year_of(hour).min(table.years - 1);
+                                        loop {
+                                            let Some(year) = self.inner.source.latest_year_at(run_id, column, cap) else {
+                                                return Err(none());
+                                            };
+                                            let cached = {
+                                                let view = self.inner.cache().read();
+                                                match view.get(&Item::Page { run: run_id, column, year }) {
+                                                    Some(Held::Page(page)) => Some(page),
+                                                    _ => None,
+                                                }
+                                            };
+                                            let page = match cached {
+                                                Some(page) => page,
+                                                None => {
+                                                    self.admit()?;
+                                                    let decoded = self.inner.decode_page(run_id, column, year).map_err(|error| Refusal::from(unreadable(&error)))?;
+                                                    local_pages.push((Item::Page { run: run_id, column, year }, Held::Page(Arc::clone(&decoded)), decoded.held() as u64));
+                                                    decoded
+                                                }
+                                            };
+                                            if let Some(at) = holding(&page.epochs, hour) {
+                                                return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
+                                            }
+                                            if year == 0 {
+                                                return Err(none());
+                                            }
+                                            cap = year - 1;
+                                        }
+                                    });
+                                    (((run_id, table_id, column, hour), res), local_pages)
+                                })
+                                .collect()
+                        });
+                    let mut entries = Vec::with_capacity(parts.len());
+                    let mut pages = Vec::new();
+                    for (entry, local) in parts {
+                        entries.push(entry);
+                        pages.extend(local);
+                    }
+                    (entries, pages)
+                };
+                if !all_new_pages.is_empty() {
+                    self.inner.cache().insert_many(all_new_pages);
+                }
+                for at in still_missing {
+                    let need = &mut needs[at];
+                    let key = (need.run, need.table, need.column, need.hour);
+                    if let Ok(idx) = resolved_entries.binary_search_by_key(&key, |&(k, _)| k) {
+                        need.entry = Some(resolved_entries[idx].1.clone());
+                    } else {
+                        need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
+                    }
+                }
+            }
+        }
+        let mut missing_keys: Vec<(RunId, TableId)> = needs
+            .iter()
+            .filter(|need| need.keys.is_none() && matches!(need.entry, Some(Ok(_))))
+            .map(|need| (need.run, need.table))
+            .collect();
+        if missing_keys.is_empty() {
+            return;
+        }
+        missing_keys.sort_unstable();
+        missing_keys.dedup();
+        let resolved: Vec<((RunId, TableId), Option<Arc<KeyMap>>)> = if !self.inner.threads.spread(missing_keys.len(), self.inner.inline) {
+            missing_keys.into_iter().map(|(run, table)| ((run, table), self.keys(run, table).ok())).collect()
+        } else {
+            let decoded: Vec<((RunId, TableId), Option<Arc<KeyMap>>)> = self.inner.threads.run(|| {
+                missing_keys
+                    .par_iter()
+                    .with_max_len(1)
+                    .map(|&(run, table)| {
+                        let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
+                        engine_allocation::collect();
+                        ((run, table), keys)
+                    })
+                    .collect()
+            });
+            let to_cache: Vec<(Item, Held, u64)> = decoded
+                .iter()
+                .filter_map(|&((run, table), ref keys)| keys.as_ref().map(|k| (Item::Keys { run, table }, Held::Keys(Arc::clone(k)), k.held() as u64)))
+                .collect();
+            self.inner.cache().insert_many(to_cache);
+            decoded
+        };
+        for need in needs.iter_mut() {
+            if need.keys.is_none()
+                && matches!(need.entry, Some(Ok(_)))
+                && let Ok(idx) = resolved.binary_search_by_key(&(need.run, need.table), |&(k, _)| k)
+            {
+                need.keys = resolved[idx].1.clone();
             }
         }
     }
@@ -745,12 +994,32 @@ impl<'r> Ctx<'r> {
         if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
             s.lanes.iter_mut().for_each(serve);
         } else {
+            s.lanes.sort_unstable_by(|a, b| {
+                let est = |range: &Range<usize>| -> u64 {
+                    order[range.clone()]
+                        .iter()
+                        .map(|&at| match &needs[at].entry {
+                            Some(Ok(e)) => u64::from(e.keys).saturating_add(u64::from(e.changes)),
+                            _ => 0,
+                        })
+                        .sum()
+                };
+                est(&b.2).cmp(&est(&a.2))
+            });
+            struct CollectOnDrop;
+            impl Drop for CollectOnDrop {
+                fn drop(&mut self) {
+                    engine_allocation::collect();
+                }
+            }
             let lanes = &mut s.lanes;
             self.inner.threads.run(|| {
-                lanes.par_iter_mut().with_max_len(1).for_each(|lane| {
-                    serve(lane);
-                    engine_allocation::collect();
-                });
+                lanes.par_iter_mut().with_max_len(1).for_each_init(
+                    || CollectOnDrop,
+                    |_, lane| {
+                        serve(lane);
+                    },
+                );
             });
         }
         for (_, lane, range) in &mut s.lanes {
@@ -903,7 +1172,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::TableChanges { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::TableChanges { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::LineLogRows { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
         Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
@@ -1004,7 +1273,8 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),
         (Ask::Lifetimes { line, table, hours }, Planned::Later) => crate::lives::lifetimes(ctx, line, *table, hours.clone()).map(Answer::Lifetimes),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
-        (Ask::LineLog { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone()).map(Answer::Log),
+        (Ask::LineLog { at, table, stretch, rows, fields }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone(), fields.as_deref()).map(Answer::Log),
+        (Ask::LineLogRows { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log_rows(ctx, at, *table, *stretch, rows).map(Answer::Log),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
         (Ask::Standings { line, table, hours }, Planned::Later) => crate::scan::standings(ctx, line, *table, hours.clone()).map(Answer::Standings),
         (Ask::Cells { at, column, ordinals }, Planned::Later) => crate::scan::cells(ctx, at, *column, ordinals).map(Answer::Cells),

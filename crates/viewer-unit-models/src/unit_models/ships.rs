@@ -284,13 +284,19 @@ impl UnitModelAssets {
                 return Ok(None);
             }
             let order = viewer_unit_reads::counter_order::RecordedOrder::read(frame)?;
-            let variants = rows::<tables::VariantDefinitions>(frame)?;
+            let variants = viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+                frame,
+                replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["explicit_entity"]),
+            )?;
             let variant_names: BTreeMap<_, _> = variants
                 .rows()
                 .iter()
                 .map(|r| (r.id, &r.explicit_entity))
                 .collect();
-            let clock = rows::<tables::Clock>(frame)?;
+            let clock = viewer_foundation::tables::rows_fields::<tables::Clock>(
+                frame,
+                replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed", "seed"]),
+            )?;
             let clock = clock.rows().first().filter(|_| clock.is_complete());
             let models: BTreeMap<_, _> = models.rows().iter().map(|r| (r.ship, r)).collect();
             let links: BTreeMap<_, _> = core::<tables::CountryLinks>(frame)?
@@ -821,7 +827,10 @@ impl UnitModelAssets {
         forces: &[u64],
     ) -> io::Result<Vec<(u64, Option<Result<ResolvedRoster, String>>)>> {
         let hour = Hour::read_naval(self, frame, terrain, limits, localisation)?;
-        let variants = rows::<tables::VariantDefinitions>(frame)?;
+        let variants = viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+            frame,
+            replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["explicit_entity"]),
+        )?;
         let variant_names: BTreeMap<_, _> = variants.rows().iter().map(|row| (row.id, &row.explicit_entity)).collect();
         let links: BTreeMap<_, _> = core::<tables::CountryLinks>(frame)?.iter().map(|row| (row.id, row.canonical_slot)).collect();
         let countries: BTreeMap<_, _> = core::<tables::Countries>(frame)?.iter().map(|row| (row.canonical_slot, row)).collect();

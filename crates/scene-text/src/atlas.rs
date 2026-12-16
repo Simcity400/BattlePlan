@@ -115,6 +115,88 @@ impl GlyphAtlas {
         if !self.text.glyphs().contains(id.id) {
             return AtlasEntry::default();
         }
+        self.acquire_known(id, None)
+    }
+
+    pub fn prerender(&self, ids: &[InkedGlyph]) -> HashMap<InkedGlyph, GlyphBitmap> {
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let mut missing: Vec<InkedGlyph> = Vec::new();
+        let mut seen: std::collections::HashSet<InkedGlyph> = std::collections::HashSet::new();
+        {
+            let glyphs = self.text.glyphs();
+            for &id in ids {
+                if !glyphs.contains(id.id) {
+                    continue;
+                }
+                if let Some(s) = self.slots.get(&id)
+                    && s.placed
+                {
+                    continue;
+                }
+                if seen.insert(id) {
+                    missing.push(id);
+                }
+            }
+        }
+        if missing.is_empty() {
+            HashMap::new()
+        } else if missing.len() >= 12 {
+            let max_threads = std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .min(8)
+                .min(missing.len() / 6)
+                .max(1);
+            if max_threads <= 1 {
+                self.text.raster_batch(&missing).into_iter().collect()
+            } else {
+                let chunk_len = missing.len().div_ceil(max_threads);
+                let text = &self.text;
+                let parts: Vec<Vec<(InkedGlyph, GlyphBitmap)>> = std::thread::scope(|s| {
+                    let handles: Vec<_> = missing
+                        .chunks(chunk_len)
+                        .map(|chunk| s.spawn(move || text.raster_batch(chunk)))
+                        .collect();
+                    handles.into_iter().map(|h| h.join().expect("glyph raster worker")).collect()
+                });
+                let mut map = HashMap::with_capacity(missing.len());
+                for part in parts {
+                    map.extend(part);
+                }
+                map
+            }
+        } else {
+            self.text.raster_batch(&missing).into_iter().collect()
+        }
+    }
+
+    pub fn acquire_batch_with(
+        &mut self,
+        ids: &[InkedGlyph],
+        prerendered: &HashMap<InkedGlyph, GlyphBitmap>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let valid_ids: Vec<InkedGlyph> = {
+            let glyphs = self.text.glyphs();
+            ids.iter().copied().filter(|id| glyphs.contains(id.id)).collect()
+        };
+        for id in valid_ids {
+            self.acquire_known(id, prerendered.get(&id));
+        }
+    }
+
+    pub fn acquire_batch(&mut self, ids: &[InkedGlyph]) {
+        if ids.is_empty() {
+            return;
+        }
+        let rasters = self.prerender(ids);
+        self.acquire_batch_with(ids, &rasters);
+    }
+
+    fn acquire_known(&mut self, id: InkedGlyph, prerendered: Option<&GlyphBitmap>) -> AtlasEntry {
         self.tick += 1;
         if let Some(s) = self.slots.get_mut(&id) {
             s.refs += 1;
@@ -123,8 +205,15 @@ impl GlyphAtlas {
                 return s.entry;
             }
         }
-        let bitmap = self.text.raster(id.id, id.ink);
-        let (entry, cell) = self.place(&bitmap);
+        let owned;
+        let bitmap = match prerendered {
+            Some(b) => b,
+            None => {
+                owned = self.text.raster(id.id, id.ink);
+                &owned
+            }
+        };
+        let (entry, cell) = self.place(bitmap);
         let placed = cell.is_some() || bitmap.width == 0 || bitmap.height == 0;
         if let Some((page, c)) = cell {
             self.pages[usize::from(page)].owners[c as usize] = Some(id);

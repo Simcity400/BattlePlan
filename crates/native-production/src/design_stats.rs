@@ -1,32 +1,35 @@
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
-use widget_data::model::{Cell, Column, RowKey};
-use widget_data::{Fixed, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::{Fixed, Text, TextValue, Value};
 
-use crate::designs::{UNLISTED, equipment_type};
-use crate::organisations::{known_text, stirred};
+use crate::designs::UNLISTED;
+use crate::organisations::stirred;
 
-pub const DESIGN: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why").label("Design");
-pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
-pub const STAT: ColumnSpec = ColumnSpec::new("stat", CellKind::Text, "The stat's name as the game labels it, through the recording's executable stat table and localisation; the stat's keyword where the localisation has no entry").label("Stat");
-pub const KEYWORD: ColumnSpec = ColumnSpec::new("keyword", CellKind::Text, "The stat's script keyword, as the recording's executable stat table names it").label("Keyword");
-pub const VALUE: ColumnSpec = ColumnSpec::new("value", CellKind::Value, "The design's value of the stat as the game holds it in the design's own stat cache, five decimals: the equipment's stats with its modules, upgrades and design company, as the production screen's design tooltip shows them: that tooltip lists only the stats whose value is not zero, with the build cost always on its own line, so a zero stat other than the build cost is not applicable. The tank designer shows speed, HP, supply use, suppression, breakthrough and, for role designs, attacks, defence and piercing for a battalion of the design instead, which this is not").label("Value").decimals(5);
+pub const STATS: ColumnSpec = ColumnSpec::new(
+    "stats",
+    CellKind::Text,
+    "Compact encoded lanes and stat-cache values for this design (five decimals) from VariantStats and VariantDefinitions.design, or the recording's stat-keyword index on the $stats header row",
+)
+.label("Stats");
 
-const COLUMNS: [ColumnSpec; 5] = [DESIGN, EQUIPMENT, STAT, KEYWORD, VALUE];
+pub const STAT_INDEX_ROW: &str = "$stats";
+
+const COLUMNS: [ColumnSpec; 1] = [STATS];
 
 pub static DESIGN_STATS: Descriptor = Descriptor {
     name: "production.design-stats",
-    version: 2,
+    version: 3,
     title: "Equipment design stats",
     shape: Shape::Table,
-    key: "Creator country tag, holder slot, variant id and stat keyword (TAG#slot/variant/keyword); one row for every stat of every country-created equipment design at the hour",
+    key: "One $stats index row plus one row per country-created equipment design (TAG#slot/variant) holding its packed VariantStats lanes and design stat cache",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -36,30 +39,30 @@ pub static DESIGN_STATS: Descriptor = Descriptor {
 
 const FIRST: usize = HOLDER_TABLES.len();
 const DEFINITIONS: usize = FIRST;
-const LEXICAL: usize = FIRST + 1;
-const EXTRA: usize = FIRST + designs::INPUTS.len();
-const STATS: usize = EXTRA + 1;
+const LINKS: usize = FIRST + 1;
+const STATS_INPUT: usize = FIRST + 2;
 
 const BUILD_COST: u32 = VariantStatsRow::LANE_STATS[VariantStatsRow::BUILD_COST_IC];
-const DESIGN_FIELDS: [&str; 1] = ["design"];
-const LANE_FIELDS: [&str; 10] = ["values[0]", "values[1]", "values[2]", "values[3]", "values[4]", "values[5]", "values[6]", "values[7]", "values[8]", "values[9]"];
+const DEFINITION_FIELDS: [&str; 2] = ["creator_link", "design"];
+const LINK_FIELDS: [&str; 1] = ["canonical_slot"];
+const LANE_FIELDS: [&str; 10] = [
+    "values[0]",
+    "values[1]",
+    "values[2]",
+    "values[3]",
+    "values[4]",
+    "values[5]",
+    "values[6]",
+    "values[7]",
+    "values[8]",
+    "values[9]",
+];
 
-const INPUTS: [Input; 16] = [
+const INPUTS: [Input; 5] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
-    designs::INPUTS[0],
-    designs::INPUTS[1],
-    designs::INPUTS[2],
-    designs::INPUTS[3],
-    designs::INPUTS[4],
-    designs::INPUTS[5],
-    designs::INPUTS[6],
-    designs::INPUTS[7],
-    designs::INPUTS[8],
-    designs::INPUTS[9],
-    designs::INPUTS[10],
-    designs::INPUTS[11],
-    Input { table: TableId::VariantDefinitions, columns: &DESIGN_FIELDS, keyed: true },
+    Input { table: TableId::VariantDefinitions, columns: &DEFINITION_FIELDS, keyed: true },
+    Input { table: TableId::CountryLinks, columns: &LINK_FIELDS, keyed: true },
     Input { table: TableId::VariantStats, columns: &LANE_FIELDS, keyed: true },
 ];
 
@@ -69,7 +72,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::Hour,
     series: false,
-    open: |_, facts| fold::lent(DesignStats::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(DesignStats::new(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const UNPLACED: &str = "Some equipment designs' stats could not be placed on a country at this hour";
@@ -78,118 +81,445 @@ const EVERY_STAT: &str = "every stat of every design";
 const WITHHELD: &str = "This stat was not recorded because it could not be checked against the game's own figure";
 const NO_STATS_ROW: &str = "This design's stats were not recorded at this hour";
 const UNREADABLE: &str = "This design could not be read from the recording";
+const NOT_A_STAT: &str = "This design's equipment has no such stat";
 
-struct Missing {
-    withheld: Value,
-    no_stats_row: Value,
-    no_cache: Value,
-    made_before: Value,
-    unreadable: Value,
-    no_design_state: Value,
-    too_large: Value,
+fn lane_pos(stat: u32) -> Option<usize> {
+    VariantStatsRow::LANE_STATS.iter().position(|&lane| lane == stat)
 }
 
-struct StatName {
-    label: TextValue,
-    keyword: TextValue,
-}
-
-fn stat_names(names: &Names, definitions: &Definitions) -> Vec<StatName> {
-    definitions.equipment_stats()
-        .map(|stat| match stat {
-            Ok(Some(stat)) => {
-                let label = match names.get(&stat.label_key) {
-                    Ok(Some(text)) => known_text(&text),
-                    Ok(None) => known_text(&stat.keyword),
-                    Err(why) => TextValue::NotRecorded(reason(&why)),
-                };
-                StatName { label, keyword: known_text(&stat.keyword) }
-            }
-            Ok(None) => {
-                let why = reason("This stat is not one the recording names");
-                StatName { label: TextValue::NotRecorded(why.clone()), keyword: TextValue::NotRecorded(why) }
-            }
-            Err(why) => {
-                let why = reason(&why);
-                StatName { label: TextValue::NotRecorded(why.clone()), keyword: TextValue::NotRecorded(why) }
-            }
-        })
-        .collect()
-}
-
-fn fixed_with(raw: i64, too_large: &Value) -> Value {
-    Fixed::from_i64(raw, 5).map_or_else(|_| too_large.clone(), Value::known)
+fn fixed_with(raw: i64) -> Value {
+    Fixed::from_i64(raw, 5)
+        .map_or_else(|_| Value::NotRecorded(reason("The value is too large to show")), Value::known)
 }
 
 fn table_columns() -> Vec<Column> {
     COLUMNS.iter().map(|spec| Column::new(spec.key, spec.label)).collect()
 }
 
-struct StatCache {
-    cells: Vec<(Cell, Cell, String)>,
-    cache_stats: Vec<u32>,
-    missing: Missing,
-    unlisted: Value,
+fn cell_text(s: &str) -> Cell {
+    Text::new(s).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)))
 }
 
-impl StatCache {
-    fn build(names: &Names, definitions: &Definitions) -> Self {
-        let cells: Vec<(Cell, Cell, String)> = stat_names(names, definitions)
-            .into_iter()
-            .enumerate()
-            .map(|(idx, name)| {
-                let spelled = match &name.keyword {
-                    TextValue::Known(text) => text.as_str().to_owned(),
-                    _ => idx.to_string(),
-                };
-                (Cell::Text(name.label), Cell::Text(name.keyword), spelled)
-            })
-            .collect();
-        let cache_stats: Vec<u32> = VariantStatsRow::cache_stats_for(cells.len()).collect();
-        let missing = Missing {
-            withheld: Value::NotRecorded(reason(WITHHELD)),
-            no_stats_row: Value::NotRecorded(reason(NO_STATS_ROW)),
-            no_cache: Value::NotRecorded(reason(NO_CACHE)),
-            made_before: Value::NotRecorded(reason(&widget_data::missing::made_before(EVERY_STAT))),
-            unreadable: Value::NotRecorded(reason(UNREADABLE)),
-            no_design_state: Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour"))),
-            too_large: Value::NotRecorded(reason("The value is too large to show")),
-        };
-        let unlisted = Value::NotApplicable(reason(UNLISTED));
-        Self { cells, cache_stats, missing, unlisted }
+fn sanitize_single_line(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
+fn write_hex_bytes(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut len = bytes.len();
+    while len > 0 && bytes[len - 1] == 0 {
+        len -= 1;
+    }
+    for &b in &bytes[..len] {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
     }
 }
 
-pub struct DesignStats {
-    names: Arc<Names>,
-    definitions: Arc<Definitions>,
-    designs: Designs,
-    stats_cache: Option<StatCache>,
-    creator_col: usize,
-    equipment_col: usize,
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_bit_set(hex: &str, bit: usize) -> bool {
+    let byte_idx = bit >> 3;
+    let bytes = hex.as_bytes();
+    let offset = byte_idx.saturating_mul(2);
+    if offset + 1 >= bytes.len() {
+        return false;
+    }
+    let (Some(hi), Some(lo)) = (hex_nibble(bytes[offset]), hex_nibble(bytes[offset + 1])) else {
+        return false;
+    };
+    let val = (hi << 4) | lo;
+    (val & (1u8 << (bit & 7))) != 0
+}
+
+pub struct StatIndex<'a> {
+    by_keyword: HashMap<&'a str, usize>,
+    count: usize,
+}
+
+impl<'a> StatIndex<'a> {
+    pub fn from_table(table: &'a Table) -> Option<Self> {
+        let col = table.column(STATS.key)?;
+        let row = table.position(&RowKey::from(STAT_INDEX_ROW))?;
+        let text = table.cell(row, col).text()?.text()?;
+        let mut by_keyword = HashMap::new();
+        let mut count = 0usize;
+        if text.as_str() != "-" {
+            for (idx, line) in text.as_str().split('\n').enumerate() {
+                count = idx + 1;
+                if let Some(keyword) = line.strip_prefix("K:") {
+                    by_keyword.insert(keyword, idx);
+                }
+            }
+        }
+        Some(Self { by_keyword, count })
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn index_of(&self, keyword: &str) -> Option<usize> {
+        self.by_keyword.get(keyword).copied()
+    }
+}
+
+enum DecodedLanes<'a> {
+    Ok([Option<i64>; 10]),
+    NoRow,
+    Refused(&'a str),
+}
+
+enum DecodedCache<'a> {
+    Recorded { zero_hex: &'a str, nonzero: Vec<(usize, i64)> },
+    MadeBefore,
+    Unreadable,
+    NoDesignState,
+}
+
+pub struct DesignStatRow<'a> {
+    lanes: DecodedLanes<'a>,
+    cache: DecodedCache<'a>,
+}
+
+impl<'a> DesignStatRow<'a> {
+    pub fn parse(payload: &'a str) -> Option<Self> {
+        let (lanes_str, cache_str) = payload.rsplit_once('|')?;
+        let lanes = if let Some(rest) = lanes_str.strip_prefix('O') {
+            let mut vals = [None; 10];
+            let mut it = rest.split(',');
+            for slot in &mut vals {
+                let tok = it.next()?;
+                *slot = if tok == "w" {
+                    None
+                } else if tok.is_empty() {
+                    Some(0)
+                } else {
+                    Some(tok.parse::<i64>().ok()?)
+                };
+            }
+            DecodedLanes::Ok(vals)
+        } else if lanes_str == "N" {
+            DecodedLanes::NoRow
+        } else if let Some(why) = lanes_str.strip_prefix('R') {
+            DecodedLanes::Refused(why)
+        } else {
+            return None;
+        };
+
+        let cache = if let Some(rest) = cache_str.strip_prefix('C') {
+            let (zero_hex, nz_str) = rest.split_once(';')?;
+            let mut nonzero = Vec::new();
+            if !nz_str.is_empty() {
+                for pair in nz_str.split(',') {
+                    let (idx_s, raw_s) = pair.split_once(':')?;
+                    nonzero.push((idx_s.parse::<usize>().ok()?, raw_s.parse::<i64>().ok()?));
+                }
+            }
+            DecodedCache::Recorded { zero_hex, nonzero }
+        } else if cache_str == "M" {
+            DecodedCache::MadeBefore
+        } else if cache_str == "U" {
+            DecodedCache::Unreadable
+        } else if cache_str == "D" {
+            DecodedCache::NoDesignState
+        } else {
+            return None;
+        };
+
+        Some(Self { lanes, cache })
+    }
+
+    pub fn from_table(table: &'a Table, stats_col: usize, design: &str) -> Option<Self> {
+        let row = table.position(&RowKey::from(design))?;
+        let text = table.cell(row, stats_col).text()?.text()?;
+        Self::parse(text.as_str())
+    }
+
+    pub fn value(&self, index: &StatIndex<'_>, keyword: &str) -> Value {
+        let Some(stat_idx) = index.index_of(keyword) else {
+            return Value::NotApplicable(reason(NOT_A_STAT));
+        };
+        let stat = stat_idx as u32;
+        if let Some(lane) = lane_pos(stat) {
+            return match self.lanes {
+                DecodedLanes::Refused(why) => Value::NotRecorded(reason(why)),
+                DecodedLanes::NoRow => Value::NotRecorded(reason(NO_STATS_ROW)),
+                DecodedLanes::Ok(vals) => match vals[lane] {
+                    None => Value::NotRecorded(reason(WITHHELD)),
+                    Some(0) if stat != BUILD_COST => Value::NotApplicable(reason(UNLISTED)),
+                    Some(raw) => fixed_with(raw),
+                },
+            };
+        }
+        match &self.cache {
+            DecodedCache::MadeBefore => Value::NotRecorded(reason(&widget_data::missing::made_before(EVERY_STAT))),
+            DecodedCache::Unreadable => Value::NotRecorded(reason(UNREADABLE)),
+            DecodedCache::NoDesignState => Value::NotRecorded(reason(&format!("{NO_CACHE}: its design state was not recorded at this hour"))),
+            DecodedCache::Recorded { zero_hex, nonzero } => {
+                if let Ok(pos) = nonzero.binary_search_by_key(&stat_idx, |&(i, _)| i) {
+                    fixed_with(nonzero[pos].1)
+                } else if hex_bit_set(zero_hex, stat_idx) {
+                    Value::NotApplicable(reason(UNLISTED))
+                } else {
+                    Value::NotRecorded(reason(NO_CACHE))
+                }
+            }
+        }
+    }
+}
+
+pub fn has_stats(table: &Table, design: &str) -> bool {
+    table.position(&RowKey::from(design)).is_some()
+}
+
+pub fn stat_value(table: &Table, design: &str, keyword: &str) -> Value {
+    let (Some(col), Some(index)) = (table.column(STATS.key), StatIndex::from_table(table)) else {
+        return Value::NotRecorded(reason(NO_STATS_ROW));
+    };
+    let Some(row) = DesignStatRow::from_table(table, col, design) else {
+        return Value::NotRecorded(reason(NO_STATS_ROW));
+    };
+    row.value(&index, keyword)
+}
+
+struct StatMeta {
+    index_cell: Cell,
+    stat_count: usize,
+}
+
+impl StatMeta {
+    fn build(definitions: &Definitions) -> Self {
+        let mut lines = String::new();
+        let mut count = 0usize;
+        for (idx, stat) in definitions.equipment_stats().enumerate() {
+            if idx > 0 {
+                lines.push('\n');
+            }
+            count = idx + 1;
+            match stat {
+                Ok(Some(stat)) => {
+                    lines.push_str("K:");
+                    lines.push_str(&stat.keyword);
+                }
+                Ok(None) => lines.push('N'),
+                Err(why) => {
+                    lines.push_str("E:");
+                    lines.push_str(&sanitize_single_line(&why));
+                }
+            }
+        }
+        if count == 0 {
+            lines.push('-');
+        }
+        Self { index_cell: cell_text(&lines), stat_count: count }
+    }
+}
+
+struct EncodeScratch {
+    buf: String,
+    cache_vals: Vec<Option<i64>>,
+    touched: Vec<usize>,
+    zero_bits: Vec<u8>,
+}
+
+impl EncodeScratch {
+    fn new(stat_count: usize) -> Self {
+        Self {
+            buf: String::with_capacity(256),
+            cache_vals: vec![None; stat_count],
+            touched: Vec::with_capacity(stat_count),
+            zero_bits: vec![0u8; stat_count.div_ceil(8)],
+        }
+    }
+
+    fn encode(
+        &mut self,
+        definitions: &In<'_>,
+        design_col: usize,
+        def_slot: u32,
+        stats: &In<'_>,
+        lane_cols: &[usize; 10],
+        stats_refusal: Option<&str>,
+        variant: u64,
+        stat_count: usize,
+    ) -> Cell {
+        self.buf.clear();
+        if let Some(why) = stats_refusal {
+            self.buf.push('R');
+            self.buf.push_str(why);
+        } else if let Some(slot) = stats.find(u128::from(variant)) {
+            self.buf.push('O');
+            for (lane, &col) in lane_cols.iter().enumerate() {
+                if lane > 0 {
+                    self.buf.push(',');
+                }
+                match stats.number(col, slot) {
+                    None => self.buf.push('w'),
+                    Some(0) => {}
+                    Some(raw) => {
+                        let _ = write!(self.buf, "{raw}");
+                    }
+                }
+            }
+        } else {
+            self.buf.push('N');
+        }
+
+        self.buf.push('|');
+
+        match definitions.opaque::<Recorded<VariantDesignState>>(design_col, def_slot) {
+            Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => {
+                self.buf.push('C');
+                self.touched.clear();
+                for entry in &state.stat_cache {
+                    let idx = entry.index as usize;
+                    if idx < stat_count && lane_pos(entry.index).is_none() {
+                        if self.cache_vals[idx].is_none() {
+                            self.touched.push(idx);
+                        }
+                        self.cache_vals[idx] = Some(entry.value);
+                    }
+                }
+                self.touched.sort_unstable();
+                self.zero_bits.fill(0);
+                let mut has_nz = false;
+                for &idx in &self.touched {
+                    if self.cache_vals[idx] == Some(0) {
+                        self.zero_bits[idx >> 3] |= 1u8 << (idx & 7);
+                    } else {
+                        has_nz = true;
+                    }
+                }
+                write_hex_bytes(&mut self.buf, &self.zero_bits);
+                self.buf.push(';');
+                if has_nz {
+                    let mut first = true;
+                    for &idx in &self.touched {
+                        if let Some(raw) = self.cache_vals[idx]
+                            && raw != 0
+                        {
+                            if !first {
+                                self.buf.push(',');
+                            }
+                            first = false;
+                            let _ = write!(self.buf, "{idx}:{raw}");
+                        }
+                    }
+                }
+                for &idx in &self.touched {
+                    self.cache_vals[idx] = None;
+                }
+            }
+            Some(Ok(Recorded::Value(_))) => self.buf.push('M'),
+            Some(Err(_)) => self.buf.push('U'),
+            Some(Ok(Recorded::NotRecorded)) | None => self.buf.push('D'),
+        }
+
+        cell_text(&self.buf)
+    }
+}
+
+fn linked_slot(links: &In<'_>, link_col: usize, raw: u32) -> Option<u32> {
+    links.find(u128::from(raw)).and_then(|slot| links.number(link_col, slot)).and_then(|slot| u32::try_from(slot).ok())
+}
+
+fn hash_mix(h1: &mut u64, h2: &mut u64, v: u64) {
+    *h1 = h1.rotate_left(5).wrapping_add(v).wrapping_mul(0x517cc1b727220a95);
+    *h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ v.rotate_right(13);
+}
+
+fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
+    hash_mix(h1, h2, bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        hash_mix(h1, h2, u64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        hash_mix(h1, h2, u64::from_le_bytes(tail));
+    }
+}
+
+fn row_signature(
+    country_slot: u32,
+    country_key: &str,
+    definitions: &In<'_>,
     design_col: usize,
+    def_slot: u32,
+    stats: &In<'_>,
+    lane_cols: &[usize; 10],
+    stats_complete: bool,
+    variant: u64,
+) -> u128 {
+    let (mut h1, mut h2) = (0x243f6a8885a308d3u64, 0x13198a2e03707344u64);
+    hash_mix(&mut h1, &mut h2, u64::from(country_slot));
+    hash_bytes_128(&mut h1, &mut h2, country_key.as_bytes());
+    if stats_complete {
+        if let Some(slot) = stats.find(u128::from(variant)) {
+            hash_mix(&mut h1, &mut h2, 1);
+            for &col in lane_cols {
+                match stats.number(col, slot) {
+                    None => hash_mix(&mut h1, &mut h2, 0xfeed_face_dead_beef),
+                    Some(raw) => {
+                        hash_mix(&mut h1, &mut h2, 2);
+                        hash_mix(&mut h1, &mut h2, raw as u64);
+                    }
+                }
+            }
+        } else {
+            hash_mix(&mut h1, &mut h2, 3);
+        }
+    } else {
+        hash_mix(&mut h1, &mut h2, 4);
+    }
+    match definitions.text(design_col, def_slot) {
+        Some(bytes) => {
+            hash_mix(&mut h1, &mut h2, 5);
+            hash_bytes_128(&mut h1, &mut h2, bytes);
+        }
+        None => hash_mix(&mut h1, &mut h2, 6),
+    }
+    (u128::from(h1) << 64) | u128::from(h2)
+}
+
+pub struct DesignStats {
+    definitions: Arc<Definitions>,
+    meta: Option<StatMeta>,
+    creator_col: usize,
+    design_col: usize,
+    link_col: usize,
     lane_cols: [usize; 10],
-    literal_col: usize,
     variant_owner: HashMap<u64, u32>,
+    row_sigs: HashMap<u64, (u32, u128)>,
     unplaced: BTreeSet<u64>,
-    shown: Shown<(u32, u64, u32)>,
+    last_stats_refusal: Option<String>,
+    shown: Shown<(u8, u32, u64)>,
     refused: bool,
 }
 
 impl DesignStats {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(definitions: Arc<Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
-            names,
             definitions,
-            stats_cache: None,
+            meta: None,
             creator_col: fold::column(TableId::VariantDefinitions, "creator_link"),
-            equipment_col: fold::column(TableId::VariantDefinitions, "equipment_token"),
             design_col: fold::column(TableId::VariantDefinitions, "design"),
+            link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             lane_cols: LANE_FIELDS.map(|field| fold::column(TableId::VariantStats, field)),
-            literal_col: fold::column(TableId::LexicalTokens, "literal"),
             variant_owner: HashMap::new(),
+            row_sigs: HashMap::new(),
             unplaced: BTreeSet::new(),
+            last_stats_refusal: None,
             shown: Shown::full(table_columns()),
             refused: true,
         }
@@ -200,70 +530,29 @@ impl DesignStats {
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
-        self.designs.forget();
         self.variant_owner.clear();
+        self.row_sigs.clear();
         self.unplaced.clear();
+        self.last_stats_refusal = None;
         self.refused = true;
-    }
-
-    fn fill_values(
-        &self,
-        extra: &In<'_>,
-        stats: &In<'_>,
-        variant: u64,
-        cache_stats: &[u32],
-        missing: &Missing,
-        out: &mut [Value],
-    ) {
-        let key = u128::from(variant);
-        let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal()) };
-        match lanes {
-            Ok(Some(slot)) => {
-                for (lane, &stat) in VariantStatsRow::LANE_STATS.iter().enumerate() {
-                    out[stat as usize] = stats.number(self.lane_cols[lane], slot).map_or_else(|| missing.withheld.clone(), |raw| fixed_with(raw, &missing.too_large));
-                }
-            }
-            Ok(None) => {
-                for &stat in &VariantStatsRow::LANE_STATS {
-                    out[stat as usize] = missing.no_stats_row.clone();
-                }
-            }
-            Err(why) => {
-                let refused = Value::NotRecorded(reason(&why));
-                for &stat in &VariantStatsRow::LANE_STATS {
-                    out[stat as usize] = refused.clone();
-                }
-            }
-        }
-        let design = extra.find(key).and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(self.design_col, slot));
-        let (cache, uncached) = match &design {
-            Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => (Some(&state.stat_cache), &missing.no_cache),
-            Some(Ok(Recorded::Value(_))) => (None, &missing.made_before),
-            Some(Err(_)) => (None, &missing.unreadable),
-            Some(Ok(Recorded::NotRecorded)) | None => (None, &missing.no_design_state),
-        };
-        for &stat in cache_stats {
-            out[stat as usize] = uncached.clone();
-        }
-        for entry in cache.into_iter().flatten() {
-            let idx = entry.index as usize;
-            if idx < out.len() && !VariantStatsRow::LANE_STATS.contains(&entry.index) {
-                out[idx] = fixed_with(entry.value, &missing.too_large);
-            }
-        }
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let definitions = at.input(DEFINITIONS);
-        let extra = at.input(EXTRA);
-        let stats = at.input(STATS);
-        let lexical = at.input(LEXICAL);
-        if self.stats_cache.is_none() {
-            self.stats_cache = Some(StatCache::build(&self.names, &self.definitions));
+        let links = at.input(LINKS);
+        let stats = at.input(STATS_INPUT);
+        let had_meta = self.meta.is_some();
+        if !had_meta {
+            self.meta = Some(StatMeta::build(&self.definitions));
         }
-        let stat_count = self.stats_cache.as_ref().map_or(0, |c| c.cells.len());
-        let mut equip_cache: HashMap<u32, Cell> = HashMap::new();
+        let meta = self.meta.as_ref().expect("stat meta initialised");
+        let stat_count = meta.stat_count;
+        let stats_complete = stats.complete();
+        let stats_refusal = (!stats_complete).then(|| sanitize_single_line(&stats.refusal()));
+        let can_diff = had_meta && !self.row_sigs.is_empty() && stats_refusal == self.last_stats_refusal;
+        self.last_stats_refusal = stats_refusal.clone();
+
         let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
         self.unplaced.clear();
         self.variant_owner.clear();
@@ -273,7 +562,7 @@ impl DesignStats {
             if creator == 0 {
                 continue;
             }
-            let Ok(country_slot) = self.designs.slot(at, creator) else {
+            let Some(country_slot) = linked_slot(&links, self.link_col, creator) else {
                 self.unplaced.insert(variant);
                 continue;
             };
@@ -284,35 +573,119 @@ impl DesignStats {
             self.variant_owner.insert(variant, country_slot);
             ordered.push((country_slot, variant, slot_row));
         }
-        ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
-        let mut vals = vec![Value::Zero; stat_count];
-        self.shown.clear();
-        let mut rows: Vec<((u32, u64, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() * stat_count);
-        for (country_slot, variant, slot_row) in ordered {
-            let Some(country) = holders.country(country_slot) else { continue };
-            let design_name = Cell::Text(self.designs.design_name(at, holders, variant));
-            let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-            let equipment = equip_cache
-                .entry(token_id)
-                .or_insert_with(|| Cell::Text(equipment_type(&self.names, &lexical, self.literal_col, token_id)))
-                .clone();
-            let prefix = format!("{}/{variant}/", country.key.as_str());
-            let sc = self.stats_cache.as_ref().expect("stat cache initialised");
-            self.fill_values(&extra, &stats, variant, &sc.cache_stats, &sc.missing, &mut vals);
-            for (stat_idx, (val, (label, keyword, spelled))) in vals.iter_mut().zip(&sc.cells).enumerate() {
-                let stat = stat_idx as u32;
-                let raw = std::mem::replace(val, Value::Zero);
-                let value = match raw {
-                    Value::Zero if stat != BUILD_COST => sc.unlisted.clone(),
-                    other => other,
-                };
-                let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
-                key_buf.push_str(&prefix);
-                key_buf.push_str(spelled);
-                let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
-                rows.push(((country_slot, variant, stat), RowKey::new(key_buf), cells));
+
+        let design_col = self.design_col;
+        let lane_cols = &self.lane_cols;
+        let stats_refusal_ref = stats_refusal.as_deref();
+
+        if can_diff {
+            let mut old_sigs = std::mem::take(&mut self.row_sigs);
+            let mut new_sigs = HashMap::with_capacity(ordered.len());
+            let mut dirty: Vec<(Option<u32>, u32, u64, u32)> = Vec::new();
+            for &(country_slot, variant, slot_row) in &ordered {
+                let Some(country) = holders.country(country_slot) else { continue };
+                let sig = row_signature(country_slot, country.key.as_str(), &definitions, design_col, slot_row, &stats, lane_cols, stats_complete, variant);
+                new_sigs.insert(variant, (country_slot, sig));
+                match old_sigs.remove(&variant) {
+                    Some((old_slot, old_sig)) if old_slot == country_slot && old_sig == sig => {}
+                    Some((old_slot, _)) => dirty.push((Some(old_slot), country_slot, variant, slot_row)),
+                    None => dirty.push((None, country_slot, variant, slot_row)),
+                }
+            }
+            if dirty.len().saturating_mul(2) < ordered.len().max(64) {
+                for (gone_variant, (old_slot, _)) in old_sigs {
+                    self.shown.remove((1, old_slot, gone_variant));
+                }
+                let mut scratch = EncodeScratch::new(stat_count);
+                let mut key_buf = String::with_capacity(32);
+                for (old_slot, country_slot, variant, slot_row) in dirty {
+                    if let Some(old_slot) = old_slot
+                        && old_slot != country_slot
+                    {
+                        self.shown.remove((1, old_slot, variant));
+                    }
+                    let Some(country) = holders.country(country_slot) else { continue };
+                    let cell = scratch.encode(&definitions, design_col, slot_row, &stats, lane_cols, stats_refusal_ref, variant, stat_count);
+                    key_buf.clear();
+                    key_buf.push_str(country.key.as_str());
+                    key_buf.push('/');
+                    let _ = write!(key_buf, "{variant}");
+                    self.shown.set((1, country_slot, variant), RowKey::new(key_buf.as_str()), vec![cell]);
+                }
+                self.row_sigs = new_sigs;
+                self.update_population(holders);
+                return;
+            }
+            self.row_sigs = new_sigs;
+        } else {
+            self.row_sigs.clear();
+            self.row_sigs.reserve(ordered.len());
+            for &(country_slot, variant, slot_row) in &ordered {
+                if let Some(country) = holders.country(country_slot) {
+                    let sig = row_signature(country_slot, country.key.as_str(), &definitions, design_col, slot_row, &stats, lane_cols, stats_complete, variant);
+                    self.row_sigs.insert(variant, (country_slot, sig));
+                }
             }
         }
+
+        ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
+
+        let mut rows: Vec<((u8, u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len() + 1);
+        rows.push(((0, 0, 0), RowKey::from(STAT_INDEX_ROW), vec![meta.index_cell.clone()]));
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        if ordered.len() >= 512 && workers > 1 {
+            let chunk_size = ordered.len().div_ceil(workers);
+            let parts: Vec<Vec<((u8, u32, u64), RowKey, Vec<Cell>)>> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in ordered.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        let mut scratch = EncodeScratch::new(stat_count);
+                        let mut key_buf = String::with_capacity(32);
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for &(country_slot, variant, slot_row) in chunk {
+                            let Some(country) = holders.country(country_slot) else { continue };
+                            let cell = scratch.encode(
+                                &definitions,
+                                design_col,
+                                slot_row,
+                                &stats,
+                                lane_cols,
+                                stats_refusal_ref,
+                                variant,
+                                stat_count,
+                            );
+                            key_buf.clear();
+                            key_buf.push_str(country.key.as_str());
+                            key_buf.push('/');
+                            let _ = write!(key_buf, "{variant}");
+                            local.push(((1, country_slot, variant), RowKey::new(key_buf.as_str()), vec![cell]));
+                        }
+                        local
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            for part in parts {
+                rows.extend(part);
+            }
+        } else {
+            let mut scratch = EncodeScratch::new(stat_count);
+            for (country_slot, variant, slot_row) in ordered {
+                let Some(country) = holders.country(country_slot) else { continue };
+                let cell = scratch.encode(
+                    &definitions,
+                    design_col,
+                    slot_row,
+                    &stats,
+                    lane_cols,
+                    stats_refusal_ref,
+                    variant,
+                    stat_count,
+                );
+                rows.push(((1, country_slot, variant), RowKey::new(format!("{}/{variant}", country.key.as_str())), vec![cell]));
+            }
+        }
+        self.shown.clear();
         self.shown.set_sorted(rows);
         self.update_population(holders);
     }
@@ -320,15 +693,15 @@ impl DesignStats {
     fn update_variants(&mut self, at: &Hour<'_>, dirty: &BTreeSet<u64>) {
         let holders = at.holders();
         let definitions = at.input(DEFINITIONS);
-        let extra = at.input(EXTRA);
-        let stats = at.input(STATS);
-        let lexical = at.input(LEXICAL);
-        if self.stats_cache.is_none() {
-            self.stats_cache = Some(StatCache::build(&self.names, &self.definitions));
+        let links = at.input(LINKS);
+        let stats = at.input(STATS_INPUT);
+        if self.meta.is_none() {
+            self.meta = Some(StatMeta::build(&self.definitions));
         }
-        let stat_count = self.stats_cache.as_ref().map_or(0, |c| c.cells.len());
-        let mut equip_cache: HashMap<u32, Cell> = HashMap::new();
-        let mut vals = vec![Value::Zero; stat_count];
+        let stat_count = self.meta.as_ref().expect("stat meta initialised").stat_count;
+        let stats_refusal = (!stats.complete()).then(|| sanitize_single_line(&stats.refusal()));
+        let mut scratch = EncodeScratch::new(stat_count);
+
         for &variant in dirty {
             self.unplaced.remove(&variant);
             let placed = definitions.find(u128::from(variant)).and_then(|slot_row| {
@@ -336,8 +709,8 @@ impl DesignStats {
                 if creator == 0 {
                     return Some(None);
                 }
-                match self.designs.slot(at, creator) {
-                    Ok(country_slot) if holders.country(country_slot).is_some() => Some(Some((country_slot, slot_row))),
+                match linked_slot(&links, self.link_col, creator) {
+                    Some(country_slot) if holders.country(country_slot).is_some() => Some(Some((country_slot, slot_row))),
                     _ => {
                         self.unplaced.insert(variant);
                         Some(None)
@@ -349,40 +722,28 @@ impl DesignStats {
                     if let Some(&old_slot) = self.variant_owner.get(&variant)
                         && old_slot != country_slot
                     {
-                        for stat in 0..stat_count as u32 {
-                            self.shown.remove((old_slot, variant, stat));
-                        }
+                        self.shown.remove((1, old_slot, variant));
                     }
                     self.variant_owner.insert(variant, country_slot);
                     let Some(country) = holders.country(country_slot) else { continue };
-                    let design_name = Cell::Text(self.designs.design_name(at, holders, variant));
-                    let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-                    let equipment = equip_cache
-                        .entry(token_id)
-                        .or_insert_with(|| Cell::Text(equipment_type(&self.names, &lexical, self.literal_col, token_id)))
-                        .clone();
-                    let prefix = format!("{}/{variant}/", country.key.as_str());
-                    let sc = self.stats_cache.as_ref().expect("stat cache initialised");
-                    self.fill_values(&extra, &stats, variant, &sc.cache_stats, &sc.missing, &mut vals);
-                    for (stat_idx, (val, (label, keyword, spelled))) in vals.iter_mut().zip(&sc.cells).enumerate() {
-                        let stat = stat_idx as u32;
-                        let raw = std::mem::replace(val, Value::Zero);
-                        let value = match raw {
-                            Value::Zero if stat != BUILD_COST => sc.unlisted.clone(),
-                            other => other,
-                        };
-                        let mut key_buf = String::with_capacity(prefix.len() + spelled.len());
-                        key_buf.push_str(&prefix);
-                        key_buf.push_str(spelled);
-                        let cells = vec![design_name.clone(), equipment.clone(), label.clone(), keyword.clone(), Cell::Value(value)];
-                        self.shown.set((country_slot, variant, stat), RowKey::new(key_buf), cells);
-                    }
+                    let sig = row_signature(country_slot, country.key.as_str(), &definitions, self.design_col, slot_row, &stats, &self.lane_cols, stats.complete(), variant);
+                    self.row_sigs.insert(variant, (country_slot, sig));
+                    let cell = scratch.encode(
+                        &definitions,
+                        self.design_col,
+                        slot_row,
+                        &stats,
+                        &self.lane_cols,
+                        stats_refusal.as_deref(),
+                        variant,
+                        stat_count,
+                    );
+                    self.shown.set((1, country_slot, variant), RowKey::new(format!("{}/{variant}", country.key.as_str())), vec![cell]);
                 }
                 None => {
+                    self.row_sigs.remove(&variant);
                     if let Some(old_slot) = self.variant_owner.remove(&variant) {
-                        for stat in 0..stat_count as u32 {
-                            self.shown.remove((old_slot, variant, stat));
-                        }
+                        self.shown.remove((1, old_slot, variant));
                     }
                 }
             }
@@ -400,13 +761,11 @@ impl DesignStats {
 impl Fold for DesignStats {
     fn hour(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
-        let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
-        let changed = self.designs.changes(at, held);
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for input in [DEFINITIONS, FIRST + 3] {
+        for input in [DEFINITIONS, LINKS] {
             let read = at.input(input);
             if !read.complete() {
                 let why = read.refusal();
@@ -414,21 +773,18 @@ impl Fold for DesignStats {
             }
         }
         let definitions = at.input(DEFINITIONS);
-        let extra = at.input(EXTRA);
-        let stats = at.input(STATS);
-        let lexical = at.input(LEXICAL);
+        let links = at.input(LINKS);
+        let stats = at.input(STATS_INPUT);
+        let stats_refusal = (!stats.complete()).then(|| sanitize_single_line(&stats.refusal()));
         let full = self.refused
             || at.fresh
             || holders.whole()
-            || changed.all
             || definitions.whole
             || definitions.moved
-            || extra.whole
-            || extra.moved
             || stats.whole
             || stats.moved
-            || stirred(&lexical)
-            || stirred(&at.input(FIRST + 3));
+            || stirred(&links)
+            || stats_refusal != self.last_stats_refusal;
         if full {
             if self.refused {
                 self.shown.refuse(None);
@@ -436,7 +792,7 @@ impl Fold for DesignStats {
             }
             return self.rebuild(at);
         }
-        let mut dirty: BTreeSet<u64> = changed.variants.iter().copied().collect();
+        let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if !holders.changed().is_empty() {
             let changed_slots = holders.changed();
             for (&variant, &owner) in &self.variant_owner {
@@ -446,7 +802,7 @@ impl Fold for DesignStats {
             }
             dirty.extend(self.unplaced.iter().copied());
         }
-        for input in [&definitions, &extra, &stats] {
+        for input in [&definitions, &stats] {
             if !input.quiet() {
                 dirty.extend(input.touched().into_iter().map(|(_, k)| k as u64));
                 dirty.extend(input.deleted().iter().map(|&(_, k)| k as u64));
@@ -493,6 +849,10 @@ impl Fold for DesignStats {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> Arc<State> {
         self.shown.state()
     }
@@ -500,12 +860,15 @@ impl Fold for DesignStats {
     fn retained_bytes(&self) -> usize {
         self.shown
             .memory_bytes()
-            .saturating_add(self.designs.memory_bytes())
             .saturating_add(self.variant_owner.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
             .saturating_add(self.unplaced.len().saturating_mul(std::mem::size_of::<u64>()))
     }
 
     fn pure_snapshot(&self) -> bool {
+        true
+    }
+
+    fn direct_snapshot(&self) -> bool {
         true
     }
 }

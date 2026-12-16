@@ -185,6 +185,20 @@ fn single(list: &[NameKey]) -> Option<Option<&str>> {
     }
 }
 
+pub(crate) fn warm_org_name(names: &Names, held: (&Scripted, i32), key: &NameKey) {
+    if let [NameKey::Code(ORG_NAMED), name, _, _] = key.list()
+        && let [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] = name.list()
+        && let (Some(Some(tag)), Some(key_str)) = (single(owner), key.text())
+    {
+        let own = format!("{tag}_{key_str}");
+        if names.is_scripted(&own) {
+            let _ = names.text_in(&own, held.0, Scope::Tag(tag), held.1);
+        } else if names.is_scripted(key_str) && !names.get(&own).is_ok_and(|text| text.is_some()) {
+            let _ = names.text_in(key_str, held.0, Scope::Tag(tag), held.1);
+        }
+    }
+}
+
 pub(crate) fn org_of_key(names: &Names, definitions: &Definitions, held: (&Scripted, i32), key: &NameKey) -> Option<OrgOfKey> {
     if *key == NameKey::Code(NO_ORG) {
         return Some(OrgOfKey { name: None, art: None, scripted: false });
@@ -210,12 +224,12 @@ fn org_art(definitions: &Definitions, short: &str, explicit: Option<&str>, candi
     let mut art = None;
     let mut definitions_err = false;
     for candidate in candidates {
-        match definitions.sprite(candidate) {
-            Ok(Some(_)) => {
+        match definitions.sprite_declared(candidate) {
+            Ok(true) => {
                 art = Some(dataset::art::sprite(candidate, short));
                 break;
             }
-            Ok(None) => {}
+            Ok(false) => {}
             Err(_) => {
                 definitions_err = true;
                 break;

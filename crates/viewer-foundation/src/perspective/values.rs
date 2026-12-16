@@ -16,28 +16,19 @@ impl Key for u64 {
         self
     }
 }
-const RADIX: usize = 4;
-const MAX_STACK: usize = u64::BITS as usize / 2 * (RADIX - 1) + 1;
 
-struct Node<K, V> {
-    key: K,
-    mask: u64,
-    value: Option<V>,
-    children: [Option<Arc<Node<K, V>>>; RADIX],
+const CHUNK_SHIFT: u32 = 6;
+
+#[inline]
+fn chunk_of<K: Key>(key: K) -> u64 {
+    key.bits() >> CHUNK_SHIFT
 }
-fn split(a: u64, b: u64) -> u64 {
-    let xor = a ^ b;
-    if xor == 0 {
-        0
-    } else {
-        3 << ((63 - xor.leading_zeros()) & !1)
-    }
-}
-fn slot(key: u64, mask: u64) -> usize {
-    ((key & mask) >> mask.trailing_zeros()) as usize
-}
+
+type Chunk<K, V> = Arc<Vec<(K, V)>>;
+type Map<K, V> = BTreeMap<u64, Chunk<K, V>>;
+
 pub struct Values<K, V> {
-    root: Option<Arc<Node<K, V>>>,
+    root: Option<Arc<Map<K, V>>>,
     flat: OnceLock<BTreeMap<K, V>>,
 }
 impl<K, V> Clone for Values<K, V> {
@@ -65,13 +56,10 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
         }
     }
     pub fn get(&self, key: &K) -> Option<&V> {
-        let mut n = self.root.as_deref()?;
-        loop {
-            if n.mask == 0 {
-                return (n.key == *key).then_some(n.value.as_ref().unwrap());
-            }
-            n = n.children[slot(key.bits(), n.mask)].as_deref()?;
-        }
+        let map = self.root.as_deref()?;
+        let chunk = map.get(&chunk_of(*key))?;
+        let idx = chunk.binary_search_by_key(key, |(k, _)| *k).ok()?;
+        Some(&chunk[idx].1)
     }
     pub fn contains_key(&self, key: &K) -> bool {
         self.get(key).is_some()
@@ -80,32 +68,97 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
         if self.get(&key) == Some(&value) {
             return;
         }
-        self.root = Some(edit(self.root.as_ref(), key, Some(value)).unwrap());
+        let map = Arc::make_mut(self.root.get_or_insert_with(|| Arc::new(BTreeMap::new())));
+        let chunk = Arc::make_mut(map.entry(chunk_of(key)).or_insert_with(|| Arc::new(Vec::new())));
+        match chunk.binary_search_by_key(&key, |(k, _)| *k) {
+            Ok(idx) => chunk[idx].1 = value,
+            Err(idx) => chunk.insert(idx, (key, value)),
+        }
         self.flat.take();
     }
     pub fn remove(&mut self, key: &K) {
         if !self.contains_key(key) {
             return;
         }
-        self.root = edit(self.root.as_ref(), *key, None);
+        let cid = chunk_of(*key);
+        let Some(root_arc) = self.root.as_mut() else {
+            return;
+        };
+        let map = Arc::make_mut(root_arc);
+        let empty_chunk = if let Some(chunk_arc) = map.get_mut(&cid) {
+            let chunk = Arc::make_mut(chunk_arc);
+            if let Ok(idx) = chunk.binary_search_by_key(key, |(k, _)| *k) {
+                chunk.remove(idx);
+            }
+            chunk.is_empty()
+        } else {
+            false
+        };
+        if empty_chunk {
+            map.remove(&cid);
+        }
+        if map.is_empty() {
+            self.root = None;
+        }
         self.flat.take();
     }
     pub fn from_iter(values: impl IntoIterator<Item = (K, V)>) -> Self {
-        let mut out = Self::default();
+        let mut raw: BTreeMap<u64, Vec<(K, V)>> = BTreeMap::new();
+        let mut active_id: Option<u64> = None;
+        let mut active_vec: Vec<(K, V)> = Vec::new();
         for (k, v) in values {
-            out.insert(k, v);
+            let cid = chunk_of(k);
+            if active_id != Some(cid) {
+                if let Some(prev) = active_id.replace(cid) {
+                    raw.insert(prev, std::mem::take(&mut active_vec));
+                }
+                if let Some(existing) = raw.remove(&cid) {
+                    active_vec = existing;
+                }
+            }
+            active_vec.push((k, v));
         }
-        out
+        if let Some(prev) = active_id {
+            raw.insert(prev, active_vec);
+        }
+        if raw.is_empty() {
+            return Self::default();
+        }
+        let mut map: Map<K, V> = BTreeMap::new();
+        for (cid, mut chunk) in raw {
+            if chunk.len() > 1 && !chunk.windows(2).all(|w| w[0].0 < w[1].0) {
+                chunk.sort_by_key(|(k, _)| *k);
+                let mut write = 0usize;
+                for read in 0..chunk.len() {
+                    if write > 0 && chunk[write - 1].0 == chunk[read].0 {
+                        chunk.swap(write - 1, read);
+                    } else {
+                        if write != read {
+                            chunk.swap(write, read);
+                        }
+                        write += 1;
+                    }
+                }
+                chunk.truncate(write);
+            }
+            map.insert(cid, Arc::new(chunk));
+        }
+        Self {
+            root: Some(Arc::new(map)),
+            flat: OnceLock::new(),
+        }
     }
     pub fn iter(&self) -> Iter<'_, K, V> {
-        let mut out = Iter {
-            stack: [None; MAX_STACK],
-            len: 0,
-        };
-        if let Some(n) = self.root.as_deref() {
-            out.push(n);
+        match self.root.as_deref() {
+            Some(map) => Iter {
+                outer: Some(map.values()),
+                inner: [].iter(),
+            },
+            None => Iter {
+                outer: None,
+                inner: [].iter(),
+            },
         }
-        out
     }
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.iter().map(|(k, _)| k)
@@ -118,135 +171,111 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
             .get_or_init(|| self.iter().map(|(k, v)| (*k, v.clone())).collect())
     }
     pub fn changed(&self, previous: &Self, mut visit: impl FnMut(K)) {
-        difference(previous.root.as_ref(), self.root.as_ref(), &mut visit);
-    }
-}
-fn node<K: Key, V: Clone>(
-    key: K,
-    mask: u64,
-    value: Option<V>,
-    children: [Option<Arc<Node<K, V>>>; RADIX],
-) -> Arc<Node<K, V>> {
-    Arc::new(Node {
-        key,
-        mask,
-        value,
-        children,
-    })
-}
-fn edit<K: Key, V: Clone>(
-    old: Option<&Arc<Node<K, V>>>,
-    key: K,
-    value: Option<V>,
-) -> Option<Arc<Node<K, V>>> {
-    let Some(old) = old else {
-        return value.map(|v| node(key, 0, Some(v), std::array::from_fn(|_| None)));
-    };
-    let mask = split(old.key.bits(), key.bits());
-    if mask > old.mask {
-        let Some(value) = value else {
-            return Some(Arc::clone(old));
-        };
-        let leaf = node(key, 0, Some(value), std::array::from_fn(|_| None));
-        let mut children = std::array::from_fn(|_| None);
-        children[slot(old.key.bits(), mask)] = Some(Arc::clone(old));
-        children[slot(key.bits(), mask)] = Some(leaf);
-        return Some(node(old.key, mask, None, children));
-    }
-    if old.mask == 0 {
-        return value.map(|v| node(key, 0, Some(v), std::array::from_fn(|_| None)));
-    }
-    let index = slot(key.bits(), old.mask);
-    let changed = edit(old.children[index].as_ref(), key, value);
-    let mut children = old.children.clone();
-    children[index] = changed;
-    let mut occupied = children.iter().flatten();
-    let first = occupied.next()?;
-    if occupied.next().is_none() {
-        return Some(Arc::clone(first));
-    }
-    Some(node(first.key, old.mask, None, children))
-}
-fn walk<K: Key, V>(n: Option<&Arc<Node<K, V>>>, visit: &mut impl FnMut(K)) {
-    if let Some(n) = n {
-        if n.mask == 0 {
-            visit(n.key)
-        } else {
-            for child in &n.children {
-                walk(child.as_ref(), visit);
+        if self.same_root(previous) {
+            return;
+        }
+        match (self.root.as_deref(), previous.root.as_deref()) {
+            (None, None) => {}
+            (Some(a), None) => {
+                for chunk in a.values() {
+                    for (k, _) in chunk.iter() {
+                        visit(*k);
+                    }
+                }
+            }
+            (None, Some(b)) => {
+                for chunk in b.values() {
+                    for (k, _) in chunk.iter() {
+                        visit(*k);
+                    }
+                }
+            }
+            (Some(a), Some(b)) => {
+                let mut ia = a.iter().peekable();
+                let mut ib = b.iter().peekable();
+                while let (Some(&(&ca, chunk_a)), Some(&(&cb, chunk_b))) = (ia.peek(), ib.peek()) {
+                    match ca.cmp(&cb) {
+                        std::cmp::Ordering::Less => {
+                            for (k, _) in chunk_a.iter() {
+                                visit(*k);
+                            }
+                            ia.next();
+                        }
+                        std::cmp::Ordering::Greater => {
+                            for (k, _) in chunk_b.iter() {
+                                visit(*k);
+                            }
+                            ib.next();
+                        }
+                        std::cmp::Ordering::Equal => {
+                            if !Arc::ptr_eq(chunk_a, chunk_b) {
+                                diff_chunk(chunk_a, chunk_b, &mut visit);
+                            }
+                            ia.next();
+                            ib.next();
+                        }
+                    }
+                }
+                for (_, chunk_a) in ia {
+                    for (k, _) in chunk_a.iter() {
+                        visit(*k);
+                    }
+                }
+                for (_, chunk_b) in ib {
+                    for (k, _) in chunk_b.iter() {
+                        visit(*k);
+                    }
+                }
             }
         }
     }
 }
-fn difference<K: Key, V: Eq>(
-    a: Option<&Arc<Node<K, V>>>,
-    b: Option<&Arc<Node<K, V>>>,
-    visit: &mut impl FnMut(K),
-) {
-    let (Some(a), Some(b)) = (a, b) else {
-        walk(a, visit);
-        walk(b, visit);
-        return;
-    };
-    if Arc::ptr_eq(a, b) {
-        return;
+
+fn diff_chunk<K: Key, V: Eq>(a: &[(K, V)], b: &[(K, V)], visit: &mut impl FnMut(K)) {
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].0.cmp(&b[j].0) {
+            std::cmp::Ordering::Less => {
+                visit(a[i].0);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                visit(b[j].0);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                if a[i].1 != b[j].1 {
+                    visit(a[i].0);
+                }
+                i += 1;
+                j += 1;
+            }
+        }
     }
-    let mask = split(a.key.bits(), b.key.bits());
-    if mask > a.mask.max(b.mask) {
-        walk(Some(a), visit);
-        walk(Some(b), visit)
-    } else if a.mask > b.mask {
-        let common = slot(b.key.bits(), a.mask);
-        for (index, child) in a.children.iter().enumerate() {
-            if index == common {
-                difference(child.as_ref(), Some(b), visit);
-            } else {
-                walk(child.as_ref(), visit);
-            }
-        }
-    } else if b.mask > a.mask {
-        let common = slot(a.key.bits(), b.mask);
-        for (index, child) in b.children.iter().enumerate() {
-            if index == common {
-                difference(Some(a), child.as_ref(), visit);
-            } else {
-                walk(child.as_ref(), visit);
-            }
-        }
-    } else if a.mask == 0 {
-        if a.value != b.value {
-            visit(a.key)
-        }
-    } else {
-        for (left, right) in a.children.iter().zip(&b.children) {
-            difference(left.as_ref(), right.as_ref(), visit);
-        }
+    while i < a.len() {
+        visit(a[i].0);
+        i += 1;
+    }
+    while j < b.len() {
+        visit(b[j].0);
+        j += 1;
     }
 }
+
 pub struct Iter<'a, K, V> {
-    stack: [Option<&'a Node<K, V>>; MAX_STACK],
-    len: usize,
+    outer: Option<std::collections::btree_map::Values<'a, u64, Chunk<K, V>>>,
+    inner: std::slice::Iter<'a, (K, V)>,
 }
-impl<'a, K, V> Iter<'a, K, V> {
-    fn push(&mut self, n: &'a Node<K, V>) {
-        self.stack[self.len] = Some(n);
-        self.len += 1;
-    }
-}
+
 impl<'a, K, V> Iterator for Iter<'a, K, V> {
     type Item = (&'a K, &'a V);
     fn next(&mut self) -> Option<Self::Item> {
-        while self.len > 0 {
-            self.len -= 1;
-            let n = self.stack[self.len].take().unwrap();
-            if n.mask == 0 {
-                return Some((&n.key, n.value.as_ref().unwrap()));
+        loop {
+            if let Some((k, v)) = self.inner.next() {
+                return Some((k, v));
             }
-            for child in n.children.iter().rev().flatten() {
-                self.push(child);
-            }
+            self.inner = self.outer.as_mut()?.next()?.iter();
         }
-        None
     }
 }
 impl<K: Key + std::fmt::Debug, V: Clone + Eq + std::fmt::Debug> std::fmt::Debug for Values<K, V> {

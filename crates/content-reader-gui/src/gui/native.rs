@@ -1781,7 +1781,15 @@ impl Context {
             let gui = context.read(bytes);
             (gui, context.unnamed.wrapping_sub(base))
         };
-        let first = content_reader_layers::parallel::map(files, |bytes| read_from(bytes.as_ref(), 0));
+        let first = content_reader_layers::parallel::map(files, |bytes| {
+            if content_reader_layers::stop::requested() {
+                return (Gui::default(), 0);
+            }
+            read_from(bytes.as_ref(), 0)
+        });
+        if content_reader_layers::stop::requested() {
+            return Vec::new();
+        }
         let mut again = Vec::new();
         let mut guis = Vec::with_capacity(first.len());
         for (index, (gui, named)) in first.into_iter().enumerate() {
@@ -1792,6 +1800,9 @@ impl Context {
             guis.push(gui);
         }
         let reread = content_reader_layers::parallel::map(&again, |&(index, base)| {
+            if content_reader_layers::stop::requested() {
+                return Gui::default();
+            }
             read_from(files[index].as_ref(), base).0
         });
         for ((index, _), gui) in again.into_iter().zip(reread) {
@@ -1814,42 +1825,247 @@ pub fn read_layers(layers: &ResolvedLayers) -> io::Result<Guis> {
 }
 
 fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
+    let nlen = needle.len();
+    if nlen == 0 {
         return true;
     }
-    if haystack.len() < needle.len() {
+    if haystack.len() < nlen {
         return false;
     }
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
+    let first_lo = needle[0].to_ascii_lowercase();
+    let first_hi = needle[0].to_ascii_uppercase();
+    let last_idx = nlen - 1;
+    let last_lo = needle[last_idx].to_ascii_lowercase();
+    let last_hi = needle[last_idx].to_ascii_uppercase();
+    let limit = haystack.len() - nlen;
+    let mut i = 0;
+    while i <= limit {
+        let b = haystack[i];
+        if b == first_lo || b == first_hi {
+            let e = haystack[i + last_idx];
+            if (e == last_lo || e == last_hi) && haystack[i..i + nlen].eq_ignore_ascii_case(needle) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GuiWindowIndex {
+    paths: Vec<Vec<u8>>,
+    by_name: std::collections::HashMap<Vec<u8>, Vec<u32>>,
+}
+
+fn collect_gui_window_names(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut found: Vec<Vec<u8>> = Vec::new();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut depth = 0u32;
+    let mut pending_window = false;
+    let mut window_depths: Vec<u32> = Vec::new();
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < len && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+            if pending_window {
+                window_depths.push(depth);
+                pending_window = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            if window_depths.last().copied() == Some(depth) {
+                window_depths.pop();
+            }
+            depth = depth.saturating_sub(1);
+            pending_window = false;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if !matches!(b, b'c' | b'C' | b'w' | b'W' | b'n' | b'N') {
+                continue;
+            }
+            let ident = &bytes[start..i];
+            if ident.eq_ignore_ascii_case(b"containerWindowType") || ident.eq_ignore_ascii_case(b"windowType") {
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'=' {
+                    pending_window = true;
+                }
+                continue;
+            }
+            if window_depths.last().copied() == Some(depth) && ident.eq_ignore_ascii_case(b"name") {
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'=' {
+                    j += 1;
+                    while j < len && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < len {
+                        let value = if bytes[j] == b'"' {
+                            let s_start = j + 1;
+                            j = s_start;
+                            while j < len && bytes[j] != b'"' && bytes[j] != b'\n' {
+                                j += 1;
+                            }
+                            let s = &bytes[s_start..j];
+                            if j < len && bytes[j] == b'"' {
+                                j += 1;
+                            }
+                            s
+                        } else {
+                            let s_start = j;
+                            while j < len
+                                && !bytes[j].is_ascii_whitespace()
+                                && !matches!(bytes[j], b'{' | b'}' | b'#' | b'=')
+                            {
+                                j += 1;
+                            }
+                            &bytes[s_start..j]
+                        };
+                        if !value.is_empty() {
+                            found.push(value.to_ascii_lowercase());
+                        }
+                        i = j;
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWindowIndex>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static RECENT: OnceLock<Mutex<Option<(content_reader_layers::disk_cache::Digest, Arc<GuiWindowIndex>)>>> = OnceLock::new();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_window_index/v4");
+    hasher.update_fixed(&layers.recorded_cache_digest());
+    let key = hasher.finish();
+    if !layers.tracing_reads()
+        && let Some(slot) = RECENT.get()
+        && let Some((cached_key, cached_val)) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *cached_key == key
+    {
+        return Ok(Arc::clone(cached_val));
+    }
+    let index = layers.retained_recorded_product("gui window index", 3, &[], |layers| {
+        layers.cached_serde("gui", "window_index", 4, key, |layers| {
+            let listed = layers.listed_layer_paths(b"interface/")?;
+            let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
+                b"interface/",
+                b".gui",
+                listed.iter().map(Vec::as_slice),
+            )
+            .into_iter()
+            .filter(|path| path != LOAD_SCREEN.as_bytes())
+            .collect();
+            let per_file: Vec<Vec<Vec<u8>>> = layers.scan_paths(&paths, collect_gui_window_names)?;
+            let mut by_name: std::collections::HashMap<Vec<u8>, Vec<u32>> =
+                std::collections::HashMap::with_capacity(512);
+            for (idx, names) in per_file.into_iter().enumerate() {
+                let idx = idx as u32;
+                for name in names {
+                    by_name.entry(name).or_default().push(idx);
+                }
+            }
+            Ok(GuiWindowIndex { paths, by_name })
+        })
+    })?;
+    if !layers.tracing_reads() {
+        let slot = RECENT.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&index)));
+    }
+    Ok(index)
 }
 
 pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {
+    let _loading = layers.loading();
     let mut context = Context::new();
     let mut files: Vec<(String, Gui)> = Vec::new();
     let needle = window.as_bytes();
-    let listed = layers.listed_layer_paths(b"interface/")?;
     let label = |path: &[u8]| String::from_utf8_lossy(path).into_owned();
     if let Some(bytes) = content_reader_layers::content::open_request(layers, LOAD_SCREEN.as_bytes())?
         && contains_ascii_icase(&bytes, needle)
     {
         files.push((LOAD_SCREEN.to_owned(), context.read(&bytes)));
     }
-    let paths: Vec<Vec<u8>> =
-        content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
+    let lower = window.as_bytes().to_ascii_lowercase();
+    let mut miss_texts: Option<Vec<content_reader_layers::content::Bytes>> = None;
+    let index = gui_window_index(layers)?;
+    let matched_paths: Vec<Vec<u8>> = if let Some(indices) = index.by_name.get(&lower) {
+        indices
+            .iter()
+            .filter_map(|&idx| index.paths.get(idx as usize).cloned())
+            .collect()
+    } else {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("gui_window_paths/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_bytes(&lower);
+        let key = hasher.finish();
+        let cache_name = format!("win_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
+        layers.cached_serde("gui", &cache_name, 1, key, |layers| {
+            let scanned: Vec<Option<Vec<u8>>> = layers.scan_paths(&index.paths, |bytes| {
+                contains_ascii_icase(bytes, needle).then(|| bytes.to_vec())
+            })?;
+            let mut out_paths = Vec::new();
+            let mut out_texts = Vec::new();
+            for (path, bytes_opt) in index.paths.iter().zip(scanned) {
+                if let Some(bytes) = bytes_opt {
+                    out_paths.push(path.clone());
+                    out_texts.push(content_reader_layers::content::Bytes::from(bytes));
+                }
+            }
+            miss_texts = Some(out_texts);
+            Ok(out_paths)
+        })?
+    };
+    let matched_texts: Vec<content_reader_layers::content::Bytes> = match miss_texts {
+        Some(texts) => texts,
+        None if matched_paths.is_empty() => Vec::new(),
+        None => layers
+            .read_paths(&matched_paths)
             .into_iter()
-            .filter(|path| path != LOAD_SCREEN.as_bytes())
-            .collect();
-    let texts = layers
-        .read_paths(&paths)
-        .into_iter()
-        .collect::<io::Result<Vec<_>>>()?;
-    let (matched_paths, matched_texts): (Vec<_>, Vec<_>) = paths
-        .into_iter()
-        .zip(texts)
-        .filter(|(_, bytes)| contains_ascii_icase(bytes, needle))
-        .unzip();
+            .collect::<io::Result<Vec<_>>>()?,
+    };
     if !matched_paths.is_empty() {
         for (path, gui) in matched_paths.iter().zip(context.read_all(&matched_texts)) {
             files.push((label(path), gui));
@@ -1911,10 +2127,12 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     }) {
         return Ok(guis);
     }
+    content_reader_layers::stop::check()?;
     let (definitions, witnesses) = layers.witnessed(|layers| {
         layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)
     });
     let definitions = definitions?;
+    content_reader_layers::stop::check()?;
     let mut files = definitions.as_ref().clone();
     let mut tested = inherit::Viewport::new(Some(viewport));
     if let Some((path, gui)) = files.first_mut()
@@ -1926,11 +2144,15 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
         &mut files.iter_mut().map(|(_, gui)| gui).collect::<Vec<_>>(),
         &mut tested,
     );
+    content_reader_layers::stop::check()?;
     let mut guis = Guis::new(files);
     guis.needs_viewport = tested.needed;
     guis.viewport = Some(tested.comparisons);
+    content_reader_layers::stop::check()?;
     if let Some(payload) = guis.to_kept_bytes().map(Arc::new) {
-        if let Some(path) = layers.cache_entry_path("gui", &cache_name) {
+        if !content_reader_layers::stop::requested()
+            && let Some(path) = layers.cache_entry_path("gui", &cache_name)
+        {
             let to_write = Arc::clone(&payload);
             let _ = std::thread::Builder::new()
                 .name("gui windows cache encode".into())
@@ -1986,7 +2208,10 @@ fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gu
         .read_paths(&paths)
         .into_iter()
         .collect::<io::Result<Vec<_>>>()?;
-    for (path, gui) in paths.iter().zip(context.read_all(&texts)) {
+    content_reader_layers::stop::check()?;
+    let read = context.read_all(&texts);
+    content_reader_layers::stop::check()?;
+    for (path, gui) in paths.iter().zip(read) {
         files.push((label(path), gui));
     }
     Ok(files)

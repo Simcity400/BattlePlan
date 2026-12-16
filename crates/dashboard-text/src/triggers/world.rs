@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, OnceLock, PoisonError},
 };
 
 use content_reader_key_names::{characters::{LeaderTemplate, ScientistVisibilityTemplate}, country_tags::TagIndex, tag_aliases::TagAliases, unit_leader::Traits};
@@ -57,6 +57,22 @@ type OperandLoader<'a, T> = (
     HourFrame<'a>,
     fn(&'a dyn PreparedContent, HourFrame<'a>) -> T,
 );
+
+pub(super) enum TemplateRef<'t> {
+    Borrowed(&'t content_reader_script::scripted_trigger_grammar::Template),
+    Owned(Arc<content_reader_script::scripted_trigger_grammar::Template>),
+}
+
+impl std::ops::Deref for TemplateRef<'_> {
+    type Target = content_reader_script::scripted_trigger_grammar::Template;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(template) => template,
+            Self::Owned(template) => template,
+        }
+    }
+}
 
 pub struct PreparedOperand<'a, T> {
     value: OnceLock<T>,
@@ -110,6 +126,26 @@ pub(crate) trait PreparedContent: Send + Sync {
     fn continents(&self) -> Result<&[String], &str>;
     fn ideologies(&self) -> Result<&content_reader_key_names::ideologies::Ideologies, &str>;
     fn triggers(&self) -> Result<&TriggerNames, &str>;
+    fn count_trigger_names(
+        &self,
+    ) -> Result<Option<&content_reader_script::trigger_keys::CountTriggerNames>, &str> {
+        Ok(self.triggers()?.counts.as_ref())
+    }
+    fn lookup_scripted_trigger(
+        &self,
+        text: &[u8],
+    ) -> Result<Option<Arc<content_reader_script::scripted_trigger_grammar::Template>>, String> {
+        let triggers = self.triggers().map_err(str::to_owned)?;
+        Ok(match triggers.scripted.lookup(text) {
+            content_reader_script::scripted_trigger_grammar::Lookup::Template(template) => {
+                Some(Arc::new(template.clone()))
+            }
+            content_reader_script::scripted_trigger_grammar::Lookup::Missing => None,
+        })
+    }
+    fn check_triggers_available(&self) -> Result<(), &str> {
+        self.triggers().map(|_| ())
+    }
     fn character_traits(&self) -> Result<(&Traits, &LeaderTraits), &str>;
     fn resources(&self) -> Result<(&content_reader_key_names::buildings::Buildings, [i64; 2]), &str>;
     fn leader_roles(&self) -> Result<&LeaderRoles, &str>;
@@ -124,10 +160,10 @@ mod folds;
 use folds::Folds;
 
 type NameRows<'a, R> = (Option<ViewIdentity>, &'a [R]);
-type RecentIndexes<T> = Mutex<Vec<(Option<ViewIdentity>, T)>>;
+type RecentIndexes<T> = std::sync::RwLock<Vec<(Option<ViewIdentity>, T)>>;
 
 #[derive(Default)]
-pub(crate) struct NameIndexes {
+pub struct NameIndexes {
     folded: RecentIndexes<Folds>,
     variables: RecentIndexes<HashMap<Vec<u8>, u32>>,
 }
@@ -138,20 +174,28 @@ fn with_index<T, R>(
     build: impl FnOnce() -> T,
     lookup: impl FnOnce(&T) -> R,
 ) -> R {
-    let mut indexes = indexes.lock().unwrap_or_else(PoisonError::into_inner);
-    match indexes.iter().position(|(held, _)| held == view) {
-        Some(0) => {}
-        Some(at) => indexes.swap(0, at),
-        None => {
-            const KEPT: usize = 2;
-            if indexes.len() == KEPT {
-                indexes.pop();
-            }
-            let _cpu = replay_frame::cpu::scope_phase("triggers:index");
-            indexes.insert(0, (view.clone(), build()));
+    {
+        let guard = indexes.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((held, index)) = guard.first()
+            && held == view
+        {
+            return lookup(index);
         }
     }
-    lookup(&indexes[0].1)
+    let mut guard = indexes.write().unwrap_or_else(PoisonError::into_inner);
+    match guard.iter().position(|(held, _)| held == view) {
+        Some(0) => {}
+        Some(at) => guard.swap(0, at),
+        None => {
+            const KEPT: usize = 2;
+            if guard.len() == KEPT {
+                guard.pop();
+            }
+            let _cpu = replay_frame::cpu::scope_phase("triggers:index");
+            guard.insert(0, (view.clone(), build()));
+        }
+    }
+    lookup(&guard[0].1)
 }
 type Linked<T> = (T, Option<Failure>);
 #[derive(Debug)]
@@ -185,31 +229,75 @@ impl<T> PartialCollection<'_, T> {
 }
 #[derive(Debug)]
 pub struct ReferencedRows<T> {
-    rows: BTreeMap<u32, T>,
+    rows: Vec<(u32, T)>,
     table: replay_data::rows::TableId,
     unavailable: Option<Failure>,
 }
 
 impl<T> ReferencedRows<T> {
+    fn from_pairs(
+        mut rows: Vec<(u32, T)>,
+        table: replay_data::rows::TableId,
+        unavailable: Option<Failure>,
+    ) -> Self {
+        let strictly_sorted = rows.windows(2).all(|w| w[0].0 < w[1].0);
+        if !strictly_sorted {
+            rows.sort_by_key(|(k, _)| *k);
+            let mut out: Vec<(u32, T)> = Vec::with_capacity(rows.len());
+            for (k, v) in rows {
+                if let Some(last) = out.last_mut()
+                    && last.0 == k
+                {
+                    last.1 = v;
+                } else {
+                    out.push((k, v));
+                }
+            }
+            rows = out;
+        }
+        Self { rows, table, unavailable }
+    }
+
     fn enumerate(&self) {
         if let Some(failure) = &self.unavailable {
             failure.resolution_failed();
         }
     }
 
-    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, u32, T> {
-        self.enumerate();
-        self.rows.iter()
+    #[inline]
+    fn get_raw(&self, id: u32) -> Option<&T> {
+        if id > 0 {
+            let guess = (id - 1) as usize;
+            if let Some((k, v)) = self.rows.get(guess)
+                && *k == id
+            {
+                return Some(v);
+            }
+        }
+        self.rows
+            .binary_search_by_key(&id, |(k, _)| *k)
+            .ok()
+            .map(|at| &self.rows[at].1)
     }
 
-    pub fn values(&self) -> std::collections::btree_map::Values<'_, u32, T> {
-        self.enumerate();
-        self.rows.values()
+    #[inline]
+    fn has_raw(&self, id: &u32) -> bool {
+        self.get_raw(*id).is_some()
     }
 
-    pub fn keys(&self) -> std::collections::btree_map::Keys<'_, u32, T> {
+    pub fn iter(&self) -> impl Iterator<Item = (&u32, &T)> {
         self.enumerate();
-        self.rows.keys()
+        self.rows.iter().map(|(k, v)| (k, v))
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.enumerate();
+        self.rows.iter().map(|(_, v)| v)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &u32> {
+        self.enumerate();
+        self.rows.iter().map(|(k, _)| k)
     }
 
     pub fn len(&self) -> usize {
@@ -223,7 +311,7 @@ impl<T> ReferencedRows<T> {
     }
 
     pub fn get(&self, id: &u32) -> Option<&T> {
-        super::refusal::reference(self.rows.get(id), *id != 0, || {
+        super::refusal::reference(self.get_raw(*id), *id != 0, || {
             self.unavailable.clone().unwrap_or_else(|| {
                 super::refusal::missing_reference(
                     self.table,
@@ -238,19 +326,12 @@ impl<T> ReferencedRows<T> {
     }
 }
 
-impl<T> std::ops::Deref for ReferencedRows<T> {
-    type Target = BTreeMap<u32, T>;
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-
 impl<'m, T> IntoIterator for &'m ReferencedRows<T> {
     type Item = (&'m u32, &'m T);
-    type IntoIter = std::collections::btree_map::Iter<'m, u32, T>;
+    type IntoIter = std::iter::Map<std::slice::Iter<'m, (u32, T)>, fn(&'m (u32, T)) -> (&'m u32, &'m T)>;
     fn into_iter(self) -> Self::IntoIter {
         self.enumerate();
-        self.rows.iter()
+        self.rows.iter().map(|(k, v)| (k, v))
     }
 }
 
@@ -599,6 +680,10 @@ pub struct World<'a> {
     party_leader_rows: Index<Option<CountryRows>>,
     character_rows: Index<Option<CountryRows>>,
     idea_rows: Index<Option<CountryRows>>,
+    tech_defs: Index<TechDefs>,
+    tech_rows: Index<Option<CountryRows>>,
+    tech_unresolved: Index<bool>,
+    tech_unnamed: std::sync::Mutex<HashMap<u32, Option<bool>>>,
     techs: Index<Techs>,
     projects: Index<Linked<BTreeSet<(u32, u32)>>>,
     political_parties: Index<PoliticalParties<'a>>,
@@ -1389,17 +1474,17 @@ impl<'a> World<'a> {
                             )
                         })
                     })
-                    .collect::<Result<BTreeMap<_, _>, Failure>>()
+                    .collect::<Result<Vec<_>, Failure>>()
             });
             let (rows, failed) = match rows {
                 Ok(rows) => (rows, None),
-                Err(why) => (BTreeMap::new(), Some(why)),
+                Err(why) => (Vec::new(), Some(why)),
             };
-            ReferencedRows {
+            ReferencedRows::from_pairs(
                 rows,
-                table: tables::States::ID,
-                unavailable: self.core_unavailable("States").or(failed),
-            }
+                tables::States::ID,
+                self.core_unavailable("States").or(failed),
+            )
         })
     }
 
@@ -1409,17 +1494,17 @@ impl<'a> World<'a> {
             let rows = super::refusal::deferred(|| {
                 each::<tables::Provinces>(self.province_rows)
                     .map(|row| row.map(|row| (row.id, Province::from(&*row))))
-                    .collect::<Result<BTreeMap<_, _>, Failure>>()
+                    .collect::<Result<Vec<_>, Failure>>()
             });
             let (rows, failed) = match rows {
                 Ok(rows) => (rows, None),
-                Err(why) => (BTreeMap::new(), Some(why)),
+                Err(why) => (Vec::new(), Some(why)),
             };
-            ReferencedRows {
+            ReferencedRows::from_pairs(
                 rows,
-                table: tables::Provinces::ID,
-                unavailable: self.core_unavailable("Provinces").or(failed),
-            }
+                tables::Provinces::ID,
+                self.core_unavailable("Provinces").or(failed),
+            )
         })
     }
 
@@ -1650,6 +1735,10 @@ impl<'a> World<'a> {
             party_leader_rows: OnceLock::new(),
             character_rows: OnceLock::new(),
             idea_rows: OnceLock::new(),
+            tech_defs: OnceLock::new(),
+            tech_rows: OnceLock::new(),
+            tech_unresolved: OnceLock::new(),
+            tech_unnamed: std::sync::Mutex::new(HashMap::new()),
             techs: OnceLock::new(),
             projects: OnceLock::new(),
             political_parties: OnceLock::new(),
@@ -1720,6 +1809,44 @@ impl<'a> World<'a> {
     pub(crate) fn declares_tag(&self, tag: &str) -> Result<bool, Failure> {
         let tags = self.prepared_content.map_or(self.country_tags, |content| content.country_tags());
         tags.map(|tags| tags.files.contains_key(tag)).map_err(|why| Failure::from(why.to_owned()))
+    }
+
+    pub(super) fn count_trigger_names(
+        &self,
+    ) -> Result<Option<&content_reader_script::trigger_keys::CountTriggerNames>, Failure> {
+        if let Some(content) = self.prepared_content {
+            content.count_trigger_names().map_err(Failure::from)
+        } else {
+            Ok((*self.triggers).map_err(Failure::from)?.counts.as_ref())
+        }
+    }
+
+    pub(super) fn lookup_scripted_trigger(
+        &self,
+        text: &[u8],
+    ) -> Result<Option<TemplateRef<'a>>, Failure> {
+        if let Some(content) = self.prepared_content {
+            content
+                .lookup_scripted_trigger(text)
+                .map(|found| found.map(TemplateRef::Owned))
+                .map_err(Failure::from)
+        } else {
+            let triggers = (*self.triggers).map_err(Failure::from)?;
+            Ok(match triggers.scripted.lookup(text) {
+                content_reader_script::scripted_trigger_grammar::Lookup::Template(template) => {
+                    Some(TemplateRef::Borrowed(template))
+                }
+                content_reader_script::scripted_trigger_grammar::Lookup::Missing => None,
+            })
+        }
+    }
+
+    pub(super) fn check_triggers_available(&self) -> Result<(), Failure> {
+        if let Some(content) = self.prepared_content {
+            content.check_triggers_available().map_err(Failure::from)
+        } else {
+            (*self.triggers).map(|_| ()).map_err(Failure::from)
+        }
     }
 
     pub(crate) fn with_prepared_content(mut self, content: &'a dyn PreparedContent) -> Self {
@@ -2066,7 +2193,7 @@ impl<'a> World<'a> {
         )
     }
 
-    pub(crate) fn with_name_indexes(mut self, indexes: &'a NameIndexes) -> Self {
+    pub fn with_name_indexes(mut self, indexes: &'a NameIndexes) -> Self {
         self.shared_name_indexes = Some(indexes);
         self
     }
@@ -2353,30 +2480,250 @@ impl<'a> World<'a> {
         )
     }
 
+    fn tech_defs(&self) -> Result<&TechDefs, Failure> {
+        const ID: usize = column::<replay_data::rows::TechnologyDefinitionRow>("id");
+        get(&self.tech_defs, || {
+            let definitions = table::<tables::TechnologyDefinitions>(self.frame, 0)?;
+            let mut first: HashMap<Vec<u8>, i32> = HashMap::new();
+            let mut max_id = 0usize;
+            let mut seen_ids: Vec<(i32, bool)> = Vec::new();
+            for row in definitions.with_text(|row| &row.id, ID) {
+                let (row, id) = row.map_err(walked::<tables::TechnologyDefinitions>)?;
+                let name = content_reader_parser::parser::c_string(id).to_ascii_lowercase();
+                let is_first = match first.entry(name) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(row.database_index);
+                        true
+                    }
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get() == row.database_index,
+                };
+                if row.database_index >= 0 {
+                    max_id = max_id.max(row.database_index as usize + 1);
+                }
+                seen_ids.push((row.database_index, is_first));
+            }
+            let use_dense = max_id <= 65_536;
+            let mut dense_state = if use_dense { vec![0u8; max_id] } else { Vec::new() };
+            let mut sparse_state: HashMap<i32, bool> = if use_dense {
+                HashMap::new()
+            } else {
+                HashMap::with_capacity(seen_ids.len())
+            };
+            for (db_id, is_first) in seen_ids {
+                if use_dense && db_id >= 0 {
+                    dense_state[db_id as usize] = if is_first { 2 } else { 1 };
+                } else {
+                    sparse_state.insert(db_id, is_first);
+                }
+            }
+            Ok(TechDefs {
+                first,
+                dense_state,
+                sparse_state,
+                use_dense,
+            })
+        })
+    }
+
+    fn tech_country_rows(
+        &self,
+        rows: &Rowset<'_, replay_data::rows::ResearchTechnologyRow>,
+    ) -> Result<Option<&CountryRows>, Failure> {
+        let found = get(&self.tech_rows, || {
+            let slice = rows.as_slice();
+            if slice.len() < 1024 {
+                return CountryRows::new(
+                    slice.iter().map(|row| Ok(row.country)),
+                    |raw| self.linked(raw).is_some(),
+                );
+            }
+            let mut runs: Vec<(u32, usize, usize)> = Vec::new();
+            let mut pos = 0usize;
+            while pos < slice.len() {
+                let raw = slice[pos].country;
+                if runs.last().is_some_and(|prev| prev.0 >= raw) {
+                    return Ok(None);
+                }
+                let len = slice[pos..].partition_point(|row| row.country <= raw);
+                let end = pos + len;
+                if end > pos + 1 && slice[end - 1].country != raw {
+                    return Ok(None);
+                }
+                runs.push((raw, pos, end));
+                pos = end;
+            }
+            let mut unlinked = runs
+                .iter()
+                .map(|run| run.0)
+                .filter(|&country| self.linked(country).is_none());
+            let first = unlinked.next();
+            let unlinked = first.map(|first| (first, unlinked.last().unwrap_or(first)));
+            Ok(Some(CountryRows { runs, unlinked }))
+        })?
+        .as_ref();
+        if let Some((_, raw)) = found.and_then(CountryRows::first_unlinked) {
+            self.slot(raw);
+        }
+        Ok(found)
+    }
+
     fn has_tech_unrecorded(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
+        const CLASSIFIER: u64 =
+            mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
+        let defs = self.tech_defs()?;
+        let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
+        let Some(countries) = self.tech_country_rows(&rows)? else {
+            return self.has_tech_indexed(slot, name);
+        };
+        let slice = rows.as_slice();
+        let lower = content_reader_parser::parser::c_string(name).to_ascii_lowercase();
+        if let Some(&db_id) = defs.first.get(&lower)
+            && db_id >= 0
+        {
+            let target_id = db_id as u32;
+            for &raw in self.slot_links(slot) {
+                let run = &slice[countries.of(raw)];
+                if let Ok(at) = run.binary_search_by_key(&target_id, |r| r.database_index as u32)
+                    && run[at].classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        let unresolved = if countries.unlinked.is_none() {
+            false
+        } else {
+            *get(&self.tech_unresolved, || {
+                let mut found = false;
+                for &(raw, start, end) in &countries.runs {
+                    if self.slot(raw).is_none()
+                        && slice[start..end]
+                            .iter()
+                            .any(|r| r.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                Ok(found)
+            })?
+        };
+        if unresolved {
+            return Err(format!(
+                "has_tech {}: a completed technology has no recorded definition or country",
+                String::from_utf8_lossy(name)
+            )
+            .into());
+        }
+        let cached_unnamed = self
+            .tech_unnamed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&slot)
+            .copied();
+        let unnamed = match cached_unnamed {
+            Some(None) => false,
+            Some(Some(non_negative)) => {
+                super::refusal::reference::<()>(None, non_negative, || {
+                    super::refusal::missing_reference(tables::TechnologyDefinitions::ID, None)
+                });
+                true
+            }
+            None => {
+                let mut unnamed_non_neg: Option<bool> = None;
+                for &raw in self.slot_links(slot) {
+                    for row in &slice[countries.of(raw)] {
+                        if row.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                            && defs.def_state(row.database_index).is_none()
+                        {
+                            let non_neg = row.database_index >= 0;
+                            super::refusal::reference::<()>(None, non_neg, || {
+                                super::refusal::missing_reference(
+                                    tables::TechnologyDefinitions::ID,
+                                    None,
+                                )
+                            });
+                            unnamed_non_neg = Some(unnamed_non_neg.unwrap_or(false) || non_neg);
+                        }
+                    }
+                }
+                self.tech_unnamed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(slot, unnamed_non_neg);
+                unnamed_non_neg.is_some()
+            }
+        };
+        if unnamed {
+            return Err(format!(
+                "has_tech {}: a completed technology has no recorded definition or country",
+                String::from_utf8_lossy(name)
+            )
+            .into());
+        }
+        Ok(false)
+    }
+
+    fn has_tech_indexed(&self, slot: u32, name: &[u8]) -> Result<bool, Failure> {
         const ID: usize = column::<replay_data::rows::TechnologyDefinitionRow>("id");
         const CLASSIFIER: u64 =
             mask::<replay_data::rows::ResearchTechnologyRow>(&["classifier"]);
         let techs = get(&self.techs, || {
             let definitions = table::<tables::TechnologyDefinitions>(self.frame, 0)?;
-            let mut names: BTreeMap<i32, Vec<u8>> = BTreeMap::new();
-            let mut first = BTreeMap::new();
+            let mut first: HashMap<Vec<u8>, i32> = HashMap::new();
+            let mut max_id = 0usize;
+            let mut seen_ids: Vec<(i32, bool)> = Vec::new();
             for row in definitions.with_text(|row| &row.id, ID) {
                 let (row, id) = row.map_err(walked::<tables::TechnologyDefinitions>)?;
                 let name = content_reader_parser::parser::c_string(id).to_ascii_lowercase();
-                first.entry(name.clone()).or_insert(row.database_index);
-                names.insert(row.database_index, name);
+                let is_first = match first.entry(name) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(row.database_index);
+                        true
+                    }
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get() == row.database_index,
+                };
+                if row.database_index >= 0 {
+                    max_id = max_id.max(row.database_index as usize + 1);
+                }
+                seen_ids.push((row.database_index, is_first));
             }
-            let mut techs = Techs::default();
-            for row in each::<tables::ResearchTechnologies>(table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?) {
+            let use_dense = max_id <= 65_536;
+            let mut dense_state = if use_dense { vec![0u8; max_id] } else { Vec::new() };
+            let mut sparse_state: HashMap<i32, bool> = if use_dense { HashMap::new() } else { HashMap::with_capacity(seen_ids.len()) };
+            for (db_id, is_first) in seen_ids {
+                if use_dense && db_id >= 0 {
+                    dense_state[db_id as usize] = if is_first { 2 } else { 1 };
+                } else {
+                    sparse_state.insert(db_id, is_first);
+                }
+            }
+            let mut techs = Techs {
+                first,
+                researched: std::collections::HashSet::new(),
+                unnamed: std::collections::HashSet::new(),
+                unresolved: false,
+            };
+            let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
+            for row in each::<tables::ResearchTechnologies>(rows) {
                 let row = row?;
                 if row.classifier != engine_research::ctechnology::CLASSIFIER_COMPLETED {
                     continue;
                 }
-                match (
-                    self.slot(row.country),
-                    super::refusal::reference(
-                        names.get(&row.database_index),
+                let def_state = if row.database_index < 0 {
+                    None
+                } else if use_dense {
+                    match dense_state.get(row.database_index as usize).copied().unwrap_or(0) {
+                        2 => Some(true),
+                        1 => Some(false),
+                        _ => None,
+                    }
+                } else {
+                    sparse_state.get(&row.database_index).copied()
+                };
+                let missing_ref = if def_state.is_none() {
+                    super::refusal::reference::<()>(
+                        None,
                         row.database_index >= 0,
                         || {
                             super::refusal::missing_reference(
@@ -2384,25 +2731,28 @@ impl<'a> World<'a> {
                                 None,
                             )
                         },
-                    ),
-                ) {
-                    (Some(slot), Some(name)) => {
-                        if first.get(name) == Some(&row.database_index) {
-                            techs.researched.insert((slot, name.clone()));
-                        }
+                    );
+                    true
+                } else {
+                    false
+                };
+                match (self.slot(row.country), def_state, missing_ref) {
+                    (Some(slot), Some(true), _) => {
+                        techs.researched.insert((slot, row.database_index));
                     }
-                    (Some(slot), None) => {
+                    (Some(_), Some(false), _) => {}
+                    (Some(slot), None, _) => {
                         techs.unnamed.insert(slot);
                     }
-                    (None, _) => techs.unresolved = true,
+                    (None, _, _) => techs.unresolved = true,
                 }
             }
             Ok(techs)
         })?;
-        if techs.researched.contains(&(
-            slot,
-            content_reader_parser::parser::c_string(name).to_ascii_lowercase(),
-        )) {
+        let lower = content_reader_parser::parser::c_string(name).to_ascii_lowercase();
+        if let Some(&db_id) = techs.first.get(&lower)
+            && techs.researched.contains(&(slot, db_id))
+        {
             return Ok(true);
         }
         if techs.unresolved || techs.unnamed.contains(&slot) {
@@ -3678,7 +4028,7 @@ impl<'a> World<'a> {
             fixed_round(raw)
         };
         match u32::try_from(id) {
-            Ok(id) if id > 0 && self.state_map().rows.contains_key(&id) => Ok(id),
+            Ok(id) if id > 0 && self.state_map().has_raw(&id) => Ok(id),
             Ok(id) if id > 0 && self.state_provinces.contains_key(&id) => {
                 Err(format!("state {id} is in the content but not recorded").into())
             }
@@ -4795,9 +5145,35 @@ impl<'a> World<'a> {
 }
 
 #[derive(Default)]
+struct TechDefs {
+    first: HashMap<Vec<u8>, i32>,
+    dense_state: Vec<u8>,
+    sparse_state: HashMap<i32, bool>,
+    use_dense: bool,
+}
+
+impl TechDefs {
+    #[inline]
+    fn def_state(&self, db_id: i32) -> Option<bool> {
+        if db_id < 0 {
+            None
+        } else if self.use_dense {
+            match self.dense_state.get(db_id as usize).copied().unwrap_or(0) {
+                2 => Some(true),
+                1 => Some(false),
+                _ => None,
+            }
+        } else {
+            self.sparse_state.get(&db_id).copied()
+        }
+    }
+}
+
+#[derive(Default)]
 struct Techs {
-    researched: BTreeSet<(u32, Vec<u8>)>,
-    unnamed: BTreeSet<u32>,
+    first: HashMap<Vec<u8>, i32>,
+    researched: std::collections::HashSet<(u32, i32)>,
+    unnamed: std::collections::HashSet<u32>,
     unresolved: bool,
 }
 

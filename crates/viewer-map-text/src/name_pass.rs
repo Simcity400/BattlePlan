@@ -21,7 +21,7 @@ use replay_frame::frame::DecodedFrame;
 
 use super::{
     name_shader::Vertex as NameVertex,
-    names::{self, NameInput, PlacedName, ProvinceBounds},
+    names::{self, NameInput, PlacedName, ProvinceBounds, ProvinceMoments},
 };
 use viewer_gpu::{
     camera::{Camera, MapSize},
@@ -182,7 +182,9 @@ pub struct NameContent {
     id: u64,
     pub graph: ProvinceGraph,
     pub bounds: HashMap<u32, ProvinceBounds>,
+    pub moments: Vec<ProvinceMoments>,
     pub bridged: HashSet<u32>,
+    pub bridged_bits: Vec<u64>,
     pub localisation: Arc<Localisation>,
 }
 
@@ -217,17 +219,25 @@ impl NameContent {
         map: &MapData,
         localisation: Arc<Localisation>,
     ) -> Self {
-        let bridged = map
+        let bridged: HashSet<u32> = map
             .definitions
             .values()
             .filter(|definition| definition.kind != ProvinceKind::Land)
             .map(|definition| definition.id)
             .collect();
+        let bridged_bits = names::id_bitset(bridged.iter().copied()).unwrap_or_default();
+        let moments = names::scan_province_moments(&ProvinceMap {
+            width: map.width,
+            height: map.height,
+            ids: &map.province_ids,
+        });
         Self {
             id: viewer_scene_base::next_projection_id(),
             graph,
             bounds,
+            moments,
             bridged,
+            bridged_bits,
             localisation,
         }
     }
@@ -623,7 +633,9 @@ fn world_name(
         return None;
     }
     let map = inputs.map;
-    let placed: PlacedName = names::place_name(
+    let moments = (!inputs.content.moments.is_empty()).then_some(inputs.content.moments.as_slice());
+    let bridged_bits = (!inputs.content.bridged_bits.is_empty()).then_some(inputs.content.bridged_bits.as_slice());
+    let placed: PlacedName = names::place_name_with_moments(
         &NameInput {
             text,
             provinces: ProvinceMap {
@@ -636,6 +648,8 @@ fn world_name(
             bounds: Some(&inputs.content.bounds),
         },
         inputs.font,
+        moments,
+        bridged_bits,
     )?;
     let mut corners = Vec::with_capacity(placed.glyphs.len() * 4);
     let mut uvs = Vec::with_capacity(placed.glyphs.len());

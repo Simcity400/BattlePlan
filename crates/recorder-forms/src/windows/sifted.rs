@@ -99,5 +99,5 @@ pub fn sifted_page(reader: &Reader, line: &Line, generation: &Generation, form: 
     };
     let light = shown.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let page = Page { hour, ask: ask.clone(), total, bounded: !gaps.is_empty(), rows, gaps: shown, light, cost: Cost::default() };
-    Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None, sifted: Some(index) })
+    Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None, feed_high: None, sifted: Some(index) })
 }

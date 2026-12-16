@@ -3,8 +3,44 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cache::KeyMap;
-use crate::plane::{ABSENT, Changes, Plane, UNRECORDED, VALUE};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, VALUE, Words};
 use crate::{At, Born, Cell, Hour, Key, Kind, RunId, Sampled, Standing};
+
+pub const STATE_VALUE: u8 = VALUE;
+pub const STATE_MISSING: u8 = MISSING;
+pub const STATE_UNRECORDED: u8 = UNRECORDED;
+pub const STATE_ABSENT: u8 = ABSENT;
+
+#[derive(Clone, Copy, Debug)]
+pub struct RawBytes<'a> {
+    states: &'a [u8],
+    spans: &'a [Span],
+    heap: &'a [u8],
+}
+
+impl<'a> RawBytes<'a> {
+    #[inline]
+    pub fn state(&self, ordinal: usize) -> u8 {
+        self.states.get(ordinal).copied().unwrap_or(ABSENT)
+    }
+
+    #[inline]
+    pub fn bytes(&self, ordinal: usize) -> &'a [u8] {
+        let Some(span) = self.spans.get(ordinal) else { return &[] };
+        let at = usize::try_from(span.at).unwrap_or(usize::MAX);
+        self.heap.get(at..at.saturating_add(span.len as usize)).unwrap_or(&[])
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RawPlane<'a> {
+    U8 { states: &'a [u8], values: &'a [u8], is_bool: bool },
+    U16 { states: &'a [u8], values: &'a [u16] },
+    U32 { states: &'a [u8], values: &'a [u32] },
+    U64 { states: &'a [u8], values: &'a [u64] },
+    Opt32 { states: &'a [u8], values: &'a [u64] },
+    Bytes(RawBytes<'a>),
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Filter {
@@ -63,6 +99,17 @@ impl<'r> ColumnRef<'r> {
         self.plane.as_ref().map_or(0, |plane| plane.len())
     }
 
+    pub fn raw_states(&self) -> Option<&[u8]> {
+        if !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        self.plane.as_deref().map(|plane| plane.states.as_slice())
+    }
+
+    pub fn fill_live_keys(&self, live_words: &[u64], out: &mut [Key]) {
+        self.keys.fill_live_keys(live_words, out);
+    }
+
     pub fn ordinal(&self, key: Key) -> Option<u32> {
         self.keys.ordinal(key)
     }
@@ -73,6 +120,29 @@ impl<'r> ColumnRef<'r> {
 
     pub fn read(&self, ordinal: u32) -> bool {
         self.read.as_deref().is_none_or(|read| read.state(ordinal as usize) == VALUE && read.word(ordinal as usize) != 0)
+    }
+
+    #[inline]
+    pub fn has_read_mask(&self) -> bool {
+        self.read.is_some()
+    }
+
+    pub fn raw_plane(&self) -> Option<RawPlane<'_>> {
+        if self.read.is_some() || !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        let plane = self.plane.as_deref()?;
+        let states = &plane.states;
+        match (&plane.words, plane.kind) {
+            (Words::One(values), Kind::Bool) => Some(RawPlane::U8 { states, values, is_bool: true }),
+            (Words::One(values), Kind::U8 | Kind::I8) => Some(RawPlane::U8 { states, values, is_bool: false }),
+            (Words::Two(values), Kind::U16 | Kind::I16) => Some(RawPlane::U16 { states, values }),
+            (Words::Four(values), Kind::U32 | Kind::I32) => Some(RawPlane::U32 { states, values }),
+            (Words::Eight(values), Kind::U64 | Kind::I64 | Kind::OptionalU64 | Kind::OptionalI64) => Some(RawPlane::U64 { states, values }),
+            (Words::Eight(values), Kind::OptionalU32 | Kind::OptionalI32) => Some(RawPlane::Opt32 { states, values }),
+            (Words::Var(spans), Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque) => Some(RawPlane::Bytes(RawBytes { states, spans, heap: &plane.heap })),
+            _ => None,
+        }
     }
 
     pub fn get(&self, key: Key) -> Cell<'_> {
@@ -126,6 +196,71 @@ impl<'r> ColumnRef<'r> {
             return true;
         }
         alive_plane.states[both..].contains(&VALUE)
+    }
+
+    pub fn find_text_icase_keys(&self, alive: &AliveRef<'_>, targets: &[&[u8]]) -> Vec<Key> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let Some(plane) = self.plane.as_deref() else { return Vec::new() };
+        let Some(alive_plane) = alive.plane.as_deref() else { return Vec::new() };
+        if plane.kind != Kind::Bytes {
+            return Vec::new();
+        }
+        let crate::plane::Words::Var(spans) = &plane.words else { return Vec::new() };
+        let empty_ok = targets.iter().any(|t| t.is_empty());
+        let mut min_len = usize::MAX;
+        for t in targets {
+            min_len = min_len.min(t.len());
+        }
+        let n = alive_plane.len().min(spans.len()).min(plane.states.len());
+        let heap = &plane.heap;
+        let states = &plane.states[..n];
+        let spans = &spans[..n];
+        let mut out = Vec::new();
+        for ord in 0..n {
+            let state = states[ord];
+            let matched = if state == VALUE {
+                let span = spans[ord];
+                let len = span.len as usize;
+                if len < min_len {
+                    false
+                } else {
+                    let at = span.at as usize;
+                    let end = at.saturating_add(len);
+                    if end <= heap.len() {
+                        let bytes = &heap[at..end];
+                        targets.iter().any(|t| {
+                            let tl = t.len();
+                            (len == tl && bytes.eq_ignore_ascii_case(t))
+                                || (len > tl && bytes[tl] == 0 && bytes[..tl].eq_ignore_ascii_case(t))
+                        })
+                    } else {
+                        false
+                    }
+                }
+            } else {
+                empty_ok && state == ABSENT
+            };
+            if matched
+                && alive_plane.state(ord) == VALUE
+                && self.read(ord as u32)
+                && let Some(key) = alive.key(ord as u32)
+            {
+                out.push(key);
+            }
+        }
+        if empty_ok && alive_plane.len() > n {
+            for ord in n..alive_plane.len() {
+                if alive_plane.state(ord) == VALUE
+                    && self.read(ord as u32)
+                    && let Some(key) = alive.key(ord as u32)
+                {
+                    out.push(key);
+                }
+            }
+        }
+        out
     }
 
     pub fn detach(self) -> ColumnRef<'static> {
@@ -207,6 +342,17 @@ impl<'r> AliveRef<'r> {
 
     pub fn ordinals(&self) -> usize {
         self.plane.as_ref().map_or(0, |plane| plane.len())
+    }
+
+    pub fn raw_states(&self) -> Option<&[u8]> {
+        if !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        self.plane.as_deref().map(|plane| plane.states.as_slice())
+    }
+
+    pub fn fill_live_keys(&self, live_words: &[u64], out: &mut [Key]) {
+        self.keys.fill_live_keys(live_words, out);
     }
 
     pub fn key(&self, ordinal: u32) -> Option<Key> {

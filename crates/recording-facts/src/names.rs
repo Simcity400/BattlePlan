@@ -18,6 +18,14 @@ fn arguments<'a>(args: &[(&'a str, Arg<'a>)]) -> Vec<(&'a str, Argument<'a>)> {
         .collect()
 }
 
+fn is_plain_localisation(raw: &str) -> bool {
+    raw.len() <= 512
+        && !raw
+            .as_bytes()
+            .iter()
+            .any(|&b| matches!(b, 0 | b'$' | b'[' | 0x11 | 0x12 | 0x13 | 0x14 | 0x1a))
+}
+
 impl Recorded {
     fn unlocalised_script<'k>(&self, key: &'k str) -> Option<&'k str> {
         (self.0.get(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
@@ -30,11 +38,17 @@ impl NameSource for Recorded {
     }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
-        if let Some(text) = self.unlocalised_script(key) {
-            return localisation::scripted(text, View::Scripted, false).map(|(shown, _)| Some(shown)).map_err(|why| format!("the text {text:?} holds {why}"));
-        }
-        if self.0.get(key).is_none() {
-            return Ok(None);
+        let Some(raw) = self.0.get(key) else {
+            if !key.as_bytes().contains(&b'[') {
+                return Ok(None);
+            }
+            return match localisation::scripted(key, View::Scripted, false) {
+                Ok(_) => Ok(None),
+                Err(why) => Err(format!("the text {key:?} holds {why}")),
+            };
+        };
+        if args.is_empty() && !key.is_empty() && !key.as_bytes().contains(&0) && is_plain_localisation(raw) {
+            return Ok(Some(raw.to_owned()));
         }
         localisation::localised_with(&self.0, key, &arguments(args), View::Scripted).map(Some)
     }
@@ -57,11 +71,14 @@ impl NameSource for Recorded {
     }
 
     fn look_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Looked {
-        if let Some(text) = self.unlocalised_script(key) {
-            return Looked::Scripted(text.to_owned());
-        }
-        if self.0.get(key).is_none() {
+        let Some(raw) = self.0.get(key) else {
+            if key.as_bytes().contains(&b'[') && localisation::scripted(key, View::Scripted, false).is_err() {
+                return Looked::Scripted(key.to_owned());
+            }
             return Looked::Plain(None);
+        };
+        if args.is_empty() && !key.is_empty() && !key.as_bytes().contains(&0) && is_plain_localisation(raw) {
+            return Looked::Plain(Some(raw.to_owned()));
         }
         let text = match self.0.localise_with_fallbacks(key.as_bytes(), &arguments(args)).0 {
             Ok(text) => text,

@@ -13,7 +13,10 @@ use replay_frame::frame::{HourFrame, OperandStatus, SharedView, TableView, Table
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub fn template_spelling(
@@ -79,9 +82,34 @@ fn unrecorded(status: OperandStatus<'_>) -> Option<String> {
     }
 }
 
+const LEXICAL_LINEAR_LIMIT: usize = 4;
+
+fn scan_token_of<'r>(
+    rows: impl IntoIterator<Item = io::Result<(u32, &'r [u8])>>,
+    name: &[u8],
+) -> Result<Option<u32>, String> {
+    let mut found: Option<u32> = None;
+    let mut duplicate: Option<Vec<u8>> = None;
+    for row in rows {
+        let (token, literal) = row.map_err(|error| error.to_string())?;
+        if literal.eq_ignore_ascii_case(name) {
+            if found.is_some() {
+                duplicate = Some(literal.to_vec());
+            } else {
+                found = Some(token);
+            }
+        }
+    }
+    if let Some(literal) = duplicate {
+        return Err(format!("{} names several lexer tokens", String::from_utf8_lossy(&literal)));
+    }
+    Ok(found)
+}
+
 #[derive(Debug, Default)]
 pub struct LexicalIndex {
     names: OnceLock<ReverseIndex>,
+    probes: AtomicUsize,
 }
 
 impl LexicalIndex {
@@ -91,6 +119,25 @@ impl LexicalIndex {
         name: &[u8],
     ) -> Result<Option<u32>, String> {
         crate::triggers::inputs::named(tables::LexicalTokens::ID, "literal", name);
+        if let Some(names) = self.names.get() {
+            return game_base::lexicon::token_of(names.as_ref().map_err(Clone::clone)?, name);
+        }
+        if self.probes.fetch_add(1, Ordering::Relaxed) < LEXICAL_LINEAR_LIMIT {
+            return crate::triggers::inputs::unrecorded(|| {
+                if let Some(reason) = unrecorded(frame.table_status(tables::LexicalTokens::ID)) {
+                    return Err(reason);
+                }
+                let rows = frame
+                    .complete_rows::<tables::LexicalTokens>(LITERAL)
+                    .map_err(|error| error.to_string())?;
+                scan_token_of(
+                    rows.keys()
+                        .zip(rows.texts(|row| &row.literal, LITERAL_COLUMN))
+                        .map(|(key, literal)| literal.map(|literal| (key as u32, literal))),
+                    name,
+                )
+            });
+        }
         let names = self
             .names
             .get_or_init(|| crate::triggers::inputs::unrecorded(|| {
@@ -147,6 +194,7 @@ pub struct LexicalNames<'a> {
     table: Lexicon<'a>,
     identity: Option<replay_frame::frame::ViewIdentity>,
     names: OnceLock<ReverseIndex>,
+    probes: AtomicUsize,
 }
 
 enum Lexicon<'a> {
@@ -176,6 +224,7 @@ impl<'a> LexicalNames<'a> {
             identity: Some(table.identity()),
             table: Lexicon::Shared(table.into(), std::marker::PhantomData),
             names: OnceLock::new(),
+            probes: AtomicUsize::new(0),
         }
     }
 
@@ -184,6 +233,7 @@ impl<'a> LexicalNames<'a> {
             table: Lexicon::Shared(frame.shared_lexical(), std::marker::PhantomData),
             identity: frame.identity(tables::LexicalTokens::ID.index()),
             names: OnceLock::new(),
+            probes: AtomicUsize::new(0),
         }
     }
 
@@ -206,6 +256,21 @@ impl<'a> LexicalNames<'a> {
 
     pub fn token_of(&self, name: &[u8]) -> Result<Option<u32>, String> {
         crate::triggers::inputs::named(tables::LexicalTokens::ID, "literal", name);
+        if let Some(names) = self.names.get() {
+            return game_base::lexicon::token_of(names.as_ref().map_err(Clone::clone)?, name);
+        }
+        if self.probes.fetch_add(1, Ordering::Relaxed) < LEXICAL_LINEAR_LIMIT {
+            return crate::triggers::inputs::unrecorded(|| {
+                if let Some(reason) = unrecorded(self.status()) {
+                    return Err(reason);
+                }
+                let Lexicon::Shared(table, _) = &self.table;
+                scan_token_of(
+                    table.rows().into_iter().map(|row| Ok((row.token, row.literal.as_slice()))),
+                    name,
+                )
+            });
+        }
         let names = self
             .names
             .get_or_init(|| crate::triggers::inputs::unrecorded(|| {

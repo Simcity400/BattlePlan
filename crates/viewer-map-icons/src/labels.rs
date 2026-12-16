@@ -1,6 +1,33 @@
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u32 as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -457,7 +484,7 @@ const CROWDING_GAP: f32 = 2.0;
 const CROWDING_CELL: f32 = 128.0;
 
 fn uncrowded(boxes: &[Option<[f32; 4]>], dots: &[Option<[f32; 4]>], order: &[usize], shown_before: &dyn Fn(usize) -> bool) -> Vec<bool> {
-    type Cells = HashMap<(i32, i32), Vec<(usize, [f32; 4])>>;
+    type Cells = FastMap<(i32, i32), Vec<(usize, [f32; 4])>>;
     let span = |low: f32, high: f32| (low / CROWDING_CELL).floor() as i32..=(high / CROWDING_CELL).floor() as i32;
     let put = |cells: &mut Cells, at: usize, [x0, y0, x1, y1]: [f32; 4]| {
         for cx in span(x0, x1) {
@@ -475,7 +502,7 @@ fn uncrowded(boxes: &[Option<[f32; 4]>], dots: &[Option<[f32; 4]>], order: &[usi
             })
         })
     };
-    let mut taken = Cells::new();
+    let mut taken = Cells::default();
     let mut shown = vec![true; boxes.len()];
     for &at in order {
         if let Some([x0, y0, x1, y1]) = boxes[at] {

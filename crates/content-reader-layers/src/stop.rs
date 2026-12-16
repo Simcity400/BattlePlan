@@ -42,6 +42,18 @@ pub fn current() -> Option<Stop> {
     CURRENT.with(|current| current.borrow().clone())
 }
 
+pub(crate) struct Captured(Option<Stop>);
+
+impl Captured {
+    pub(crate) fn enter(&self) -> Option<Entered> {
+        self.0.as_ref().map(Stop::enter)
+    }
+}
+
+pub(crate) fn capture_for_parallel() -> Captured {
+    Captured(current())
+}
+
 pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let stop = current();
     move || {

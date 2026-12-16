@@ -4,7 +4,14 @@ pub(crate) fn read<'a>(
     frame: &'a DecodedFrame,
     content: &'a Content,
 ) -> Result<Prepared<'a>, String> {
-    let variants = complete::<tables::VariantDefinitions>(frame)?;
+    let variants = complete_fields::<tables::VariantDefinitions>(
+        frame,
+        replay_data::rows::mask::<VariantDefinitionRow>(&[
+            "equipment_token",
+            "archetype_token",
+            "creator_link",
+        ]),
+    )?;
     let upgrades = complete::<tables::VariantUpgrades>(frame)?;
     let available = complete::<tables::AvailableEquipmentVariants>(frame)?;
     let links = complete::<tables::CountryLinks>(frame)?;

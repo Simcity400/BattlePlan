@@ -457,12 +457,10 @@ impl Rails {
         if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
             && let Some(columns) = self.columns
         {
+            let slots = supply.slots();
+            self.inputs.resize(slots, 0);
             for slot in supply.rows() {
-                let at = slot as usize;
-                if self.inputs.len() <= at {
-                    self.inputs.resize(at + 1, 0);
-                }
-                self.inputs[at] = Source::of(&columns, supply, slot);
+                self.inputs[slot as usize] = Source::of(&columns, supply, slot);
             }
         }
         if !held.naval_whole {
@@ -594,8 +592,7 @@ impl Rails {
         pairs.into_iter().for_each(|key| self.mark_pair(key));
     }
 
-    fn settle_strip(&mut self, province: u32) -> io::Result<()> {
-        let run = self.content.run(&self.network, province)?;
+    fn apply_strip(&mut self, province: u32, run: Option<RailRun>) {
         let held = self.runs.get(&province) == run.as_ref();
         match run {
             Some(run) => {
@@ -609,6 +606,11 @@ impl Rails {
             self.unsent.insert(province);
             self.changed.mark("province", u64::from(province));
         }
+    }
+
+    fn settle_strip(&mut self, province: u32) -> io::Result<()> {
+        let run = self.content.run(&self.network, province)?;
+        self.apply_strip(province, run);
         Ok(())
     }
 
@@ -672,9 +674,29 @@ impl Rails {
         })?;
         self.ports = dirty;
         let mut dirty = std::mem::take(&mut self.strips);
-        let settled = dirty.settle(|province| self.settle_strip(province));
+        let mut provinces = Vec::new();
+        let _ = dirty.settle(|province| {
+            provinces.push(province);
+            Ok(())
+        });
         self.strips = dirty;
-        settled?;
+        let n_provs = provinces.len();
+        if n_provs >= 64 {
+            let content = &self.content;
+            let network = &self.network;
+            let built: Vec<io::Result<(u32, Option<viewer_rail::railways::RailRun>)>> =
+                viewer_runtime::parallel::map(&provinces, |&province| {
+                    content.run(network, province).map(|run| (province, run))
+                });
+            for item in built {
+                let (province, run) = item?;
+                self.apply_strip(province, run);
+            }
+        } else {
+            for province in provinces {
+                self.settle_strip(province)?;
+            }
+        }
         while let Some(&key) = self.pairs.first() {
             self.pairs.remove(&key);
             self.settle_pair(key);
@@ -843,6 +865,143 @@ impl Rails {
         }
         (differing, first)
     }
+
+    fn diff_compose(&mut self, mirrors: &Mirrors, held: Held) {
+        self.edge_keys.clear();
+        self.edge_marked.clear();
+        self.supply.clear();
+        self.supply_gone.clear();
+        self.ports.clear();
+        self.strips.clear();
+        self.pairs.clear();
+        self.pairs_since = None;
+        self.edges_since = None;
+        self.inputs.clear();
+        if !held.naval_whole {
+            if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+                && let Some(columns) = self.columns
+            {
+                let slots = supply.slots();
+                self.inputs.resize(slots, 0);
+                for slot in supply.rows() {
+                    self.inputs[slot as usize] = Source::of(&columns, supply, slot);
+                }
+            }
+            return;
+        }
+        if held.edges {
+            let mut changed_edges: Vec<u128> = Vec::new();
+            #[derive(Default)]
+            struct FastHash(u64);
+            impl std::hash::Hasher for FastHash {
+                fn finish(&self) -> u64 { self.0 }
+                fn write(&mut self, bytes: &[u8]) {
+                    let mut h = self.0;
+                    for &b in bytes {
+                        h = (h ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+                    }
+                    self.0 = h;
+                }
+                fn write_u64(&mut self, i: u64) {
+                    self.0 = (self.0 ^ i).wrapping_mul(0x517cc1b727220a95);
+                }
+                fn write_u32(&mut self, i: u32) {
+                    self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+                }
+            }
+            type FastBuild = std::hash::BuildHasherDefault<FastHash>;
+            let mut seen_edges: HashSet<u64, FastBuild> = HashSet::with_capacity_and_hasher(self.network.graph.len() * 4, FastBuild::default());
+            if let Some(edges) = mirrors.get(TableId::RailEdges) {
+                let level_col = self.columns().level;
+                for slot in edges.rows() {
+                    let Some(key) = edges.key(slot) else { continue };
+                    let (from, to) = ((key >> 32) as u32, key as u32);
+                    let level = edges.number(level_col, slot).value();
+                    let want = level.filter(|&l| l > 0 && from != to);
+                    if want.is_some() {
+                        seen_edges.insert(key as u64);
+                    }
+                    let have = self.network.graph.get(&from).and_then(|n| n.get(&to)).copied();
+                    if want != have {
+                        changed_edges.push(key);
+                    }
+                }
+            }
+            for (&from, neighbours) in &self.network.graph {
+                let hi = u64::from(from) << 32;
+                for &to in neighbours.keys() {
+                    let packed = hi | u64::from(to);
+                    if !seen_edges.contains(&packed) {
+                        changed_edges.push(u128::from(packed));
+                    }
+                }
+            }
+            for key in changed_edges {
+                self.mark_edge(key);
+            }
+        }
+        if held.supply {
+            #[derive(Default)]
+            struct FastU32(u64);
+            impl std::hash::Hasher for FastU32 {
+                fn finish(&self) -> u64 { self.0 }
+                fn write(&mut self, _bytes: &[u8]) {}
+                fn write_u32(&mut self, i: u32) {
+                    self.0 = u64::from(i).wrapping_mul(0x517cc1b727220a95);
+                }
+            }
+            type FastU32Build = std::hash::BuildHasherDefault<FastU32>;
+            let mut seen_sources: HashSet<u32, FastU32Build> = HashSet::with_capacity_and_hasher(self.network.sources.len() * 2, FastU32Build::default());
+            if let Some(supply) = mirrors.get(TableId::ProvinceSupply)
+                && let Some(columns) = self.columns
+            {
+                let slots = supply.slots();
+                self.inputs.resize(slots, 0);
+                for slot in supply.rows() {
+                    let src_bits = Source::of(&columns, supply, slot);
+                    self.inputs[slot as usize] = src_bits;
+                    if src_bits != 0
+                        && let Some(key) = supply.key(slot)
+                    {
+                        let province = key as u32;
+                        seen_sources.insert(province);
+                        if !self.network.sources.contains(&province) {
+                            self.supply.mark(slot, self.frame);
+                        }
+                    }
+                }
+            }
+            for &old_src in &self.network.sources {
+                if !seen_sources.contains(&old_src) {
+                    self.supply_gone.push(old_src);
+                }
+            }
+        } else if let Some(supply) = mirrors.get(TableId::ProvinceSupply).filter(|_| self.shown)
+            && let Some(columns) = self.columns
+        {
+            let slots = supply.slots();
+            self.inputs.resize(slots, 0);
+            for slot in supply.rows() {
+                self.inputs[slot as usize] = Source::of(&columns, supply, slot);
+            }
+        }
+        let mut seen_ports: HashSet<u32> = HashSet::new();
+        if let Some(naval) = mirrors.get(TableId::NavalBases) {
+            for slot in naval.rows() {
+                if let Some(key) = naval.key(slot) {
+                    let province = key as u32;
+                    seen_ports.insert(province);
+                    if !self.network.ports.contains(&province) {
+                        self.ports.mark(province, self.frame);
+                    }
+                }
+            }
+        }
+        let gone_ports: Vec<u32> = self.network.ports.iter().copied().filter(|p| !seen_ports.contains(p)).collect();
+        for province in gone_ports {
+            self.ports.mark(province, self.frame);
+        }
+    }
 }
 
 impl Layer for Rails {
@@ -875,7 +1034,14 @@ impl Layer for Rails {
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
         let marked = self.marked;
         if self.shown {
-            self.held = None;
+            let held = Self::read_held(mirrors);
+            if self.held == Some(held) && held.naval_whole {
+                self.frame += 1;
+                self.diff_compose(mirrors, held);
+                self.frame -= 1;
+            } else {
+                self.held = None;
+            }
         }
         self.settle_dirty(mirrors)?;
         self.marked = marked;
@@ -908,7 +1074,7 @@ impl Layer for Rails {
             return Ok(());
         }
         let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
-            .then_some(Duration::from_micros(450));
+            .then_some(Duration::from_millis(8));
         let mut buffer = self.buffer.take();
         let mut strips = std::mem::take(&mut self.strips_drawn);
         let pushed = self.push_budgeted(&mut OnGpu { gpu, buffer: &mut buffer, strips: &mut strips, staged: Vec::new(), at: 0 }, budget);

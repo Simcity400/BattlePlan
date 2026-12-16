@@ -17,6 +17,7 @@ pub(crate) fn library_with_one_mesh(radius: f32) -> ModelLibrary {
             convoy_radius: None,
             attachments: 0,
             cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+            pick_shape: None,
         }],
         ..ModelLibrary::default()
     }
@@ -168,6 +169,7 @@ pub fn animated_root_fixture(
             convoy_radius: None,
             attachments: 0,
             cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+            pick_shape: None,
         }],
         ..Default::default()
     };

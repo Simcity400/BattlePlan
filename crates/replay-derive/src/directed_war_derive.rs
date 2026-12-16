@@ -84,6 +84,13 @@ impl ReceiverWars {
         })
     }
 
+    pub fn from_sorted_targets(receiver_slot: u32, targets: Vec<u32>) -> Self {
+        Self {
+            receiver_slot,
+            targets,
+        }
+    }
+
     pub fn targets(&self) -> &[u32] {
         &self.targets
     }

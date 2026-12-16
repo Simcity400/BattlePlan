@@ -909,6 +909,7 @@ impl<F: Family> Panel<F> {
 
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
         let env = Self::env_of(cx);
+        let art_invalidated = self.env.is_none_or(|held| held.art_reset != env.art_reset);
         let stale = self.env_stale(env);
         if !self.dirty && !stale {
             return false;
@@ -1081,7 +1082,7 @@ impl<F: Family> Panel<F> {
             }
         }
         let scrolled = std::mem::take(&mut self.scrolled);
-        self.scene.reconcile_from(&mut self.out.b, if self.resized || scrolled || (self.playing && !F::FADES_IN_PLAY) { Fades::NONE } else { fades });
+        self.scene.reconcile_from(&mut self.out.b, if self.resized || scrolled || art_invalidated || (self.playing && !F::FADES_IN_PLAY) { Fades::NONE } else { fades });
         let faults = self.scene.faults();
         if !faults.is_empty() {
             let detail = faults.to_string();

@@ -229,9 +229,14 @@ impl<'a> Bytes<'a> {
         }
     }
 
+    #[inline]
     pub fn varint128(&mut self) -> Result<u128, Refused> {
-        let mut value = 0u128;
-        let mut shift = 0u32;
+        let first = self.u8()?;
+        if first < 0x80 {
+            return Ok(u128::from(first));
+        }
+        let mut value = u128::from(first & 0x7f);
+        let mut shift = 7u32;
         loop {
             let byte = self.u8()?;
             if shift > 127 || (shift == 126 && byte > 3) {

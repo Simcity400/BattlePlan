@@ -116,7 +116,7 @@ pub struct Hour<'a> {
     fleets: Fact<HashMap<u64, &'a FleetRow>>,
     flags: OnceLock<Fact<HashMap<u64, u64>>>,
     own_distances: Mutex<Option<content_reader_naval_path::naval_path::Distances>>,
-    definitions: Fact<HashMap<u32, &'a ModifierDefinitionRow>>,
+    definitions: OnceLock<Fact<HashMap<u32, &'a ModifierDefinitionRow>>>,
     names: Fact<TokenNames<'a>>,
     features: Option<u32>,
     combined: HashMap<(u64, u32), Fact<i64>>,
@@ -124,7 +124,7 @@ pub struct Hour<'a> {
     patrol_navy: HashMap<(u64, usize), Fact<i64>>,
     patrol_radar: OnceLock<Fact<BTreeMap<u32, i32>>>,
     topology: Topology<'a>,
-    ports: Fact<BTreeMap<u32, u32>>,
+    ports: OnceLock<Fact<BTreeMap<u32, u32>>>,
     bases: Fact<BTreeSet<u32>>,
     moves: Fact<viewer_unit_reads::movement_reads::Moves<'a, 'a>>,
     ours: u32,
@@ -175,8 +175,7 @@ impl<'a> Hour<'a> {
                 .map(|rows| rows.iter().map(|row| (row.id, row)).collect()),
             flags: OnceLock::new(),
             own_distances: Mutex::new(None),
-            definitions: data::<tables::ModifierDefinitions>(frame)
-                .map(|rows| rows.iter().map(|row| (row.index, row)).collect()),
+            definitions: OnceLock::new(),
             names: TokenNames::new(frame).map_err(|error| error.to_string()),
             features: data::<tables::SimulationFeatures>(frame)
                 .ok()
@@ -187,11 +186,7 @@ impl<'a> Hour<'a> {
             patrol_navy: HashMap::new(),
             patrol_radar: OnceLock::new(),
             topology,
-            ports: data::<tables::Provinces>(frame).map(|rows| {
-                rows.iter()
-                    .map(|row| (row.id, row.port_sea as u32))
-                    .collect()
-            }),
+            ports: OnceLock::new(),
             bases: data::<tables::NavalBases>(frame)
                 .map(|rows| rows.iter().map(|row| row.province).collect()),
             moves,
@@ -233,14 +228,33 @@ impl<'a> Hour<'a> {
             .copied()
             .ok_or_else(|| format!("country {id} has no NavalMissionCountries row"))
     }
+    pub(crate) fn definitions(&self) -> Fact<&HashMap<u32, &'a ModifierDefinitionRow>> {
+        const COLS: u64 = replay_data::rows::mask::<ModifierDefinitionRow>(&[
+            "token",
+            "postfix_key",
+            "flags",
+            "category_mask",
+            "feature_selector",
+            "precision",
+            "eligibility",
+        ]);
+        self.definitions
+            .get_or_init(|| {
+                self.frame
+                    .complete_fields::<tables::ModifierDefinitions>(COLS)
+                    .map(|rows| rows.iter().map(|row| (row.index, row)).collect())
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     fn effective(&self, key: u32, raw: Option<i64>) -> Fact<i64> {
         if raw.is_none() {
             return Ok(0);
         }
         let definition = self
-            .definitions
-            .as_ref()
-            .map_err(Clone::clone)?
+            .definitions()?
             .get(&key)
             .ok_or_else(|| format!("naval mission modifier {key:#x} has no recorded definition"))?;
         derive::effective(definition, self.features, raw).map_err(str::to_owned)
@@ -310,9 +324,7 @@ impl<'a> Hour<'a> {
             .content
             .terrain(self.anchors.region_of.get(&force.province).copied())?;
         let definition = self
-            .definitions
-            .as_ref()
-            .map_err(Clone::clone)?
+            .definitions()?
             .get(&key)
             .ok_or_else(|| format!("naval terrain modifier {key:#x} has no recorded definition"))?;
         let names = self.names.as_ref().map_err(Clone::clone)?;
@@ -760,9 +772,23 @@ impl<'a> Hour<'a> {
             .naval_rule(rule, owner, submarine)
     }
 
+    fn ports(&self) -> Fact<&BTreeMap<u32, u32>> {
+        self.ports
+            .get_or_init(|| {
+                data::<tables::Provinces>(self.frame).map(|rows| {
+                    rows.iter()
+                        .filter(|row| row.port_sea != 0)
+                        .map(|row| (row.id, row.port_sea as u32))
+                        .collect()
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     fn active(&mut self, handle: u64, region: u32) -> Fact<bool> {
         let (graph, geometry) = *self.topology.as_ref().map_err(Clone::clone)?;
-        self.ports.as_ref().map_err(Clone::clone)?;
+        let _ = self.ports()?;
         self.bases.as_ref().map_err(Clone::clone)?;
         let members = self
             .anchors
@@ -807,7 +833,7 @@ impl<'a> Hour<'a> {
         if range < 0 {
             return Ok(false);
         }
-        let ports = self.ports.as_ref().map_err(Clone::clone)?;
+        let ports = self.ports()?;
         let bases = self.bases.as_ref().map_err(Clone::clone)?;
         let source = match geometry.kind_flags(force.province) {
             None if force.province == 0 => return Ok(false),
@@ -925,6 +951,15 @@ pub fn decorate_profiled<'a>(
     spans: &mut viewer_runtime::profiling::BuilderSpans,
     hour: impl FnOnce() -> Fact<Hour<'a>>,
 ) {
+    decorate_profiled_with_hovers(icons, spans, true, hour);
+}
+
+pub fn decorate_profiled_with_hovers<'a>(
+    icons: &mut MissionIcons,
+    spans: &mut viewer_runtime::profiling::BuilderSpans,
+    prepare_hovers: bool,
+    hour: impl FnOnce() -> Fact<Hour<'a>>,
+) {
     icons.naval_dominance_sources = None;
     let result = spans
         .measure("overlay.tables.counters.missions.build.inputs", |_| hour())
@@ -935,7 +970,7 @@ pub fn decorate_profiled<'a>(
             )));
             spans.measure(
                 "overlay.tables.counters.missions.build.controls_hovers",
-                |_| decorate_inputs(icons, &mut hour),
+                |_| decorate_inputs(icons, &mut hour, prepare_hovers),
             )
         });
     if let Err(reason) = result {
@@ -946,7 +981,7 @@ pub fn decorate_profiled<'a>(
     }
 }
 
-fn decorate_inputs(icons: &mut MissionIcons, hour: &mut Hour<'_>) -> Fact<()> {
+fn decorate_inputs(icons: &mut MissionIcons, hour: &mut Hour<'_>, prepare_hovers: bool) -> Fact<()> {
     let owner = hour.ids.get(&hour.ours).copied();
     for ledger in data::<tables::NavalMissionLedgers>(hour.frame)?
         .iter()
@@ -966,6 +1001,9 @@ fn decorate_inputs(icons: &mut MissionIcons, hour: &mut Hour<'_>) -> Fact<()> {
                     ))
                     .or_default() += 1;
             }
+        }
+        if !prepare_hovers {
+            continue;
         }
         hover::prepare(hour, ledger, entries, Arc::make_mut(&mut icons.hovers));
         for &handle in &ledger.task_forces {

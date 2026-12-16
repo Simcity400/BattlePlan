@@ -706,15 +706,13 @@ impl Art {
             return;
         }
         self.retired.retain(|id| !released.contains(id));
-        let before = self.held();
+        self.missing.retain(|_, id| !released.contains(id));
         for list in self.sprites.values_mut() {
             list.retain(|held| !released.contains(&held.id));
         }
         self.sprites.retain(|_, list| !list.is_empty());
-        if self.held() != before {
-            self.revision += 1;
-            self.invalidation += 1;
-        }
+        self.revision += 1;
+        self.invalidation += 1;
         let mut pictures = false;
         for id in &released {
             self.looks.remove(id);

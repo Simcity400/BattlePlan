@@ -97,10 +97,15 @@ impl<'a> Countries<'a> {
     }
 
     fn definition(&self, key: u32) -> Result<&replay_data::rows::ModifierDefinitionRow, String> {
+        const EFFECTIVE_COLS: u64 = replay_data::rows::mask::<replay_data::rows::ModifierDefinitionRow>(&[
+            "flags",
+            "feature_selector",
+            "eligibility",
+        ]);
         self.definitions
             .get_or_init(|| {
                 self.frame
-                    .complete::<tables::ModifierDefinitions>()
+                    .complete_fields::<tables::ModifierDefinitions>(EFFECTIVE_COLS)
                     .map(|rows| rows.iter().map(|row| (row.index, row)).collect())
                     .map_err(|e| e.to_string())
             })

@@ -233,6 +233,10 @@ pub trait Fold: Send {
 
     fn shed(&mut self) {}
 
+    fn window(&self) -> Option<i32> {
+        None
+    }
+
     fn next_wake(&self) -> Option<i32> {
         Some(i32::MIN)
     }
@@ -248,6 +252,10 @@ pub trait Fold: Send {
     fn pure_snapshot(&self) -> bool {
         false
     }
+
+    fn direct_snapshot(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -258,6 +266,7 @@ pub struct Hour<'a> {
     pub tick: u64,
     inputs: &'a [StoreInput],
     store: Option<&'a Store>,
+    direct: Option<&'a [&'a dyn crate::source::DirectTable]>,
     map: &'a [usize],
     before: &'a [Option<Status>],
     holders: Option<&'a Holders>,
@@ -267,11 +276,15 @@ pub struct Hour<'a> {
 
 impl<'a> Hour<'a> {
     pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, resumed: false, tick: 0, inputs, store: Some(store), map, before, holders: None, fields: None, field_masks: None }
+        Self { hour, fresh, resumed: false, tick: 0, inputs, store: Some(store), direct: None, map, before, holders: None, fields: None, field_masks: None }
+    }
+
+    pub fn direct(hour: i32, direct: &'a [&'a dyn crate::source::DirectTable], map: &'a [usize]) -> Self {
+        Self { hour, fresh: true, resumed: false, tick: 0, inputs: &[], store: None, direct: Some(direct), map, before: &[], holders: None, fields: None, field_masks: None }
     }
 
     pub fn without_tables(hour: i32, fresh: bool) -> Self {
-        Self { hour, fresh, resumed: false, tick: 0, inputs: &[], store: None, map: &[], before: &[], holders: None, fields: None, field_masks: None }
+        Self { hour, fresh, resumed: false, tick: 0, inputs: &[], store: None, direct: None, map: &[], before: &[], holders: None, fields: None, field_masks: None }
     }
 
     pub fn at_tick(self, tick: u64) -> Self {
@@ -323,7 +336,14 @@ impl<'a> Hour<'a> {
 
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
-        let src = Source { input: &self.inputs[shared], store: self.store.expect("an hour with inputs holds their store") };
+        let (src, moved) = match self.direct {
+            Some(direct) => (Source::Direct(direct[shared]), true),
+            None => {
+                let src = Source::Store { input: &self.inputs[shared], store: self.store.expect("an hour with inputs holds their store") };
+                let moved = self.before[shared] != Some(src.status());
+                (src, moved)
+            }
+        };
         let fields = self.fields.map(|fields| fields[at].as_slice());
         let field_mask = if let Some(masks) = self.field_masks {
             masks[at]
@@ -341,7 +361,7 @@ impl<'a> Hour<'a> {
         In {
             src,
             whole: self.fresh || state_resumed || src.anew(),
-            moved: self.before[shared] != Some(src.status()),
+            moved,
             resumed: state_resumed || src.resumed(),
             fields,
             field_mask,
@@ -412,11 +432,7 @@ impl<'a> In<'a> {
     }
 
     pub fn witnessed(&self, slot: u32) -> bool {
-        match self.src.status() {
-            Status::Complete => self.src.view().key(slot).is_some(),
-            Status::Truncated { .. } => self.src.read_rows().is_some_and(|rows| rows.binary_search(&slot).is_ok()),
-            Status::NotRecorded | Status::Unavailable { .. } => false,
-        }
+        self.src.witnessed_row(slot)
     }
 
     pub fn sampled(&self) -> Option<i32> {
@@ -436,16 +452,14 @@ impl<'a> In<'a> {
     }
 
     pub fn rows(&self) -> Vec<(u32, u128)> {
-        let view = self.src.view();
-        view.rows().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
+        self.src.rows()
     }
 
     pub fn touched(&self) -> Vec<(u32, u128)> {
-        let view = self.src.view();
         let mut slots: Vec<u32> = self.src.inserted().iter().chain(self.written().flatten()).copied().collect();
         slots.sort_unstable();
         slots.dedup();
-        slots.into_iter().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
+        slots.into_iter().filter_map(|slot| Some((slot, self.src.key(slot)?))).collect()
     }
 
     pub fn deleted(&self) -> &'a [(u32, u128)] {
@@ -474,19 +488,22 @@ impl<'a> In<'a> {
 
     pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
         self.declared(column);
-        self.src.view().number(column, slot)
+        self.src.number(column, slot)
     }
 
     pub fn recorded(&self, column: usize, slot: u32) -> bool {
         self.declared(column);
-        let view = self.src.view();
-        view.key(slot).is_some() && view.recorded(column, slot)
+        self.src.recorded(column, slot)
     }
 
     pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
         self.declared(column);
-        let view = self.src.view();
-        view.text(column, slot).and_then(|id| view.string(id))
+        self.src.text(column, slot)
+    }
+
+    pub fn find_text_icase_keys(&self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
+        self.declared(column);
+        self.src.find_text_icase_keys(column, targets)
     }
 
     fn kind(&self, column: usize, wanted: impl Fn(Kind) -> bool, what: &str) {
@@ -498,24 +515,24 @@ impl<'a> In<'a> {
 
     pub fn list(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
         self.kind(column, |k| matches!(k, Kind::U32List | Kind::U64List | Kind::Opaque), "a list");
-        self.src.view().list(column, slot)
+        self.src.list(column, slot)
     }
 
     pub fn opaque<T: NativeValue>(&self, column: usize, slot: u32) -> Option<std::io::Result<T>> {
         self.kind(column, |kind| kind == Kind::Opaque, "an opaque value");
-        let bytes = self.src.view().list(column, slot)?;
+        let bytes = self.src.list(column, slot)?;
         Some(T::from_field(Field::Opaque(Opaque::Encoded(bytes, replay_data::FORMAT_VERSION))))
     }
 
     pub fn u32s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u32>>> {
         self.kind(column, |kind| kind == Kind::U32List, "a list of u32");
-        let bytes = self.src.view().list(column, slot)?;
+        let bytes = self.src.list(column, slot)?;
         Some(if bytes.len() % 4 == 0 { List::<u32>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u32 ends inside an item")) })
     }
 
     pub fn u64s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u64>>> {
         self.kind(column, |kind| kind == Kind::U64List, "a list of u64");
-        let bytes = self.src.view().list(column, slot)?;
+        let bytes = self.src.list(column, slot)?;
         Some(if bytes.len() % 8 == 0 { List::<u64>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u64 ends inside an item")) })
     }
 }
@@ -1128,6 +1145,10 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.shed();
     }
 
+    fn window(&self) -> Option<i32> {
+        self.fold.window()
+    }
+
     fn next_wake(&self) -> Option<i32> {
         self.fold.next_wake()
     }
@@ -1142,6 +1163,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn pure_snapshot(&self) -> bool {
         self.fold.pure_snapshot()
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        self.fold.direct_snapshot()
     }
 }
 

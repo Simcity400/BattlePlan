@@ -33,23 +33,9 @@ const NAMED: &[TableId] = &[
     TableId::CountryLinks,
     TableId::CountryAppearance,
     TableId::CountryLocalSubunits,
-    TableId::Politics,
-    TableId::PoliticalParties,
-    TableId::Factions,
-    TableId::FactionMembers,
+    TableId::LocalPlayer,
     TableId::LexicalTokens,
-    TableId::ScriptVariables,
-    TableId::ScriptVariableNames,
     TableId::SimulationFeatures,
-    TableId::Ships,
-    TableId::ShipModels,
-    TableId::TaskForces,
-    TableId::TaskForceMapMotion,
-    TableId::TaskForceCounterInputs,
-    TableId::TaskForceMissions,
-    TableId::NavalCombats,
-    TableId::NavalCombatDetails,
-    TableId::NavalCombatShips,
     TableId::Raids,
     TableId::RaidTargets,
     TableId::RaidCountries,
@@ -59,35 +45,42 @@ const NAMED: &[TableId] = &[
     TableId::RaidAirSites,
     TableId::RaidPathDistances,
     TableId::RaidSpeedInputs,
-    TableId::AceRangeInputs,
-    TableId::AirBases,
-    TableId::AirWings,
-    TableId::WingEquipment,
-    TableId::NavalBases,
-    TableId::Nukes,
-    TableId::ProvinceBuildings,
-    TableId::StateFlags,
-    TableId::Stockpiles,
-    TableId::StockpileArchetypes,
-    TableId::VariantModules,
-    TableId::VariantStats,
-    TableId::CountryCommandPower,
-    TableId::HumanControllers,
-    TableId::Players,
-    TableId::ReservedCountryNaming,
     TableId::VolunteerHosts,
-    TableId::TradeRoutes,
-    TableId::ConvoyClients,
-    TableId::ResourceOrigins,
-    TableId::ResourceExchanges,
-    TableId::RegionalConvoyEfficiency,
 ];
 
 pub fn tables() -> Vec<TableId> {
-    let mut tables: Vec<TableId> = NAMED.iter().chain(viewer_foundation::perspective::VISION_TABLES).copied().collect();
+    let mut tables: Vec<TableId> = NAMED.to_vec();
     tables.sort_unstable_by_key(|table| table.index());
     tables.dedup();
     tables
+}
+
+const LEXICAL_LITERAL: u64 = replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+const VARIANT_MODEL_COLS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+    "equipment_token",
+    "creator_link",
+    "origin_link",
+    "append_variant_name",
+    "obsolete",
+    "classifier_flags",
+    "mission_mask",
+    "display_name",
+    "variant_name",
+    "explicit_entity",
+    "archetype_token",
+]);
+
+fn model_needs(tables: &[TableId]) -> Vec<Need> {
+    tables
+        .iter()
+        .copied()
+        .map(|table| match table {
+            TableId::DivisionStatus => Need::columns(table, meshes::DIVISION_STATUS_MESH),
+            TableId::LexicalTokens => Need::columns(table, LEXICAL_LITERAL),
+            TableId::VariantDefinitions => Need::columns(table, VARIANT_MODEL_COLS),
+            _ => Need::every(table),
+        })
+        .collect()
 }
 
 fn declared(learned: &[TableId]) -> Vec<TableId> {
@@ -293,7 +286,7 @@ fn work(shared: &Shared, select: &dyn Select, reader: &views::Reader, maker: tim
             (held.tables, held.working) = (tables.clone(), true);
             shared.done.notify_all();
             drop(held);
-            reader.declare_only(&tables);
+            reader.declare_only_needs(&model_needs(&tables));
             reader.ready();
             (built, standing, handled) = (None, None, None);
             continue;
@@ -349,7 +342,8 @@ pub struct Models {
 impl Models {
     pub fn new(select: Arc<dyn Select>, views: &views::Views, learned: &[TableId]) -> Self {
         let tables = declared(learned);
-        let reader = Arc::new(views.reader_at("unit_models", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>(), views::Pace::Ready));
+        let reader = Arc::new(views.reader_at("unit_models", &model_needs(&tables), views::Pace::Ready));
+        reader.set_lagging(true);
         reader.ready();
         let maker = timeline::maker("unit_models");
         let shared = Arc::new(Shared { held: Mutex::new(Held { tables, ..Held::default() }), done: Condvar::new() });

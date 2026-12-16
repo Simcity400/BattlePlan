@@ -15,7 +15,7 @@ use crate::{
 use replay_data::rows::{Recorded, tables};
 use replay_frame::frame::DecodedFrame;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Content {
     continent_by_state: BTreeMap<u32, Option<String>>,
 }

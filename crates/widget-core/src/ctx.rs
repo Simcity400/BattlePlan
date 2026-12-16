@@ -32,17 +32,63 @@ pub fn first_end(text: &str) -> Option<usize> {
     ends(text).first().copied()
 }
 
-pub fn unique_ends<'t>(names: impl IntoIterator<Item = &'t str>) -> Vec<usize> {
-    let names: Vec<&str> = names.into_iter().collect();
-    let cuts = |name: &'t str| word_ends(name).into_iter().filter(move |&end| end < name.len()).chain(std::iter::once(name.len()));
-    let mut held: std::collections::HashMap<&str, u32> = std::collections::HashMap::with_capacity(names.len());
-    let mut seen = std::collections::HashSet::with_capacity(names.len());
-    for &name in names.iter().filter(|&&name| seen.insert(name)) {
-        for end in cuts(name) {
-            *held.entry(&name[..end]).or_default() += 1;
+fn push_word_ends(text: &str, out: &mut Vec<usize>) {
+    out.clear();
+    let mut prev = 0usize;
+    let mut has_alpha = false;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() || c == '-' {
+            if !has_alpha {
+                has_alpha = text[prev..i].chars().find(|ch| ch.is_alphanumeric()).is_some_and(char::is_alphabetic);
+            }
+            if has_alpha {
+                let end = text[..i].trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '.' | '\u{2026}' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
+                if end > 0 && out.last().copied() != Some(end) && text[..end].split(|ch: char| ch.is_whitespace() || ch == '-').any(|w| w.chars().find(|ch| ch.is_alphanumeric()).is_some_and(char::is_alphabetic)) {
+                    out.push(end);
+                }
+            }
+            prev = i + c.len_utf8();
         }
     }
-    names.iter().map(|&name| cuts(name).find(|&end| held.get(&name[..end]) == Some(&1)).unwrap_or(name.len())).collect()
+}
+
+pub fn unique_ends<'t>(names: impl IntoIterator<Item = &'t str>) -> Vec<usize> {
+    use foldhash::HashMapExt;
+    let names: Vec<&str> = names.into_iter().collect();
+    let doubled = names.len().saturating_add(names.len());
+    let mut held: foldhash::HashMap<&str, u32> = foldhash::HashMap::with_capacity(doubled);
+    let mut seen: foldhash::HashMap<&str, (usize, usize)> = foldhash::HashMap::with_capacity(names.len());
+    let mut all_cuts: Vec<usize> = Vec::with_capacity(doubled);
+    let mut scratch: Vec<usize> = Vec::new();
+    for &name in &names {
+        if seen.contains_key(name) {
+            continue;
+        }
+        push_word_ends(name, &mut scratch);
+        let start = all_cuts.len();
+        for &end in &scratch {
+            if end < name.len() {
+                all_cuts.push(end);
+                *held.entry(&name[..end]).or_default() += 1;
+            }
+        }
+        all_cuts.push(name.len());
+        *held.entry(name).or_default() += 1;
+        seen.insert(name, (start, all_cuts.len()));
+    }
+    names
+        .iter()
+        .map(|&name| {
+            if let Some(&(start, end)) = seen.get(name) {
+                for &cut in &all_cuts[start..end] {
+                    if held.get(&name[..cut]) == Some(&1) {
+                        return cut;
+                    }
+                }
+            }
+            name.len()
+        })
+        .collect()
 }
 
 fn ends(text: &str) -> Vec<usize> {

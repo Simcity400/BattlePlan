@@ -183,6 +183,15 @@ impl Walks {
             Some(walk) if walk.at <= hour => walk,
             _ => self.opened(dataset, instance, facts, stretch, hour)?,
         };
+        if let Some(window) = walk.fold.window() {
+            let start = stretch.0.max(hour.saturating_sub(window - 1));
+            if walk.at < start - 1 {
+                let mut fresh = (dataset.open)(instance, facts);
+                fresh.step_into(&Hour::without_tables(start, true));
+                self.hours.fetch_add(1, Ordering::Relaxed);
+                walk = Walk { name, stretch, fold: fresh, at: start };
+            }
+        }
         let completed = self.walk_to_until(&mut walk, hour, cancelled);
         let answer = if !completed {
             Ok(None)

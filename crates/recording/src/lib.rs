@@ -41,7 +41,8 @@ pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use source::Chunks;
-pub use cells::{AliveAt, AliveEvents, AliveRef, ColumnAt, ColumnEvents, ColumnRef};
+pub use cache::KeyMap;
+pub use cells::{AliveAt, AliveEvents, AliveRef, ColumnAt, ColumnEvents, ColumnRef, RawBytes, RawPlane, STATE_ABSENT, STATE_MISSING, STATE_UNRECORDED, STATE_VALUE};
 pub use clock::{Clock, Wall};
 pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
@@ -761,19 +762,37 @@ impl CarriedView {
             }
             CarriedViewBody::Merged { prior, seeded, carry, added, first, keys, alive, columns, gone, width } => {
                 if let Some(alive) = alive {
-                    let mut buf: Vec<Cell<'static>> = Vec::with_capacity(*width);
-                    for ordinal in 0..alive.len() {
-                        if alive.state(ordinal) != crate::plane::VALUE {
-                            continue;
+                    if *seeded || matches!(carry, Carry::Union | Carry::None | Carry::Local) {
+                        let mut buf = Vec::with_capacity(*width);
+                        for ordinal in 0..alive.len() {
+                            if alive.state(ordinal) != crate::plane::VALUE {
+                                continue;
+                            }
+                            let Some(key) = keys.key(ordinal) else { continue };
+                            buf.clear();
+                            for col in columns {
+                                buf.push(col.cell(ordinal));
+                            }
+                            while buf.len() < *width {
+                                buf.push(Cell::Unrecorded);
+                            }
+                            f(key, &buf)?;
                         }
-                        let Some(key) = keys.key(ordinal) else { continue };
-                        buf.clear();
-                        for col in columns {
-                            buf.push(col.cell(ordinal).into_owned());
+                    } else {
+                        let mut buf: Vec<Cell<'static>> = Vec::with_capacity(*width);
+                        for ordinal in 0..alive.len() {
+                            if alive.state(ordinal) != crate::plane::VALUE {
+                                continue;
+                            }
+                            let Some(key) = keys.key(ordinal) else { continue };
+                            buf.clear();
+                            for col in columns {
+                                buf.push(col.cell(ordinal).into_owned());
+                            }
+                            buf.resize(*width, Cell::Unrecorded);
+                            merge_local_with_prior(*carry, *seeded, added, *first, prior.get(&key), &mut buf);
+                            f(key, &buf)?;
                         }
-                        buf.resize(*width, Cell::Unrecorded);
-                        merge_local_with_prior(*carry, *seeded, added, *first, prior.get(&key), &mut buf);
-                        f(key, &buf)?;
                     }
                 }
                 if *seeded || matches!(carry, Carry::Union | Carry::Add) {
@@ -803,6 +822,215 @@ impl CarriedView {
                 Ok(())
             }
             _ => Ok(()),
+        }
+    }
+
+    pub fn par_map_packed_rows<T: Send, E: Send>(
+        &self,
+        reader: &Reader,
+        rank_col: usize,
+        bytes_col: usize,
+        f: impl Fn(Key, u64, &[u8]) -> Result<T, E> + Sync,
+    ) -> Result<Option<Vec<T>>, E> {
+        use rayon::prelude::*;
+        fn extract<'a>(rank_cell: &Cell<'_>, bytes_cell: &'a Cell<'_>) -> Option<(u64, &'a [u8])> {
+            let rank = match rank_cell {
+                Cell::Value(Scalar::Int(v)) => *v as u64,
+                Cell::Value(Scalar::Uint(v)) => *v,
+                _ => return None,
+            };
+            let bytes = match bytes_cell {
+                Cell::Value(Scalar::Bytes(b)) => b.as_ref(),
+                _ => return None,
+            };
+            Some((rank, bytes))
+        }
+        match &self.body {
+            CarriedViewBody::Planes { keys, alive: Some(alive), columns, width } if *width == 2 && columns.len() == 2 => {
+                let len = alive.len();
+                if len < 4_096 || !reader.inner.threads.spread(len, 4_096) {
+                    return Ok(None);
+                }
+                let rank_plane = &columns[rank_col];
+                let bytes_plane = &columns[bytes_col];
+                let chunk_size = len.div_ceil(12).max(128);
+                let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
+                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                    ranges
+                        .into_par_iter()
+                        .map(|range| {
+                            let mut out = Vec::new();
+                            for ordinal in range {
+                                if alive.state(ordinal) != crate::plane::VALUE {
+                                    continue;
+                                }
+                                let Some(key) = keys.key(ordinal) else { continue };
+                                let rc = rank_plane.cell(ordinal);
+                                let bc = bytes_plane.cell(ordinal);
+                                let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
+                                out.push(f(key, rank, bytes)?);
+                            }
+                            Ok(Some(out))
+                        })
+                        .collect()
+                });
+                let mut total = 0usize;
+                for part in &parts {
+                    match part {
+                        Ok(Some(v)) => total += v.len(),
+                        Ok(None) => return Ok(None),
+                        Err(_) => break,
+                    }
+                }
+                let mut out = Vec::with_capacity(total);
+                for part in parts {
+                    if let Some(v) = part? {
+                        out.extend(v);
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(out))
+            }
+            CarriedViewBody::Merged { prior, seeded, carry, keys, alive, columns, gone, width, .. }
+                if *width == 2
+                    && (*seeded || matches!(carry, Carry::Union | Carry::None | Carry::Local))
+                    && (alive.as_ref().map_or(0, |a| a.len()) + prior.len()) >= 4_096
+                    && reader.inner.threads.spread(alive.as_ref().map_or(0, |a| a.len()) + prior.len(), 4_096) =>
+            {
+                let mut out = Vec::new();
+                let alive_has_any = alive.as_ref().is_some_and(|a| !a.is_empty());
+                if let Some(alive) = alive
+                    && alive_has_any
+                    && columns.len() == 2
+                {
+                    let len = alive.len();
+                    let rank_plane = &columns[rank_col];
+                    let bytes_plane = &columns[bytes_col];
+                    let chunk_size = len.div_ceil(12).max(256);
+                    let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
+                    let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                        ranges
+                            .into_par_iter()
+                            .map(|range| {
+                                let mut local = Vec::new();
+                                for ordinal in range {
+                                    if alive.state(ordinal) != crate::plane::VALUE {
+                                        continue;
+                                    }
+                                    let Some(key) = keys.key(ordinal) else { continue };
+                                    let rc = rank_plane.cell(ordinal);
+                                    let bc = bytes_plane.cell(ordinal);
+                                    let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
+                                    local.push(f(key, rank, bytes)?);
+                                }
+                                Ok(Some(local))
+                            })
+                            .collect()
+                    });
+                    for part in parts {
+                        if let Some(v) = part? {
+                            out.extend(v);
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                }
+                if *seeded || matches!(carry, Carry::Union) {
+                    let check_gone = *seeded && gone.as_ref().is_some_and(|(_, gp)| !gp.is_empty());
+                    let prior_items: Vec<(Key, &[Cell<'static>])> = prior
+                        .iter()
+                        .filter_map(|(&key, before)| {
+                            if alive_has_any
+                                && let Some(alive) = alive
+                                && let Some(ord) = keys.ordinal(key)
+                                && alive.state(ord as usize) == crate::plane::VALUE
+                            {
+                                return None;
+                            }
+                            if check_gone
+                                && let Some((gk, gp)) = gone
+                                && let Some(ord) = gk.ordinal(key)
+                                && gp.state(ord as usize) == crate::plane::VALUE
+                            {
+                                return None;
+                            }
+                            Some((key, before.as_slice()))
+                        })
+                        .collect();
+                    if !prior_items.is_empty() {
+                        let chunk_size = prior_items.len().div_ceil(12).max(128);
+                        let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                            prior_items
+                                .par_chunks(chunk_size)
+                                .map(|chunk| {
+                                    let mut local = Vec::with_capacity(chunk.len());
+                                    for &(key, before) in chunk {
+                                        let (Some(rc), Some(bc)) = (before.get(rank_col), before.get(bytes_col)) else {
+                                            return Ok(None);
+                                        };
+                                        let Some((rank, bytes)) = extract(rc, bc) else { return Ok(None) };
+                                        local.push(f(key, rank, bytes)?);
+                                    }
+                                    Ok(Some(local))
+                                })
+                                .collect()
+                        });
+                        out.reserve(prior_items.len());
+                        for part in parts {
+                            if let Some(v) = part? {
+                                out.extend(v);
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(out))
+            }
+            CarriedViewBody::Table { columns, keys, cells }
+                if *columns == 2
+                    && keys.len() >= 4_096
+                    && reader.inner.threads.spread(keys.len(), 4_096) =>
+            {
+                let len = keys.len();
+                let chunk_size = len.div_ceil(12).max(256);
+                let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
+                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
+                    ranges
+                        .into_par_iter()
+                        .map(|range| {
+                            let mut local = Vec::with_capacity(range.len());
+                            for at in range {
+                                let row = &cells[at * 2..(at + 1) * 2];
+                                let Some((rank, bytes)) = extract(&row[rank_col], &row[bytes_col]) else {
+                                    return Ok(None);
+                                };
+                                local.push(f(keys[at], rank, bytes)?);
+                            }
+                            Ok(Some(local))
+                        })
+                        .collect()
+                });
+                let mut total = 0usize;
+                for part in &parts {
+                    match part {
+                        Ok(Some(v)) => total += v.len(),
+                        Ok(None) => return Ok(None),
+                        Err(_) => break,
+                    }
+                }
+                let mut out = Vec::with_capacity(total);
+                for part in parts {
+                    if let Some(v) = part? {
+                        out.extend(v);
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(out))
+            }
+            _ => Ok(None),
         }
     }
 }

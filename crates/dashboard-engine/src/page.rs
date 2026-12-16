@@ -230,11 +230,20 @@ fn sides_bound<'a>(time: TimeBind, starts: &'a [bool], campaigns: &'a [bool]) ->
     }
 }
 
-fn side_scope(instance: &Instance) -> Option<Scope> {
+fn side_scope(instance: &Instance, options: &Options) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, sift: Default::default() }) }),
+        Shape::Log => {
+            if instance.descriptor.name == "production.construction-log" {
+                let filter = views::log::country(instance.descriptor, "country", options, "country")
+                    .filter(|f| !f.values().is_empty());
+                let limit = if filter.is_some() { u32::MAX } else { 0 };
+                Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit, filter, shallow: true, feed_kinds: None, sift: Default::default() }) })
+            } else {
+                Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, sift: Default::default() }) })
+            }
+        }
     }
 }
 
@@ -373,12 +382,13 @@ impl Page {
                 }
             };
             let (starts, campaigns) = (widget.placement().view.starts(), widget.placement().view.campaigns());
+            let side_options = &widget.placement().options;
             let bind = sides_bound(time, &starts, &campaigns);
             let sides: Vec<SourceId> = beside
                 .into_iter()
                 .enumerate()
                 .map(|(at, instance)| {
-                    let scope = side_scope(&instance);
+                    let scope = side_scope(&instance, side_options);
                     self.engine.source_bound(instance, scope, bind(at))
                 })
                 .collect();
@@ -449,12 +459,13 @@ impl Page {
         let next_source = self.engine.source_bound(instance, scope, time);
         let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
         let (starts, campaigns) = (self.widgets[widget].placement().view.starts(), self.widgets[widget].placement().view.campaigns());
+        let side_options = self.widgets[widget].placement().options.clone();
         let bind = sides_bound(time, &starts, &campaigns);
         let next_sides: Vec<SourceId> = side_instances
             .into_iter()
             .enumerate()
             .map(|(at, inst)| {
-                let scope = side_scope(&inst);
+                let scope = side_scope(&inst, &side_options);
                 self.engine.source_bound(inst, scope, bind(at))
             })
             .collect();
@@ -893,26 +904,76 @@ impl Page {
         let all = std::mem::take(&mut self.refilter_all);
         let mut checked = 0usize;
         let mut moved = Vec::new();
+        let mut side_moved: Vec<(usize, usize, Scope)> = Vec::new();
         for (i, widget) in self.widgets.iter().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let placement = widget.placement();
-            let Some(program) = placement.view.program.log() else { continue };
-            if !all && !widget.sides().iter().any(|source| changed.binary_search(source).is_ok()) {
+            let side_changed = all || widget.sides().iter().any(|source| changed.binary_search(source).is_ok());
+            if !side_changed {
                 continue;
             }
-            let Some(scope) = self.engine.scope(widget.source()) else { continue };
-            checked += 1;
+            let has_log_program = placement.view.program.log().is_some();
+            let has_construction_side = widget.sides().iter().any(|source| self.engine.instance(*source).descriptor.name == "production.construction-log");
+            if !has_log_program && !has_construction_side {
+                continue;
+            }
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
             let beside = views::Beside::new(&reads, &sides);
-            let wanted = views::log::asked(&program, placement.view.options, &placement.options, &beside);
-            let sift = views::log::sifted(&program, &placement.options, &beside);
-            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted || ask.sift != sift) {
-                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, sift, ..ask }), ..scope }));
+            if let Some(program) = placement.view.program.log()
+                && let Some(scope) = self.engine.scope(widget.source())
+            {
+                checked += 1;
+                let wanted = views::log::asked(&program, placement.view.options, &placement.options, &beside);
+                let sift = views::log::sifted(&program, &placement.options, &beside);
+                if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted || ask.sift != sift) {
+                    moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, sift, ..ask }), ..scope }));
+                }
+            }
+            if has_construction_side {
+                for (side_idx, &source) in widget.sides().iter().enumerate() {
+                    let desc = self.engine.instance(source).descriptor;
+                    if desc.name != "production.construction-log" {
+                        continue;
+                    }
+                    let Some(scope) = self.engine.scope(source) else { continue };
+                    checked += 1;
+                    let wanted_filter = views::log::country(desc, "country", &placement.options, "country")
+                        .filter(|f| !f.values().is_empty())
+                        .or_else(|| {
+                            let tag = placement.options.country("country")?;
+                            let slots = views::series::Labels::of(&beside).slots(tag);
+                            if slots.is_empty() {
+                                return None;
+                            }
+                            let col = views::log::column(desc, "country")?;
+                            Some(dataset::log::Filter::new(col, slots))
+                        });
+                    let wanted_limit = if wanted_filter.is_some() { u32::MAX } else { 0 };
+                    if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted_filter || ask.limit != wanted_limit) {
+                        side_moved.push((
+                            i,
+                            side_idx,
+                            Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, limit: wanted_limit, filter: wanted_filter, ..ask }), ..scope },
+                        ));
+                    }
+                }
             }
         }
-        let moves = moved.len();
+        let moves = moved.len() + side_moved.len();
         for (widget, scope) in moved {
             let rect = self.widgets[widget].placement().rect;
             self.resource(widget, rect, Some(scope));
+        }
+        if !side_moved.is_empty() {
+            for (widget_idx, side_idx, new_scope) in side_moved {
+                let mut sides = self.widgets[widget_idx].sides().to_vec();
+                let old_source = sides[side_idx];
+                let instance = self.engine.instance(old_source).clone();
+                let (starts, campaigns) = (self.widgets[widget_idx].placement().view.starts(), self.widgets[widget_idx].placement().view.campaigns());
+                let bind = sides_bound(self.times[widget_idx], &starts, &campaigns)(side_idx);
+                sides[side_idx] = self.engine.source_bound(instance, Some(new_scope), bind);
+                self.widgets[widget_idx].set_sides(sides);
+            }
+            self.settle();
         }
         (checked, moves)
     }
@@ -951,11 +1012,11 @@ impl Page {
             if tasks.len() <= 1 || (heavy == 0 && !restoring && tasks.len() < 16) || job_priority::usable_processors() <= 1 {
                 return tasks.into_iter().map(run_one).collect();
             }
-            let done = match update_pool() {
+            let done: Vec<Done> = match update_pool() {
                 Some(pool) => pool.install(|| tasks.into_par_iter().map(run_one).collect()),
                 None => tasks.into_iter().map(run_one).collect(),
             };
-            if heavy > 0 {
+            if restoring {
                 engine_allocation::collect();
             }
             done

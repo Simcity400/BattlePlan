@@ -199,13 +199,66 @@ pub enum RecordedIcon {
     Refused(String),
 }
 
+#[derive(Clone, Debug)]
+pub struct Shared<T> {
+    inner: Arc<T>,
+    hash: u64,
+}
+
+impl<T: std::hash::Hash> Shared<T> {
+    pub fn new(value: T) -> Self {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        let mut h = crate::state::FastHash.build_hasher();
+        value.hash(&mut h);
+        Self { inner: Arc::new(value), hash: h.finish() }
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> AsRef<T> for Shared<T> {
+    #[inline]
+    fn as_ref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) || (self.hash == other.hash && *self.inner == *other.inner)
+    }
+}
+
+impl<T: Eq> Eq for Shared<T> {}
+
+impl<T> std::hash::Hash for Shared<T> {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl<T: std::hash::Hash> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VariantIconQuery {
     pub equipment: String,
     pub entry: RecordedIcon,
     pub capital: bool,
-    pub designer: Result<Option<IconDesigner>, String>,
-    pub owner: Result<Option<IconOwner>, String>,
+    pub designer: Result<Option<Shared<IconDesigner>>, String>,
+    pub owner: Result<Option<Shared<IconOwner>>, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -549,6 +602,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn sprite_declared(&self, name: &str) -> Result<bool, String> {
+        self.sprite(name).map(|found| found.is_some())
+    }
+
     fn ideology(&self, _token: &str) -> Result<Option<Ideology>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -587,6 +644,10 @@ pub trait DefinitionSource: Send + Sync {
 
     fn equipment_logistics(&self, _archetype: &str) -> Result<EquipmentLogistics, String> {
         Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_archetypes_in_category(&self, _category: &str) -> Result<Option<Vec<String>>, String> {
+        Ok(None)
     }
 
     fn equipment_stat(&self, _index: u32) -> Result<Option<EquipmentStat>, String> {
@@ -799,6 +860,10 @@ pub trait DefinitionSource: Send + Sync {
 
     fn shed_caches(&self, _evict_idle: bool) {}
 
+    fn has_sheddable_caches(&self) -> bool {
+        false
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -819,6 +884,7 @@ pub struct Definitions {
     design_cache: Arc<crate::designs::SharedDesignCache>,
     pictures_has_caches: Option<Arc<HasPictureCaches>>,
     pictures_release: Option<Arc<ReleasePictures>>,
+    pictures_warm: Option<Arc<ReleasePictures>>,
 }
 
 pub const NOT_OPENED: &str = "The recording's game content was not read";
@@ -840,11 +906,11 @@ impl fmt::Debug for Definitions {
 
 impl Definitions {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
-        Self { backing: Backing::Unavailable(reason.into()), pictures: None, pictures_has_caches: None, pictures_release: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
+        Self { backing: Backing::Unavailable(reason.into()), pictures: None, pictures_has_caches: None, pictures_release: None, pictures_warm: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
     }
 
     pub fn with_source(source: Arc<dyn DefinitionSource>) -> Self {
-        Self { backing: Backing::Source(source), pictures: None, pictures_has_caches: None, pictures_release: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
+        Self { backing: Backing::Source(source), pictures: None, pictures_has_caches: None, pictures_release: None, pictures_warm: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
     }
 
     pub fn has_source(&self) -> bool {
@@ -852,7 +918,21 @@ impl Definitions {
     }
 
     pub fn choosing_pictures_with_release(&self, pictures: Arc<ChoosePicture>, has_caches: Arc<HasPictureCaches>, release: Arc<ReleasePictures>) -> Self {
-        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release), design_cache: Arc::default() }
+        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release), pictures_warm: None, design_cache: Arc::default() }
+    }
+
+    pub fn choosing_pictures_with_release_and_warm(&self, pictures: Arc<ChoosePicture>, has_caches: Arc<HasPictureCaches>, release: Arc<ReleasePictures>, warm: Arc<ReleasePictures>) -> Self {
+        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: Some(has_caches), pictures_release: Some(release), pictures_warm: Some(warm), design_cache: Arc::default() }
+    }
+
+    pub fn warm_pictures(&self) {
+        if let Some(warm) = &self.pictures_warm {
+            warm();
+        }
+    }
+
+    pub fn has_picture_caches(&self) -> bool {
+        self.pictures_has_caches.as_ref().is_some_and(|check| check())
     }
 
     pub(crate) fn design_cache(&self) -> &crate::designs::SharedDesignCache {
@@ -975,6 +1055,10 @@ impl Definitions {
         self.source()?.sprite(name)
     }
 
+    pub fn sprite_declared(&self, name: &str) -> Result<bool, String> {
+        self.source()?.sprite_declared(name)
+    }
+
     pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
         self.source()?.ideology(token)
     }
@@ -1013,6 +1097,10 @@ impl Definitions {
 
     pub fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
         self.source()?.equipment_logistics(archetype)
+    }
+
+    pub fn equipment_archetypes_in_category(&self, category: &str) -> Result<Option<Vec<String>>, String> {
+        self.source()?.equipment_archetypes_in_category(category)
     }
 
     pub fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
@@ -1175,6 +1263,10 @@ impl Definitions {
     pub fn has_caches(&self) -> bool {
         self.pictures_has_caches.as_ref().is_some_and(|check| check())
             || self.source().is_ok_and(DefinitionSource::has_caches)
+    }
+
+    pub fn has_sheddable_caches(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::has_sheddable_caches)
     }
 
     pub fn release_caches(&self) {

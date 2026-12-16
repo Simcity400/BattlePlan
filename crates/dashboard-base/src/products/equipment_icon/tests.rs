@@ -2255,7 +2255,7 @@ fn a_recorded_facts_query_picks_the_pool_the_game_would_for_ideology_culture_fac
     use super::{Icon, IconContent, query_icon};
     use content_reader_equipment_graphics::equipment_graphics;
     use dataset::definitions::{
-        Continent, ContinentFact, IconDesigner, IconOwner, IconPlace, RecordedIcon,
+        Continent, ContinentFact, IconDesigner, IconOwner, IconPlace, RecordedIcon, Shared,
         VariantIconQuery,
     };
 
@@ -2301,17 +2301,17 @@ fn a_recorded_facts_query_picks_the_pool_the_game_would_for_ideology_culture_fac
         equipment: "zq_rifle_1".to_owned(),
         entry: RecordedIcon::Pool,
         capital: false,
-        designer: Ok(Some(IconDesigner {
+        designer: Ok(Some(Shared::new(IconDesigner {
             place: place(continent.clone()),
             ideology: Some(ideology.to_owned()),
             culture: "zq_west_gfx".to_owned(),
-        })),
-        owner: Ok(Some(IconOwner {
+        }))),
+        owner: Ok(Some(Shared::new(IconOwner {
             place: place(continent),
             tag: Ok("MNN".to_owned()),
             technology_tag: Ok("MNN".to_owned()),
             culture_2d: Ok(None),
-        })),
+        }))),
     };
     let north = || Continent::Known(Some("zq_north".to_owned()));
     assert_eq!(

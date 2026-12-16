@@ -1240,15 +1240,14 @@ impl PreparedOverlay {
         } = &mut *views;
         label_view.set_cleaning(cleaning);
         let owner_profile = viewer_runtime::profiling::FrameOwners::new();
-        let (counters, other) = (
-            {
+        let (counters, other) = std::thread::scope(|scope| {
+            let counters_handle = scope.spawn(job_priority::carry(|| {
                 let _span = viewer_runtime::profiling::span("d_counters");
                 owner_profile.measure("counters", || {
                     icons.draw_branched(&inputs, time, owner_profile, naval, pings, bases, land_combats)
                 })
-            },
-            {
-                owner_profile.measure("other", || {
+            }));
+            let other = owner_profile.measure("other", || {
                     let portrait_textures = |name: &[u8]| assets.operative_portrait_texture(name);
                     let gui = GuiAssets {
                         gui: &assets.gui,
@@ -1350,9 +1349,10 @@ impl PreparedOverlay {
                             adjacency_owner,
                         ],
                     )
-                })
-            },
-        );
+                });
+            let counters = counters_handle.join().expect("counters draw panicked");
+            (counters, other)
+        });
         let (counters, counters_owner) = counters;
         let ((other, other_owners), other_owner) = other;
         let counters_branch = counters.as_ref().ok().copied().flatten();
@@ -4159,6 +4159,12 @@ pub struct OverlayTables {
     raid_arrows: Arc<OrderField>,
 }
 
+impl OverlayTables {
+    pub(crate) fn set_raids(&mut self, raids: Arc<raids::RaidIcons>) {
+        self.raids = raids;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct OverlayRows {
     rows: Option<Arc<DecodedFrame>>,
@@ -5683,17 +5689,21 @@ impl<'a> Hour<'a> {
             }
             let label_report = Arc::new(labels.report.clone());
             let label_anchor = |province| hour.labels.anchors.get(&province).copied();
-            let native_intel = intel_icons::prepare(
-                &hour.icons.intel,
-                &intel_icons::IntelInputs {
-                    anchor: &label_anchor,
-                    camera,
-                    viewport,
-                    ui_scale,
-                    operatives: view.operatives,
-                },
-                &tables.intel.get(&hour),
-            );
+            let native_intel = if view.operatives {
+                intel_icons::prepare(
+                    &hour.icons.intel,
+                    &intel_icons::IntelInputs {
+                        anchor: &label_anchor,
+                        camera,
+                        viewport,
+                        ui_scale,
+                        operatives: view.operatives,
+                    },
+                    &tables.intel.get(&hour),
+                )
+            } else {
+                intel_icons::PreparedIntel::default()
+            };
             let intel_report = native_intel.report.clone();
             let resource_icons = if rows.left.resource_icons {
                 (Default::default(), MadeBy::Left)

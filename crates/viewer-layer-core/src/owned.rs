@@ -10,8 +10,9 @@ use replay_data::{
     rows::{Field, NativeValue, Opaque, Recorded, TableId},
     scope::CaptureMode,
 };
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+#[derive(Clone)]
 pub struct Shape {
     pub table: TableId,
     numbers: Vec<usize>,
@@ -144,7 +145,7 @@ impl Standing {
 }
 
 #[derive(Default)]
-pub struct Table {
+struct OwnedData {
     standing: Standing,
     live: Vec<bool>,
     keys: Vec<u128>,
@@ -154,30 +155,134 @@ pub struct Table {
     texts: Vec<(usize, Vec<u32>, Vec<u8>)>,
 }
 
+enum Backing {
+    Mirror { mirror: Arc<Mirror>, shape: Shape, gap: bool },
+    Owned(Box<OwnedData>),
+}
+
+impl Default for Backing {
+    fn default() -> Self {
+        Self::Owned(Box::default())
+    }
+}
+
+#[derive(Default)]
+pub struct Table {
+    backing: Backing,
+}
+
+pub enum RowsIter<'a> {
+    Mirror { words: &'a [u64], at: usize, left: u64 },
+    Owned(std::iter::Enumerate<std::slice::Iter<'a, bool>>),
+}
+
+impl Iterator for RowsIter<'_> {
+    type Item = u32;
+
+    #[inline]
+    fn next(&mut self) -> Option<u32> {
+        match self {
+            Self::Mirror { words, at, left } => {
+                while *left == 0 {
+                    if *at >= words.len() {
+                        return None;
+                    }
+                    *left = words[*at];
+                    *at += 1;
+                }
+                let bit = left.trailing_zeros();
+                *left &= *left - 1;
+                Some((*at as u32 - 1) * 64 + bit)
+            }
+            Self::Owned(iter) => {
+                for (slot, &live) in iter.by_ref() {
+                    if live {
+                        return Some(slot as u32);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
 fn named(string: Option<&[u8]>, id: u32) -> (u32, u8) {
     (id, if string.is_some() { VALUE } else { UNNAMED })
 }
 
-impl Table {
-    pub fn format(&self) -> u16 {
-        self.standing.format
-    }
-
-    pub fn from_mirror(mirror: &Mirror, shape: &Shape) -> Self {
+impl OwnedData {
+    fn from_mirror(mirror: &Mirror, shape: &Shape, gap: bool) -> Self {
         let slots = mirror.slots();
-        let mut table = Self {
-            live: Vec::with_capacity(slots),
-            keys: Vec::with_capacity(slots),
-            standing: Standing::of(mirror),
-            numbers: shape.numbers.iter().map(|&column| (column, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
-            lists: shape.lists.iter().map(|&(column, first)| (column, first, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
-            texts: shape.texts.iter().map(|&column| (column, Vec::with_capacity(slots), Vec::with_capacity(slots))).collect(),
-            ..Self::default()
-        };
+        let mut live = vec![false; slots];
+        let mut keys = vec![0u128; slots];
+        let mut live_slots: Vec<u32> = Vec::with_capacity(slots);
         for slot in mirror.rows() {
-            table.put(mirror, slot, mirror.key(slot).unwrap_or(0));
+            let at = slot as usize;
+            if at < slots {
+                live[at] = true;
+                keys[at] = mirror.key(slot).unwrap_or(0);
+                live_slots.push(slot);
+            }
         }
-        table
+        let numbers = shape
+            .numbers
+            .iter()
+            .map(|&column| {
+                let mut values = vec![0u64; slots];
+                let mut states = vec![UNRECORDED; slots];
+                let col = mirror.resolve(column);
+                for &slot in &live_slots {
+                    let at = slot as usize;
+                    (values[at], states[at]) = split(col.bits(slot));
+                }
+                (column, values, states)
+            })
+            .collect();
+        let lists = shape
+            .lists
+            .iter()
+            .map(|&(column, first)| {
+                let mut values = vec![Box::default(); slots];
+                let mut states = vec![UNRECORDED; slots];
+                let col = mirror.resolve(column);
+                for &slot in &live_slots {
+                    let at = slot as usize;
+                    (values[at], states[at]) = kept(col.list(slot), first);
+                }
+                (column, first, values, states)
+            })
+            .collect();
+        let texts = shape
+            .texts
+            .iter()
+            .map(|&column| {
+                let mut values = vec![0u32; slots];
+                let mut states = vec![UNRECORDED; slots];
+                let col = mirror.resolve(column);
+                for &slot in &live_slots {
+                    let at = slot as usize;
+                    (values[at], states[at]) = match col.bits(slot) {
+                        Cell::Value(id) => named(mirror.string(id as u32), id as u32),
+                        Cell::Missing => (0, MISSING),
+                        Cell::Unrecorded => (0, UNRECORDED),
+                    };
+                }
+                (column, values, states)
+            })
+            .collect();
+        let mut standing = Standing::of(mirror);
+        if gap {
+            standing.gap();
+        }
+        Self {
+            standing,
+            live,
+            keys,
+            index: OnceLock::new(),
+            numbers,
+            lists,
+            texts,
+        }
     }
 
     fn grow(&mut self, slot: usize) {
@@ -200,27 +305,7 @@ impl Table {
         }
     }
 
-    fn put(&mut self, mirror: &Mirror, slot: u32, key: u128) {
-        let at = slot as usize;
-        self.grow(at);
-        self.live[at] = true;
-        self.keys[at] = key;
-        for (column, values, states) in &mut self.numbers {
-            (values[at], states[at]) = split(mirror.cell(*column, slot));
-        }
-        for (column, first, values, states) in &mut self.lists {
-            (values[at], states[at]) = kept(mirror.list_cell(*column, slot), *first);
-        }
-        for (column, values, states) in &mut self.texts {
-            (values[at], states[at]) = match mirror.cell(*column, slot) {
-                Cell::Value(id) => named(mirror.string(id as u32), id as u32),
-                Cell::Missing => (0, MISSING),
-                Cell::Unrecorded => (0, UNRECORDED),
-            };
-        }
-    }
-
-    pub fn step(&mut self, changes: &Changes) -> Option<Delta> {
+    fn step(&mut self, changes: &Changes) -> Option<Delta> {
         self.standing.step(changes);
         let inserted = changes.inserted();
         let mut delta = Delta {
@@ -295,14 +380,6 @@ impl Table {
         Some(delta)
     }
 
-    pub fn gap(&mut self) {
-        self.standing.gap();
-    }
-
-    pub fn not_recorded(&self) -> Option<String> {
-        self.standing.not_recorded()
-    }
-
     fn apply(&mut self, delta: &Delta) {
         for &slot in delta.deleted.slots() {
             let at = slot as usize;
@@ -338,66 +415,202 @@ impl Table {
             (values[slot as usize], states[slot as usize]) = (id, state);
         }
     }
+}
 
-    pub fn rows(&self) -> impl Iterator<Item = u32> + '_ {
-        self.live.iter().enumerate().filter(|&(_, &live)| live).map(|(slot, _)| slot as u32)
+impl Table {
+    fn ensure_owned(&mut self) -> &mut OwnedData {
+        if matches!(self.backing, Backing::Mirror { .. }) {
+            let old = std::mem::take(&mut self.backing);
+            let Backing::Mirror { mirror, shape, gap } = old else { unreachable!() };
+            self.backing = Backing::Owned(Box::new(OwnedData::from_mirror(&mirror, &shape, gap)));
+        }
+        let Backing::Owned(owned) = &mut self.backing else { unreachable!() };
+        owned
+    }
+
+    pub fn format(&self) -> u16 {
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => mirror.format(),
+            Backing::Owned(owned) => owned.standing.format,
+        }
+    }
+
+    pub fn from_arc(mirror: Arc<Mirror>, shape: Shape) -> Self {
+        Self { backing: Backing::Mirror { mirror, shape, gap: false } }
+    }
+
+    pub fn from_mirror(mirror: &Mirror, shape: &Shape) -> Self {
+        Self { backing: Backing::Owned(Box::new(OwnedData::from_mirror(mirror, shape, false))) }
+    }
+
+    pub fn step(&mut self, changes: &Changes) -> Option<Delta> {
+        self.ensure_owned().step(changes)
+    }
+
+    pub fn gap(&mut self) {
+        match &mut self.backing {
+            Backing::Mirror { gap, .. } => *gap = true,
+            Backing::Owned(owned) => owned.standing.gap(),
+        }
+    }
+
+    pub fn not_recorded(&self) -> Option<String> {
+        match &self.backing {
+            Backing::Mirror { mirror, gap, .. } => {
+                let status = if *gap { None } else { mirror.status() };
+                not_recorded(mirror.table(), status, mirror.capture(), mirror.reason())
+            }
+            Backing::Owned(owned) => owned.standing.not_recorded(),
+        }
+    }
+
+    pub fn slots(&self) -> usize {
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => mirror.slots(),
+            Backing::Owned(owned) => owned.live.len(),
+        }
+    }
+
+    pub fn rows(&self) -> RowsIter<'_> {
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => RowsIter::Mirror { words: mirror.live_words(), at: 0, left: 0 },
+            Backing::Owned(owned) => RowsIter::Owned(owned.live.iter().enumerate()),
+        }
     }
 
     pub fn live(&self, slot: u32) -> bool {
-        self.live.get(slot as usize).copied().unwrap_or(false)
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => mirror.live(slot),
+            Backing::Owned(owned) => owned.live.get(slot as usize).copied().unwrap_or(false),
+        }
     }
 
     pub fn key(&self, slot: u32) -> Option<u128> {
-        self.keys.get(slot as usize).copied()
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => {
+                if (slot as usize) < mirror.slots() {
+                    Some(if mirror.live(slot) { mirror.key(slot).unwrap_or(0) } else { 0 })
+                } else {
+                    None
+                }
+            }
+            Backing::Owned(owned) => owned.keys.get(slot as usize).copied(),
+        }
     }
 
     pub fn slot(&self, key: u128) -> Option<u32> {
-        self.index.get_or_init(|| KeyIndex::from_slots(&self.keys, self.rows(), self.live.len())).find(key, &self.keys)
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => mirror.slot(key),
+            Backing::Owned(owned) => owned
+                .index
+                .get_or_init(|| {
+                    let rows = owned.live.iter().enumerate().filter(|&(_, &live)| live).map(|(slot, _)| slot as u32);
+                    KeyIndex::from_slots(&owned.keys, rows, owned.live.len())
+                })
+                .find(key, &owned.keys),
+        }
     }
 
     pub fn number<T: Number>(&self, column: Num<T>, slot: u32) -> Cell<T> {
-        let Some((_, values, states)) = self.numbers.iter().find(|(held, _, _)| *held == column.column) else { return Cell::Unrecorded };
-        let at = slot as usize;
-        if at >= values.len() {
-            return Cell::Unrecorded;
+        match &self.backing {
+            Backing::Mirror { mirror, shape, .. } => {
+                if !shape.numbers.contains(&column.column) || !mirror.live(slot) {
+                    return Cell::Unrecorded;
+                }
+                mirror.number(column, slot)
+            }
+            Backing::Owned(owned) => {
+                let Some((_, values, states)) = owned.numbers.iter().find(|(held, _, _)| *held == column.column) else { return Cell::Unrecorded };
+                let at = slot as usize;
+                if at >= values.len() {
+                    return Cell::Unrecorded;
+                }
+                join(T::from_raw(values[at]), states[at])
+            }
         }
-        join(T::from_raw(values[at]), states[at])
     }
 
     pub fn list(&self, column: List, slot: u32) -> Cell<&[u8]> {
-        let Some((_, _, values, states)) = self.lists.iter().find(|(held, _, _, _)| *held == column.column) else { return Cell::Unrecorded };
-        let at = slot as usize;
-        if at >= values.len() {
-            return Cell::Unrecorded;
+        match &self.backing {
+            Backing::Mirror { mirror, shape, .. } => {
+                let Some(&(_, first)) = shape.lists.iter().find(|(held, _)| *held == column.column) else { return Cell::Unrecorded };
+                if !mirror.live(slot) {
+                    return Cell::Unrecorded;
+                }
+                match mirror.list(column, slot) {
+                    Cell::Value(bytes) => Cell::Value(if first { &bytes[..bytes.len().min(4)] } else { bytes }),
+                    Cell::Missing => Cell::Missing,
+                    Cell::Unrecorded => Cell::Unrecorded,
+                }
+            }
+            Backing::Owned(owned) => {
+                let Some((_, _, values, states)) = owned.lists.iter().find(|(held, _, _, _)| *held == column.column) else { return Cell::Unrecorded };
+                let at = slot as usize;
+                if at >= values.len() {
+                    return Cell::Unrecorded;
+                }
+                join(&values[at][..], states[at])
+            }
         }
-        join(&values[at][..], states[at])
     }
 
     pub fn named_text(&self, column: Text, slot: u32) -> Result<Cell<&[u8]>, u32> {
-        let unnamed = self.texts.iter().find(|(held, _, _)| *held == column.column).and_then(|(_, values, states)| (states.get(slot as usize) == Some(&UNNAMED)).then(|| &values[slot as usize]));
-        match unnamed {
-            Some(&id) => Err(id),
-            None => Ok(self.text(column, slot)),
+        match &self.backing {
+            Backing::Mirror { mirror, shape, .. } => {
+                if !shape.texts.contains(&column.column) || !mirror.live(slot) {
+                    return Ok(Cell::Unrecorded);
+                }
+                match mirror.text(column, slot) {
+                    Cell::Value(id) => match mirror.string(id) {
+                        Some(bytes) => Ok(Cell::Value(bytes)),
+                        None => Err(id),
+                    },
+                    Cell::Missing => Ok(Cell::Missing),
+                    Cell::Unrecorded => Ok(Cell::Unrecorded),
+                }
+            }
+            Backing::Owned(owned) => {
+                let unnamed = owned.texts.iter().find(|(held, _, _)| *held == column.column).and_then(|(_, values, states)| (states.get(slot as usize) == Some(&UNNAMED)).then(|| &values[slot as usize]));
+                match unnamed {
+                    Some(&id) => Err(id),
+                    None => Ok(self.text(column, slot)),
+                }
+            }
         }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn unname(&mut self, column: Text, slot: u32, id: u32) {
-        let (_, values, states) = self.texts.iter_mut().find(|(held, _, _)| *held == column.column).expect("a kept text column");
+        let owned = self.ensure_owned();
+        let (_, values, states) = owned.texts.iter_mut().find(|(held, _, _)| *held == column.column).expect("a kept text column");
         (values[slot as usize], states[slot as usize]) = (id, UNNAMED);
     }
 
     pub fn text(&self, column: Text, slot: u32) -> Cell<&[u8]> {
-        let Some((_, values, states)) = self.texts.iter().find(|(held, _, _)| *held == column.column) else { return Cell::Unrecorded };
-        let at = slot as usize;
-        if at >= values.len() {
-            return Cell::Unrecorded;
-        }
-        match states[at] {
-            VALUE => self.standing.string(values[at]).map_or(Cell::Unrecorded, Cell::Value),
-            EMPTY => Cell::Value(&[]),
-            MISSING => Cell::Missing,
-            _ => Cell::Unrecorded,
+        match &self.backing {
+            Backing::Mirror { mirror, shape, .. } => {
+                if !shape.texts.contains(&column.column) || !mirror.live(slot) {
+                    return Cell::Unrecorded;
+                }
+                match mirror.text(column, slot) {
+                    Cell::Value(id) => mirror.string(id).map_or(Cell::Unrecorded, Cell::Value),
+                    Cell::Missing => Cell::Missing,
+                    Cell::Unrecorded => Cell::Unrecorded,
+                }
+            }
+            Backing::Owned(owned) => {
+                let Some((_, values, states)) = owned.texts.iter().find(|(held, _, _)| *held == column.column) else { return Cell::Unrecorded };
+                let at = slot as usize;
+                if at >= values.len() {
+                    return Cell::Unrecorded;
+                }
+                match states[at] {
+                    VALUE => owned.standing.string(values[at]).map_or(Cell::Unrecorded, Cell::Value),
+                    EMPTY => Cell::Value(&[]),
+                    MISSING => Cell::Missing,
+                    _ => Cell::Unrecorded,
+                }
+            }
         }
     }
 
@@ -406,18 +619,29 @@ impl Table {
     }
 
     pub fn status(&self) -> Option<Status> {
-        self.standing.status()
+        match &self.backing {
+            Backing::Mirror { mirror, gap, .. } => if *gap { None } else { mirror.status() },
+            Backing::Owned(owned) => owned.standing.status(),
+        }
     }
 
     pub fn head(&self) -> Option<Hour> {
-        self.standing.head()
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => mirror.head(),
+            Backing::Owned(owned) => owned.standing.head(),
+        }
     }
 
     pub fn bytes(&self) -> usize {
-        self.standing.bytes() + self.live.capacity() + self.keys.capacity() * 16 + self.index.get().map_or(0, KeyIndex::bytes)
-            + self.numbers.iter().map(|(_, values, states)| values.capacity() * 8 + states.capacity()).sum::<usize>()
-            + self.lists.iter().map(|(_, _, values, states)| values.capacity() * 16 + values.iter().map(|value| value.len()).sum::<usize>() + states.capacity()).sum::<usize>()
-            + self.texts.iter().map(|(_, values, states)| values.capacity() * 4 + states.capacity()).sum::<usize>()
+        match &self.backing {
+            Backing::Mirror { mirror, .. } => if Arc::strong_count(mirror) == 1 { mirror.bytes() } else { 0 },
+            Backing::Owned(owned) => {
+                owned.standing.bytes() + owned.live.capacity() + owned.keys.capacity() * 16 + owned.index.get().map_or(0, KeyIndex::bytes)
+                    + owned.numbers.iter().map(|(_, values, states)| values.capacity() * 8 + states.capacity()).sum::<usize>()
+                    + owned.lists.iter().map(|(_, _, values, states)| values.capacity() * 16 + values.iter().map(|value| value.len()).sum::<usize>() + states.capacity()).sum::<usize>()
+                    + owned.texts.iter().map(|(_, values, states)| values.capacity() * 4 + states.capacity()).sum::<usize>()
+            }
+        }
     }
 }
 
@@ -429,13 +653,16 @@ pub struct Tables {
 impl Tables {
     pub fn from_mirrors(mirrors: &Mirrors, shapes: &[Shape]) -> Self {
         let mut tables = Self::default();
+        let max_idx = shapes
+            .iter()
+            .filter_map(|shape| mirrors.get(shape.table).map(|_| shape.table.index()))
+            .max();
+        if let Some(max_idx) = max_idx {
+            tables.tables.resize_with(max_idx + 1, || None);
+        }
         for shape in shapes {
-            if let Some(mirror) = mirrors.get(shape.table) {
-                let at = shape.table.index();
-                if tables.tables.len() <= at {
-                    tables.tables.resize_with(at + 1, || None);
-                }
-                tables.tables[at] = Some(Table::from_mirror(mirror, shape));
+            if let Some(mirror) = mirrors.get_arc(shape.table) {
+                tables.tables[shape.table.index()] = Some(Table::from_arc(mirror, shape.clone()));
             }
         }
         tables

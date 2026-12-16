@@ -7,6 +7,8 @@ pub(super) struct PreparedInputs {
     states: OnceLock<Result<PreparedStates, String>>,
     continents: OnceLock<Result<Vec<String>, String>>,
     triggers: OnceLock<Result<content_reader_script::trigger_keys::TriggerNames, String>>,
+    count_triggers: OnceLock<Option<content_reader_script::trigger_keys::CountTriggerNames>>,
+    lazy_scripted_triggers: OnceLock<Result<content_reader_key_names::scripted_triggers::LazyScriptedTriggers, String>>,
     buildings: OnceLock<Result<content_reader_key_names::buildings::Buildings, String>>,
     bonuses: OnceLock<Result<[i64; 2], String>>,
     roles: OnceLock<Result<LeaderRoles, String>>,
@@ -148,7 +150,9 @@ impl PreparedContent for ScriptedContent {
         self.prepared_environment()?
             .prepared
             .country_tags
-            .get_or_init(|| content_reader_key_names::country_tags::country_tag_index(&self.layers.layers).map_err(|error| format!("common/country_tags is unreadable: {error}")))
+            .get_or_init(|| {
+                content_reader_key_names::country_tags::country_tag_index(&self.layers.layers).map_err(|error| format!("common/country_tags is unreadable: {error}"))
+            })
             .as_ref()
             .map_err(String::as_str)
     }
@@ -252,6 +256,71 @@ impl PreparedContent for ScriptedContent {
                 Ok(content_reader_script::trigger_keys::TriggerNames { scripted, counts })
             })
             .as_ref()
+            .map_err(String::as_str)
+    }
+    fn count_trigger_names(
+        &self,
+    ) -> Result<Option<&content_reader_script::trigger_keys::CountTriggerNames>, &str> {
+        let environment = self.prepared_environment()?;
+        Ok(environment
+            .prepared
+            .count_triggers
+            .get_or_init(|| {
+                use content_reader_key_names::key_name_products::KeyNamesExt as _;
+                if let Ok(tn) = self.layers.layers.trigger_key_names()
+                    && (!tn.counts.buildings.is_empty() || self.prepared_buildings().is_ok())
+                {
+                    return Some(tn.counts.clone());
+                }
+                let (buildings, ideologies, resources) = std::thread::scope(|s| {
+                    let t_ide = s.spawn(|| environment.ideologies().ok());
+                    let t_res = s.spawn(|| content_reader_key_names::resources::read(&self.layers.layers).ok());
+                    let b = self.prepared_buildings().ok();
+                    (b, t_ide.join().ok().flatten(), t_res.join().ok().flatten())
+                });
+                let buildings = buildings?;
+                let ideologies = ideologies?;
+                let resources = resources?;
+                Some(content_reader_key_names::key_name_products::count_trigger_names(
+                    buildings,
+                    ideologies,
+                    &resources.0,
+                ))
+            })
+            .as_ref())
+    }
+    fn lookup_scripted_trigger(
+        &self,
+        text: &[u8],
+    ) -> Result<Option<std::sync::Arc<content_reader_script::scripted_trigger_grammar::Template>>, String> {
+        let environment = self.prepared_environment().map_err(str::to_owned)?;
+        let lazy = environment
+            .prepared
+            .lazy_scripted_triggers
+            .get_or_init(|| {
+                content_reader_key_names::scripted_triggers::LazyScriptedTriggers::load(
+                    &self.layers.layers,
+                )
+                .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        lazy.lookup(&self.layers.layers, text)
+            .map_err(|error| error.to_string())
+    }
+    fn check_triggers_available(&self) -> Result<(), &str> {
+        let environment = self.prepared_environment()?;
+        environment
+            .prepared
+            .lazy_scripted_triggers
+            .get_or_init(|| {
+                content_reader_key_names::scripted_triggers::LazyScriptedTriggers::load(
+                    &self.layers.layers,
+                )
+                .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map(|_| ())
             .map_err(String::as_str)
     }
     fn character_traits(

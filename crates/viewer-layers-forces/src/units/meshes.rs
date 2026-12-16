@@ -40,10 +40,39 @@ pub const TABLES: &[TableId] = &[
 pub const KEYED: [TableId; 2] = [TableId::DivisionEquipment, TableId::NewDivisionEquipment];
 
 const SNOW: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&["snow", "permanent_snow"]);
+pub(super) const DIVISION_STATUS_MESH: u64 = replay_data::rows::mask::<replay_data::rows::DivisionStatusRow>(&[
+    "camouflage",
+    "acclimatization",
+    "acclimatization_maximum",
+    "model_number",
+    "exercising",
+]);
+const LEXICAL_LITERAL: u64 = replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
+const VARIANT_MESH_COLS: u64 = replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&[
+    "equipment_token",
+    "creator_link",
+    "origin_link",
+    "append_variant_name",
+    "obsolete",
+    "classifier_flags",
+    "mission_mask",
+    "display_name",
+    "variant_name",
+    "explicit_entity",
+    "archetype_token",
+]);
+const CLOCK_MESH_COLS: u64 = replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed"]);
 
 fn needs(tables: &[TableId], learned: &[TableId]) -> Vec<Need> {
-    let named = |table: TableId| if table == TableId::WeatherProvinces { Need::columns(table, SNOW) } else { Need::every(table) };
-    tables.iter().copied().map(named).chain(learned.iter().copied().map(Need::every)).collect()
+    let named = |table: TableId| match table {
+        TableId::WeatherProvinces => Need::columns(table, SNOW),
+        TableId::DivisionStatus => Need::columns(table, DIVISION_STATUS_MESH),
+        TableId::LexicalTokens => Need::columns(table, LEXICAL_LITERAL),
+        TableId::VariantDefinitions => Need::columns(table, VARIANT_MESH_COLS),
+        TableId::Clock => Need::columns(table, CLOCK_MESH_COLS),
+        _ => Need::every(table),
+    };
+    tables.iter().copied().map(named).chain(learned.iter().copied().map(named)).collect()
 }
 
 pub const WHOLE: Duration = Duration::from_secs(10);

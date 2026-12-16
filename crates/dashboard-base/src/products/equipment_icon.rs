@@ -280,13 +280,299 @@ fn sprite_names(name: &str, suffix: &str, tag: Option<&str>) -> [Option<String>;
 
 type Files = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
+enum LazyGeography {
+    Ready(equipment_graphics::context::Content),
+    Deferred {
+        cell: std::sync::OnceLock<Result<equipment_graphics::context::Content, String>>,
+        layers: Arc<content_reader_layers::ResolvedLayers>,
+        default_map: Box<content_reader_key_names::terrain::DefaultMap>,
+    },
+}
+
+impl LazyGeography {
+    fn get(&self) -> Result<&equipment_graphics::context::Content, String> {
+        match self {
+            Self::Ready(content) => Ok(content),
+            Self::Deferred { cell, layers, default_map } => cell
+                .get_or_init(|| {
+                    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                    hasher.update_str("equipment_graphics_context/v1");
+                    hasher.update_fixed(&layers.context_digest());
+                    let key = hasher.finish();
+                    layers
+                        .cached_serde_lazy("equipment-graphics", "context", 1, key, |layers| {
+                            let provinces = content_reader_map::map::load_definitions(layers)?;
+                            let defines = crate::catalogue::defines_for_layers(layers)?;
+                            equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
+                        })
+                        .map_err(|e| e.to_string())
+                })
+                .as_ref()
+                .map_err(Clone::clone),
+        }
+    }
+}
+
+enum LazyEnablers {
+    Ready(Enablers),
+    Deferred {
+        cell: std::sync::OnceLock<Result<Enablers, String>>,
+        content: Arc<content_reader_layers::content::ResolvedContent>,
+        language: String,
+        tables: Option<engine_executable::executable_tables::Tables>,
+    },
+}
+
+fn eval_static_enabler_item(
+    item: &content_reader_parser::parser::Item,
+    dlcs: &BTreeSet<String>,
+) -> Option<bool> {
+    use content_reader_parser::parser::Operator;
+    if item.operator != Operator::Equals {
+        return None;
+    }
+    let key = std::str::from_utf8(item.key.as_deref()?).ok()?;
+    if key.eq_ignore_ascii_case("has_dlc") {
+        let dlc = item.value.scalar_str()?;
+        return Some(dlcs.contains(dlc));
+    }
+    if key.eq_ignore_ascii_case("always") {
+        return content_reader_parser::parser::read_bool(item.value.scalar()?);
+    }
+    if key.eq_ignore_ascii_case("and") || key.eq_ignore_ascii_case("hidden_trigger") {
+        return eval_static_enabler_all(item.value.items()?, dlcs);
+    }
+    if key.eq_ignore_ascii_case("or") {
+        return eval_static_enabler_any(item.value.items()?, dlcs);
+    }
+    if key.eq_ignore_ascii_case("not") {
+        return eval_static_enabler_any(item.value.items()?, dlcs).map(|v| !v);
+    }
+    None
+}
+
+fn eval_static_enabler_all(
+    items: &[content_reader_parser::parser::Item],
+    dlcs: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut out = true;
+    for item in items {
+        let v = eval_static_enabler_item(item, dlcs)?;
+        out &= v;
+    }
+    Some(out)
+}
+
+fn eval_static_enabler_any(
+    items: &[content_reader_parser::parser::Item],
+    dlcs: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut out = false;
+    for item in items {
+        let v = eval_static_enabler_item(item, dlcs)?;
+        out |= v;
+    }
+    Some(out)
+}
+
+fn encode_enablers(enablers: &Enablers) -> Option<Vec<u8>> {
+    fn put_str(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut out = Vec::with_capacity(16 * 1024);
+    out.extend_from_slice(&(enablers.plain.len() as u32).to_le_bytes());
+    for (key, list) in &enablers.plain {
+        put_str(&mut out, key);
+        out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+        for entry in list {
+            put_str(&mut out, &entry.id);
+            match &entry.parent {
+                Ok(None) => out.push(0),
+                Ok(Some(parent)) => {
+                    out.push(1);
+                    put_str(&mut out, parent);
+                }
+                Err(err) => {
+                    out.push(2);
+                    put_str(&mut out, err);
+                }
+            }
+        }
+    }
+    out.extend_from_slice(&(enablers.uncertain.len() as u32).to_le_bytes());
+    for (key, set) in &enablers.uncertain {
+        put_str(&mut out, key);
+        out.extend_from_slice(&(set.len() as u32).to_le_bytes());
+        for item in set {
+            put_str(&mut out, item);
+        }
+    }
+    out.extend_from_slice(&(enablers.any.len() as u32).to_le_bytes());
+    for (id, set) in &enablers.any {
+        put_str(&mut out, id);
+        out.extend_from_slice(&(set.len() as u32).to_le_bytes());
+        for item in set {
+            put_str(&mut out, item);
+        }
+    }
+    out.extend_from_slice(&(enablers.refused.len() as u32).to_le_bytes());
+    for item in &enablers.refused {
+        put_str(&mut out, item);
+    }
+    out.extend_from_slice(&(enablers.unverified.len() as u32).to_le_bytes());
+    for item in &enablers.unverified {
+        put_str(&mut out, item);
+    }
+    Some(out)
+}
+
+fn decode_enablers(bytes: &[u8]) -> Option<Enablers> {
+    let mut pos = 0usize;
+    let get_u32 = |pos: &mut usize| -> Option<u32> {
+        let slice = bytes.get(*pos..*pos + 4)?;
+        *pos += 4;
+        Some(u32::from_le_bytes(slice.try_into().ok()?))
+    };
+    let get_u8 = |pos: &mut usize| -> Option<u8> {
+        let b = *bytes.get(*pos)?;
+        *pos += 1;
+        Some(b)
+    };
+    let get_str = |pos: &mut usize| -> Option<String> {
+        let len = get_u32(pos)? as usize;
+        let slice = bytes.get(*pos..*pos + len)?;
+        *pos += len;
+        std::str::from_utf8(slice).ok().map(str::to_owned)
+    };
+    let mut enablers = Enablers::default();
+    let plain_len = get_u32(&mut pos)? as usize;
+    for _ in 0..plain_len {
+        let key = get_str(&mut pos)?;
+        let list_len = get_u32(&mut pos)? as usize;
+        let mut list = Vec::with_capacity(list_len);
+        for _ in 0..list_len {
+            let id = get_str(&mut pos)?;
+            let parent = match get_u8(&mut pos)? {
+                0 => Ok(None),
+                1 => Ok(Some(get_str(&mut pos)?)),
+                2 => Err(get_str(&mut pos)?),
+                _ => return None,
+            };
+            list.push(content_reader_military::technology::Enabler { id, parent });
+        }
+        enablers.plain.insert(key, list);
+    }
+    let uncertain_len = get_u32(&mut pos)? as usize;
+    for _ in 0..uncertain_len {
+        let key = get_str(&mut pos)?;
+        let set_len = get_u32(&mut pos)? as usize;
+        let mut set = BTreeSet::new();
+        for _ in 0..set_len {
+            set.insert(get_str(&mut pos)?);
+        }
+        enablers.uncertain.insert(key, set);
+    }
+    let any_len = get_u32(&mut pos)? as usize;
+    enablers.any.reserve(any_len);
+    for _ in 0..any_len {
+        let id = get_str(&mut pos)?;
+        let set_len = get_u32(&mut pos)? as usize;
+        let mut set = BTreeSet::new();
+        for _ in 0..set_len {
+            set.insert(get_str(&mut pos)?);
+        }
+        enablers.any.push((id, set));
+    }
+    let refused_len = get_u32(&mut pos)? as usize;
+    enablers.refused.reserve(refused_len);
+    for _ in 0..refused_len {
+        enablers.refused.push(get_str(&mut pos)?);
+    }
+    let unverified_len = get_u32(&mut pos)? as usize;
+    enablers.unverified.reserve(unverified_len);
+    for _ in 0..unverified_len {
+        enablers.unverified.push(get_str(&mut pos)?);
+    }
+    if pos != bytes.len() {
+        return None;
+    }
+    Some(enablers)
+}
+
+fn load_enablers(
+    content: &Arc<content_reader_layers::content::ResolvedContent>,
+    language: &str,
+) -> Result<Enablers, String> {
+    let layers = &content.layers;
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("tech_enablers_bin/v1");
+    hasher.update_fixed(&layers.recorded_cache_digest());
+    hasher.update_str(language);
+    let enablers_key = hasher.finish();
+    let res = layers
+        .cached_bytes_lazy(
+            "military",
+            "tech_enablers_bin",
+            1,
+            enablers_key,
+            |layers| {
+                let dlcs = layers.dlc_names().ok();
+                let scripted_cell = std::cell::OnceCell::new();
+                content_reader_military::technology::read_enablers(layers, |limit| {
+                    if let Some(dlcs) = dlcs.as_ref()
+                        && let Some(decided) = eval_static_enabler_all(limit, dlcs)
+                    {
+                        return Ok(decided);
+                    }
+                    let scripted = scripted_cell
+                        .get_or_init(|| {
+                            dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+                                Arc::clone(content),
+                                language.to_owned(),
+                            )
+                        })
+                        .as_ref()
+                        .map_err(Clone::clone)?;
+                    scripted
+                        .unrecorded_trigger_world()?
+                        .evaluate(limit, crate::triggers::Scopes::empty())
+                        .decided()
+                })
+            },
+            |enablers: &Enablers| {
+                let cloned = enablers.clone();
+                Some(move || encode_enablers(&cloned))
+            },
+            decode_enablers,
+        )
+        .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
+    if !layers.is_loading() {
+        layers.release_caches();
+    }
+    res
+}
+
+impl LazyEnablers {
+    fn get(&self) -> Result<&Enablers, String> {
+        match self {
+            Self::Ready(enablers) => Ok(enablers),
+            Self::Deferred { cell, content, language, tables } => cell
+                .get_or_init(|| engine_executable::executable_tables::scope(*tables, || load_enablers(content, language)))
+                .as_ref()
+                .map_err(Clone::clone),
+        }
+    }
+}
+
 pub struct IconContent {
     pub catalogue: Option<Arc<Catalogue>>,
+    base_definitions: Option<Arc<dataset::definitions::Definitions>>,
     units: Arc<Database>,
-    enablers: Enablers,
+    enablers: LazyEnablers,
     load_warnings: Vec<String>,
-    pools: equipment_graphics::Content,
-    geography: equipment_graphics::context::Content,
+    pools: Arc<equipment_graphics::Content>,
+    geography: LazyGeography,
     dlc: BTreeSet<String>,
     sprites: BTreeSet<String>,
     refused_sprites: BTreeMap<String, String>,
@@ -328,7 +614,7 @@ impl IconContent {
         let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
         let (enablers, pools, geography) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
-            let t_pools = spawn(scope, || equipment_graphics::Content::load(&layers, &names));
+            let t_pools = spawn(scope, || equipment_graphics::Content::load_shared(&layers, &names));
             let t_geo = spawn(scope, || {
                 equipment_graphics::context::Content::load(
                     &layers,
@@ -351,18 +637,78 @@ impl IconContent {
         let pools = pools?;
         let geography = geography?;
         let dlc = layers.dlc_names()?;
-        let sprites = registry.visible_sprites()
+        let sprites = registry
+            .visible_sprites()
             .keys()
             .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned))
             .collect();
         Ok(Self {
             catalogue: None,
+            base_definitions: None,
+            units,
+            enablers: LazyEnablers::Ready(enablers),
+            pools,
+            geography: LazyGeography::Ready(geography),
+            dlc,
+            sprites,
+            refused_sprites: BTreeMap::new(),
+            files: Box::new(move |path| art_file_present(layers.presentation(), path)),
+            stamped: false,
+            load_warnings: warnings,
+        })
+    }
+
+    pub fn native_for_definitions(
+        content: Arc<content_reader_layers::content::ResolvedContent>,
+        language: String,
+        units: Arc<Database>,
+        base_definitions: Arc<dataset::definitions::Definitions>,
+    ) -> io::Result<Self> {
+        let layers = Arc::new(content.layers.clone());
+        let mut warnings = Vec::new();
+        let tables = engine_executable::executable_tables::current();
+        let (default_map_res, pools_res, enablers_res, dlc_res) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_sprites = spawn(scope, || {
+                let _ = base_definitions.sprite_declared("GFX_equipment_unknown");
+                layers.dlc_names()
+            });
+            let t_enablers = spawn(scope, || {
+                engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language))
+            });
+            let default_map = content_reader_key_names::terrain::read_default_map(&layers);
+            let pools = match &default_map {
+                Ok(dm) => equipment_graphics::Names::read(&layers, dm, &mut warnings)
+                    .and_then(|names| equipment_graphics::Content::load_shared(&layers, &names)),
+                Err(_) => Ok(Arc::new(equipment_graphics::Content::default())),
+            };
+            (default_map, pools, join(t_enablers), join(t_sprites))
+        });
+        let default_map = default_map_res?;
+        let pools = pools_res?;
+        let dlc = dlc_res?;
+        let geography = LazyGeography::Deferred {
+            cell: std::sync::OnceLock::new(),
+            layers: Arc::clone(&layers),
+            default_map: Box::new(default_map),
+        };
+        let enablers_cell = std::sync::OnceLock::new();
+        let _ = enablers_cell.set(enablers_res);
+        let enablers = LazyEnablers::Deferred {
+            cell: enablers_cell,
+            content,
+            language,
+            tables,
+        };
+        Ok(Self {
+            catalogue: None,
+            base_definitions: Some(base_definitions),
             units,
             enablers,
             pools,
             geography,
             dlc,
-            sprites,
+            sprites: BTreeSet::new(),
             refused_sprites: BTreeMap::new(),
             files: Box::new(move |path| art_file_present(layers.presentation(), path)),
             stamped: false,
@@ -446,9 +792,9 @@ impl IconContent {
         let geography = settled(geography)?;
         Ok(Self {
             units,
-            enablers,
-            pools,
-            geography,
+            enablers: LazyEnablers::Ready(enablers),
+            pools: Arc::new(pools),
+            geography: LazyGeography::Ready(geography),
             dlc: layers.dlc_names()?,
             sprites: BTreeSet::new(),
             refused_sprites: BTreeMap::new(),
@@ -461,6 +807,7 @@ impl IconContent {
             }),
             stamped: inputs_stamped(layers).unwrap_or(false),
             catalogue: Some(catalogue),
+            base_definitions: None,
             load_warnings: warnings,
         })
     }
@@ -483,11 +830,12 @@ impl IconContent {
     ) -> Self {
         Self {
             catalogue: None,
+            base_definitions: None,
             units: Arc::new(units),
-            enablers,
+            enablers: LazyEnablers::Ready(enablers),
             load_warnings: Vec::new(),
-            pools,
-            geography: Default::default(),
+            pools: Arc::new(pools),
+            geography: LazyGeography::Ready(Default::default()),
             dlc,
             sprites,
             refused_sprites: BTreeMap::new(),
@@ -497,25 +845,27 @@ impl IconContent {
     }
 
     pub fn with_geography(mut self, geography: equipment_graphics::context::Content) -> Self {
-        self.geography = geography;
+        self.geography = LazyGeography::Ready(geography);
         self
     }
 
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = self.load_warnings.clone();
-        let refused = &self.enablers.refused;
-        if !refused.is_empty() {
-            warnings.push(format!(
-                "{} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: {}",
-                refused.len(),
-                refused.join("; ")
-            ));
-        }
-        if !self.enablers.unverified.is_empty() {
-            warnings.push(format!(
-                "technology equipment enablers are withheld because native technology reading failed: {}",
-                self.enablers.unverified.join("; ")
-            ));
+        if let Ok(enablers) = self.enablers.get() {
+            let refused = &enablers.refused;
+            if !refused.is_empty() {
+                warnings.push(format!(
+                    "{} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: {}",
+                    refused.len(),
+                    refused.join("; ")
+                ));
+            }
+            if !enablers.unverified.is_empty() {
+                warnings.push(format!(
+                    "technology equipment enablers are withheld because native technology reading failed: {}",
+                    enablers.unverified.join("; ")
+                ));
+            }
         }
         warnings
     }
@@ -527,18 +877,20 @@ impl IconContent {
             .cloned()
             .map(|message| (content_reader_parser::DiagnosticKind::Warning, message))
             .collect();
-        warnings.extend(self.enablers.refused.iter().map(|definition| {
-            (content_reader_parser::DiagnosticKind::Unsupported,
-                format!("technology {definition} enables equipment through a script, which is not supported; icons that would use it are unknown"))
-        }));
-        warnings.extend(self.enablers.unverified.iter().map(|reason| {
-            (
-                content_reader_parser::DiagnosticKind::Unsettled,
-                format!(
-                    "technology equipment enablers withheld because native technology reading failed: {reason}"
-                ),
-            )
-        }));
+        if let Ok(enablers) = self.enablers.get() {
+            warnings.extend(enablers.refused.iter().map(|definition| {
+                (content_reader_parser::DiagnosticKind::Unsupported,
+                    format!("technology {definition} enables equipment through a script, which is not supported; icons that would use it are unknown"))
+            }));
+            warnings.extend(enablers.unverified.iter().map(|reason| {
+                (
+                    content_reader_parser::DiagnosticKind::Unsettled,
+                    format!(
+                        "technology equipment enablers withheld because native technology reading failed: {reason}"
+                    ),
+                )
+            }));
+        }
         warnings.extend(self.pools.refusals().into_iter().map(|(subject, reason)| {
             (
                 content_reader_parser::DiagnosticKind::Refused,
@@ -575,7 +927,7 @@ impl IconContent {
                     let mut bases = vec![key.as_str()];
                     bases.extend(model.archetype);
                     for name in [Some(key.as_str()), model.archetype].into_iter().flatten() {
-                        match self.enablers.single(name) {
+                        match self.enablers.get().and_then(|e| e.single(name)) {
                             Ok(Some(enabler)) => {
                                 bases.push(&enabler.id);
                                 match &enabler.parent {
@@ -620,11 +972,15 @@ impl IconContent {
 
     fn sprite(&self, name: &str) -> Result<Option<Icon>, String> {
         if let Some(catalogue) = &self.catalogue {
-            if let Some(reason) = catalogue.sprites.refusal(name) {
-                return Err(reason);
-            }
-            return Ok(matches!(catalogue.sprites.find(name), Ok(Some(_)))
-                .then(|| Icon::Sprite(name.to_owned())));
+            return catalogue
+                .sprites
+                .declared(name)
+                .map(|found| found.then(|| Icon::Sprite(name.to_owned())));
+        }
+        if let Some(base) = &self.base_definitions {
+            return base
+                .sprite_declared(name)
+                .map(|found| found.then(|| Icon::Sprite(name.to_owned())));
         }
         if let Some(reason) = self.refused_sprites.get(name) {
             return Err(format!("sprite {name} is refused: {reason}"));
@@ -836,7 +1192,11 @@ impl IconHour {
                 )
             });
         Ok(Self {
-            prepared: Prepared::read(frame, &content.geography).map_err(|why| undated(frame, why)),
+            prepared: content
+                .geography
+                .get()
+                .and_then(|geo| Prepared::read(frame, geo))
+                .map_err(|why| undated(frame, why)),
             links,
             countries,
             slot_own_handles,
@@ -961,7 +1321,269 @@ pub fn variant_icon(
 }
 
 pub fn query_icon(content: &IconContent, query: &VariantIconQuery) -> Result<Option<Icon>, String> {
-    query_choice(content, query).walk(|probe| content.answer(probe))
+    match query_icon_fast(content, query) {
+        FastOutcome::Decided(res) => res,
+        FastOutcome::Ambiguous => query_choice(content, query).walk(|probe| content.answer(probe)),
+    }
+}
+
+enum FastOutcome {
+    Decided(Result<Option<Icon>, String>),
+    Ambiguous,
+}
+
+fn check_pool_fast(
+    content: &IconContent,
+    key: &str,
+    place: Option<&Place>,
+    ideology: Option<&str>,
+    culture: Option<&str>,
+) -> FastOutcome {
+    let model = match type_model(&content.units, key) {
+        Ok(m) => m,
+        Err(err) => return FastOutcome::Decided(Err(err)),
+    };
+    let family = match model
+        .family
+        .map(|name| type_model(&content.units, name).map(|family| (name, family.archetype)))
+        .transpose()
+    {
+        Ok(f) => f,
+        Err(err) => return FastOutcome::Decided(Err(err)),
+    };
+    let place = match place {
+        Some(Ok(place)) => place.as_ref(),
+        Some(Err(err)) => return FastOutcome::Decided(Err(err.clone())),
+        None => None,
+    };
+    let continent = match place.map(|place| &place.capital_continent) {
+        None => Ok(None),
+        Some(Continent::Known(continent)) => Ok(continent.clone()),
+        Some(Continent::OfState(state)) => content.geography.get().and_then(|geo| geo.state_continent(*state)),
+        Some(Continent::Unknown(why)) => Err(why.clone()),
+    };
+    if continent.is_ok() {
+        let capital_continent = continent.as_ref().map(Option::as_deref).map_err(String::as_str);
+        let context = Context {
+            equipment: key,
+            archetype: model.archetype,
+            family,
+            subunit: None,
+            ideology,
+            culture,
+            country: place.map(|place| place.tag.as_str()),
+            faction_tags: place.map_or(&[], |place| place.faction_tags.as_slice()),
+            capital_continent,
+        };
+        let has_dlc = |name: &str| Some(content.dlc.contains(name));
+        return FastOutcome::Decided(
+            content
+                .pools
+                .find_icon_known_continent(&context, has_dlc, |candidate| content.existing(candidate)),
+        );
+    }
+    let mut unknowns = Vec::new();
+    let mut probes = Vec::new();
+    let mut mode = PoolMode::Discover {
+        unknowns: &mut unknowns,
+        probes: &mut probes,
+    };
+    if let Err(err) = pool(content, key, place.map(|p| Ok(Some(p.clone()))).as_ref(), ideology, culture, &mut mode) {
+        return FastOutcome::Decided(Err(err));
+    }
+    if !unknowns.is_empty() {
+        return FastOutcome::Ambiguous;
+    }
+    for probe in &probes {
+        match content.answer(probe) {
+            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+            Ok(None) => {}
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        }
+    }
+    FastOutcome::Decided(Ok(None))
+}
+
+fn format_gfx_2(buf: &mut String, a: &str, suffix: &str) {
+    buf.clear();
+    buf.push_str("GFX_");
+    buf.push_str(a);
+    buf.push_str(suffix);
+}
+
+fn format_gfx_3(buf: &mut String, a: &str, b: &str, suffix: &str) {
+    buf.clear();
+    buf.push_str("GFX_");
+    buf.push_str(a);
+    buf.push('_');
+    buf.push_str(b);
+    buf.push_str(suffix);
+}
+
+fn fallback_fast(
+    content: &IconContent,
+    key: &str,
+    names: &Names<'_>,
+    capital: bool,
+    place: Option<&Place>,
+    visited: &mut Vec<String>,
+    buf: &mut String,
+) -> FastOutcome {
+    let model = match type_model(&content.units, key) {
+        Ok(m) => m,
+        Err(err) => return FastOutcome::Decided(Err(err)),
+    };
+    if visited.iter().any(|v| v == key) {
+        return FastOutcome::Decided(Ok(None));
+    }
+    visited.push(key.to_owned());
+    let suffixes = icon_suffixes(capital);
+    for suffix in suffixes {
+        for name in [Some(key), model.archetype].into_iter().flatten() {
+            match &names.tag {
+                Ok(Some(tag)) => {
+                    format_gfx_3(buf, tag, name, suffix);
+                    match content.sprite(buf) {
+                        Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                        Ok(None) => {}
+                        Err(err) => return FastOutcome::Decided(Err(err)),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => return FastOutcome::Decided(Err(err.clone())),
+            }
+            format_gfx_2(buf, name, suffix);
+            match content.sprite(buf) {
+                Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                Ok(None) => {}
+                Err(err) => return FastOutcome::Decided(Err(err)),
+            }
+        }
+    }
+    for name in [Some(key), model.archetype].into_iter().flatten() {
+        let enabler = match content.enablers.get().and_then(|e| e.single(name)) {
+            Ok(Some(e)) => e,
+            Ok(None) => continue,
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        };
+        for suffix in suffixes {
+            for technology in [
+                Ok(Some(enabler.id.as_str())),
+                enabler.parent.as_ref().map(Option::as_deref),
+            ] {
+                let technology = match technology {
+                    Ok(Some(t)) => t,
+                    Ok(None) => continue,
+                    Err(err) => return FastOutcome::Decided(Err(err.clone())),
+                };
+                match &names.technology_tag {
+                    Ok(Some(tag)) => {
+                        format_gfx_3(buf, tag, technology, suffix);
+                        match content.sprite(buf) {
+                            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                            Ok(None) => {}
+                            Err(err) => return FastOutcome::Decided(Err(err)),
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err.clone())),
+                }
+                match &names.culture_2d {
+                    Ok(Some(culture)) => {
+                        format_gfx_3(buf, culture, technology, suffix);
+                        match content.sprite(buf) {
+                            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                            Ok(None) => {}
+                            Err(err) => return FastOutcome::Decided(Err(err)),
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err.clone())),
+                }
+                format_gfx_2(buf, technology, suffix);
+                match content.sprite(buf) {
+                    Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err)),
+                }
+            }
+        }
+    }
+    if let Some(family) = model.family {
+        match fallback_fast(content, family, names, capital, place, visited, buf) {
+            FastOutcome::Decided(Ok(None)) => {}
+            other => return other,
+        }
+    }
+    check_pool_fast(content, key, place, None, None)
+}
+
+fn query_icon_fast(content: &IconContent, query: &VariantIconQuery) -> FastOutcome {
+    let unit = match content.units.named(&query.equipment) {
+        Some(u) => u,
+        None => return FastOutcome::Decided(Err(missing_type(&content.units, &query.equipment))),
+    };
+    let key = match unit.name_str() {
+        Ok(k) => k,
+        Err(err) => return FastOutcome::Decided(Err(err.to_string())),
+    };
+    match &query.entry {
+        RecordedIcon::Pool => {
+            let designer = match query.designer.as_ref() {
+                Ok(d) => d,
+                Err(err) => return FastOutcome::Decided(Err(err.clone())),
+            };
+            let res = match designer {
+                None => check_pool_fast(content, key, None, None, None),
+                Some(designer) => check_pool_fast(
+                    content,
+                    key,
+                    Some(&designer.place),
+                    designer.ideology.as_deref(),
+                    Some(&designer.culture),
+                ),
+            };
+            match res {
+                FastOutcome::Decided(Ok(None)) => {}
+                other => return other,
+            }
+        }
+        RecordedIcon::Sprite(name) => match content.sprite(name) {
+            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+            Ok(None) => {}
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        },
+        RecordedIcon::Path(path) => match content.file(path) {
+            Ok(true) => return FastOutcome::Decided(Ok(Some(Icon::Path(path.clone())))),
+            Ok(false) => {}
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        },
+        RecordedIcon::Inactive => {}
+        RecordedIcon::Refused(why) => return FastOutcome::Decided(Err(why.clone())),
+    }
+    let owner = match query.owner.as_ref() {
+        Ok(o) => o.as_ref(),
+        Err(err) => return FastOutcome::Decided(Err(err.clone())),
+    };
+    let names = match owner {
+        Some(owner) => Names {
+            tag: owner.tag.as_deref().map(Some).map_err(Clone::clone),
+            technology_tag: owner.technology_tag.as_deref().map(Some).map_err(Clone::clone),
+            culture_2d: owner.culture_2d.as_ref().map(Option::as_deref).map_err(Clone::clone),
+        },
+        None => Names { tag: Ok(None), technology_tag: Ok(None), culture_2d: Ok(None) },
+    };
+    let mut visited = Vec::with_capacity(4);
+    let mut buf = String::with_capacity(96);
+    fallback_fast(
+        content,
+        key,
+        &names,
+        query.capital,
+        owner.map(|owner| &owner.place),
+        &mut visited,
+        &mut buf,
+    )
 }
 
 pub fn icon_choice(
@@ -1125,7 +1747,7 @@ fn fallback(
         }
     }
     for name in [Some(key), model.archetype].into_iter().flatten() {
-        let Some(enabler) = content.enablers.single(name)? else {
+        let Some(enabler) = content.enablers.get().and_then(|e| e.single(name))? else {
             continue;
         };
         for suffix in suffixes {
@@ -1172,7 +1794,7 @@ fn pool(
     let continent = match place.map(|place| &place.capital_continent) {
         None => Ok(None),
         Some(Continent::Known(continent)) => Ok(continent.clone()),
-        Some(Continent::OfState(state)) => content.geography.state_continent(*state),
+        Some(Continent::OfState(state)) => content.geography.get().and_then(|geo| geo.state_continent(*state)),
         Some(Continent::Unknown(why)) => Err(why.clone()),
     };
     let continent_fact = place.and_then(|place| place.continent_fact);
@@ -1239,36 +1861,151 @@ impl From<Icon> for dataset::definitions::Picture {
     }
 }
 
-const MAX_CHOSEN_PICTURES: usize = 1_024;
+const MAX_CHOSEN_PICTURES: usize = 16_384;
 
-fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
-    recording_facts::definitions::registries()?;
-    let layers = &stack.content.layers;
-    let (units, scripted, registry) = std::thread::scope(|scope| {
-        use content_reader_layers::parallel::{join, spawn};
-        let t_units = spawn(scope, || {
-            Database::shared_complete(layers)
-                .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))
-        });
-        let t_registry = spawn(scope, || {
-            content_reader_gui::gui::native::resources::Registry::load_layers_kept(layers.presentation())
-                .map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))
-        });
-        let scripted = dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
-            Arc::clone(&stack.content),
-            stack.language.clone(),
-        );
-        (join(t_units), scripted, join(t_registry))
-    });
-    let units = units?;
-    let registry = registry?;
-    let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
-    drop(scripted);
-    drop(registry);
-    if !layers.is_loading() {
-        layers.release_caches();
+struct RecordedIcons {
+    stack: Arc<recording_facts::RecordedStack>,
+    base: Arc<dataset::definitions::Definitions>,
+    warm_started: std::sync::atomic::AtomicBool,
+    units: std::sync::OnceLock<Result<Arc<Database>, String>>,
+    full: std::sync::OnceLock<Result<IconContent, String>>,
+}
+
+impl RecordedIcons {
+    fn units(&self) -> Result<&Arc<Database>, String> {
+        self.units
+            .get_or_init(|| {
+                engine_executable::executable_tables::scope(self.stack.tables, || {
+                    recording_facts::definitions::registries()?;
+                    let layers = &self.stack.content.layers;
+                    let _loading = layers.loading();
+                    let units = Database::shared_complete(layers)
+                        .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"));
+                    drop(_loading);
+                    if !layers.is_loading() {
+                        layers.release_caches();
+                    }
+                    units
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
-    built
+
+    fn sprite(&self, name: &str) -> Result<Option<Icon>, String> {
+        self.base
+            .sprite_declared(name)
+            .map(|found| found.then(|| Icon::Sprite(name.to_owned())))
+    }
+
+    fn full(&self) -> Result<&IconContent, String> {
+        let mut loading_guard = None;
+        let res = self.full
+            .get_or_init(|| {
+                engine_executable::executable_tables::scope(self.stack.tables, || {
+                    recording_facts::definitions::registries()?;
+                    let layers = &self.stack.content.layers;
+                    loading_guard = Some(layers.loading());
+                    let (units_res, built_res) = std::thread::scope(|scope| {
+                        use content_reader_layers::parallel::{join, spawn};
+                        let t_units = spawn(scope, || self.units().map(Arc::clone));
+                        let built = IconContent::native_for_definitions(
+                            Arc::clone(&self.stack.content),
+                            self.stack.language.clone(),
+                            Arc::new(Database::default()),
+                            Arc::clone(&self.base),
+                        )
+                        .map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+                        (join(t_units), built)
+                    });
+                    match (units_res, built_res) {
+                        (Ok(units), Ok(mut icon_content)) => {
+                            icon_content.units = units;
+                            Ok(icon_content)
+                        }
+                        (Err(e), _) | (_, Err(e)) => Err(e),
+                    }
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone);
+        if let Some(guard) = loading_guard {
+            drop(guard);
+            if !self.stack.content.layers.is_loading() {
+                self.stack.content.layers.release_caches();
+            }
+        }
+        res
+    }
+
+    fn choose(&self, query: &VariantIconQuery) -> Result<Option<dataset::definitions::Picture>, String> {
+        use dataset::definitions::Picture;
+        if matches!(query.entry, RecordedIcon::Pool | RecordedIcon::Refused(_)) {
+            let content = self.full()?;
+            return engine_executable::executable_tables::scope(self.stack.tables, || {
+                query_icon(content, query).map(|icon| icon.map(Picture::from))
+            });
+        }
+        if !self.warm_started.load(std::sync::atomic::Ordering::Acquire)
+            && self.warm_started.compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ).is_ok()
+        {
+            let _ = self.full();
+        }
+        let units = self.units()?;
+        let key = units
+            .named(&query.equipment)
+            .ok_or_else(|| missing_type(units, &query.equipment))?
+            .name_str()
+            .map_err(|error| error.to_string())?;
+        let layers = &self.stack.content.layers;
+        match &query.entry {
+            RecordedIcon::Sprite(name) => {
+                if let Some(icon) = self.sprite(name)? {
+                    return Ok(Some(Picture::from(icon)));
+                }
+            }
+            RecordedIcon::Path(path) => {
+                if art_file_present(layers.presentation(), path)? {
+                    return Ok(Some(Picture::Path(path.clone())));
+                }
+            }
+            RecordedIcon::Inactive => {}
+            RecordedIcon::Pool | RecordedIcon::Refused(_) => unreachable!(),
+        }
+        if let Ok(owner) = &query.owner {
+            let tag = match owner {
+                Some(owner) => owner.tag.as_deref().map(Some),
+                None => Ok(None),
+            };
+            if let Ok(tag) = tag {
+                let model = type_model(units, key)?;
+                let mut buf = String::with_capacity(96);
+                for suffix in icon_suffixes(query.capital) {
+                    for name in [Some(key), model.archetype].into_iter().flatten() {
+                        if let Some(tag) = tag {
+                            format_gfx_3(&mut buf, tag, name, suffix);
+                            if let Some(icon) = self.sprite(&buf)? {
+                                return Ok(Some(Picture::from(icon)));
+                            }
+                        }
+                        format_gfx_2(&mut buf, name, suffix);
+                        if let Some(icon) = self.sprite(&buf)? {
+                            return Ok(Some(Picture::from(icon)));
+                        }
+                    }
+                }
+            }
+        }
+        let content = self.full()?;
+        engine_executable::executable_tables::scope(self.stack.tables, || {
+            query_icon(content, query).map(|icon| icon.map(Picture::from))
+        })
+    }
 }
 
 pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
@@ -1276,44 +2013,71 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
     if !facts.definitions.has_source() {
         return facts;
     }
-    type HeldIcons = Option<Result<(Arc<recording_facts::RecordedStack>, IconContent), String>>;
+    type HeldIcons = Option<Arc<RecordedIcons>>;
+    const CHOSEN_SHARDS: usize = 64;
+    const SHARD_LIMIT: usize = MAX_CHOSEN_PICTURES / CHOSEN_SHARDS;
     let base = Arc::clone(&facts.definitions);
     let icons = Arc::new(std::sync::RwLock::new(Arc::new(std::sync::OnceLock::<HeldIcons>::new())));
-    let chosen = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new()));
+    let chosen: Arc<Vec<std::sync::RwLock<std::collections::HashMap<VariantIconQuery, Result<Option<Picture>, String>>>>> =
+        Arc::new((0..CHOSEN_SHARDS).map(|_| std::sync::RwLock::new(std::collections::HashMap::new())).collect());
     let icons_for_choose = Arc::clone(&icons);
     let chosen_for_choose = Arc::clone(&chosen);
     let choose = move |query: &VariantIconQuery| {
-        if let Some(known) = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        query.hash(&mut h);
+        let shard = &chosen_for_choose[(h.finish() as usize) & (CHOSEN_SHARDS - 1)];
+        if let Some(known) = shard.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
             return known.clone();
         }
         let slot = Arc::clone(&icons_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let resolved = slot.get_or_init(|| {
             let stack = recording_facts::RecordedStack::of(&base)?;
-            Some(
-                engine_executable::executable_tables::scope(stack.tables, || recorded_content(&stack))
-                    .map(|content| (stack, content)),
-            )
+            Some(Arc::new(RecordedIcons {
+                stack,
+                base: Arc::clone(&base),
+                warm_started: std::sync::atomic::AtomicBool::new(false),
+                units: std::sync::OnceLock::new(),
+                full: std::sync::OnceLock::new(),
+            }))
         });
         let shown = match resolved {
             None => base.variant_icon(query),
-            Some(Err(why)) => Err(why.clone()),
-            Some(Ok((stack, content))) => engine_executable::executable_tables::scope(stack.tables, || {
-                query_icon(content, query).map(|icon| icon.map(Picture::from))
-            }),
+            Some(recorded) => recorded.choose(query),
         };
-        let mut cache = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.len() >= MAX_CHOSEN_PICTURES {
+        let mut cache = shard.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= SHARD_LIMIT {
             cache.clear();
         }
         cache.insert(query.clone(), shown.clone());
         shown
+    };
+    let icons_for_warm = Arc::clone(&icons);
+    let base_for_warm = Arc::clone(&facts.definitions);
+    let warm = move || {
+        let slot = Arc::clone(&icons_for_warm.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let resolved = slot.get_or_init(|| {
+            let stack = recording_facts::RecordedStack::of(&base_for_warm)?;
+            Some(Arc::new(RecordedIcons {
+                stack,
+                base: Arc::clone(&base_for_warm),
+                warm_started: std::sync::atomic::AtomicBool::new(false),
+                units: std::sync::OnceLock::new(),
+                full: std::sync::OnceLock::new(),
+            }))
+        });
+        if let Some(recorded) = resolved
+            && !recorded.warm_started.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = recorded.full();
+        }
     };
     let icons_for_has = Arc::clone(&icons);
     let has_caches = move || icons_for_has.read().unwrap_or_else(std::sync::PoisonError::into_inner).get().is_some();
     let release = move || {
         *icons.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(std::sync::OnceLock::new());
     };
-    dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures_with_release(Arc::new(choose), Arc::new(has_caches), Arc::new(release))), ..facts }
+    dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures_with_release_and_warm(Arc::new(choose), Arc::new(has_caches), Arc::new(release), Arc::new(warm))), ..facts }
 }
 
 #[cfg(test)]

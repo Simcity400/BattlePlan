@@ -225,19 +225,31 @@ struct CompressedBlock {
 
 static KEPT_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("kept-table");
 
+thread_local! {
+    static KEPT_DECOMPRESSOR: std::cell::RefCell<Option<engine_allocation::zstd::Decompressor>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl CompressedBlock {
     fn decode_into(&self, pool: &[u8], out: &mut Vec<u8>) {
         out.clear();
         let slice = &pool[self.compressed_start as usize..self.compressed_end as usize];
-        let Ok(mut decompressor) = engine_allocation::zstd::Decompressor::new(&KEPT_ZSTD) else {
-            return;
-        };
         out.resize(self.uncompressed_len as usize, 0);
-        let Ok(len) = decompressor.decompress(out, slice) else {
-            out.clear();
-            return;
-        };
-        out.truncate(len);
+        let len = KEPT_DECOMPRESSOR.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let decompressor = match slot.as_mut() {
+                Some(d) => d,
+                None => match engine_allocation::zstd::Decompressor::new(&KEPT_ZSTD) {
+                    Ok(d) => slot.insert(d),
+                    Err(_) => return Err(()),
+                },
+            };
+            decompressor.decompress(out, slice).map_err(|_| ())
+        });
+        match len {
+            Ok(len) => out.truncate(len),
+            Err(()) => out.clear(),
+        }
     }
 
     fn slot_in<'a>(bytes: &'a [u8], len: u16, slot: usize) -> Option<&'a [u8]> {

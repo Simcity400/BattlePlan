@@ -306,7 +306,14 @@ impl<'a> Prepared<'a> {
     }
 
     pub fn read(frame: &'a DecodedFrame, content: &'a Content) -> Result<Self, String> {
-        let variants = complete::<tables::VariantDefinitions>(frame)?;
+        let variants = complete_fields::<tables::VariantDefinitions>(
+            frame,
+            replay_data::rows::mask::<VariantDefinitionRow>(&[
+                "equipment_token",
+                "archetype_token",
+                "creator_link",
+            ]),
+        )?;
         let upgrades = complete::<tables::VariantUpgrades>(frame)?;
         let available = complete::<tables::AvailableEquipmentVariants>(frame)?;
         let links = complete::<tables::CountryLinks>(frame)?;
@@ -617,6 +624,20 @@ fn held_equipment(content: &Content, fact: model_facts::Fact) -> legacy::Equipme
 
 fn complete<T: TableSchema>(frame: &DecodedFrame) -> Result<&[T::Row], String> {
     let view = rows::<T>(frame).map_err(|error| error.to_string())?;
+    if view.is_complete() {
+        Ok(view.rows())
+    } else {
+        Err(format!(
+            "{:?} is not complete for hour {}",
+            T::ID,
+            frame.hour
+        ))
+    }
+}
+
+fn complete_fields<T: TableSchema>(frame: &DecodedFrame, fields: u64) -> Result<&[T::Row], String> {
+    let view = viewer_foundation::tables::rows_fields::<T>(frame, fields)
+        .map_err(|error| error.to_string())?;
     if view.is_complete() {
         Ok(view.rows())
     } else {

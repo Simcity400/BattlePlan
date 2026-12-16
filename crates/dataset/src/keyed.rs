@@ -880,60 +880,127 @@ impl Keyed {
     }
 }
 
-const MAX_RESOLVED_PER_DATASET: usize = 8_192;
+const RESOLVED_HALF_CAP: usize = 4_096;
+#[cfg(test)]
+const MAX_RESOLVED_PER_DATASET: usize = RESOLVED_HALF_CAP * 2;
+
+#[derive(Debug)]
+struct TwoGen<K, V> {
+    current: HashMap<K, V>,
+    previous: HashMap<K, V>,
+}
+
+impl<K, V> Default for TwoGen<K, V> {
+    fn default() -> Self {
+        Self { current: HashMap::new(), previous: HashMap::new() }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> TwoGen<K, V> {
+    fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + std::hash::Hash + ?Sized,
+    {
+        self.current.get(key).or_else(|| self.previous.get(key))
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if self.current.len() >= RESOLVED_HALF_CAP {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(key, value);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.current.len() + self.previous.len()
+    }
+}
+
+#[derive(Debug, Default)]
+struct DatasetResolved {
+    held: RwLock<TwoGen<NameKey, Option<Arc<[Cell]>>>>,
+    raw: RwLock<TwoGen<Box<[u8]>, Option<Arc<[Cell]>>>>,
+}
 
 #[derive(Debug, Default)]
 pub struct Resolved {
-    held: RwLock<HashMap<&'static str, HashMap<NameKey, Option<Arc<[Cell]>>>>>,
-    raw: RwLock<HashMap<&'static str, HashMap<Box<[u8]>, Option<Arc<[Cell]>>>>>,
+    datasets: RwLock<HashMap<&'static str, Arc<DatasetResolved>>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RawShard {
+    shard: Arc<DatasetResolved>,
 }
 
 pub struct RawResolved<'a> {
-    guard: std::sync::RwLockReadGuard<'a, HashMap<&'static str, HashMap<Box<[u8]>, Option<Arc<[Cell]>>>>>,
-    dataset: &'static str,
+    guard: std::sync::RwLockReadGuard<'a, TwoGen<Box<[u8]>, Option<Arc<[Cell]>>>>,
+}
+
+impl RawShard {
+    pub fn read(&self) -> RawResolved<'_> {
+        RawResolved { guard: self.shard.raw.read().unwrap_or_else(PoisonError::into_inner) }
+    }
+
+    pub fn insert_batch(&self, entries: impl IntoIterator<Item = (Box<[u8]>, Option<Arc<[Cell]>>)>) {
+        let mut iter = entries.into_iter().peekable();
+        if iter.peek().is_none() {
+            return;
+        }
+        let mut raw = self.shard.raw.write().unwrap_or_else(PoisonError::into_inner);
+        for (bytes, value) in iter {
+            raw.insert(bytes, value);
+        }
+    }
 }
 
 impl RawResolved<'_> {
     pub fn get(&self, bytes: &[u8]) -> Option<Option<&Arc<[Cell]>>> {
-        self.guard.get(self.dataset)?.get(bytes).map(Option::as_ref)
+        self.guard.get(bytes).map(Option::as_ref)
     }
 }
 
 impl Resolved {
+    fn shard(&self, dataset: &'static str) -> Arc<DatasetResolved> {
+        if let Some(found) = self.datasets.read().unwrap_or_else(PoisonError::into_inner).get(dataset) {
+            return Arc::clone(found);
+        }
+        let mut datasets = self.datasets.write().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(datasets.entry(dataset).or_default())
+    }
+
     pub fn get_cells(&self, dataset: &'static str, key: &NameKey) -> Option<Option<Arc<[Cell]>>> {
-        self.held.read().unwrap_or_else(PoisonError::into_inner).get(dataset).and_then(|inner| inner.get(key)).cloned()
+        let shard = {
+            let datasets = self.datasets.read().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(datasets.get(dataset)?)
+        };
+        shard.held.read().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
     }
 
     pub fn cells(&self, dataset: &'static str, key: &NameKey, resolve: impl FnOnce() -> Option<Vec<Cell>>) -> Option<Arc<[Cell]>> {
-        if let Some(held) = self.held.read().unwrap_or_else(PoisonError::into_inner).get(dataset).and_then(|inner| inner.get(key)) {
+        let shard = self.shard(dataset);
+        if let Some(held) = shard.held.read().unwrap_or_else(PoisonError::into_inner).get(key) {
             return held.clone();
         }
         let made: Option<Arc<[Cell]>> = resolve().map(Arc::from);
-        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
-        let entries = held.entry(dataset).or_default();
-        if entries.len() >= MAX_RESOLVED_PER_DATASET {
-            entries.clear();
-        }
-        entries.insert(key.clone(), made.clone());
+        let mut held = shard.held.write().unwrap_or_else(PoisonError::into_inner);
+        held.insert(key.clone(), made.clone());
         made
     }
 
-    pub fn raw_reader(&self, dataset: &'static str) -> RawResolved<'_> {
-        RawResolved { guard: self.raw.read().unwrap_or_else(PoisonError::into_inner), dataset }
+    pub fn raw_shard(&self, dataset: &'static str) -> RawShard {
+        RawShard { shard: self.shard(dataset) }
     }
 
     pub fn insert_raw(&self, dataset: &'static str, bytes: &[u8], value: Option<Arc<[Cell]>>) {
-        let mut raw = self.raw.write().unwrap_or_else(PoisonError::into_inner);
-        let entries = raw.entry(dataset).or_default();
-        if entries.len() >= MAX_RESOLVED_PER_DATASET {
-            entries.clear();
-        }
-        entries.insert(bytes.into(), value);
+        let shard = self.shard(dataset);
+        let mut raw = shard.raw.write().unwrap_or_else(PoisonError::into_inner);
+        raw.insert(bytes.into(), value);
     }
 
     pub fn clear(&self) {
-        self.held.write().unwrap_or_else(PoisonError::into_inner).clear();
-        self.raw.write().unwrap_or_else(PoisonError::into_inner).clear();
+        self.datasets.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 
@@ -954,7 +1021,12 @@ mod tests {
             });
             assert_eq!(got.as_deref(), Some(&[Cell::Int(i as i64)][..]));
         }
-        let held_len = cache.held.read().unwrap().get("test").map_or(0, HashMap::len);
+        let held_len = cache
+            .datasets
+            .read()
+            .unwrap()
+            .get("test")
+            .map_or(0, |shard| shard.held.read().unwrap().len());
         assert!(held_len <= MAX_RESOLVED_PER_DATASET, "resolved cache exceeded bound: {held_len}");
         let last = NameKey::Id((MAX_RESOLVED_PER_DATASET + 31) as u64);
         let before = calls.load(Ordering::Relaxed);
@@ -964,6 +1036,6 @@ mod tests {
         });
         assert_eq!(calls.load(Ordering::Relaxed), before, "recent key is served from cache");
         cache.clear();
-        assert!(cache.held.read().unwrap().is_empty());
+        assert!(cache.datasets.read().unwrap().is_empty());
     }
 }

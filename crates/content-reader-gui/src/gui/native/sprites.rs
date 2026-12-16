@@ -470,13 +470,13 @@ pub fn gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
         b"interface/",
         b".gfx",
         layers
-            .listed_layer_paths(b"interface/")?
+            .listed_layer_paths_with_suffix(b"interface/", b".gfx")?
             .iter()
             .map(Vec::as_slice),
     );
     let mut order = Vec::new();
     for path in BOOTSTRAP {
-        if content_reader_layers::content::open_request(layers, path.as_bytes())?.is_some() {
+        if layers.has_path(path.as_bytes())? {
             order.push(path.as_bytes().to_vec());
         }
     }
@@ -492,6 +492,57 @@ pub type SpriteFile = (String, Arc<Sprites>);
 
 pub fn read_layers(layers: &ResolvedLayers) -> io::Result<Vec<SpriteFile>> {
     read_paths(layers, gfx_order(layers)?)
+}
+
+pub fn read_dynamic_tokens(layers: &ResolvedLayers) -> io::Result<DynamicTokens> {
+    DynamicTokens::read(layers)
+}
+
+pub fn read_one_layer_direct(
+    layers: &ResolvedLayers,
+    bytes: &[u8],
+    dynamic: &DynamicTokens,
+) -> io::Result<(String, Sprites)> {
+    let path = String::from_utf8_lossy(bytes).into_owned();
+    let mut file = read_sprites_with(&layers.read_path(bytes)?, dynamic);
+    if let Some(refusal) = refusals_of(&file)
+        && layers.supplied_by_visual_mod(bytes)
+        && let Some(recorded) = layers.without_overlays()
+        && let Ok(recorded_bytes) = recorded.read_path(bytes)
+    {
+        let recorded_file = read_sprites_with(&recorded_bytes, dynamic);
+        if refusals_of(&recorded_file).is_none() {
+            file = recorded_file;
+            file.overlay_fallback = Some(format!("interface file {path} ({refusal})"));
+        }
+    }
+    for refusal in file
+        .refusals
+        .iter_mut()
+        .chain(file.sprites.iter_mut().flat_map(|sprite| &mut sprite.refusals))
+        .chain(file.objects.iter_mut().flat_map(|object| &mut object.refusals))
+    {
+        refusal.path = if refusal.path.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}: {}", refusal.path)
+        };
+    }
+    if let Some(refusal) = &file.overlay_fallback {
+        layers.note_overlay_refusal(refusal.clone());
+    }
+    Ok((path, file))
+}
+
+pub fn read_layers_direct(layers: &ResolvedLayers) -> io::Result<Vec<(String, Sprites)>> {
+    content_reader_layers::stop::check()?;
+    let order = gfx_order(layers)?;
+    let dynamic = DynamicTokens::read(layers)?;
+    let files = content_reader_layers::parallel::map(&order, |bytes| {
+        content_reader_layers::stop::check()?;
+        read_one_layer_direct(layers, bytes, &dynamic)
+    });
+    files.into_iter().collect()
 }
 
 pub fn object_gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
@@ -517,8 +568,10 @@ pub fn read_object_layers(layers: &ResolvedLayers) -> io::Result<Vec<SpriteFile>
 }
 
 fn read_paths(layers: &ResolvedLayers, order: Vec<Vec<u8>>) -> io::Result<Vec<SpriteFile>> {
+    content_reader_layers::stop::check()?;
     let dynamic = DynamicTokens::read(layers)?;
     let files = content_reader_layers::parallel::map(&order, |bytes| {
+        content_reader_layers::stop::check()?;
         let path = String::from_utf8_lossy(bytes).into_owned();
         let file = layers.product("interface file", 2, bytes, |layers| {
             let mut file = read_sprites_with(&layers.read_path(bytes)?, &dynamic);

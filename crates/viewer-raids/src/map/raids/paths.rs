@@ -43,7 +43,7 @@ fn path_dispatcher(path: RaidPath) -> RaidPathDispatcher {
 }
 
 type Key = (u32, u32, RaidPath);
-type StateMembers = (BTreeMap<u32, u32>, BTreeMap<u32, usize>);
+type StateMembers = (HashMap<u32, u32>, HashMap<u32, usize>);
 
 const MAX_PATH_MEMO: usize = 65_536;
 
@@ -217,16 +217,21 @@ impl<'a> Distances<'a> {
     }
 
     fn states(&self) -> Result<&StateMembers, String> {
+        const PROVINCE_STATE: u64 =
+            replay_data::rows::mask::<replay_data::rows::ProvinceRow>(&["state"]);
         self.states
             .get_or_init(|| {
                 self.frame
-                    .complete::<tables::Provinces>()
+                    .decoded_frame()
+                    .complete_fields::<tables::Provinces>(PROVINCE_STATE)
                     .map(|rows| {
-                        let mut sizes = BTreeMap::new();
+                        let mut by_province = HashMap::with_capacity(rows.len());
+                        let mut sizes = HashMap::with_capacity(1024);
                         for row in rows {
+                            by_province.insert(row.id, row.state);
                             *sizes.entry(row.state).or_insert(0) += 1;
                         }
-                        (rows.iter().map(|row| (row.id, row.state)).collect(), sizes)
+                        (by_province, sizes)
                     })
                     .map_err(|error| error.to_string())
             })

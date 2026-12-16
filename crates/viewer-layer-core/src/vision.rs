@@ -20,6 +20,76 @@ use viewer_foundation::{
     visibility::{self, FogContent},
 };
 
+#[derive(Clone, Copy)]
+pub struct OursColumns {
+    link_slot: Num<u32>,
+    country_slot: Num<u32>,
+    country_tag: Text,
+    player_country: Num<u32>,
+    player_observer: Num<u32>,
+}
+
+impl OursColumns {
+    pub fn declare(inputs: &mut Inputs<'_>) -> io::Result<Self> {
+        inputs.table(TableId::CountryLinks, true)?;
+        inputs.table(TableId::Countries, true)?;
+        inputs.table(TableId::LocalPlayer, true)?;
+        Ok(Self {
+            link_slot: inputs.number(TableId::CountryLinks, "canonical_slot")?,
+            country_slot: inputs.number(TableId::Countries, "canonical_slot")?,
+            country_tag: inputs.text(TableId::Countries, "tag")?,
+            player_country: inputs.number(TableId::LocalPlayer, "country")?,
+            player_observer: inputs.number(TableId::LocalPlayer, "observer_country")?,
+        })
+    }
+
+    pub fn resolve(&self, mirrors: &Mirrors, choice: &Choice) -> Option<u32> {
+        let links_m = mirrors.get(TableId::CountryLinks).filter(|m| m.status() == Some(Status::Complete))?;
+        let countries_m = mirrors.get(TableId::Countries).filter(|m| m.status() == Some(Status::Complete))?;
+        let mut links: BTreeMap<u32, u32> = BTreeMap::new();
+        for slot in links_m.rows() {
+            if let (Some(key), Some(canonical)) = (links_m.key(slot), links_m.number(self.link_slot, slot).value()) {
+                links.insert(key as u32, canonical);
+            }
+        }
+        let mut tags: BTreeMap<u32, String> = BTreeMap::new();
+        let mut unnamed = false;
+        for slot in countries_m.rows() {
+            if let (Some(_), Some(canonical)) = (countries_m.key(slot), countries_m.number(self.country_slot, slot).value()) {
+                let tag = match countries_m.text(self.country_tag, slot) {
+                    crate::playhead_host::mirror::Cell::Value(id) => match countries_m.string(id) {
+                        Some(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                        None => {
+                            unnamed = true;
+                            String::new()
+                        }
+                    },
+                    _ => String::new(),
+                };
+                tags.insert(canonical, tag);
+            }
+        }
+        let recorded = mirrors
+            .get(TableId::LocalPlayer)
+            .filter(|m| m.status() == Some(Status::Complete))
+            .and_then(|player| {
+                let mut rows = player.rows();
+                let (slot, None) = (rows.next()?, rows.next()) else { return None };
+                let country = player.number(self.player_country, slot).value().unwrap_or(0);
+                let observer = player.number(self.player_observer, slot).value().unwrap_or(0);
+                let raw = if (country as i32) > 0 { country } else { observer };
+                ((raw as i32) > 0).then_some(raw).and_then(|raw| links.get(&raw).copied())
+            });
+        if let perspective::Country::Tag(chosen) = &choice.country
+            && unnamed
+            && !tags.values().any(|tag| tag.eq_ignore_ascii_case(chosen))
+        {
+            return None;
+        }
+        viewer_foundation::fold_tables::resolve(recorded, &tags, &choice.country).map(|(ours, _)| ours)
+    }
+}
+
 pub struct Content {
     fog: Result<FogContent, String>,
     kind: Vec<u8>,
@@ -197,6 +267,8 @@ pub struct Made {
     present: Vec<u32>,
     bytes: Vec<u8>,
     values: Arc<viewer_foundation::perspective::values::Values<u32, u8>>,
+    controllers_raw: BTreeMap<u32, u32>,
+    controllers: viewer_foundation::perspective::values::Values<u32, u32>,
 }
 
 impl SeenCopy {
@@ -213,8 +285,9 @@ impl SeenCopy {
         use viewer_foundation::perspective::values::Values;
         #[cfg(any(test, feature = "test-support"))]
         MADE.with(|made| made.set(made.get() + 1));
-        let Self { bytes, parts } = self;
+        let Self { bytes, mut parts } = self;
         let Some((present, bytes)) = bytes else { return (Seen::from_parts(parts), None) };
+        let raw_controllers = std::mem::take(&mut parts.province_controllers);
         let values = match before {
             Some(before) => {
                 let held = |present: &[u32], len: usize| {
@@ -225,23 +298,193 @@ impl SeenCopy {
                     held
                 };
                 let (was, now) = (held(&before.present, before.bytes.len()), held(&present, bytes.len()));
-                let mut values = (*before.values).clone();
-                for id in 0..was.len().max(now.len()) {
+                let limit = was.len().max(now.len());
+                let mut diffs = Vec::new();
+                for id in 0..limit {
                     let old = was.get(id).copied().unwrap_or(false).then(|| before.bytes[id]);
                     let new = now.get(id).copied().unwrap_or(false).then(|| bytes[id]);
-                    match (old == new, new) {
-                        (true, _) => {}
-                        (false, Some(byte)) => values.insert(id as u32, byte),
-                        (false, None) => values.remove(&(id as u32)),
+                    if old != new {
+                        diffs.push((id as u32, new));
+                        if diffs.len() > 512 {
+                            break;
+                        }
                     }
                 }
-                values
+                if diffs.is_empty() {
+                    Arc::clone(&before.values)
+                } else if diffs.len() <= 512 {
+                    let mut values = (*before.values).clone();
+                    for (id, new) in diffs {
+                        match new {
+                            Some(byte) => values.insert(id, byte),
+                            None => values.remove(&id),
+                        }
+                    }
+                    Arc::new(values)
+                } else {
+                    Arc::new(Values::from_iter(present.iter().map(|&id| (id, bytes[id as usize]))))
+                }
             }
-            None => Values::from_iter(present.iter().map(|&id| (id, bytes[id as usize]))),
+            None => Arc::new(Values::from_iter(present.iter().map(|&id| (id, bytes[id as usize])))),
         };
-        let values = Arc::new(values);
-        let seen = Seen::from_parts(parts).with_visibility(Arc::clone(&values));
-        (seen, Some(Made { present, bytes, values }))
+        let controllers = match before {
+            Some(before) => {
+                let mut diffs: Vec<(u32, Option<u32>)> = Vec::new();
+                let mut a = before.controllers_raw.iter().peekable();
+                let mut b = raw_controllers.iter().peekable();
+                let mut too_many = false;
+                while let (Some(&(&ka, &va)), Some(&(&kb, &vb))) = (a.peek(), b.peek()) {
+                    match ka.cmp(&kb) {
+                        std::cmp::Ordering::Equal => {
+                            if va != vb {
+                                diffs.push((ka, Some(vb)));
+                            }
+                            a.next();
+                            b.next();
+                        }
+                        std::cmp::Ordering::Less => {
+                            diffs.push((ka, None));
+                            a.next();
+                        }
+                        std::cmp::Ordering::Greater => {
+                            diffs.push((kb, Some(vb)));
+                            b.next();
+                        }
+                    }
+                    if diffs.len() > 512 {
+                        too_many = true;
+                        break;
+                    }
+                }
+                if !too_many {
+                    for (&ka, _) in a {
+                        diffs.push((ka, None));
+                        if diffs.len() > 512 {
+                            too_many = true;
+                            break;
+                        }
+                    }
+                }
+                if !too_many {
+                    for (&kb, &vb) in b {
+                        diffs.push((kb, Some(vb)));
+                        if diffs.len() > 512 {
+                            too_many = true;
+                            break;
+                        }
+                    }
+                }
+                if too_many {
+                    Values::from_iter(raw_controllers.iter().map(|(&k, &v)| (k, v)))
+                } else if diffs.is_empty() {
+                    before.controllers.clone()
+                } else {
+                    let mut controllers = before.controllers.clone();
+                    for (id, new) in diffs {
+                        match new {
+                            Some(ctrl) => controllers.insert(id, ctrl),
+                            None => controllers.remove(&id),
+                        }
+                    }
+                    controllers
+                }
+            }
+            None => Values::from_iter(raw_controllers.iter().map(|(&k, &v)| (k, v))),
+        };
+        let seen = Seen::from_parts(parts)
+            .with_visibility(Arc::clone(&values))
+            .with_province_controllers(controllers.clone());
+        (seen, Some(Made { present, bytes, values, controllers_raw: raw_controllers, controllers }))
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FastHash;
+
+struct FastHasher(u64);
+
+impl std::hash::BuildHasher for FastHash {
+    type Hasher = FastHasher;
+
+    fn build_hasher(&self) -> Self::Hasher {
+        FastHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(5).wrapping_add(u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+enum UnitSlots {
+    One((u32, u32)),
+    Two([(u32, u32); 2]),
+    Many(Vec<(u32, u32)>),
+}
+
+impl UnitSlots {
+    fn push(&mut self, item: (u32, u32)) {
+        match self {
+            Self::One(a) => *self = Self::Two([*a, item]),
+            Self::Two([a, b]) => *self = Self::Many(vec![*a, *b, item]),
+            Self::Many(list) => list.push(item),
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut((u32, u32)) -> bool) -> bool {
+        match self {
+            Self::One(a) => keep(*a),
+            Self::Two([a, b]) => match (keep(*a), keep(*b)) {
+                (true, true) => true,
+                (true, false) => {
+                    *self = Self::One(*a);
+                    true
+                }
+                (false, true) => {
+                    *self = Self::One(*b);
+                    true
+                }
+                (false, false) => false,
+            },
+            Self::Many(list) => {
+                list.retain(|&entry| keep(entry));
+                !list.is_empty()
+            }
+        }
+    }
+
+    fn sort_and_slice(&mut self) -> &[(u32, u32)] {
+        match self {
+            Self::One(a) => std::slice::from_ref(a),
+            Self::Two(pair) => {
+                if pair[0] > pair[1] {
+                    pair.swap(0, 1);
+                }
+                pair.as_slice()
+            }
+            Self::Many(list) => {
+                list.sort_unstable();
+                list.as_slice()
+            }
+        }
+    }
+
+    fn extra_bytes(&self) -> usize {
+        match self {
+            Self::One(_) | Self::Two(_) => 0,
+            Self::Many(list) => list.capacity() * 8,
+        }
     }
 }
 
@@ -250,7 +493,7 @@ pub struct Vision {
     pub(super) columns: Option<Columns>,
     choice: Choice,
     global: Global,
-    unit_rows: HashMap<u64, Vec<(u32, u32)>>,
+    unit_rows: HashMap<u64, UnitSlots, FastHash>,
     levels: BTreeMap<u64, i8>,
     units: Dirty64,
     lanes_dirty: bool,
@@ -327,6 +570,10 @@ impl Dirty64 {
 }
 
 impl Vision {
+    pub(crate) fn empty_placeholder(&self) -> Self {
+        Self::new(Arc::clone(&self.content))
+    }
+
     pub fn new(content: Arc<Content>) -> Self {
         let fold = worker::Folder::new(Arc::clone(&content));
         Self {
@@ -334,7 +581,7 @@ impl Vision {
             columns: None,
             choice: Choice::default(),
             global: Global::unread("not composed yet"),
-            unit_rows: HashMap::new(),
+            unit_rows: HashMap::with_hasher(FastHash),
             levels: BTreeMap::new(),
             units: Dirty64::default(),
             lanes_dirty: true,
@@ -677,17 +924,22 @@ impl Vision {
             match mark {
                 Intel::Gone(key, slot) => {
                     let unit = (key >> 32) as u64;
-                    if let Some(rows) = self.unit_rows.get_mut(&unit) {
-                        rows.retain(|&(ordinal, held)| !(held == slot && ordinal == key as u32));
-                        if rows.is_empty() {
-                            self.unit_rows.remove(&unit);
-                        }
+                    if let Some(rows) = self.unit_rows.get_mut(&unit)
+                        && !rows.retain(|(ordinal, held)| !(held == slot && ordinal == key as u32))
+                    {
+                        self.unit_rows.remove(&unit);
                     }
                     self.mark_unit(unit);
                 }
                 Intel::Came(key, slot) => {
                     let unit = (key >> 32) as u64;
-                    self.unit_rows.entry(unit).or_default().push((key as u32, slot));
+                    let entry = (key as u32, slot);
+                    match self.unit_rows.entry(unit) {
+                        std::collections::hash_map::Entry::Occupied(mut occ) => occ.get_mut().push(entry),
+                        std::collections::hash_map::Entry::Vacant(vac) => {
+                            vac.insert(UnitSlots::One(entry));
+                        }
+                    }
                     self.mark_unit(unit);
                 }
                 Intel::Written(slot) => {
@@ -713,8 +965,7 @@ impl Vision {
         let columns = self.columns();
         let ours = self.global.ours;
         let level = held(mirrors, TableId::UnitIntel).and_then(|rows| {
-            let mut held = self.unit_rows.get(&unit)?.clone();
-            held.sort_unstable();
+            let held = self.unit_rows.get_mut(&unit)?.sort_and_slice();
             held.iter().find(|&&(_, slot)| rows.live(slot) && rows.number(columns.intel_viewer, slot).value() == Some(ours)).and_then(|&(_, slot)| rows.number(columns.intel_level, slot).value())
         });
         let old = match level {
@@ -817,6 +1068,9 @@ impl Vision {
         if let Some(global) = self.fold.take_global() {
             self.adopt(global);
         }
+        if let Some(whole) = self.fold.take_controllers_whole() {
+            self.province_controllers = whole.into_iter().collect();
+        }
         for (province, controller) in self.fold.take_controllers() {
             match controller {
                 Some(slot) => self.province_controllers.insert(province, slot),
@@ -887,6 +1141,12 @@ pub struct SightKeys {
     parts: SightParts,
     shares: BTreeMap<u32, ()>,
     relations_gap: Option<&'static str>,
+}
+
+impl SightKeys {
+    pub fn ours(&self) -> Option<u32> {
+        self.refused.is_none().then_some(self.parts.ours)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1052,22 +1312,67 @@ impl Layer for Vision {
     }
 
     fn compose(&mut self, mirrors: &Mirrors) -> io::Result<()> {
-        let (marked, copying, epoch) = (self.marked, self.copying, self.sight_epoch);
-        let fold = std::mem::replace(&mut self.fold, worker::Folder::new(Arc::clone(&self.content)));
-        *self = Self { columns: self.columns, choice: self.choice.clone(), copying, fold, sight_epoch: epoch + 1, ..Self::new(Arc::clone(&self.content)) };
-        self.fold.reset(mirrors, &self.columns(), &self.choice);
-        self.statuses = mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))).collect();
+        let columns = self.columns();
+        self.global = Global::unread("not composed yet");
+        self.unit_rows.clear();
+        self.levels.clear();
+        self.units.list.clear();
+        self.units.marked.clear();
+        self.lanes_dirty = true;
+        self.lane_changes.clear();
+        self.intel.clear();
+        self.intel_all = false;
+        self.lane_slots.clear();
+        self.air_intel = None;
+        self.navy_intel = None;
+        self.truncated_country_intel = false;
+        self.province_controllers.clear();
+        self.statuses.clear();
+        self.gap = false;
+        self.frame = 0;
+        self.sight_key = None;
+        self.sight_epoch += 1;
+        self.rechoose = false;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.applied_reads = 0;
+        }
+        self.fold.reset(mirrors, &columns, &self.choice);
+        self.statuses.extend(mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))));
+        self.settle_dirty(mirrors);
         if let Some(rows) = mirrors.get(TableId::UnitIntel) {
+            let read_levels = self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some();
+            let ours = self.global.ours;
+            let count = rows.slots();
+            if self.unit_rows.capacity() < count {
+                self.unit_rows.reserve(count - self.unit_rows.len());
+            }
+            let mut best: HashMap<u64, (u32, u32, Option<i8>), FastHash> = HashMap::with_capacity_and_hasher(if read_levels { count / 2 } else { 0 }, FastHash);
             for slot in rows.rows() {
-                if let Some(key) = rows.key(slot) {
-                    self.unit_rows.entry((key >> 32) as u64).or_default().push((key as u32, slot));
+                let Some(key) = rows.key(slot) else { continue };
+                let unit = (key >> 32) as u64;
+                let ordinal = key as u32;
+                match self.unit_rows.entry(unit) {
+                    std::collections::hash_map::Entry::Occupied(mut occ) => occ.get_mut().push((ordinal, slot)),
+                    std::collections::hash_map::Entry::Vacant(vac) => {
+                        vac.insert(UnitSlots::One((ordinal, slot)));
+                    }
+                }
+                if read_levels && rows.number(columns.intel_viewer, slot).value() == Some(ours) {
+                    let level = rows.number(columns.intel_level, slot).value();
+                    best.entry(unit)
+                        .and_modify(|entry| {
+                            if (ordinal, slot) < (entry.0, entry.1) {
+                                *entry = (ordinal, slot, level);
+                            }
+                        })
+                        .or_insert((ordinal, slot, level));
                 }
             }
+            if read_levels {
+                self.levels = best.into_iter().filter_map(|(unit, (_, _, level))| Some((unit, level?))).collect();
+            }
         }
-        let units: Vec<u64> = self.unit_rows.keys().copied().collect();
-        units.into_iter().for_each(|unit| self.mark_unit(unit));
-        self.settle_dirty(mirrors);
-        self.marked = marked;
         Ok(())
     }
 
@@ -1125,8 +1430,8 @@ impl Layer for Vision {
     }
 
     fn held(&self) -> usize {
-        self.unit_rows.capacity() * 40
-            + self.unit_rows.values().map(|rows| rows.capacity() * 8).sum::<usize>()
+        self.unit_rows.capacity() * (8 + std::mem::size_of::<UnitSlots>() + 1)
+            + self.unit_rows.values().map(UnitSlots::extra_bytes).sum::<usize>()
             + self.levels.len() * 24
             + self.units.bytes()
             + self.intel.capacity() * std::mem::size_of::<Intel>()
@@ -1140,6 +1445,10 @@ impl Layer for Vision {
 
     fn any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn changed(&self) -> Option<&crate::layers::Changed> {

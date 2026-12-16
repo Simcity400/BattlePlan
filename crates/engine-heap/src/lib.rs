@@ -323,6 +323,15 @@ pub fn committed() -> Option<usize> {
     stats().map(HeapStats::total_committed)
 }
 
+pub fn committed_fast() -> Option<usize> {
+    let mut stats = [0u64; STATS_WORDS];
+    stats[0] = (STATS_WORDS * 8) as u64;
+    stats[1] = STATS_VERSION;
+    // SAFETY: stats supplies the size and version of the pinned mimalloc stats structure.
+    let read = unsafe { mi_stats_get(stats.as_mut_ptr()) };
+    read.then_some(stats[COMMITTED] as usize + pages::committed())
+}
+
 pub fn large_blocks() -> (u64, u64, u64) {
     pages::contention()
 }

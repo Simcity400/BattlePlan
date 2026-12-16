@@ -162,14 +162,27 @@ pub struct FeedEntry {
     dispatch: Option<Arc<str>>,
 }
 
+pub fn kind_of(kind: &str) -> Option<&'static str> {
+    if kind == EVENT_WINDOW {
+        Some(EVENT_WINDOW)
+    } else {
+        KINDS.iter().find(|(_, k)| *k == kind).map(|(_, k)| *k)
+    }
+}
+
+pub const NEWS_KIND: &str = NEWS_EVENT;
+
 impl FeedEntry {
     pub fn source(&self) -> usize {
         self.source
     }
 
+    pub fn from_parts(source: usize, kind: &'static str, hour: i32, actor: Option<u64>, target: Option<u64>, dispatch: Option<Arc<str>>) -> Self {
+        Self { source, kind, hour, actor, target, dispatch }
+    }
+
     pub fn of(source: usize, o: &Occurrence) -> Option<Self> {
-        let kind = words(&o.cells[column::KIND])?;
-        let kind = if kind == EVENT_WINDOW { EVENT_WINDOW } else { KINDS.iter().find(|(_, k)| *k == kind)?.1 };
+        let kind = kind_of(words(&o.cells[column::KIND])?)?;
         Some(Self {
             source,
             kind,
@@ -183,6 +196,11 @@ impl FeedEntry {
             },
         })
     }
+}
+
+struct IndexGroup {
+    rows: std::ops::Range<u32>,
+    windows: std::ops::Range<u32>,
 }
 
 struct FeedGroup {
@@ -276,16 +294,228 @@ fn groups(entries: &[FeedEntry]) -> Vec<FeedGroup> {
     out
 }
 
+struct HourGroup<'a> {
+    kind: &'static str,
+    actor: Option<u64>,
+    dispatch: Option<&'a str>,
+    rows: Vec<usize>,
+    targets: Vec<u64>,
+    viewers: Vec<u64>,
+}
+
+fn kind_enabled_mask(enabled: &[&str]) -> u32 {
+    let mut mask = 0u32;
+    for (bit, (spec, _)) in KINDS.iter().enumerate() {
+        if enabled.contains(&spec.name) {
+            mask |= 1u32 << bit;
+        }
+    }
+    mask
+}
+
+fn kind_bit(kind: &'static str) -> Option<u32> {
+    KINDS.iter().position(|(_, k)| std::ptr::eq(*k, kind) || *k == kind).map(|b| 1u32 << b)
+}
+
+fn build_groups(entries: &[FeedEntry], enabled: &[&str]) -> (Vec<IndexGroup>, Vec<usize>, Vec<usize>) {
+    let mask = kind_enabled_mask(enabled);
+    if entries.is_empty() || mask == 0 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let need_windows = (mask & (kind_bit(COUNTRY_EVENT).unwrap_or(0) | kind_bit(NEWS_EVENT).unwrap_or(0))) != 0;
+    let joined_enabled = (mask & kind_bit(JOINED).unwrap_or(0)) != 0;
+    let war_started_enabled = (mask & kind_bit(WAR_STARTED).unwrap_or(0)) != 0;
+
+    let mut order: Vec<(i32, u32)> = Vec::with_capacity(entries.len());
+    let mut sorted = true;
+    let mut prev_hour = i32::MIN;
+    for (idx, e) in entries.iter().enumerate() {
+        let keep = match e.kind {
+            EVENT_WINDOW => need_windows,
+            WAR_DECLARED => (mask & kind_bit(WAR_DECLARED).unwrap_or(0)) != 0 || war_started_enabled || joined_enabled,
+            WAR_STARTED => war_started_enabled || joined_enabled,
+            other => kind_bit(other).is_some_and(|b| (mask & b) != 0),
+        };
+        if !keep {
+            continue;
+        }
+        if e.hour < prev_hour {
+            sorted = false;
+        }
+        prev_hour = e.hour;
+        order.push((e.hour, idx as u32));
+    }
+    if !sorted {
+        order.sort_unstable();
+    }
+
+    let mut visible: Vec<IndexGroup> = Vec::with_capacity(order.len() / 2 + 16);
+    let mut rows_arena: Vec<usize> = Vec::with_capacity(order.len());
+    let mut windows_arena: Vec<usize> = Vec::new();
+
+    let mut hour_groups: Vec<HourGroup<'_>> = Vec::with_capacity(16);
+    let mut hour_windows: Vec<(Option<u64>, usize)> = Vec::with_capacity(8);
+    let mut hour_starts: Vec<Vec<u64>> = Vec::with_capacity(4);
+
+    let mut pos = 0usize;
+    while pos < order.len() {
+        let hour = order[pos].0;
+        let mut end = pos + 1;
+        while end < order.len() && order[end].0 == hour {
+            end += 1;
+        }
+        hour_groups.clear();
+        hour_windows.clear();
+
+        for &(_, idx) in &order[pos..end] {
+            let e = &entries[idx as usize];
+            if e.kind == EVENT_WINDOW {
+                hour_windows.push((e.actor, e.source));
+                continue;
+            }
+            let at = match e.kind {
+                NEWS_EVENT => match e.dispatch.as_deref() {
+                    Some(name) => {
+                        if let Some(found) = hour_groups.iter().position(|g| g.kind == NEWS_EVENT && g.dispatch == Some(name)) {
+                            found
+                        } else {
+                            hour_groups.push(HourGroup { kind: e.kind, actor: e.actor, dispatch: Some(name), rows: Vec::new(), targets: Vec::new(), viewers: Vec::new() });
+                            hour_groups.len() - 1
+                        }
+                    }
+                    None => {
+                        hour_groups.push(HourGroup { kind: e.kind, actor: e.actor, dispatch: None, rows: Vec::new(), targets: Vec::new(), viewers: Vec::new() });
+                        hour_groups.len() - 1
+                    }
+                },
+                COUNTRY_EVENT | AIR_ACE_EVENT => {
+                    hour_groups.push(HourGroup { kind: e.kind, actor: e.actor, dispatch: None, rows: Vec::new(), targets: Vec::new(), viewers: Vec::new() });
+                    hour_groups.len() - 1
+                }
+                _ => {
+                    if let Some(found) = hour_groups.iter().position(|g| g.kind == e.kind && g.actor == e.actor) {
+                        found
+                    } else {
+                        hour_groups.push(HourGroup { kind: e.kind, actor: e.actor, dispatch: None, rows: Vec::new(), targets: Vec::new(), viewers: Vec::new() });
+                        hour_groups.len() - 1
+                    }
+                }
+            };
+            let group = &mut hour_groups[at];
+            group.rows.push(e.source);
+            match class_of(e.kind) {
+                Class::News => {
+                    if let Some(actor) = e.actor
+                        && !group.viewers.contains(&actor)
+                    {
+                        group.viewers.push(actor);
+                    }
+                }
+                Class::War => {
+                    if let Some(target) = e.target
+                        && !group.targets.contains(&target)
+                    {
+                        group.targets.push(target);
+                    }
+                }
+                Class::Country => {}
+            }
+        }
+
+        let has_war_started = hour_groups.iter().any(|g| g.kind == WAR_STARTED);
+        let has_joined = hour_groups.iter().any(|g| g.kind == JOINED);
+        hour_starts.clear();
+        if has_joined {
+            for group in &hour_groups {
+                if matches!(group.kind, WAR_DECLARED | WAR_STARTED) {
+                    let mut sides = Vec::with_capacity(group.targets.len() + 1);
+                    if let Some(actor) = group.actor {
+                        sides.push(actor);
+                    }
+                    sides.extend(group.targets.iter().copied());
+                    hour_starts.push(sides);
+                }
+            }
+        }
+
+        for group in &hour_groups {
+            if !kind_bit(group.kind).is_some_and(|b| (mask & b) != 0) {
+                continue;
+            }
+            if group.kind == WAR_STARTED && has_war_started && hour_groups.iter().any(|g| g.kind == WAR_DECLARED && g.actor == group.actor) {
+                continue;
+            }
+            if group.kind == JOINED
+                && hour_starts.iter().any(|sides| {
+                    group.actor.is_some_and(|side| sides.contains(&side))
+                        && group.targets.iter().all(|target| sides.contains(target))
+                })
+            {
+                continue;
+            }
+            let r_start = rows_arena.len() as u32;
+            rows_arena.extend_from_slice(&group.rows);
+            let r_end = rows_arena.len() as u32;
+
+            let w_start = windows_arena.len() as u32;
+            if !hour_windows.is_empty() {
+                match class_of(group.kind) {
+                    Class::Country => {
+                        for &(w_actor, w_src) in &hour_windows {
+                            if w_actor == group.actor {
+                                windows_arena.push(w_src);
+                            }
+                        }
+                    }
+                    Class::News => {
+                        for &actor in &group.viewers {
+                            for &(w_actor, w_src) in &hour_windows {
+                                if w_actor == Some(actor) {
+                                    windows_arena.push(w_src);
+                                }
+                            }
+                        }
+                    }
+                    Class::War => {}
+                }
+            }
+            let w_end = windows_arena.len() as u32;
+
+            visible.push(IndexGroup { rows: r_start..r_end, windows: w_start..w_end });
+        }
+
+        pos = end;
+    }
+
+    (visible, rows_arena, windows_arena)
+}
+
 pub struct FeedIndex {
-    pub entries: Vec<FeedEntry>,
-    visible: Vec<FeedGroup>,
+    entries: Arc<Vec<FeedEntry>>,
+    entry_len: usize,
+    visible: Vec<IndexGroup>,
+    rows_arena: Vec<usize>,
+    windows_arena: Vec<usize>,
 }
 
 impl FeedIndex {
     pub fn new(entries: Vec<FeedEntry>, enabled: &[&str]) -> Self {
-        let mut visible = groups(&entries);
-        visible.retain(|group| switch_of(group.kind).is_some_and(|spec| enabled.contains(&spec.name)));
-        Self { entries, visible }
+        let len = entries.len();
+        Self::from_prefix(Arc::new(entries), len, enabled)
+    }
+
+    pub fn from_prefix(entries: Arc<Vec<FeedEntry>>, entry_len: usize, enabled: &[&str]) -> Self {
+        let len = entry_len.min(entries.len());
+        let (visible, rows_arena, windows_arena) = build_groups(&entries[..len], enabled);
+        Self { entries, entry_len: len, visible, rows_arena, windows_arena }
+    }
+
+    pub fn entries_slice(&self) -> &[FeedEntry] {
+        &self.entries[..self.entry_len]
+    }
+
+    pub fn entries_arc(&self) -> Option<Arc<Vec<FeedEntry>>> {
+        (self.entry_len == self.entries.len()).then(|| Arc::clone(&self.entries))
     }
 
     pub fn total(&self) -> u64 {
@@ -299,8 +529,10 @@ impl FeedIndex {
         let mut windows = HashSet::new();
         for (position, group) in self.visible[start..end].iter().enumerate() {
             let at = (start + position) as u64;
-            rows.extend(group.rows.iter().map(|&row| (at, row)));
-            rows.extend(group.windows.iter().filter(|&&row| windows.insert(row)).map(|&row| (at, row)));
+            let g_rows = &self.rows_arena[group.rows.start as usize..group.rows.end as usize];
+            let g_wins = &self.windows_arena[group.windows.start as usize..group.windows.end as usize];
+            rows.extend(g_rows.iter().map(|&row| (at, row)));
+            rows.extend(g_wins.iter().filter(|&&row| windows.insert(row)).map(|&row| (at, row)));
         }
         rows
     }

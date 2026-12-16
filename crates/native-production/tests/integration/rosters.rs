@@ -610,30 +610,28 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     let by_hour = states(&campaign(), &design_stats::DATASET);
     let h0 = &by_hour[&BASE_HOUR];
     assert_eq!(h0.population.unplaced, 1, "the stray creator's design is unplaced");
-    let carbine = |keyword: &str| cell(h0, &format!("KQA#0/{CARBINE}/{keyword}"), design_stats::VALUE.key);
-    assert_eq!(carbine("zq_stat_3"), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "a cache stat is the game's own value");
-    assert_eq!(cell(h0, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::STAT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Bite").unwrap())), "the stat is named through the recording's localisation");
-    assert_eq!(cell(h0, &format!("KQA#0/{CARBINE}/zq_stat_4"), design_stats::STAT.key), &Cell::Text(TextValue::Known(Text::new("zq_stat_4").unwrap())), "an unlocalised stat shows its keyword");
-    assert_eq!(carbine("zq_stat_77"), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())), "build cost is the VariantStats lane");
-    assert!(matches!(carbine("zq_stat_65"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("could not be checked")), "a withheld lane is not recorded, never zero");
-    let cannon = |keyword: &str| cell(h0, &format!("KQA#0/{CANNON}/{keyword}"), design_stats::VALUE.key);
-    assert!(matches!(cannon("zq_stat_3"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept every stat of every design"), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
-    assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("stats were not recorded at this hour")));
-    assert_eq!(h0.table.rows().iter().filter(|row| row.key.as_str().starts_with(&format!("KQA#0/{CARBINE}/"))).count(), 78, "one row for every stat");
+    let carbine = |keyword: &str| design_stats::stat_value(&h0.table, &format!("KQA#0/{CARBINE}"), keyword);
+    assert_eq!(carbine("zq_stat_3"), Value::known(Fixed::from_i64(325_000, 5).unwrap()), "a cache stat is the game's own value");
+    assert_eq!(carbine("zq_stat_77"), Value::known(Fixed::from_i64(1_250_000, 5).unwrap()), "build cost is the VariantStats lane");
+    assert!(matches!(carbine("zq_stat_65"), Value::NotRecorded(why) if why.as_str().contains("could not be checked")), "a withheld lane is not recorded, never zero");
+    let cannon = |keyword: &str| design_stats::stat_value(&h0.table, &format!("KQA#0/{CANNON}"), keyword);
+    assert!(matches!(cannon("zq_stat_3"), Value::NotRecorded(why) if why.as_str() == "This recording was made before the recorder kept every stat of every design"), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
+    assert!(matches!(cannon("zq_stat_77"), Value::NotRecorded(why) if why.as_str().contains("stats were not recorded at this hour")));
+    assert_eq!(design_stats::StatIndex::from_table(&h0.table).expect("stat index").count(), 78, "index records every stat");
     assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
     let lane = VariantStatsRow::LANE_STATS[0];
-    let plain = |stat: u32| cell(h0, &format!("KQB#1/{PLAIN}/zq_stat_{stat}"), design_stats::VALUE.key);
-    assert!(matches!(plain(lane), Cell::Value(Value::NotApplicable(why)) if why.as_str() == designs::UNLISTED), "a stat the game holds as zero is one its production tooltip does not list: {:?}", plain(lane));
-    assert_eq!(plain(77), &Cell::Value(Value::Zero), "the tooltip lists the build cost on its own line even at zero");
-    assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept every stat of every design"), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
+    let plain = |stat: u32| design_stats::stat_value(&h0.table, &format!("KQB#1/{PLAIN}"), &format!("zq_stat_{stat}"));
+    assert!(matches!(plain(lane), Value::NotApplicable(why) if why.as_str() == designs::UNLISTED), "a stat the game holds as zero is one its production tooltip does not list: {:?}", plain(lane));
+    assert_eq!(plain(77), Value::Zero, "the tooltip lists the build cost on its own line even at zero");
+    assert!(matches!(plain(3), Value::NotRecorded(why) if why.as_str() == "This recording was made before the recorder kept every stat of every design"), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
     let h6 = &by_hour[&(BASE_HOUR + 6)];
-    assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
-    assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");
+    assert_eq!(design_stats::stat_value(&h6.table, &format!("KQA#0/{CARBINE}"), "zq_stat_3"), Value::known(Fixed::from_i64(325_000, 5).unwrap()), "the stat cache stands without VariantStats");
+    assert!(matches!(design_stats::stat_value(&h6.table, &format!("KQA#0/{CARBINE}"), "zq_stat_77"), Value::NotRecorded(_)), "a lane is not recorded while VariantStats is not complete");
 
     let extended = states(&campaign_of(false, 79), &design_stats::DATASET);
     let updated = &extended[&BASE_HOUR];
-    assert_eq!(cell(updated, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), carbine("zq_stat_77"));
-    assert_eq!(cell(updated, &format!("KQA#0/{CARBINE}/max_strength_factor"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(7_825_000, 5).unwrap())));
+    assert_eq!(design_stats::stat_value(&updated.table, &format!("KQA#0/{CARBINE}"), "zq_stat_77"), carbine("zq_stat_77"));
+    assert_eq!(design_stats::stat_value(&updated.table, &format!("KQA#0/{CARBINE}"), "max_strength_factor"), Value::known(Fixed::from_i64(7_825_000, 5).unwrap()));
 }
 
 fn linked(model: &TableModel, key: &str) -> Option<(String, String)> {
@@ -883,8 +881,8 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         let camp = Campaign { recording: rec, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), facts, witnessed: BTreeMap::new() };
         let stepped = states(&camp, &design_stats::DATASET);
         let h1 = &stepped[&1];
-        assert!(h1.table.rows().iter().any(|r| r.key.as_str().starts_with(&format!("KQB#1/{CANNON}/"))), "remapped creator moves Cannon stats under slot 1");
-        assert!(!h1.table.rows().iter().any(|r| r.key.as_str().starts_with(&format!("KQA#0/{CANNON}/"))), "old slot 0 rows for Cannon are gone");
+        assert!(h1.table.rows().iter().any(|r| r.key.as_str() == format!("KQB#1/{CANNON}")), "remapped creator moves Cannon stats under slot 1");
+        assert!(!h1.table.rows().iter().any(|r| r.key.as_str() == format!("KQA#0/{CANNON}")), "old slot 0 row for Cannon is gone");
     }
 
     {

@@ -614,6 +614,107 @@ impl Political {
         Ok(provinces.expect("Provinces is read"))
     }
 
+    fn refresh_all(&mut self, mirrors: &Mirrors) {
+        self.provinces.clear();
+        self.keys.clear();
+        self.edges.clear();
+        self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
+        self.fill_changed = true;
+        self.changed = stamp();
+        self.void_hours();
+        let columns = self.columns();
+        let old_links = std::mem::take(&mut self.links);
+        if let Some(links) = mirrors.get(TableId::CountryLinks) {
+            for slot in links.rows() {
+                if let (Some(key), Some(canonical)) = (links.key(slot), links.number(columns.link_slot, slot).value()) {
+                    self.links.insert(key as u32, canonical);
+                }
+            }
+        }
+        let mut changed_raws: HashSet<u32> = HashSet::new();
+        for (&raw, &old_slot) in &old_links {
+            if self.links.get(&raw) != Some(&old_slot) {
+                changed_raws.insert(raw);
+            }
+        }
+        for (&raw, &new_slot) in &self.links {
+            if old_links.get(&raw) != Some(&new_slot) {
+                changed_raws.insert(raw);
+            }
+        }
+        let old_natives = std::mem::take(&mut self.natives);
+        self.native_slot.clear();
+        if let Some(countries) = mirrors.get(TableId::Countries) {
+            for slot in countries.rows() {
+                if let (Some(key), Some(canonical)) = (countries.key(slot), countries.number(columns.country_slot, slot).value()) {
+                    self.natives.insert((canonical, key as u32));
+                    self.native_slot.insert(key as u32, canonical);
+                }
+            }
+        }
+        let mut changed_slots: HashSet<u32> = HashSet::new();
+        for &(slot, native) in &old_natives {
+            if !self.natives.contains(&(slot, native)) {
+                changed_slots.insert(slot);
+            }
+        }
+        for &(slot, native) in &self.natives {
+            if !old_natives.contains(&(slot, native)) {
+                changed_slots.insert(slot);
+            }
+        }
+        self.beyond.clear();
+        let mut next_rows: Vec<Option<Row>> = vec![None; self.count];
+        if let Some(provinces) = mirrors.get(TableId::Provinces) {
+            let max = self.content.max_defined;
+            for slot in provinces.rows() {
+                let Some(key) = provinces.key(slot) else { continue };
+                let id = key as u32;
+                if id > max {
+                    self.beyond.insert(id);
+                }
+                if (id as usize) < next_rows.len() {
+                    next_rows[id as usize] = Some(Row {
+                        state: provinces.number(columns.province_state, slot).value(),
+                        owner: provinces.number(columns.province_owner, slot).value(),
+                        controller: provinces.number(columns.province_controller, slot).value(),
+                    });
+                }
+            }
+        }
+        self.resize();
+        for id in 0..self.count {
+            let pid = id as u32;
+            let row = next_rows[id];
+            let held = self.recorded[id];
+            let slot_dirty = !changed_slots.is_empty() && {
+                let old_c = self.country_of[id];
+                let old_o = self.owner_of[id];
+                (old_c != 0 && changed_slots.contains(&(old_c - 1)))
+                    || (old_o != 0 && changed_slots.contains(&(old_o - 1)))
+                    || row.is_some_and(|r| {
+                        r.owner.and_then(|o| self.links.get(&o)).is_some_and(|s| changed_slots.contains(s))
+                            || r.controller.and_then(|c| self.links.get(&c)).is_some_and(|s| changed_slots.contains(s))
+                    })
+            };
+            let raw_dirty = !changed_raws.is_empty() && {
+                let raws = self.raws[id];
+                (raws[0] != 0 && changed_raws.contains(&raws[0]))
+                    || (raws[1] != 0 && changed_raws.contains(&raws[1]))
+                    || row.is_some_and(|r| {
+                        r.owner.is_some_and(|o| o != 0 && changed_raws.contains(&o))
+                            || r.controller.is_some_and(|c| c != 0 && changed_raws.contains(&c))
+                    })
+            };
+            if slot_dirty || raw_dirty || held != row || self.errors.contains_key(&pid) {
+                self.paint_from(pid, row);
+            }
+        }
+        self.mark_referenced();
+        self.relations_dirty = true;
+        self.zone_dirty = true;
+    }
+
     fn mark_all(&mut self, mirrors: &Mirrors) {
         self.country_of.clear();
         self.owner_of.clear();
@@ -1300,7 +1401,14 @@ impl Layer for Political {
         }
         self.generation.fetch_add(1, Ordering::AcqRel);
         let marked = self.marked;
-        self.not_recorded = Some("composing".into());
+        if self.not_recorded.is_none() && self.count > 0 && self.classes.is_some() && self.core(mirrors).is_ok() {
+            self.frame += 1;
+            self.refresh_all(mirrors);
+            self.fill_changed = true;
+            self.void_hours();
+        } else {
+            self.not_recorded = Some("composing".into());
+        }
         self.settle_dirty(mirrors);
         self.marked = marked;
         (self.voided_from, self.undated_from, self.zone_first) = (None, None, None);
@@ -1836,8 +1944,9 @@ impl Installs for Installer {
         let mut phases = [0, 0, picked.built_ns, 0];
         let digest_of = self.write(&mut Scene(gpu), picked, through, &mut phases)?;
         let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
+        let elapsed_ns = started.elapsed().as_nanos() as u64;
         self.wrote = Wrote {
-            ns: started.elapsed().as_nanos() as u64,
+            ns: elapsed_ns,
             bytes: written(shader_pipeline::gpu::stats::Count::UploadBytes),
             writes: self.uploads,
             phases,

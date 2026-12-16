@@ -14,6 +14,15 @@ pub enum Shape {
 
 impl Shape {
     pub fn of(layers: &ResolvedLayers, model: &ModelMesh) -> Result<Arc<Self>, String> {
+        if let Some(shape) = &model.pick_shape {
+            return Ok(Arc::new(match &**shape {
+                viewer_models::PickShape::Triangles { positions, indices } => Self::Triangles {
+                    positions: positions.clone(),
+                    indices: indices.clone(),
+                },
+                viewer_models::PickShape::Bounds { min, max } => Self::Bounds { min: *min, max: *max },
+            }));
+        }
         if model.path.is_empty() {
             return Err(format!("unit model {} has no mesh to test", model.name));
         }

@@ -1256,7 +1256,11 @@ impl<'a> FrameRows<'a> {
     fn new(frame: &'a DecodedFrame, cultures: &'a Cultures) -> io::Result<Self> {
         let complete = rows::<tables::SupplyNodes>(frame)?.is_complete()
             && rows::<tables::TrainInventory>(frame)?.is_complete()
-            && rows::<tables::VariantDefinitions>(frame)?.is_complete()
+            && viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+                frame,
+                replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["equipment_token", "creator_link"]),
+            )?
+            .is_complete()
             && rows::<tables::RailEdges>(frame)?.is_complete()
             && rows::<tables::RailCooldowns>(frame)?.is_complete()
             && rows::<tables::ProvinceSupply>(frame)?.is_complete()
@@ -1325,7 +1329,15 @@ impl TrainRows for FrameRows<'_> {
     }
 
     fn variant(&self, id: u64) -> Option<(u32, u32)> {
-        rows::<tables::VariantDefinitions>(self.frame).ok()?.rows().iter().find(|row| row.id == id).map(|row| (row.equipment_token, row.creator_link))
+        viewer_foundation::tables::rows_fields::<tables::VariantDefinitions>(
+            self.frame,
+            replay_data::rows::mask::<replay_data::rows::VariantDefinitionRow>(&["equipment_token", "creator_link"]),
+        )
+        .ok()?
+        .rows()
+        .iter()
+        .find(|row| row.id == id)
+        .map(|row| (row.equipment_token, row.creator_link))
     }
 
     fn token(&self, token: u32) -> Result<String, String> {

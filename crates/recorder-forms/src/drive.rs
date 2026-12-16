@@ -665,6 +665,24 @@ impl Driver {
         Ok(())
     }
 
+    pub(crate) fn identities_changed(&self, from: i32, to: i32) -> bool {
+        self.holder_tables.is_some() && self.identities.changes_in(from.min(to), from.max(to))
+    }
+
+    pub(crate) fn hour_direct(&mut self, hour: i32, direct: &[&dyn dataset::source::DirectTable], folds: &mut [&mut Folding]) {
+        self.holders.gap();
+        let tick = observation_tick();
+        if let Some(map) = self.holder_tables {
+            let at = Hour::direct(hour, direct, &map).projecting_with_masks(&self.holder_fields, &self.holder_field_masks);
+            self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
+        }
+        for ((((fold, map), fields), masks), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.field_masks).zip(&self.lends) {
+            let at = Hour::direct(hour, direct, map).at_tick(tick).projecting_with_masks(fields, masks);
+            let at = if lends { at.lending(&self.holders) } else { at };
+            fold.hour(&at);
+        }
+    }
+
     pub(crate) fn drive_serial<R>(&mut self, hour: i32, first: bool, store: &Store, step: impl FnMut(usize, &Hour<'_>) -> io::Result<()>, extra: impl FnOnce() -> R) -> io::Result<R> {
         self.drive_serial_inner(hour, first, false, store, step, extra)
     }

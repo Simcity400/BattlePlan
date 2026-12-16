@@ -36,18 +36,6 @@ pub fn window_size(element: &native::Element, owner: &str) -> io::Result<[f32; 2
         .map_err(|why| invalid(format!("{owner}: {why}")))
 }
 
-fn window_scale(element: &native::Element) -> f32 {
-    match &element.fields {
-        native::Fields::Container(container) => container.scale,
-        _ => 1.0,
-    }
-}
-
-fn scaled_window_size(element: &native::Element, owner: &str) -> io::Result<[f32; 2]> {
-    let scale = window_scale(element);
-    window_size(element, owner).map(|size| size.map(|side| side * scale))
-}
-
 fn placement(
     root: &native::Element,
     target: &native::Element,
@@ -128,15 +116,14 @@ pub fn child(
     let (order, base, parent) = placement(root, element)?;
     let anchor =
         native_gui::compute_anchor(orientation, native::Orientation::UpperLeft, parent, [0; 2]);
-    let window = window_scale(root);
     Ok(Child {
         sprite: String::from_utf8(sprite.clone())
             .map_err(|why| invalid(format!("{}: {why}", element.path)))?,
         at: [
-            base[0] + window * (position[0] + anchor[0] as f32),
-            base[1] + window * (position[1] + anchor[1] as f32),
+            base[0] + position[0] + anchor[0] as f32,
+            base[1] + position[1] + anchor[1] as f32,
         ],
-        scale: window * scale,
+        scale,
         frame: frame.max(0) as u32,
         rotation,
         centered: element.icon().is_some_and(|icon| icon.center_position),
@@ -156,7 +143,6 @@ pub fn text_child(
             font: None,
             order: u32::MAX,
             at: [0.0; 2],
-            scale: 1.0,
             max_width: 0.0,
             align: text::Align::Left,
             truncate: true,
@@ -171,7 +157,6 @@ pub fn text_child(
         parent,
         [0; 2],
     );
-    let window = window_scale(root);
     Ok(TextChild {
         font: (!text.font.is_empty())
             .then(|| String::from_utf8(text.font.clone()))
@@ -179,10 +164,9 @@ pub fn text_child(
             .map_err(|why| invalid(format!("{}: {why}", element.path)))?,
         order,
         at: [
-            base[0] + window * text.position[0].wrapping_add(anchor[0]) as f32,
-            base[1] + window * text.position[1].wrapping_add(anchor[1]) as f32,
+            base[0] + text.position[0].wrapping_add(anchor[0]) as f32,
+            base[1] + text.position[1].wrapping_add(anchor[1]) as f32,
         ],
-        scale: window,
         max_width: if text.max_width == 0 {
             200.0
         } else {
@@ -210,7 +194,7 @@ pub fn gun_counter(
         return Ok(None);
     };
     Ok(Some(GunCounter {
-        size: scaled_window_size(gun, GUN_WINDOW)?,
+        size: window_size(gun, GUN_WINDOW)?,
         plate: child(gun, Button, "count_bg", GUN_WINDOW, missing)?,
         selected: child(gun, Icon, "count_selected", GUN_WINDOW, missing)?,
         group_marker: child(gun, Icon, "group_marker", GUN_WINDOW, missing)?,
@@ -272,14 +256,13 @@ pub fn ability_grid(
         return Ok(None);
     };
     let (_, _, slot) = native_gui::grid_geometry(element, grid, parent).map_err(invalid)?;
-    let window = window_scale(land);
     Ok(Some(AbilityGrid {
-        at: [base[0] + window * at[0] as f32, base[1] + window * at[1] as f32],
-        slot: slot.map(|value| value as f32 * window),
+        at: [base[0] + at[0] as f32, base[1] + at[1] as f32],
+        slot: slot.map(|value| value as f32),
         order,
-        item_size: window_size(item, ABILITY_WINDOW)?.map(|side| side * window),
-        icon_at: icon.position.map(|value| value * window),
-        scale: icon.scale * window,
+        item_size: window_size(item, ABILITY_WINDOW)?,
+        icon_at: icon.position,
+        scale: icon.scale,
         from_centre,
         centred: icon.center_position,
     }))
@@ -295,14 +278,14 @@ pub fn land_counter(
         .find_instance("unit_counter_hq_x_offset")
         .and_then(native::Element::position_type)
     {
-        Some(offset) => offset.position.map(|value| value as f32 * window_scale(land)),
+        Some(offset) => offset.position.map(|value| value as f32),
         None => {
             missing.push(format!("{LAND_WINDOW}.unit_counter_hq_x_offset"));
             [0.0; 2]
         }
     };
     Ok(LandCounter {
-        size: scaled_window_size(land, LAND_WINDOW)?,
+        size: window_size(land, LAND_WINDOW)?,
         plate: child(land, Button, "count_bg", LAND_WINDOW, missing)?,
         selected: child(land, Icon, "count_selected", LAND_WINDOW, missing)?,
         overlay: child(land, Icon, "counter_overlay", LAND_WINDOW, missing)?,
@@ -350,42 +333,6 @@ mod tests {
         child, column_layout, land_counter, native, text_child, window, zoom_lift,
     };
     use viewer_native_gui::native_windows::MAPICONS_GUI;
-
-    #[test]
-    fn a_scaled_counter_window_scales_every_part_it_draws() {
-        content_reader_script::test_game::enter();
-        let gui = native::read(
-            br#"guiTypes={containerWindowType={name=unit_counter scale=0.5 size={width=80 height=24}
-            iconType={name=flag spriteType=GFX_flag position={x=10 y=4} scale=0.6}
-            iconType={name=hq_badge spriteType=GFX_badge position={x=-20 y=0}}
-            positionType={name=unit_counter_hq_x_offset position={x=-20 y=0}}
-            instantTextboxType={name=count_txt position={x=36 y=6} font=Main_14 maxWidth=20 maxHeight=14}}}"#,
-        );
-        let guis = native::Guis::new(vec![(MAPICONS_GUI.into(), gui)]);
-        let layout = land_counter(&guis, &mut Vec::new()).unwrap();
-        assert_eq!(layout.size, [40.0, 12.0]);
-        assert_eq!((layout.flag.at, layout.flag.scale), ([5.0, 2.0], 0.3));
-        assert_eq!((layout.hq_badge.at, layout.hq_badge.scale), ([-10.0, 0.0], 0.5));
-        assert_eq!(layout.hq_offset, [-10.0, 0.0]);
-        assert_eq!((layout.count.at, layout.count.scale, layout.count.max_width), ([18.0, 3.0], 0.5, 20.0));
-        let abilities = |scale: &str| {
-            let source = format!(
-                r#"guiTypes={{containerWindowType={{name=unit_counter scale={scale} size={{width=80 height=24}}
-                gridBoxType={{name=active_abilities position={{x=56 y=-8}} slotsize={{width=26 height=26}} max_slots_vertical=1 format=UPPER_LEFT}}}}
-                containerWindowType={{name=active_ability_item size={{width=20 height=20}}
-                iconType={{name=active_ability spriteType=GFX_ability position={{x=2 y=4}} scale=0.8}}}}}}"#
-            );
-            let guis = native::Guis::new(vec![(MAPICONS_GUI.into(), native::read(source.as_bytes()))]);
-            let root = window(&guis, LAND_WINDOW).unwrap();
-            ability_grid(&guis, root, &mut Vec::new(), &mut Vec::new()).unwrap().unwrap()
-        };
-        let (whole, half) = (abilities("1"), abilities("0.5"));
-        assert_eq!(half.at, whole.at.map(|value| value * 0.5));
-        assert_eq!(half.slot, whole.slot.map(|value| value * 0.5));
-        assert_eq!(half.item_size, whole.item_size.map(|value| value * 0.5));
-        assert_eq!(half.icon_at, whole.icon_at.map(|value| value * 0.5));
-        assert_eq!(half.scale, whole.scale * 0.5);
-    }
 
     #[test]
     fn counter_action_land_child_loads_its_authored_sprite() {

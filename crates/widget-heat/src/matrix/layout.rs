@@ -357,10 +357,15 @@ fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
     }
 }
 
+#[inline]
+fn decimal_digits(n: u128) -> u32 {
+    n.checked_ilog10().map_or(1, |d| d + 1)
+}
+
 pub fn figure(v: &Value, format: &widget_core::Format, compact: bool, cx: &Ctx<'_>) -> String {
     let short = match (format, v.measured()) {
         (widget_core::Format::Number(n), Some(x)) if n.percent == widget_core::format::Percent::No => {
-            let digits = u32::try_from(x.trunc().unsigned_abs().to_string().len()).unwrap_or(u32::MAX);
+            let digits = decimal_digits(x.trunc().unsigned_abs());
             let keep = u8::try_from(cx.styles.heat_matrix.figure_digits.saturating_sub(digits)).unwrap_or(u8::MAX);
             widget_core::Format::Number(widget_core::NumberFormat { decimals: keep.min(n.decimals), fixed: false, ..n.clone() })
         }
@@ -378,42 +383,140 @@ pub fn rest_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Opti
 }
 
 pub fn margin_text(m: &MatrixModel, i: usize, compact: bool, cx: &Ctx<'_>) -> Option<String> {
-    let rf = facts::row(m, i);
     let mg = m.spec.0.margin.as_ref()?;
-    match (&rf.margin, &rf.cap, &rf.trailing) {
-        (_, _, Some(t)) => Some(t.drawn.clone()),
-        (Some(f), Some(c), None) => Some(format!("{} / {}", figure(f.value(), &mg.format, compact, cx), figure(c.value(), &mg.format, compact, cx))),
-        (Some(f), None, None) => Some(figure(f.value(), &mg.format, compact, cx)),
-        (None, _, None) => None,
+    let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
+    if let Some(text) = base(col::TRAILING).and_then(Cell::text) {
+        if let TextValue::NotApplicable(_) = text {
+            return Some(widget_core::missing::BLANK_VALUE.to_owned());
+        }
+        return Some(facts::name_of(text).drawn);
     }
+    let missing_margin;
+    let margin_val = match base(col::MARGIN).and_then(Cell::value) {
+        Some(v) => v,
+        None => {
+            missing_margin = Value::NotRecorded(widget_core::value::Reason::new(crate::matrix::model::NO_ENTRY).expect("a fixed reason"));
+            &missing_margin
+        }
+    };
+    match base(col::CAP).and_then(Cell::value) {
+        Some(cap) => Some(format!("{} / {}", figure(margin_val, &mg.format, compact, cx), figure(cap, &mg.format, compact, cx))),
+        None => Some(figure(margin_val, &mg.format, compact, cx)),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HeadMeasure {
+    has_art: bool,
+    name_bits: u32,
+    margin_bits: Option<u32>,
+    margin_full_bits: Option<u32>,
+}
+
+fn measure_head(
+    m: &MatrixModel,
+    i: usize,
+    cx: &Ctx<'_>,
+    margin_width_cache: &mut HashMap<String, u32>,
+) -> HeadMeasure {
+    let st = &cx.styles.heat_matrix;
+    let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
+    let has_art = base(col::ART).is_some_and(|c| c.art().is_some());
+    let name_bits = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font)).max(0.0).to_bits();
+    let margin_font = cx.ty(st.margin_font);
+    let margin_bits = margin_text(m, i, true, cx).map(|t| {
+        *margin_width_cache
+            .entry(t)
+            .or_insert_with_key(|k| cx.text.width(k, &margin_font).max(0.0).to_bits())
+    });
+    let margin_full_bits = margin_text(m, i, false, cx).map(|t| {
+        *margin_width_cache
+            .entry(t)
+            .or_insert_with_key(|k| cx.text.width(k, &margin_font).max(0.0).to_bits())
+    });
+    HeadMeasure { has_art, name_bits, margin_bits, margin_full_bits }
 }
 
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
         let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), rests: BTreeMap::new(), rests_full: BTreeMap::new(), rested: 0, art_cols: has_art(&model.columns, |c| c) };
+        let mut margin_cache: HashMap<String, u32> = HashMap::new();
         for i in 0..model.rows.len() {
-            s.row(model, i, true, cx);
+            s.tally.row(model, i, true);
+            let hm = measure_head(model, i, cx, &mut margin_cache);
+            s.add_head_measure(hm);
+            s.rest_cached(model, i, cx, &mut margin_cache);
         }
         s
     }
 
-    fn row(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
-        self.tally.row(m, i, add);
-        self.head(m, i, add, cx);
-        self.rest(m, i, add, cx);
+    fn of_squared(
+        model: &MatrixModel,
+        cx: &Ctx<'_>,
+        heads: &mut HashMap<RowKey, HeadMeasure>,
+        margin_cache: &mut HashMap<String, u32>,
+    ) -> Sums {
+        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), rests: BTreeMap::new(), rests_full: BTreeMap::new(), rested: 0, art_cols: has_art(&model.columns, |c| c) };
+        for i in 0..model.rows.len() {
+            s.tally.row(model, i, true);
+            let key = &model.rows.rows()[i].key;
+            let hm = match heads.get(key) {
+                Some(&cached) => cached,
+                None => {
+                    let measured = measure_head(model, i, cx, margin_cache);
+                    heads.insert(key.clone(), measured);
+                    measured
+                }
+            };
+            s.add_head_measure(hm);
+            s.rest_cached(model, i, cx, margin_cache);
+        }
+        s
+    }
+
+    fn add_head_measure(&mut self, hm: HeadMeasure) {
+        if hm.has_art {
+            self.art_rows += 1;
+        }
+        bump(&mut self.names, hm.name_bits, true);
+        if let Some(b) = hm.margin_bits {
+            bump(&mut self.margins, b, true);
+        }
+        if let Some(b) = hm.margin_full_bits {
+            bump(&mut self.margins_full, b, true);
+        }
+    }
+
+    fn rest_cached(&mut self, m: &MatrixModel, i: usize, cx: &Ctx<'_>, width_cache: &mut HashMap<String, u32>) {
+        let Some(mg) = m.spec.0.margin.as_ref() else { return };
+        let Some(v) = facts::rest_of(m, i) else { return };
+        let font = cx.ty(cx.styles.heat_matrix.margin_font);
+        let t_compact = figure(&v, &mg.format, true, cx);
+        let w_compact = *width_cache
+            .entry(t_compact)
+            .or_insert_with_key(|k| cx.text.width(k, &font).max(0.0).to_bits());
+        bump(&mut self.rests, w_compact, true);
+        if !v.is_zero() {
+            self.rested += 1;
+        }
+        let t_full = figure(&v, &mg.format, false, cx);
+        let w_full = *width_cache
+            .entry(t_full)
+            .or_insert_with_key(|k| cx.text.width(k, &font).max(0.0).to_bits());
+        bump(&mut self.rests_full, w_full, true);
     }
 
     fn rest(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
+        let Some(mg) = m.spec.0.margin.as_ref() else { return };
+        let Some(v) = facts::rest_of(m, i) else { return };
         let font = cx.ty(cx.styles.heat_matrix.margin_font);
-        if let Some((t, shown)) = rest_text(m, i, true, cx) {
-            bump(&mut self.rests, cx.text.width(&t, &font).max(0.0).to_bits(), add);
-            if shown {
-                self.rested = if add { self.rested + 1 } else { self.rested.saturating_sub(1) };
-            }
+        let t_compact = figure(&v, &mg.format, true, cx);
+        bump(&mut self.rests, cx.text.width(&t_compact, &font).max(0.0).to_bits(), add);
+        if !v.is_zero() {
+            self.rested = if add { self.rested + 1 } else { self.rested.saturating_sub(1) };
         }
-        if let Some((t, _)) = rest_text(m, i, false, cx) {
-            bump(&mut self.rests_full, cx.text.width(&t, &font).max(0.0).to_bits(), add);
-        }
+        let t_full = figure(&v, &mg.format, false, cx);
+        bump(&mut self.rests_full, cx.text.width(&t_full, &font).max(0.0).to_bits(), add);
     }
 
     fn head(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
@@ -510,7 +613,28 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
     let all_flagged = flags && !model.rows.is_empty() && (0..model.rows.len()).all(flagged);
     let heads: Vec<(String, bool)> = (0..model.rows.len()).map(|i| (facts::row_head(model, i).name.drawn, flagged(i))).collect();
-    let named_in = |gutter: f32| cx.flag_set(heads.iter().map(|(name, _)| (name.as_str(), fits(gutter - flag_part - st.pad))), st.name_font).named();
+    let max_all_least = if all_flagged && cx.names {
+        let refs: Vec<&str> = heads.iter().map(|(name, _)| name.as_str()).collect();
+        let least = widget_core::ctx::unique_ends(refs.iter().copied());
+        let sample_limit = (cx.styles.frame.label_sample_count as usize).max(1);
+        let mut candidates: Vec<(&str, usize)> = refs
+            .iter()
+            .zip(least)
+            .filter_map(|(&name, end)| (!name.is_empty()).then_some((name, end)))
+            .collect();
+        if candidates.len() > sample_limit {
+            candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            candidates.dedup();
+            candidates.truncate(sample_limit);
+        }
+        candidates
+            .into_iter()
+            .map(|(name, end)| cx.least_width(name, end, st.name_font))
+            .fold(0.0f32, f32::max)
+    } else {
+        0.0
+    };
+    let named_in = |gutter: f32| cx.names && max_all_least <= fits(gutter - flag_part - st.pad);
     let headed = |gutter: f32| if all_flagged && !named_in(gutter) { (st.flag_w + st.head_gap).min(gutter) } else { gutter };
     let minimum = if all_flagged { st.flag_w + st.head_gap } else { name_width(size, cx) };
     let cols = model.columns.len().max(1) as f32;
@@ -542,7 +666,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let grid_y1 = plot.y1.max(grid_y0);
     let lines = model.rows.len() as f32;
     let across = |gutter: f32, margin_w: f32| (fits((plot.x1 - margin_w).max(plot.x0 + gutter) - plot.x0 - gutter) / cols).floor();
-    let roomy_gutter = headed(wanted.min(st.name_grow_width).min(fits(plot.width())).max(gutter));
+    let roomy_raw = wanted.min(st.name_grow_width).min(fits(plot.width())).max(gutter);
+    let roomy_gutter = if (roomy_raw - gutter).abs() <= f32::EPSILON { gutter } else { headed(roomy_raw) };
     let roomy_margin = margin_of(st.cell_grow_max.max(st.margin_max_width));
     let roomy = wide && across(roomy_gutter, roomy_margin.1.0) > st.cell_max;
     let margin = margin_of(st.margin_max_width);
@@ -588,7 +713,11 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         names: {
             let room = fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap);
-            cx.flag_set(heads.iter().filter(|(_, flagged)| *flagged).map(|(name, _)| (name.as_str(), room)), st.name_font)
+            if all_flagged {
+                widget_core::ctx::FlagSet::all(cx.names && max_all_least <= room)
+            } else {
+                cx.flag_set(heads.iter().filter(|(_, flagged)| *flagged).map(|(name, _)| (name.as_str(), room)), st.name_font)
+            }
         },
         column_flag,
         extent_x,
@@ -712,10 +841,17 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
 fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &Ctx<'_>) -> bool {
     let st = &cx.styles.heat_matrix;
     let room = fits(cw - st.cell_gap - st.cell_text_pad);
+    let ramp = m.spec.0.scale.ramp;
+    let format = &m.spec.0.scale.format;
+    let font = cx.ty(st.cell_font);
     (rows.0..rows.1).all(|i| {
-        let cf = facts::cell(m, i, column);
-        match &cf.said {
-            Said::Figure(f) if !cf.own && !cf.empty && f.value().measured().is_some() => cx.text.width(&figure(f.value(), &m.spec.0.scale.format, false, cx), &cx.ty(st.cell_font)) <= room,
+        if m.rows.rows()[i].key.as_str() == column {
+            return true;
+        }
+        match facts::entry_of(m, i, column) {
+            crate::matrix::model::Entry::Value(v) if !(ramp != crate::Ramp::Diverging && v.is_zero()) && v.measured().is_some() => {
+                cx.text.width(&figure(v, format, false, cx), &font) <= room
+            }
             _ => true,
         }
     })
@@ -750,6 +886,7 @@ struct Frame<'a> {
     next: Option<&'a MatrixModel>,
     geo: &'a Geo,
     slots: &'a [(usize, f32)],
+    col_names: &'a [String],
     census: &'a Census,
     next_census: Option<&'a Census>,
     compact: &'a [bool],
@@ -786,7 +923,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
         let (label, said) = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx).map_or((None, None), |(label, said)| (Some(label), Some(said)));
-        let col_name = facts::column_head(m, c).name.drawn;
+        let col_name = &f.col_names[k];
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
         cells.push(PlacedCell { column, rect, look, label, drills, partial, shown, name: format!("{} \u{2192} {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken(), said });
@@ -1093,7 +1230,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_next = p.next;
     }
     let prev_model: Option<&MatrixModel> = if squared_reuse { prev_shown.as_deref() } else { prev_model };
-    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, form, series: &series };
+    let col_names: Vec<String> = slots.iter().map(|&(c, _)| facts::column_head(m, c).name.drawn).collect();
+    let frame = Frame { model: m, next, geo: &geo, slots: &slots, col_names: &col_names, census: &census, next_census: next_census.as_ref(), compact: &compact, form, series: &series };
     let mut visible = Vec::with_capacity(row_slots.len());
     for &(i, y, held) in &row_slots {
         let key = &m.rows.rows()[i].key;
@@ -1202,9 +1340,11 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
         return None;
     }
     let least = cx.styles.heat_matrix.square_least_count as usize;
-    let fit = |n: usize| -> Option<Squared> {
+    let mut head_cache: HashMap<RowKey, HeadMeasure> = HashMap::new();
+    let mut margin_cache: HashMap<String, u32> = HashMap::new();
+    let mut fit = |n: usize| -> Option<Squared> {
         let model = squared(base, n)?;
-        let sums = Sums::of(&model, cx);
+        let sums = Sums::of_squared(&model, cx, &mut head_cache, &mut margin_cache);
         let census = Census { span: whole.span.clone(), ..sums.tally.census(&model.spec.0.scale) };
         let series = legend::categories(&model.spec.0.categories, cx.tokens);
         let legend = Legend { open: state.legend_open, ..legend_of(&model, &census, &series, cx) };
@@ -1212,19 +1352,34 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
         Some(Squared { model, sums, census, legend, geo, placed })
     };
     let start = ((geo.grid.height() / geo.ch).floor() as usize).min((geo.grid.width() / geo.cw).floor() as usize).max(least);
-    let mut n = start;
-    let mut best = fit(n)?;
-    while !whole_in(&best.geo) && n > least {
-        n -= 1;
-        best = fit(n)?;
-    }
-    while whole_in(&best.geo) {
-        match fit(n + 1).filter(|f| whole_in(&f.geo)) {
-            Some(f) => {
-                n += 1;
-                best = f;
+    let mut best = fit(start)?;
+    if !whole_in(&best.geo) && start > least {
+        let mut lo = least;
+        let mut hi = start - 1;
+        let mut found: Option<Squared> = None;
+        while lo <= hi {
+            let mid = lo.midpoint(hi);
+            let candidate = fit(mid)?;
+            if whole_in(&candidate.geo) {
+                found = Some(candidate);
+                lo = mid + 1;
+            } else if mid == least {
+                best = candidate;
+                break;
+            } else {
+                hi = mid - 1;
             }
-            None => break,
+        }
+        if let Some(f) = found {
+            best = f;
+        } else if !whole_in(&best.geo) {
+            best = fit(least)?;
+        }
+    } else if whole_in(&best.geo) {
+        let mut n = start;
+        while let Some(f) = fit(n + 1).filter(|f| whole_in(&f.geo)) {
+            n += 1;
+            best = f;
         }
     }
     Some(best)

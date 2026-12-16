@@ -98,7 +98,7 @@ impl Cursor<'_> {
 
     pub fn standing(&self) -> Standing {
         let store = self.0.journal.store();
-        self.0.readers[0].inputs.inputs().iter().map(|input| of(input.table(), crate::source::Source { input, store })).max_by_key(rank).unwrap_or(Standing::Complete)
+        self.0.readers[0].inputs.inputs().iter().map(|input| of(input.table(), crate::source::Source::Store { input, store })).max_by_key(rank).unwrap_or(Standing::Complete)
     }
 
     pub fn store(&self) -> &Store {
