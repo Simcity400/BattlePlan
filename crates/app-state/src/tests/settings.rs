@@ -52,6 +52,9 @@ fn a_settings_document_holding_dropped_appearance_fields_restores_without_them()
     assert_eq!(restored.0, value);
     let earlier = |stored: &str| serde_json::from_str::<crate::document::Stored<Settings>>(&text.replacen("\"country_colours\":\"Fixed\"", &format!("\"country_colours\":\"{stored}\""), 1)).unwrap().0.appearance.country_colours;
     assert_eq!((earlier("Fixed"), earlier("Raw")), (crate::settings::CountryColours::Adjusted, crate::settings::CountryColours::Raw), "a choice earlier builds saved reads as the choice it was");
+    let before = text.replacen(",\"expanded_align\":\"TopCentre\"", "", 1);
+    assert_ne!(before, text);
+    assert_eq!(serde_json::from_str::<crate::document::Stored<Settings>>(&before).unwrap().0.appearance.expanded_align, crate::settings::ExpandedAlign::TopCentre, "a file saved before the alignment choice expands widgets top centre");
 }
 
 #[test]

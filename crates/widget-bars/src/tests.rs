@@ -1025,8 +1025,13 @@ fn split_names_take_what_they_need_while_the_bars_between_keep_their_least() {
     let m = b.build().unwrap();
     let need = cx.text.width(long, &cx.ty(st.name_font));
     let wide = layout_of(&kit, &m, None, 1600.0, 300.0).geo;
-    assert!(wide.name_w >= need && wide.right_name_w >= need, "both sides show the longest name whole: {} and {} for {need}", wide.name_w, wide.right_name_w);
+    let short = cx.text.width("Nationalist Spain", &cx.ty(st.name_font));
+    assert!(wide.name_w >= need && wide.right_name_w >= short, "each side shows its own names whole: {} and {} for {need} and {short}", wide.name_w, wide.right_name_w);
     assert!(wide.name_w <= (need + st.ordered_name_pad).ceil(), "and no more than they need: {}", wide.name_w);
+    let halves = |g: &crate::layout::Geo| ((g.plot_right - g.plot_left) - (g.right_plot_right - g.right_plot_left)).abs();
+    assert!(halves(&wide) < 0.5, "both bars keep one length, so the two sides share one scale: {wide:?}");
+    let mid = layout_of(&kit, &m, None, 760.0, 200.0).geo;
+    assert!(mid.name_w >= need && mid.right_name_w < need && halves(&mid) < 0.5, "where both sides cannot hold the longest name, the side with the shorter one gives its room to the other, so a long name shows whole and both bars keep one length: {} and {} for {need}", mid.name_w, mid.right_name_w);
     let tile = layout_of(&kit, &m, None, 540.0, 200.0).geo;
     assert!(tile.plot_right - tile.plot_left >= kit.styles.frame.plot_least - 1.0, "in a tile the bars keep their least while the names take the rest: {} beside {}", tile.plot_right - tile.plot_left, tile.name_w);
 }

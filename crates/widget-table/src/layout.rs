@@ -960,9 +960,9 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         state.choices.opened && head + rows <= body.height()
     };
     let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
-        let adds = families.adding(m);
+        let (adds, draws) = (families.adding(m), families.drawing(m));
         let folds = (0..m.len()).filter(|&r| matches!(m.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(false)));
-        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(every || adds[r]))).chain(folds).collect()
+        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or((every && draws[r]) || adds[r]))).chain(folds).collect()
     };
     let defaults = (page || state.choices.opened).then(|| Arc::new(opened(model, &families, &BTreeMap::new(), whole_fits(model, body))));
     let opened_now = defaults.as_ref().map(|defaults| defaults.iter().map(|(key, &open)| (key.clone(), state.open.get(key).copied().unwrap_or(open))).collect::<BTreeMap<RowKey, bool>>());
@@ -1171,7 +1171,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let across = if stacked { 1 } else { pane_count };
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * across as f32 + gutter * (across - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)).stretching(state.choices.opened && across == 1 && fit.cols.iter().any(|c| c.bars && !c.set && !crate::fit::progress(model, c.column))).scrolling(true),
+        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * across as f32 + gutter * (across - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)).stretching(state.choices.opened && across == 1 && fit.cols.iter().any(|c| (c.bars || crate::fit::progress(model, c.column)) && !c.set)).scrolling(true),
     };
     let max_scroll_x = Some(fit.content - fit.room).filter(|over| *over >= 1.0).unwrap_or(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
@@ -2162,11 +2162,27 @@ impl Families {
         let mut adds = vec![false; model.len()];
         for (row, p) in self.parent.iter().enumerate() {
             let Some(p) = *p else { continue };
-            if !adds[p] && self.shown[row] && (crate::model::INFO + 1 + 1..model.columns().len()).any(|column| telling(model, column) && !self.repeats(model, row, column)) {
+            if !adds[p] && self.shown[row] && self.tells(model, row) {
                 adds[p] = true;
             }
         }
         adds
+    }
+
+    fn tells(&self, model: &TableModel, row: usize) -> bool {
+        (crate::model::INFO + 1 + 1..model.columns().len()).any(|column| telling(model, column) && !self.repeats(model, row, column))
+    }
+
+    fn drawing(&self, model: &TableModel) -> Vec<bool> {
+        let named = |row: usize| self.name.is_some_and(|name| !matches!(self.printed[row * self.columns + name].as_str(), "" | crate::facts::NONE));
+        let mut draws = vec![false; model.len()];
+        for (row, p) in self.parent.iter().enumerate() {
+            let Some(p) = *p else { continue };
+            if self.shown[row] && (named(row) || self.tells(model, row)) {
+                draws[p] = true;
+            }
+        }
+        draws
     }
 }
 

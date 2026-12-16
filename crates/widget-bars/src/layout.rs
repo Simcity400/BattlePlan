@@ -1963,16 +1963,33 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             let val = (if narrow { st.split_value_narrow } else { st.split_value }).max((st.split_value_inset + figures + st.split_gap - half).ceil());
             let room = (g.centre - half - val - name_x - st.split_gap).max(0.0);
             let side = label_beside(room, wanted(room), keep.min(f32::midpoint(room, 0.0)));
-            g.name_w = side;
-            g.plot_left = after_name(side, st.split_gap);
-            g.plot_right = (g.centre - half - val).max(g.plot_left);
+            let want = |c: Option<usize>| {
+                let named = rows.iter().copied().filter(|&i| !is_section(t, cols, i)).filter_map(|i| cell(t, i, c).text().and_then(TextValue::text).map(|s| s.as_str()));
+                let widest = widget_core::fit::sample_widest(named, sample, st.name_font, cx);
+                if widest > 0.0 { (widest + st.ordered_name_pad).ceil() } else { 0.0 }
+            };
+            let (mut l, mut r) = (side, side);
+            if side > 0.0 {
+                let (lw, rw) = (want(cols.name), want(cols.opp_name));
+                (l, r) = (lw.min(side), rw.min(side));
+                let spare = side + side - l - r;
+                if lw > l {
+                    l += (lw - l).min(spare);
+                } else if rw > r {
+                    r += (rw - r).min(spare);
+                }
+            }
+            let plot = (room - f32::midpoint(l, r)).max(0.0);
+            g.name_w = l;
+            g.plot_left = after_name(l, st.split_gap);
+            g.plot_right = g.plot_left + plot;
+            g.centre = g.plot_right + val + half;
             g.gutter_left = val;
             g.gutter_right = val;
             g.right_plot_left = g.centre + half + val;
-            g.right_name_w = side;
-            g.right_name_x = right - media_w - media_gap - side;
-            let gap = if side > 0.0 { st.split_gap } else { 0.0 };
-            g.right_plot_right = (g.right_name_x - gap).max(g.right_plot_left);
+            g.right_plot_right = g.right_plot_left + plot;
+            g.right_name_w = r;
+            g.right_name_x = g.right_plot_right + if r > 0.0 { st.split_gap } else { 0.0 };
         }
         Form::StackedPair => {
             let narrow = w < st.stacked_pair_narrow_below;

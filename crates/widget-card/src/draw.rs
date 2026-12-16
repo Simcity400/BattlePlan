@@ -500,7 +500,7 @@ fn bar_only(row: &mut MeterRow) {
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
+    Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named, open: false }
 }
 
 pub fn wrapped_sub_lines(sub: &Formatted, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
@@ -851,7 +851,7 @@ pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::Met
     let beside = |w: f32, gap: f32| if w > 0.0 { w + gap } else { 0.0 };
     let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure;
     let name = geo.meter_widths.name_column(room, cx);
-    Columns { media, pair: own.pair, note: own.note, names: geo.meter_names, ..columns(name, geo.meter_figure, height) }
+    Columns { media, pair: own.pair, note: own.note, names: geo.meter_names, open: geo.notes, ..columns(name, geo.meter_figure, height) }
 }
 
 fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {

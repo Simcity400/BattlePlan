@@ -1521,26 +1521,37 @@ fn run_point(c: &Context<'_, '_>, line: &Line, lane: &RowKey, it: &Item<'_>) -> 
 fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
     let st = &c.cx.styles.timeline;
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
-    let (near, spacing) = (half + half, half + half + st.mark_stroke);
+    let spacing = half + half + st.mark_stroke;
     let per = crate::window::hours_px(c.window, c.geo.plot) as f32;
     let xs: Vec<f32> = points.iter().map(|p| p.at * per).collect();
-    let mut i = 0;
-    while i < xs.len() {
-        let j = i + xs[i..].partition_point(|&x| x - xs[i] < near);
-        let n = j - i;
-        if n > 1 {
-            let mean = xs[i..j].iter().sum::<f32>() / n as f32;
-            let left = mean - f32::midpoint(0.0, spacing * (n - 1) as f32);
-            for (k, p) in points[i..j].iter_mut().enumerate() {
-                let to = left + spacing * k as f32 - xs[i + k];
-                for mark in &mut p.marks {
-                    if let Mark::Diamond { centre, .. } = mark {
-                        centre.x = to;
-                    }
+    let mut groups: Vec<(usize, usize, f32)> = Vec::with_capacity(xs.len());
+    for (k, &x) in xs.iter().enumerate() {
+        let (mut start, mut sum) = (k, x);
+        while let Some(&(from, to, mean)) = groups.last() {
+            let n = (to - from) as f32;
+            let width = |count: usize| spacing * (count - 1) as f32;
+            let centre = sum / (k + 1 - start) as f32;
+            let right = mean + f32::midpoint(0.0, width(to - from));
+            let left = centre - f32::midpoint(0.0, width(k + 1 - start));
+            if left - right >= spacing {
+                break;
+            }
+            groups.pop();
+            sum += mean * n;
+            start = from;
+        }
+        groups.push((start, k + 1, sum / (k + 1 - start) as f32));
+    }
+    for (from, to, mean) in groups.into_iter().filter(|&(from, to, _)| to - from > 1) {
+        let left = mean - f32::midpoint(0.0, spacing * (to - from - 1) as f32);
+        for (k, p) in points[from..to].iter_mut().enumerate() {
+            let to = left + spacing * k as f32 - xs[from + k];
+            for mark in &mut p.marks {
+                if let Mark::Diamond { centre, .. } = mark {
+                    centre.x = to;
                 }
             }
         }
-        i = j.max(i + 1);
     }
 }
 

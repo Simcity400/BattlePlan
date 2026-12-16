@@ -1953,6 +1953,14 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
     let some = fills("some", training.index());
     assert!((filled(&some).width() / track(&some).width() - 0.17).abs() < 0.02, "a progress value is in points, as it prints: 17 fills 17% of the track, never the whole of it");
     assert_eq!(track(&full), Rect::new(track(&most).x0, track(&full).y0, track(&most).x1, track(&full).y1), "every row's track has one length");
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    let open = draw(&kit, &m, None, &opened, body(1600.0, 600.0));
+    let p = open.layout.placed(&RowKey::from("full")).unwrap();
+    let open_track = p.outs.iter().find(|o| o.column == training.index()).unwrap().marks.iter().find_map(|m| match m {
+        Mark::Fill { rect, colour, is_bar: false, .. } if *colour == ground => Some(rect.to),
+        _ => None,
+    }).expect("an expanded track ground");
+    assert!(open_track.width() > 2.0 * track(&full).width() && (open_track.height() - st.track_open_height).abs() < 0.5, "expanded, a progress track takes its column's room at the open thickness, not the tile's short hairline: {open_track:?} against {:?}", track(&full));
     let rule = |key: &str| {
         let p = d.layout.placed(&RowKey::from(key)).unwrap();
         p.outs.iter().find(|o| o.column == net.index()).unwrap().marks.iter().find_map(|m| match m {
@@ -2058,6 +2066,13 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     t.row("a1").label(name, "Older Infantry").value(width, known(18)).parent("a");
     let m = t.build().unwrap().into_model();
     let rows = |d: &Drawn| d.layout.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("b").label(name, "Advisors").value(spent, known(5)).branch();
+    t.row("b1").text(name, TextValue::NotRecorded(reason("The recording holds no name for this item."))).value(spent, known(5)).parent("b");
+    let blank = t.build().unwrap().into_model();
+    assert_eq!(rows(&draw(&kit, &blank, None, &TableState::default(), body(1600.0, 900.0))), 1, "expanded, a group whose only child would draw nothing, its name unrecorded and its figure its parent's, stays shut rather than opening onto an empty band");
     let state = TableState::default();
     let tile = draw(&kit, &m, None, &state, body(400.0, 200.0));
     assert_eq!(rows(&tile), 1, "a tile keeps the group as the view left it");
