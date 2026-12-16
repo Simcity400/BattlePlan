@@ -1553,19 +1553,21 @@ fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
     let (low, high) = (base + half, base + width - half);
     let seen = xs.partition_point(|&x| x < base)..xs.partition_point(|&x| x <= base + width);
     let shown = &mut at[seen];
+    let gaps = shown.len().saturating_sub(1) as f32;
+    let step = if gaps > 0.0 { spacing.min(((width - half - half) / gaps).max(0.0)) } else { spacing };
     if let (Some(&first), Some(&last)) = (shown.first(), shown.last())
-        && spacing * (shown.len() - 1) as f32 + half + half <= width
-        && (first < low || last > high)
+        && width >= half + half
+        && (first < low || last > high || step < spacing)
     {
         let mut floor = low;
         for x in shown.iter_mut() {
             *x = x.max(floor);
-            floor = *x + spacing;
+            floor = *x + step;
         }
         let mut ceiling = high;
         for x in shown.iter_mut().rev() {
             *x = x.min(ceiling);
-            ceiling = *x - spacing;
+            ceiling = *x - step;
         }
     }
     for (k, p) in points.iter_mut().enumerate() {
