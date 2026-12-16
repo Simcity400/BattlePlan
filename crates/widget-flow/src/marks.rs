@@ -42,8 +42,8 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within:
         let k = key.child(n);
         let ease = within.filter(|_| follow.is_none());
         match m {
-            Mark::Rect { rect, radius, ink } => eased(out, ease.map(|w| phased(Eased::rect(k.child("eased"), w, *rect), *ink)), &mut |out| out.b.rect(k, *rect, &RectStyle::fill(*ink).grained().radius(*radius))),
-            Mark::Band { x, edges, curvature, ink } => eased(out, ease.map(|w| phased(Eased::band(k.child("eased"), w, *edges), *ink)), &mut |out| out.b.band(k, *x, *edges, &BandStyle::grained(*ink).curvature(*curvature))),
+            Mark::Rect { rect, radius, ink } => eased(out, ease.map(|w| phased(Eased::rect(k.child("eased"), w, *rect), *ink)), &mut |out| out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius))),
+            Mark::Band { x, edges, curvature, ink } => eased(out, ease.map(|w| phased(Eased::band(k.child("eased"), w, *edges), *ink)), &mut |out| out.b.band(k, *x, *edges, &BandStyle::solid(*ink).curvature(*curvature))),
             Mark::Stripes { x, edges, curvature } => eased(out, ease.map(|w| Eased::band(k.child("eased"), w, *edges)), &mut |out| out.b.band(k, *x, *edges, &BandStyle::hatch(widget_core::paint::stripes(cx, 0.0)).curvature(*curvature))),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),

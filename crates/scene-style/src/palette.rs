@@ -53,6 +53,10 @@ impl Palette {
         Self { slots }
     }
 
+    pub fn saturated(&self, scale: f32) -> Self {
+        Self { slots: self.slots.iter().map(|slot| Colour::new(slot.srgb.with_chroma(scale), slot.alpha)).collect() }
+    }
+
     pub fn len(&self) -> usize {
         self.slots.len()
     }
@@ -104,6 +108,11 @@ impl Ramp {
     pub(crate) fn new(steps: &[Srgb8]) -> Self {
         assert!(steps.len() >= 2, "a ramp has at least two steps");
         Self { steps: steps.iter().copied().map(Colour::opaque).collect(), lab: steps.iter().copied().map(Srgb8::oklab).collect() }
+    }
+
+    pub fn saturated(&self, scale: f32) -> Self {
+        let steps: Vec<Srgb8> = self.steps.iter().map(|step| step.srgb.with_chroma(scale)).collect();
+        Self::new(&steps)
     }
 
     pub fn steps(&self) -> &[Colour] {

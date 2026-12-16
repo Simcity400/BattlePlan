@@ -46,6 +46,24 @@ impl Srgb8 {
         Oklch { h: hue.h, ..own }.srgb()
     }
 
+    pub fn with_chroma(self, scale: f32) -> Self {
+        if scale == 1.0 {
+            return self;
+        }
+        let lch = self.oklch();
+        let fits = |c: f64| Oklch { c, ..lch }.lab().linear().iter().all(|v| (-1e-4..=1.0 + 1e-4).contains(v));
+        let wanted = lch.c * f64::from(scale.max(0.0));
+        if fits(wanted) {
+            return Oklch { c: wanted, ..lch }.srgb();
+        }
+        let (mut low, mut high) = (if wanted > lch.c { lch.c } else { 0.0 }, wanted);
+        for _ in 0..24 {
+            let mid = (low + high) / 2.0;
+            if fits(mid) { low = mid } else { high = mid }
+        }
+        Oklch { c: low, ..lch }.srgb()
+    }
+
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }

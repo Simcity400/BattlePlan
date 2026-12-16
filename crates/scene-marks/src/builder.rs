@@ -193,7 +193,6 @@ pub struct RectStyle {
     pub stroke: Option<Stroke>,
     pub radius: f32,
     pub corners: Corners,
-    pub grain: bool,
 }
 
 impl RectStyle {
@@ -202,11 +201,7 @@ impl RectStyle {
     }
 
     pub fn paint(fill: Paint) -> Self {
-        Self { fill, stroke: None, radius: 0.0, corners: Corners::ROUND, grain: false }
-    }
-
-    pub fn grained(self) -> Self {
-        Self { grain: true, ..self }
+        Self { fill, stroke: None, radius: 0.0, corners: Corners::ROUND }
     }
 
     pub fn radius(self, radius: f32) -> Self {
@@ -234,7 +229,6 @@ pub struct Area {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum AreaPaint {
     Solid(Color),
-    Grained(Color),
     Gradient { top: Color, bottom: Color, y_top: f32, y_bottom: f32 },
 }
 
@@ -304,7 +298,6 @@ pub fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum BandPaint {
     Solid(Color),
-    Grained(Color),
     Hatch(Hatch),
 }
 
@@ -318,10 +311,6 @@ pub struct BandStyle {
 impl BandStyle {
     pub fn solid(color: Color) -> Self {
         Self { paint: BandPaint::Solid(color), curvature: 0.0, tiled: false }
-    }
-
-    pub fn grained(color: Color) -> Self {
-        Self { paint: BandPaint::Grained(color), curvature: 0.0, tiled: false }
     }
 
     pub fn hatch(hatch: Hatch) -> Self {
@@ -1401,9 +1390,6 @@ impl SceneBuilder {
         let (a, f, two) = Self::two(t.to.to_array(), t.from.to_array());
         let stroke = style.stroke.unwrap_or(Stroke { width: 0.0, color: Color::TRANSPARENT });
         let mut r = Record { a, f, kind: kind::RECT, flags: two | style.corners.0, ..Record::default() };
-        if style.grain {
-            r.flags |= flag::GRAIN;
-        }
         r.b = [style.radius, stroke.width, 0.0, 0.0];
         match style.fill {
             Paint::Solid(c) => {
@@ -1564,12 +1550,9 @@ impl SceneBuilder {
         let (a, f, two) = Self::two(arr(t.to), arr(t.from));
         let mut r = Record { a, f, kind: kind::TRAPEZOID, flags: two | extra, ..Record::default() };
         match *paint {
-            AreaPaint::Solid(c) | AreaPaint::Grained(c) => {
+            AreaPaint::Solid(c) => {
                 r.color = c.0;
                 r.b = [t.to.bottom, 0.0, 0.0, 0.0];
-                if matches!(paint, AreaPaint::Grained(_)) {
-                    r.flags |= flag::GRAIN;
-                }
             }
             AreaPaint::Gradient { top, bottom, y_top, y_bottom } => {
                 r.color = top.0;
@@ -1600,10 +1583,6 @@ impl SceneBuilder {
         r.b = [x.0, x.1, style.curvature.max(0.0), 0.0];
         match style.paint {
             BandPaint::Solid(c) => r.color = c.0,
-            BandPaint::Grained(c) => {
-                r.color = c.0;
-                r.flags |= flag::GRAIN;
-            }
             BandPaint::Hatch(h) => {
                 r.color = h.line.0;
                 r.color2 = h.ground.0;
@@ -1617,13 +1596,6 @@ impl SceneBuilder {
     pub fn sector(&mut self, key: Key, center: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>, gap: f32, color: Color) {
         self.begin(key);
         self.push(Self::sector_record(center, radii, angles.into(), gap, color));
-    }
-
-    pub fn grained_sector(&mut self, key: Key, center: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>, gap: f32, color: Color) {
-        self.begin(key);
-        let mut record = Self::sector_record(center, radii, angles.into(), gap, color);
-        record.flags |= flag::GRAIN;
-        self.push(record);
     }
 
     fn sector_record(center: Point, radii: (f32, f32), t: Tween<(f32, f32)>, gap: f32, color: Color) -> Record {

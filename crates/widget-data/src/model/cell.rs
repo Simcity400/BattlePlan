@@ -59,10 +59,12 @@ impl Paint {
 }
 
 pub fn floored(c: Color, tokens: &scene_style::Tokens) -> Color {
-    if tokens.appearance.raw_recorded {
-        return c;
-    }
-    let srgb = tokens.marks.floored(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
+    shown_on(c, &tokens.marks, &tokens.appearance)
+}
+
+pub fn shown_on(c: Color, marks: &scene_style::MarkGround, appearance: &scene_style::Appearance) -> Color {
+    let vivid = scene_style::Srgb8::new(c.r(), c.g(), c.b()).with_chroma(appearance.saturation);
+    let srgb = if appearance.raw_recorded { vivid } else { marks.floored(vivid) };
     Color::rgba(srgb.r, srgb.g, srgb.b, c.a())
 }
 

@@ -32,6 +32,7 @@ pub struct Appearance {
     pub smooth_numbers: bool,
     pub raw_recorded: bool,
     pub centred: bool,
+    pub saturation: f32,
 }
 
 impl Appearance {
@@ -39,6 +40,7 @@ impl Appearance {
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
     pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
     pub const OPACITY: RangeInclusive<u8> = 50..=100;
+    pub const SATURATION: RangeInclusive<f32> = 0.5..=2.0;
 
     pub fn reference() -> Self {
         crate::live::get().map_or(Self::REFERENCE, |live| live.appearance)
@@ -57,6 +59,7 @@ impl Appearance {
             smooth_numbers: true,
             raw_recorded: false,
             centred: true,
+            saturation: 1.0,
         }
     }
 
@@ -69,6 +72,7 @@ impl Appearance {
             chrome_glass: within(self.chrome_glass, CHROME_GLASS_SETTING.reference, Self::CHROME_GLASS),
             opacity: self.opacity.map(|value| value.clamp(*Self::OPACITY.start(), *Self::OPACITY.end())),
             corners: self.corners.within(),
+            saturation: within(self.saturation, 1.0, Self::SATURATION),
             ..*self
         }
     }

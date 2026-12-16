@@ -382,6 +382,11 @@ impl Theme {
         self
     }
 
+    pub fn with_saturation(mut self, saturation: f32) -> Self {
+        self.appearance.saturation = saturation;
+        self
+    }
+
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints
     }

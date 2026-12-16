@@ -23,12 +23,10 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
     match m {
         Mark::Band { rect, role } => band(out, key, *rect, *role, cx),
         Mark::Fill { rect, colour, radius, is_bar } => {
-            let mut style = RectStyle::fill(*colour).radius(*radius);
             if *is_bar {
                 out.eased(Eased::rect(key.child("eased"), within, *rect));
-                style = style.grained();
             }
-            out.b.rect(key, *rect, &style);
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius));
             if *is_bar {
                 out.b.select_slot(within);
             }

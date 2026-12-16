@@ -56,7 +56,7 @@ impl Partner {
     fn of(mode: Mode, appearance: &Appearance) -> Self {
         let theme = Theme::built_in(mode.other());
         let colour = appearance.panels.applied(theme.colour());
-        Self { series: theme.series().clone(), marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)) }
+        Self { series: theme.series().saturated(appearance.saturation), marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)) }
     }
 }
 
@@ -121,9 +121,9 @@ impl Tokens {
             mode: theme.mode(),
             scale,
             colour,
-            series: theme.series().clone(),
-            sequential: theme.sequential().clone(),
-            diverging: theme.diverging().clone(),
+            series: theme.series().saturated(appearance.saturation),
+            sequential: theme.sequential().saturated(appearance.saturation),
+            diverging: theme.diverging().saturated(appearance.saturation),
             type_scale: Typography::default().apply(&TypeScale::at(scale)),
             type_min_size: scale.px(type_min_size()),
             typography: Typography::default(),

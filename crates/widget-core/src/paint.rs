@@ -701,6 +701,11 @@ mod tests {
         let raw = Tokens::resolve(&Theme::built_in(Mode::Dark).clone().with_raw_recorded(true), Scale::ONE);
         assert_ne!(Paint::Recorded(grey).resolve(&dark), grey, "adjusted, a dark grey is lifted on the dark theme");
         assert_eq!(Paint::Recorded(grey).resolve(&raw), grey, "raw, every recorded colour is drawn exactly as the game recorded it");
+        let soviet = scene_marks::Color::rgba(0x7d, 0x0d, 0x18, 0xff);
+        let vivid = Tokens::resolve(&Theme::built_in(Mode::Dark).clone().with_saturation(1.2), Scale::ONE);
+        let drawn = Paint::Recorded(soviet).resolve(&vivid);
+        let at = vivid.marks.contrast(Srgb8::new(drawn.r(), drawn.g(), drawn.b()));
+        assert!(at >= scene_style::mark_floor(), "saturated before the floor, a deep red still clears it: {drawn:?} at {at:.3}");
     }
 
     #[test]

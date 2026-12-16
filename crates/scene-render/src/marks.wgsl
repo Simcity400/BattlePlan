@@ -481,14 +481,6 @@ fn noise(p: vec2f, seed: u32) -> f32 {
     return f32(h & 0xffffu) / 65535.0;
 }
 
-fn data_fill(colour: vec4f, pixel: vec2f, flags: u32) -> vec4f {
-    if ((flags & 4u) == 0u) {
-        return premul(colour);
-    }
-    let grain = (noise(pixel, 3u) - 0.5) * (12.0 / 255.0);
-    return premul(vec4f(saturate(colour.rgb + vec3f(grain)), colour.a));
-}
-
 fn inside(px: vec2f, r: vec4f) -> bool {
     return px.x >= r.x && px.y >= r.y && px.x < r.z && px.y < r.w;
 }
@@ -651,9 +643,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 }
                 return mix(premul(i.c0), premul(i.c1), clamp(along, 0.0, 1.0)) * cov;
             }
-            let size = i.g0.zw - i.g0.xy;
-            let grained = min(size.x, size.y) > 2.0;
-            var col = data_fill(fill, i.pos.xy, select(0u, flags, grained));
+            var col = premul(fill);
             if (i.g2.y > 0.0) {
                 let inner = clamp(0.5 - (d + i.g2.y), 0.0, 1.0);
                 col = mix(premul(i.c1), col, inner);
@@ -735,7 +725,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 cx = select(0.0, 1.0, i.pos.x >= min(x0, x1) && i.pos.x < max(x0, x1));
             }
             let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * cx;
-            var col = data_fill(i.c0, i.pos.xy, flags);
+            var col = premul(i.c0);
             if ((flags & 2u) != 0u) {
                 let g = clamp((i.px.y - i.g1.y) / select(i.g1.z - i.g1.y, 1e-3, abs(i.g1.z - i.g1.y) < 1e-3), 0.0, 1.0);
                 col = mix(premul(i.c0), premul(i.c1), g);
@@ -776,7 +766,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 let col = over(premul(i.c0) * line, premul(i.c1));
                 return col * cov * i.g1.w;
             }
-            return data_fill(i.c0, i.pos.xy, flags) * cov;
+            return premul(i.c0) * cov;
         }
         case 5u: {
             let v = i.px - i.g0.xy;
@@ -790,7 +780,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let gap = i.g1.z * 0.5;
             let d = max(dr, (abs(da) - half) * r + gap);
             let cov = clamp(0.5 - d, 0.0, 1.0) * select(1.0, 0.0, half <= 0.0);
-            return data_fill(i.c0, i.pos.xy, flags) * cov;
+            return premul(i.c0) * cov;
         }
         case 6u: {
             let d = rect_sd(i.px, i.g0, i.g2.z, 0u);

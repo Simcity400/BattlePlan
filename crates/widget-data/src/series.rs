@@ -106,7 +106,8 @@ impl<'t> SeriesColours<'t> {
         self.recorded.dedup();
         for c in std::mem::take(&mut self.recorded) {
             let drawn = crate::model::cell::floored(c, self.tokens);
-            let drawn = (Srgb8::new(drawn.r(), drawn.g(), drawn.b()), self.tokens.partner.marks.floored(Srgb8::new(c.r(), c.g(), c.b())));
+            let partner = crate::model::cell::shown_on(c, &self.tokens.partner.marks, &self.tokens.appearance);
+            let drawn = (Srgb8::new(drawn.r(), drawn.g(), drawn.b()), Srgb8::new(partner.r(), partner.g(), partner.b()));
             if !self.fixed.contains(&drawn) {
                 self.fixed.push(drawn);
             }

@@ -2597,7 +2597,7 @@ fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_val
     let resolved = |settings: &Settings| app_shell::style::styled(&app_shell::style::theme(settings, Mode::Dark).unwrap(), 1.0).unwrap().tokens;
     let defaults = Settings::default();
     let plain = resolved(&defaults);
-    assert_eq!(plain, Tokens::resolve(Theme::dark(), Scale::ONE), "the default settings resolve today's tokens");
+    assert_eq!(plain, Tokens::resolve(&Theme::dark().clone().with_saturation(defaults.appearance.saturation()), Scale::ONE), "the default settings resolve today's tokens at the default colour saturation");
 
     let mut glassy = app_state::look::built_in_theme(app_state::look::reference());
     glassy.id = "theme-1".into();

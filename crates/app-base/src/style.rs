@@ -152,6 +152,7 @@ pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
 
 fn chosen_by(theme: Theme, settings: &Settings) -> Theme {
     theme.with_smooth_numbers(settings.appearance.smooth_numbers).with_raw_recorded(settings.appearance.country_colours == app_state::settings::CountryColours::Raw).with_centred(settings.appearance.expanded_align == app_state::settings::ExpandedAlign::TopCentre)
+        .with_saturation(settings.appearance.saturation())
 }
 
 pub fn built_in(settings: &Settings, mode: Mode) -> Theme {
