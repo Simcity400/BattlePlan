@@ -128,6 +128,14 @@ impl Upload {
         self.windows[at]
     }
 
+    pub(super) fn matches_env(&self, size: [u32; 2], scale: f32, artwork: Option<u64>) -> bool {
+        self.size == size && self.scale == scale.to_bits() && self.artwork == artwork
+    }
+
+    pub(super) fn windows_slice(&self) -> &[super::BatchWindow] {
+        &self.windows
+    }
+
     pub(super) fn matches_in_order(
         &self,
         batch: &Batch,

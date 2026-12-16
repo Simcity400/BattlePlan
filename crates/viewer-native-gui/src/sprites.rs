@@ -935,6 +935,8 @@ pub struct SpritePass {
     retained: Option<retained::Upload>,
     retained_valid: bool,
     prepared_packets: Vec<Option<shader_pipeline::gpu::batch::Data>>,
+    prepared_meta: Vec<(Option<Present>, Option<Zoom>)>,
+    prepared_lazy_version: u64,
     retained_diagnostics: content_reader_layers::content::diagnostics::Diagnostics,
     packets: packets::Cache,
     packet_views: Vec<(u32, View)>,
@@ -1193,6 +1195,8 @@ impl SpritePass {
             retained: None,
             retained_valid: false,
             prepared_packets: Vec::new(),
+            prepared_meta: Vec::new(),
+            prepared_lazy_version: 0,
             retained_diagnostics: Default::default(),
             packets: Default::default(),
             packet_views: Vec::new(),
@@ -1580,6 +1584,7 @@ impl SpritePass {
             self.retained_diagnostics.credit();
             if reordered {
                 self.prepared_packets.clear();
+                self.prepared_meta.clear();
                 if let Some(retained) = self.retained.as_mut() {
                     retained.update(batch, &self.scratch.order, size, ui_scale, self.synced);
                 }
@@ -1589,7 +1594,57 @@ impl SpritePass {
             self.logged.clear();
             uploads.reset();
             let before = uploads.written_bytes();
-            let su_inner = self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, already_sorted);
+            let reused = if keeps.is_none()
+                && current
+                && !self.recording
+                && self.lazy.version() == self.prepared_lazy_version
+                && self.prepared_packets.len() == self.prepared_meta.len()
+                && !self.prepared_packets.is_empty()
+                && self
+                    .retained
+                    .as_ref()
+                    .is_some_and(|retained| retained.matches_env(size, ui_scale, self.synced))
+            {
+                let prev_windows = self
+                    .retained
+                    .as_ref()
+                    .expect("checked retained")
+                    .windows_slice();
+                let mut by_key: HashMap<(WindowKey, WindowStamp), (u32, u32, [i32; 2])> =
+                    HashMap::with_capacity(prev_windows.len());
+                for w in prev_windows {
+                    by_key.insert((w.key, w.stamp), (w.first, w.count, w.shift));
+                }
+                let mut out: Vec<Option<(shader_pipeline::gpu::batch::Data, bool)>> =
+                    vec![None; batch.quads.len()];
+                let mut any = false;
+                for now in batch.windows() {
+                    if let Some(&(prev_first, prev_count, prev_shift)) =
+                        by_key.get(&(now.key, now.stamp))
+                        && prev_count == now.count
+                    {
+                        let shifted = now.shift != prev_shift;
+                        for i in 0..now.count as usize {
+                            let pi = prev_first as usize + i;
+                            let ni = now.first as usize + i;
+                            if pi < self.prepared_packets.len() && ni < batch.quads.len() {
+                                let q = &batch.quads[ni];
+                                if q.present.is_none_or(|p| p.alpha >= OPAQUE)
+                                    && self.prepared_meta[pi] == (q.present, q.zoom)
+                                    && let Some(data) = self.prepared_packets[pi].take()
+                                {
+                                    out[ni] = Some((data, shifted));
+                                    any = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                any.then_some(out)
+            } else {
+                None
+            };
+            let su_inner = self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, reused, already_sorted);
             self.note_waiting(arena);
             let su_tf = prof_su.then(std::time::Instant::now);
             uploads.flush(queue);
@@ -1670,7 +1725,7 @@ impl SpritePass {
         self.waited = false;
         self.logged.clear();
         arena.reset();
-        let _ = self.upload_changed(device, queue, arena, batch, size, ui_scale, None, false);
+        let _ = self.upload_changed(device, queue, arena, batch, size, ui_scale, None, None, false);
         self.note_waiting(arena);
         arena.flush(queue);
         resident::check(&held, &self.resident, self.written);
@@ -1720,6 +1775,7 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
         keeps: Option<Vec<bool>>,
+        mut reused: Option<Vec<Option<(shader_pipeline::gpu::batch::Data, bool)>>>,
         already_sorted: bool,
     ) -> [f64; 4] {
         if keeps.is_none() {
@@ -1739,6 +1795,31 @@ impl SpritePass {
             for bake in &mut self.bakes {
                 bake.used = false;
             }
+            if let Some(reused_slots) = reused.as_deref() {
+                let revision = self.lazy.version();
+                for (ni, slot) in reused_slots.iter().enumerate() {
+                    if slot.is_some()
+                        && let Some(bake) = batch.quads[ni]
+                            .exact
+                            .as_ref()
+                            .and_then(|e| e.native.as_ref())
+                            .and_then(|n| n.bake.as_ref())
+                    {
+                        let hash = bake_fingerprint(bake);
+                        if let Some(indices) = self.bake_index.get(&(revision, hash)) {
+                            for &idx in indices {
+                                let cached = &mut self.bakes[idx];
+                                if cached.revision == revision
+                                    && (Arc::ptr_eq(&cached.source, bake) || cached.source == *bake)
+                                {
+                                    cached.used = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         self.native_refusals.clear();
         self.native.refused.clear();
@@ -1750,6 +1831,7 @@ impl SpritePass {
         self.count = 0;
         if batch.is_empty() || size[0] == 0 || size[1] == 0 {
             self.prepared_packets.clear();
+            self.prepared_meta.clear();
             self.bakes.clear();
             self.bake_index.clear();
             self.array_views.finish();
@@ -1938,7 +2020,7 @@ impl SpritePass {
                     target,
                     ui_scale,
                     (&mut frame, &mut pages),
-                    (keeping, &mut prepared),
+                    (keeping, reused.as_deref_mut(), &mut prepared),
                 );
             }
         }
@@ -1961,7 +2043,7 @@ impl SpritePass {
                 Target::Frame,
                 ui_scale,
                 (&mut frame, &mut pages),
-                (keeping, &mut prepared),
+                (keeping, reused.as_deref_mut(), &mut prepared),
             );
         }
         self.window = None;
@@ -1989,6 +2071,8 @@ impl SpritePass {
         }
         let batching = viewer_runtime::profiling::span("sprite_batch");
         self.prepared_packets = prepared;
+        self.prepared_meta = batch.quads.iter().map(|q| (q.present, q.zoom)).collect();
+        self.prepared_lazy_version = self.lazy.version();
         self.runs = batch_runs(
             std::mem::take(&mut self.runs),
             &mut self.native_packets,
@@ -2086,8 +2170,9 @@ impl SpritePass {
         target: Target,
         ui_scale: f32,
         (frame, pages): (&mut Vec<Vertex>, &mut Vec<Vertex>),
-        (keeping, prepared_packets): (
+        (keeping, reused_packets, prepared_packets): (
             Option<&[bool]>,
+            Option<&mut [Option<(shader_pipeline::gpu::batch::Data, bool)>]>,
             &mut [Option<shader_pipeline::gpu::batch::Data>],
         ),
     ) {
@@ -2115,15 +2200,26 @@ impl SpritePass {
             let clip = (!placement.is_identity()).then(|| placement.clip());
             use shader_pipeline::gpu::stats::{Count, add};
             add(Count::GuiHanded, 1);
-            let kept = keeping.and_then(|stands| {
-                let held = prepared_packets[index].as_mut()?;
-                if stands[index] {
-                    let viewport = super::native_shader::draw::gui_viewport(size, ui_scale);
-                    let constants = buffer_zero(native, viewport, clip);
-                    held.rebound(&*TRANSFORM_BINDINGS, bytemuck::cast_slice(&constants));
-                }
-                Some(held.clone())
-            });
+            let kept = keeping
+                .and_then(|stands| {
+                    let held = prepared_packets[index].as_mut()?;
+                    if stands[index] {
+                        let viewport = super::native_shader::draw::gui_viewport(size, ui_scale);
+                        let constants = buffer_zero(native, viewport, clip);
+                        held.rebound(&*TRANSFORM_BINDINGS, bytemuck::cast_slice(&constants));
+                    }
+                    Some(held.clone())
+                })
+                .or_else(|| {
+                    let (mut data, shifted) = reused_packets.and_then(|r| r[index].take())?;
+                    if shifted {
+                        let viewport = super::native_shader::draw::gui_viewport(size, ui_scale);
+                        let constants = buffer_zero(native, viewport, clip);
+                        data.rebound(&*TRANSFORM_BINDINGS, bytemuck::cast_slice(&constants));
+                    }
+                    prepared_packets[index] = Some(data.clone());
+                    Some(data)
+                });
             let prepared = match kept {
                 Some(data) => Ok(shader_pipeline::gpu::batch::Packet::Batched(data)),
                 None => {

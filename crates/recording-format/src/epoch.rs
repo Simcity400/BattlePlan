@@ -435,6 +435,10 @@ impl Prior {
         self.numbers.clear();
         self.numbers.reserve(keys);
         self.states.clear();
+        if self.kind == ColumnKind::Bytes {
+            self.spans.reserve(keys);
+            self.heap.reserve(bytes.remaining());
+        }
         let mut planes = false;
         for chunk in 0..chunks {
             let length = lengths.count()?;

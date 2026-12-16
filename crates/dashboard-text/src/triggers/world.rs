@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, OnceLock, PoisonError},
 };
 
 use content_reader_key_names::{characters::{LeaderTemplate, ScientistVisibilityTemplate}, country_tags::TagIndex, tag_aliases::TagAliases, unit_leader::Traits};

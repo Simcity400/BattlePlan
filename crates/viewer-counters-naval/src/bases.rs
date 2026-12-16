@@ -620,12 +620,6 @@ struct BuildingLookup<'a> {
 }
 
 impl BuildingLookup<'_> {
-    fn groups(&self) -> impl Iterator<Item = (u32, &[BuildingRow])> {
-        self.rows
-            .chunk_by(|a, b| a.location == b.location)
-            .map(|rows| (rows[0].location, rows))
-    }
-
     fn get(&self, province: u32) -> &[BuildingRow] {
         let begin = self.rows.partition_point(|row| row.location < province);
         let end = begin + self.rows[begin..].partition_point(|row| row.location == province);
