@@ -2434,7 +2434,12 @@ mod tests {
         assert_eq!(played.layers.read("common/kept.txt").unwrap(), b"vanilla kept", "a file the layer does not carry reads through it");
         let refused = played.layers.read("common/utility.txt").unwrap_err().to_string();
         assert!(refused.contains("utility") && refused.contains("did not prove"), "{refused}");
-        assert!(played.layers.effective_paths().is_ok(), "a listing keeps the proven layers");
+        let listed: Vec<&[u8]> = played.layers.effective_paths().unwrap().map(|(path, _)| path).collect();
+        assert!(listed.contains(&b"common/kept.txt".as_slice()) && listed.contains(&b"common/overhaul.txt".as_slice()), "a listing keeps the proven layers");
+        assert!(!listed.contains(&b"common/utility.txt".as_slice()), "a catalogue never reads a file the game may not have loaded");
+        let described = played.layers.descriptor_paths("common", &[".txt"]).unwrap();
+        assert_eq!(described.len(), 2, "{described:?}");
+        assert_eq!(played.layers.unproven_paths(), [(b"common/utility.txt".to_vec(), 1)]);
         assert!(
             played.notes.iter().any(|note| note.contains("mod Utility") && note.contains("withheld")),
             "{:?}",

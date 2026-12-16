@@ -1471,7 +1471,9 @@ fn localisation_files(
         return Err(invalid(format!("unsupported language name {language:?}")));
     }
     let mut files = Vec::new();
-    for (path, layer) in layers.effective_paths()? {
+    let unproven = layers.unproven_paths();
+    let listed = layers.effective_paths()?.chain(unproven.iter().map(|(path, layer)| (path.as_slice(), *layer)));
+    for (path, layer) in listed {
         if path.len() < 17
             || !path[..13].eq_ignore_ascii_case(b"localisation/")
             || !path[path.len() - 4..].eq_ignore_ascii_case(b".yml")

@@ -2108,6 +2108,7 @@ impl ResolvedLayer {
         let facts = self
             .facts
             .as_ref()
+            .filter(|facts| facts.unproven.is_none())
             .and_then(|facts| facts.layer().paths().ok())
             .into_iter()
             .flatten();
@@ -3008,6 +3009,18 @@ impl ResolvedLayers {
 
     pub fn unproven_layer(&self, index: usize) -> Option<&str> {
         self.layers.get(index)?.facts.as_ref()?.unproven.as_deref()
+    }
+
+    pub fn unproven_paths(&self) -> Vec<(LayerPath, usize)> {
+        self.layers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, layer)| {
+                let facts = layer.facts.as_ref().filter(|facts| facts.unproven.is_some())?;
+                Some(facts.layer().paths().ok()?.map(move |path| (path.to_vec(), index)))
+            })
+            .flatten()
+            .collect()
     }
 
     pub fn read_unproven(&self, index: usize, relative: &[u8]) -> io::Result<Vec<u8>> {
@@ -5188,6 +5201,16 @@ impl ResolvedLayers {
             hasher.update(&(layer.id.len() as u64).to_le_bytes());
             hasher.update(layer.id.as_bytes());
             hasher.update(&facts.pack.fingerprint());
+            match &facts.unproven {
+                Some(reason) => {
+                    hasher.update(&[1]);
+                    hasher.update(&(reason.len() as u64).to_le_bytes());
+                    hasher.update(reason.as_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
         }
         Some(*hasher.finalize().as_bytes())
     }
@@ -5797,7 +5820,7 @@ fn listed_files(
     if let Some(refusal) = layer.fact_listing_refusal(prefix, extensions) {
         return Err(refusal);
     }
-    if let Some(facts) = &layer.facts
+    if let Some(facts) = layer.facts.as_ref().filter(|facts| facts.unproven.is_none())
         && let Ok(carried) = facts.layer().paths()
     {
         for path in carried {
