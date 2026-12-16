@@ -3222,6 +3222,11 @@
           "kind": "Opaque",
           "name": "visible_origin",
           "stored": "bytes"
+        },
+        {
+          "kind": "OptionalI64",
+          "name": "deployment_command_power",
+          "stored": "number"
         }
       ],
       "id": 75,

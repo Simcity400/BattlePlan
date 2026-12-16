@@ -675,7 +675,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
         slot_root,
         &resources,
         &Localisation::default(),
-        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None, role_icons: None, admission: None }),
+        (&data, &db, &picker::Picking { data: &data, equipment: None, database: &db, xp: None, factors: None, role_icons: None, admission: None }),
         &mut plan,
     )
     .unwrap_err();
@@ -735,7 +735,7 @@ fn a_picker_entry_acts_from_one_region_and_previews_its_module_while_hovered() {
     let definition = VariantDefinitionRow::default();
     let mut data = extract_design_data(inputs(DesignerKind::Tank, equipment, &db, &definition));
     data.editing = Editing { edit: edit::Edit::default().opening("main_armament_slot"), unlocked_only: false, ..Editing::default() };
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, factors: None, role_icons: None, admission: None };
     let mut plan = ComposedPlan::default();
     picking.compose(&mut plan, &layout, root, &guis, &resources, &Localisation::default()).unwrap();
     assert_eq!(plan.sub_windows.len(), 2, "free choice lists both modules though the country unlocked neither");
@@ -755,7 +755,7 @@ fn a_picker_entry_acts_from_one_region_and_previews_its_module_while_hovered() {
     assert_eq!(picking.shown_module("main_armament_slot"), None, "unhovered, the picker's slot shows what the edit fits");
     let mut hovered = data.clone();
     hovered.editing.hover = Some(edit::Hover { slot: "main_armament_slot".to_owned(), module: Some("heavy_cannon".to_owned()) });
-    let previewing = picker::Picking { data: &hovered, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
+    let previewing = picker::Picking { data: &hovered, equipment: Some(equipment), database: &db, xp: None, factors: None, role_icons: None, admission: None };
     assert_eq!(previewing.shown_module("main_armament_slot"), Some("heavy_cannon"), "while an entry is hovered the picker's slot art is the hovered module, as the game's hover sets icon_module_slot");
     assert_eq!(previewing.shown_module("turret_type_slot"), None, "and only for the picker's own slot");
 }
@@ -774,7 +774,7 @@ fn a_required_slots_hover_says_so_in_red_only_while_the_slot_is_empty() {
     let equipment = db.named("light_tank_chassis_1").unwrap();
     let definition = VariantDefinitionRow::default();
     let data = extract_design_data(inputs(DesignerKind::Tank, equipment, &db, &definition));
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, role_icons: None, admission: None };
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &db, xp: None, factors: None, role_icons: None, admission: None };
     let loc = localisation(&[
         ("light_cannon", "Light Cannon"),
         ("EQUIPMENT_DESIGNER_SLOT_EMPTY_TOOLTIP", "Empty"),
@@ -1278,7 +1278,7 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_only_
                 instance,
                 MainWindowContext {
                     dropdown: &roles::Dropdown { data, roles: Vec::new() },
-                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None, admission: None },
+                    picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, factors: None, role_icons: None, admission: None },
                     data,
                     resource_db: &resource_db,
                     equipment_icon: &ResolvedEquipmentIcon::NoneExpected,
@@ -1361,7 +1361,7 @@ fn the_upgrade_designer_shows_an_assigned_design_company_and_no_empty_slot_witho
                 &resources,
                 &loc,
                 instance,
-                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, role_icons: None, admission: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
+                MainWindowContext { dropdown: &roles::Dropdown { data, roles: Vec::new() }, picking: &picker::Picking { data, equipment: None, database: &Database::default(), xp: None, factors: None, role_icons: None, admission: None }, data, resource_db: &resource_db, equipment_icon: &ResolvedEquipmentIcon::NoneExpected, mio_sprite: None },
                 &mut tooltips,
             );
         })
@@ -1613,18 +1613,39 @@ fn the_save_button_reads_the_games_label_with_the_branchs_experience_and_what_th
             TableId::ModifierDefinitions,
             TableView::Complete(TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 0x1d7, token: 50, ..Default::default() }, ModifierDefinitionRow { index: 0x700, token: 51, ..Default::default() }])),
         ),
-        (TableId::DesignCountryModifiers, TableView::Complete(TableRows::DesignCountryModifiers(vec![DesignCountryModifierRow { country: 7, modifier: 0x1d7, value: Some(-20_000), failure: 0 }]))),
+        (
+            TableId::DesignCountryModifiers,
+            TableView::Complete(TableRows::DesignCountryModifiers(vec![
+                DesignCountryModifierRow { country: 7, modifier: 0x1d7, value: Some(-20_000), failure: 0 },
+                DesignCountryModifierRow { country: 9, modifier: 0x1d7, value: Some(0), failure: 0 },
+                DesignCountryModifierRow { country: 9, modifier: DesignCountryModifierRow::BRIGADE_HEIGHT, value: Some(0), failure: 0 },
+            ])),
+        ),
         (
             TableId::DesignCountryTemplates,
             TableView::Complete(TableRows::DesignCountryTemplates(vec![DesignCountryTemplatesRow { country: 7, uses: vec![1, 2, 3], factors: vec![10_000, 30_000, 50_000], equipment: vec![vec![40], vec![41, 40], vec![99]], failure: 0 }])),
         ),
     ]);
-    assert_eq!(country_modifier(&frame, &lexical, 7, "equipment_upgrade_xp_cost"), Ok(-20_000), "a modifier is found by the name the game registers it under");
-    assert!(country_modifier(&frame, &lexical, 7, "module_ship_torpedo_1_design_cost_factor").is_err_and(|why| why.contains("does not hold")), "a value the recording lacks is named, never zero");
-    assert!(country_modifier(&frame, &lexical, 7, "naval_equipment_upgrade_xp_cost").is_err_and(|why| why.contains("do not name")));
+    assert_eq!(country_modifier(&frame, &lexical, 7, "equipment_upgrade_xp_cost", false), Ok(-20_000), "a modifier is found by the name the game registers it under");
+    assert!(country_modifier(&frame, &lexical, 7, "module_ship_torpedo_1_design_cost_factor", true).is_err_and(|why| why.contains("does not hold")), "a value the recording lacks is named, never zero");
+    assert_eq!(country_modifier(&frame, &lexical, 9, "module_ship_torpedo_1_design_cost_factor", true), Ok(0), "a module factor the census leaves out beside the country's brigade height row is zero");
+    assert!(country_modifier(&frame, &lexical, 9, "naval_equipment_upgrade_xp_cost", true).is_err_and(|why| why.contains("do not name")));
+    assert_eq!(ModuleFactors { frame: &frame, lexical: &lexical, country: 9 }.of("ship_torpedo_1"), Ok(0), "the picker reads each module's factor the same way");
+    assert!(country_modifier(&frame, &lexical, 7, "naval_equipment_upgrade_xp_cost", false).is_err_and(|why| why.contains("do not name")));
     assert_eq!(template_discount(&frame, 7, [Some(41), Some(40)]), Ok(30_000), "the largest discount of a template naming the design's type or its archetype");
     assert_eq!(template_discount(&frame, 7, [Some(42), Some(43)]), Ok(0), "no template, no discount");
     assert!(template_discount(&frame, 8, [Some(41), Some(40)]).is_err(), "a country whose templates are not recorded is named");
+}
+
+#[test]
+fn the_upgrade_designers_save_button_reads_its_branchs_save_with_the_cost_or_rename() {
+    let loc = localisation(&[("DESIGNER_NAVY_SAVE", "Save £navy_experience $VALUE|Y0$"), ("DESIGNER_RENAME", "Rename")]);
+    let saved = upgrade_save_label(&loc, edit::Experience::Navy, &Ok(edit::UpgradeSave::Save), &Ok(300_000)).unwrap();
+    assert!(saved.starts_with("Save \u{13}navy_experience") && saved.contains('3'), "the branch's save label with the base conversion cost: {saved:?}");
+    let blank = upgrade_save_label(&loc, edit::Experience::Navy, &Ok(edit::UpgradeSave::Save), &Err("cost".to_owned())).unwrap();
+    assert!(!blank.chars().any(|c| c.is_ascii_digit()), "an unknown cost is left blank: {blank:?}");
+    assert_eq!(upgrade_save_label(&loc, edit::Experience::Army, &Ok(edit::UpgradeSave::Rename), &Ok(300_000)), Ok("Rename".to_owned()), "a rename shows no cost");
+    assert!(upgrade_save_label(&loc, edit::Experience::Air, &Err("the company".to_owned()), &Ok(0)).is_err_and(|why| why.contains("the company")), "an undecided label is named, never guessed");
 }
 
 #[test]

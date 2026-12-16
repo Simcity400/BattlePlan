@@ -151,6 +151,8 @@ struct LeaderRow {
     codename_reason: Option<&'static str>,
     formation_reference: Option<u64>,
     formation_reason: Option<&'static str>,
+    deployment_command_power: Option<i64>,
+    deployment_reason: Option<&'static str>,
     training: (usize, usize),
     training_factors: (usize, usize),
     training_reason: Option<&'static str>,
@@ -743,6 +745,8 @@ fn leader_equal(row: &LeaderRow, bytes: &[u8], previous: &UnitLeaderRow) -> bool
         || previous.exile_country != replay_data::rows::Recorded::Value(native.exile_country)
         || previous.formation_reference
             != replay_data::rows::Recorded::Value(row.formation_reference)
+        || previous.deployment_command_power
+            != replay_data::rows::Recorded::Value(row.deployment_command_power)
         || previous.inherited_text_a.as_slice()
             != &bytes[row.text_a_start..row.text_a_start + row.text_a_len]
         || previous.inherited_text_b.as_slice()
@@ -1702,6 +1706,12 @@ fn read_unit_selected(
     }
     let formation =
         cunit_leader::read_formation_reference(memory, pointer, native.kind, native.category);
+    let deployment = cunit_leader::read_deployment_command_power(
+        memory,
+        pointer,
+        native.kind,
+        native.category,
+    );
     let mut used = from + len;
     let visibility = engine_characters::unit_leader_visibility::visibility(
         memory,
@@ -1728,6 +1738,8 @@ fn read_unit_selected(
             codename_reason,
             formation_reference: formation.unwrap_or(None),
             formation_reason: formation.err(),
+            deployment_command_power: deployment.unwrap_or(None),
+            deployment_reason: deployment.err(),
             training,
             training_factors,
             training_reason,
@@ -1952,6 +1964,7 @@ fn leader_row(row: &LeaderRow, bytes: &[u8]) -> UnitLeaderRow {
                 .map(|name| super::character_inputs::operands(name, bytes)),
         ),
         formation_reference: replay_data::rows::Recorded::Value(row.formation_reference),
+        deployment_command_power: replay_data::rows::Recorded::Value(row.deployment_command_power),
         visible_state: visible_state(row),
         visible_origin: visible_origin(row, bytes),
     }

@@ -12,6 +12,39 @@ use replay_data::{
 use replay_frame::frame::TableView;
 
 #[test]
+fn every_saved_module_has_its_creators_design_cost_factor_written_or_zero_beside_the_census_row() {
+    use replay_data::rows::{DesignCountryModifierRow, ModifierDefinitionRow};
+    let tokens = BTreeMap::from([
+        (9, b"tank_flamethrower".as_slice()),
+        (10, b"module_tank_flamethrower_design_cost_factor".as_slice()),
+    ]);
+    let mut frame = output_frame(7, false, &[], &[]);
+    *frame.tables[TableId::VariantDefinitions.index()] = TableView::Complete(TableRows::VariantDefinitions(vec![
+        VariantDefinitionRow { id: 70, creator_link: 5_000, ..Default::default() },
+        VariantDefinitionRow { id: 71, creator_link: 5_001, ..Default::default() },
+    ]));
+    *frame.tables[TableId::VariantModules.index()] = TableView::Complete(TableRows::VariantModules(vec![
+        VariantModuleRow { variant: 70, definition_token: 9, ..Default::default() },
+        VariantModuleRow { variant: 71, definition_token: 9, ..Default::default() },
+    ]));
+    *frame.tables[TableId::ModifierDefinitions.index()] =
+        TableView::Complete(TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 0x700, token: 10, ..Default::default() }]));
+    let census = |country| DesignCountryModifierRow { country, modifier: DesignCountryModifierRow::BRIGADE_HEIGHT, value: Some(0), failure: 0 };
+    let mut run = |rows: Vec<DesignCountryModifierRow>| {
+        *frame.tables[TableId::DesignCountryModifiers.index()] = TableView::Complete(TableRows::DesignCountryModifiers(rows));
+        let mut report = Report::default();
+        compare_module_cost_factors(&frame, &tokens, &mut report).map(|()| report.differences)
+    };
+    let written = DesignCountryModifierRow { country: 5_000, modifier: 0x700, value: Some(20_000), failure: 0 };
+    assert!(run(vec![census(5_000), written.clone(), census(5_001)]).unwrap().is_empty(), "a written factor and a zero implied beside the census row both hold");
+    let missing = run(vec![census(5_000), written.clone()]).unwrap();
+    assert_eq!(missing.len(), 1, "a creator outside the census has no factor: {missing:?}");
+    assert!(missing[0].contains("variant 71"));
+    let unreadable = DesignCountryModifierRow { value: None, failure: 2, ..written };
+    assert_eq!(run(vec![census(5_000), unreadable, census(5_001)]).unwrap().len(), 1, "an unreadable factor is a difference");
+}
+
+#[test]
 fn design_discount_oracle_compares_every_record_and_refuses_missing_demanded_owners() {
     let saved = production::parse(
         &parser::parse(

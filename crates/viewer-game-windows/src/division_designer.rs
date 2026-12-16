@@ -70,6 +70,9 @@ const TABLES: &[TableId] = &[
     TableId::Divisions,
     TableId::StockByVariant,
     TableId::CountryLocalSubunits,
+    TableId::UnitLeaders,
+    TableId::OrdersGroups,
+    TableId::OrdersGroupCounterInputs,
 ];
 const NEW_SLOT: &str = "GFX_new_regiment_slot";
 const LOCKED_SLOT: &str = "GFX_locked_icon";
@@ -118,7 +121,8 @@ const NO_COST_DEFINES: &str = "The army experience an edit costs is set by NMili
 const CONTENT_MANPOWER: &str = "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank";
 const CONTENT_TRAINING: &str = "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank";
 const SAVE_BUTTON: &str = "save_button";
-const NO_HQ_COMMAND_POWER: &str = "Saving an army headquarters costs or refunds, for each of the country's deployed armies led from it, the difference between its command power cost and what that army paid, which the recording does not hold, so the game's label for it is not chosen";
+const NO_HQ_COMMAND_POWER: &str = "Saving an army headquarters costs or refunds, for each of the country's armies deploying it, the difference between its command power cost and what that army paid, so the game's label for it is not chosen";
+const ARMY_LEADER: u8 = 1;
 const PRIORITY_ICON: &str = "GFX_division_priority_icon_strip";
 const NO_STAT: &str = "DESIGNER_NO_STAT";
 const UNIT_ICON_FRAME: i32 = 1;
@@ -930,7 +934,16 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         needs: needs_of(&frame, &raw, layout.as_ref(), read.shown.template),
         priorities: read.definitions.0.as_deref().ok_or_else(|| NO_DEFINITIONS.to_owned()).and_then(|definitions| definitions.define_i32("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_COUNT").map_err(|why| format!("{NO_PRIORITY_COUNT}: {why}"))),
         save,
-        command_power: if template.hq { Err(NO_HQ_COMMAND_POWER.to_owned()) } else { Ok(0) },
+        command_power: if template.hq {
+            let cost = match (&editing, &layout) {
+                _ if !edit.edited() => template.command_power.clone(),
+                (Some(editing), Some(layout)) => editing.totals(layout, None).command_power.ok_or_else(|| CONTENT_COMMAND_POWER.to_owned()),
+                _ => Err(NO_EDIT_COMMAND_POWER.to_owned()),
+            };
+            hq_command_power(&frame, raw.owner, read.shown.template, &cost)
+        } else {
+            Ok(0)
+        },
     };
     let back = edit.closed().view();
     let overrides = BTreeMap::new();
@@ -1184,6 +1197,58 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
         Some(text) => set_text_by_name(instance, root, PRODUCTION_LINE, text),
         None => hide_by_name(instance, root, PRODUCTION_LINE),
     }
+}
+
+fn hq_command_power(frame: &DecodedFrame, owner: u32, template: u64, cost: &Result<i64, String>) -> Result<i64, String> {
+    let named = |why: String| format!("{NO_HQ_COMMAND_POWER}: {why}");
+    let predates = |field: &str| named(format!("the recording predates {field}"));
+    let leaders = frame.complete::<tables::UnitLeaders>().map_err(|why| named(format!("the unit leaders are missing at this hour ({why})")))?;
+    let mut groups = None;
+    let mut total = 0_i64;
+    for leader in leaders.iter().filter(|leader| leader.owner == owner && leader.kind == ARMY_LEADER && (leader.category as u32) < 2) {
+        let army = match leader.formation_reference {
+            Recorded::Value(Some(army)) => army,
+            Recorded::Value(None) => return Err(named(format!("the army leader {} leads was not readable when recorded", leader.id))),
+            Recorded::NotRecorded => return Err(predates("each leader's army")),
+        };
+        if army == 0 {
+            continue;
+        }
+        let (orders, inputs) = match groups {
+            Some(found) => found,
+            None => {
+                let found = (
+                    frame.complete::<tables::OrdersGroups>().map_err(|why| named(format!("the armies are missing at this hour ({why})")))?,
+                    frame.complete::<tables::OrdersGroupCounterInputs>().map_err(|why| named(format!("the armies' headquarters are missing at this hour ({why})")))?,
+                );
+                groups = Some(found);
+                found
+            }
+        };
+        let deployment = match inputs.iter().find(|row| row.group == army).map(|row| &row.template_context) {
+            Some(Recorded::Value(Some(deployment))) => deployment,
+            Some(Recorded::Value(None)) => return Err(named(format!("the headquarters of army {army} was not readable at this hour"))),
+            Some(Recorded::NotRecorded) => return Err(predates("each army's headquarters template")),
+            None => return Err(named(format!("army {army} is not recorded at this hour"))),
+        };
+        if deployment.target != template {
+            continue;
+        }
+        let deploying = deployment.deployed != 0
+            || deployment.queued != 0
+            || orders.iter().find(|row| row.handle == army).map(|row| row.leader != 0 && row.hq_provider != 0).ok_or_else(|| named(format!("army {army} is not recorded at this hour")))?;
+        if !deploying {
+            continue;
+        }
+        let paid = match leader.deployment_command_power {
+            Recorded::Value(Some(paid)) => paid,
+            Recorded::Value(None) => return Err(named(format!("what army {army} paid was not readable when recorded"))),
+            Recorded::NotRecorded => return Err(predates("what each army paid for its headquarters")),
+        };
+        let cost = cost.as_ref().map_err(|why| named(why.clone()))?;
+        total = total.wrapping_add(cost.wrapping_sub(paid));
+    }
+    Ok(total)
 }
 
 fn save_label(localisation: &Localisation, experience: &Result<i64, String>, command_power: &Result<i64, String>) -> Result<String, String> {
@@ -2741,6 +2806,50 @@ mod tests {
         assert!(body.ends_with(&format!("4 divisions, Rifles by 40, 1000 stored, {COLOR}G960{COLOR}! left")), "an edit's change names the divisions using the template and the stock it leaves: {body}");
         let unknown = need_row(&localisation, "", &Need { units: Err(NO_DIVISIONS.to_owned()), ..need(320, 310) });
         assert_eq!(unknown.tooltip.unwrap().missing, [NO_DIVISIONS], "a count the recording lacks is named, never guessed");
+    }
+
+    #[test]
+    fn an_army_headquarters_save_costs_or_refunds_the_new_cost_less_what_each_deploying_army_paid() {
+        use replay_data::rows::{OrdersGroupCounterInputRow, OrdersGroupRow, TableRows, TemplateHqContext, UnitLeaderRow};
+        use replay_frame::frame::{Metrics, TableView};
+        const TEMPLATE: u64 = (19 << 32) | 52;
+        let army = |id: u64| (id << 32) | 53;
+        let leader = |id: u32, owner: u32, formation: u64, paid: Option<i64>| UnitLeaderRow {
+            id,
+            reference_type: 4713,
+            owner,
+            kind: ARMY_LEADER,
+            formation_reference: Recorded::Value(Some(formation)),
+            deployment_command_power: Recorded::Value(paid),
+            ..Default::default()
+        };
+        let context = |target: u64, deployed: u8| Recorded::Value(Some(Arc::new(TemplateHqContext { target, deployed, ..Default::default() })));
+        let frame = |leaders: Vec<UnitLeaderRow>| {
+            let mut tables = std::array::from_fn(|_| TableView::Unavailable { reason: "fixture".into() });
+            tables[TableId::UnitLeaders.index()] = TableView::Complete(TableRows::UnitLeaders(leaders));
+            tables[TableId::OrdersGroups.index()] = TableView::Complete(TableRows::OrdersGroups(vec![
+                OrdersGroupRow { handle: army(1), leader: 11, hq_provider: 12, ..Default::default() },
+                OrdersGroupRow { handle: army(2), ..Default::default() },
+                OrdersGroupRow { handle: army(3), ..Default::default() },
+            ]));
+            tables[TableId::OrdersGroupCounterInputs.index()] = TableView::Complete(TableRows::OrdersGroupCounterInputs(vec![
+                OrdersGroupCounterInputRow { group: army(1), template_context: context(TEMPLATE, 0), ..Default::default() },
+                OrdersGroupCounterInputRow { group: army(2), template_context: context(TEMPLATE, 1), ..Default::default() },
+                OrdersGroupCounterInputRow { group: army(3), template_context: context(TEMPLATE, 0), ..Default::default() },
+            ]));
+            DecodedFrame { branch: 1, hour: 0, tables: tables.map(Into::into), metrics: Metrics::default() }
+        };
+        let armies = frame(vec![leader(1, 7, army(1), Some(1_000_000)), leader(2, 7, army(2), Some(2_500_000)), leader(3, 7, army(3), Some(9_000_000)), leader(4, 8, army(1), Some(0))]);
+        assert_eq!(
+            hq_command_power(&armies, 7, TEMPLATE, &Ok(2_000_000)),
+            Ok(500_000),
+            "the army with its headquarters deployed pays 10 more, the one still deploying gets 5 back; an army not deploying it, and another country's, take no part"
+        );
+        assert_eq!(hq_command_power(&armies, 7, TEMPLATE + (1 << 32), &Ok(2_000_000)), Ok(0), "armies deploying another headquarters take no part");
+        assert!(hq_command_power(&armies, 7, TEMPLATE, &Err(CONTENT_COMMAND_POWER.to_owned())).is_err_and(|why| why.contains(CONTENT_COMMAND_POWER)), "a new cost the window cannot work out is named");
+        let older = frame(vec![UnitLeaderRow { deployment_command_power: Recorded::NotRecorded, ..leader(1, 7, army(1), None) }]);
+        assert!(hq_command_power(&older, 7, TEMPLATE, &Ok(0)).is_err_and(|why| why.contains("predates")), "a recording made before what each army paid names it");
+        assert_eq!(hq_command_power(&frame(vec![leader(5, 7, 0, None)]), 7, TEMPLATE, &Ok(0)), Ok(0), "a leader leading no army pays nothing");
     }
 
     #[test]

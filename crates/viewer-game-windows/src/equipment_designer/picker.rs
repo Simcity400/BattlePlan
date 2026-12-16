@@ -43,6 +43,7 @@ pub(super) struct Picking<'a> {
     pub equipment: Option<&'a Equipment>,
     pub database: &'a Database,
     pub xp: Option<&'a ModuleXpRules>,
+    pub factors: Option<super::ModuleFactors<'a>>,
     pub role_icons: Option<edit::RoleIcons>,
     pub admission: Option<Admission<'a>>,
 }
@@ -253,7 +254,8 @@ impl Picking<'_> {
 
     fn experience(&self, slot: &str, target: Option<&str>) -> Option<i64> {
         let xp = self.xp?;
-        edit::experience(xp, self.database, target, self.data.editing.recorded.get(slot).map(String::as_str)).ok()
+        let factors = self.factors?;
+        edit::experience(xp, self.database, target, self.data.editing.recorded.get(slot).map(String::as_str), &|module: &str| factors.of(module)).ok()
     }
 
     fn resources(&self, localisation: &Localisation, module: &str) -> Vec<(String, String)> {

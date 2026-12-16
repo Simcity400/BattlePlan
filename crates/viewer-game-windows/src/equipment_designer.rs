@@ -345,6 +345,7 @@ struct EquipmentDesignData {
     restricted: Option<Result<ProductionCostCap, String>>,
     experience: Option<Result<i64, String>>,
     save: Option<Result<i64, String>>,
+    upgrade_save: Option<Result<edit::UpgradeSave, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1325,6 +1326,11 @@ fn made(
     data.experience = Some(country_experience(&frame, definition.creator_link, edit::Experience::of(definition.classifier_flags)));
     let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
+    let upgradeable = if matches!(kind, DesignerKind::Upgrade(_)) {
+        raisable(&data, &equipment_db, &researched_technologies(&frame, definition), design_state)
+    } else {
+        Ok(false)
+    };
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
         let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
             RecordedUpgrades::Available { entries, .. } => entries.iter().filter_map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level))).collect(),
@@ -1394,8 +1400,10 @@ fn made(
         }
         let design = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| design_inputs(&data, &data.editing, &inputs));
         data.sources = design.as_ref().map_err(Clone::clone).and_then(|design| stat_sources(design, &inputs));
-        if kind.is_modular() {
-            data.save = Some(role_equipment.as_ref().map_err(Clone::clone).and_then(|_| save_cost(&data, &inputs)));
+        data.save = Some(role_equipment.as_ref().map_err(Clone::clone).and_then(|_| save_cost(&data, &inputs)));
+        if let (DesignerKind::Upgrade(_), Some(cost)) = (kind, &data.save) {
+            let arms_against_tyranny = dlc_mask.as_ref().map(|mask| mask & engine_executable::native_values::dlc_feature::ARMS_AGAINST_TYRANNY != 0).map_err(|why| format!("the recording's DLC, which the upgrade designer's Save label turns on ({why})"));
+            data.upgrade_save = Some(edit::upgrade_save(&upgradeable, &arms_against_tyranny, cost));
         }
         if data.editing.edit.edited() {
             if matches!(kind, DesignerKind::Upgrade(_)) {
@@ -1458,6 +1466,7 @@ fn made(
             previewed.editing.unlocked = shown.editing.unlocked;
             previewed.editing.hover = Some(hover);
             previewed.save = shown.save;
+            previewed.upgrade_save = shown.upgrade_save;
             previewed
         }
     };
@@ -1511,7 +1520,8 @@ fn made(
             .map_err(|error| error.to_string())
             .and_then(|links| link_slot(links, definition.creator_link).ok_or_else(|| format!("The design's country (link {}) is not in CountryLinks at this hour", definition.creator_link))),
     });
-    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref(), role_icons, admission };
+    let factors = ModuleFactors { frame: &frame, lexical, country: definition.creator_link };
+    let picking = picker::Picking { data: &data, equipment: Some(equipment), database: &equipment_db, xp: xp_rules.as_ref(), factors: Some(factors), role_icons, admission };
     let fitted_names: Vec<(String, String)> = recorded_fit(&data.fitted_modules).into_iter().collect();
     let base_chassis = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok()).unwrap_or(&archetype_key);
     let dropdown = roles::Dropdown {
@@ -1579,8 +1589,8 @@ fn made(
             if let Some(Err(why)) = &data.experience {
                 visuals.prep_warnings.push(format!("experience is not drawn: {why}"));
             }
-            if let Some(cost) = &data.save {
-                extra.add_text(&save_label(localisation, edit::Experience::of(data.category_mask), cost));
+            if let Some((Ok(label), _)) = shown_save_label(localisation, &data) {
+                extra.add_text(&label);
             }
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
@@ -2406,6 +2416,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         restricted: None,
         experience: None,
         save: None,
+        upgrade_save: None,
     }
 }
 
@@ -2798,10 +2809,12 @@ fn configure_main_window(
     for name in ["duplicate_button", "auto_button", "auto_upgrade_button", SAVE_BUTTON] {
         disable_by_name(instance, root, name);
     }
-    if let Some(cost) = &data.save {
-        set_text_by_name(instance, root, SAVE_BUTTON, save_label(localisation, edit::Experience::of(data.category_mask), cost));
-        if let (Err(why), Some(button)) = (cost, find_direct(root, SAVE_BUTTON)) {
-            tooltips.insert(button.path.clone(), GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why.clone()] });
+    if let Some((label, missing)) = shown_save_label(localisation, data) {
+        if let Ok(label) = label {
+            set_text_by_name(instance, root, SAVE_BUTTON, label);
+        }
+        if let (Some(why), Some(button)) = (missing, find_direct(root, SAVE_BUTTON)) {
+            tooltips.insert(button.path.clone(), GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why] });
         }
     }
     if !data.editing.edit.edited() {
@@ -4150,13 +4163,92 @@ fn spells(lexical: &[LexicalTokenRow], token: u32, name: &str) -> bool {
     lexical.binary_search_by_key(&token, |row| row.token).is_ok_and(|at| c_string(&lexical[at].literal).eq_ignore_ascii_case(name.as_bytes()))
 }
 
-fn country_modifier(frame: &DecodedFrame, lexical: &[LexicalTokenRow], country: u32, name: &str) -> Result<i64, String> {
+fn country_modifier(frame: &DecodedFrame, lexical: &[LexicalTokenRow], country: u32, name: &str, census: bool) -> Result<i64, String> {
     let definitions = frame.complete::<tables::ModifierDefinitions>().map_err(|why| format!("the country modifier {name}, whose definition is missing at this hour ({why})"))?;
     let index = definitions.iter().find(|row| spells(lexical, row.token, name)).map(|row| row.index).ok_or_else(|| format!("the country modifier {name}, which the recording's modifier definitions do not name"))?;
     let rows = frame.complete::<tables::DesignCountryModifiers>().map_err(|why| format!("the country's {name}, missing at this hour ({why})"))?;
-    match rows.binary_search_by_key(&(country, index), |row| (row.country, row.modifier)) {
-        Ok(at) => rows[at].value.ok_or_else(|| format!("the country's {name}, which was not readable at this hour")),
-        Err(_) => Err(format!("the country's {name}, which this recording does not hold")),
+    let row = |key: u32| rows.binary_search_by_key(&(country, key), |row| (row.country, row.modifier)).ok().map(|at| &rows[at]);
+    match row(index) {
+        Some(found) => found.value.ok_or_else(|| format!("the country's {name}, which was not readable at this hour")),
+        None if census && row(replay_data::rows::DesignCountryModifierRow::BRIGADE_HEIGHT).is_some() => Ok(0),
+        None => Err(format!("the country's {name}, which this recording does not hold")),
+    }
+}
+
+const COMPANY_BONUSES: &str = "whether the design company would now give the design other bonuses than it holds, which the recording does not hold and which decides whether the game offers to save or only to rename an unedited design";
+
+fn raisable(data: &EquipmentDesignData, database: &Database, researched: &Result<std::collections::BTreeSet<String>, String>, design: Option<&VariantDesignState>) -> Result<bool, String> {
+    let (entries, mut undecided) = match &data.upgrades {
+        RecordedUpgrades::Available { entries, unresolved_reason } => (entries, unresolved_reason.clone()),
+        RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
+    };
+    for (key, level) in entries {
+        let Some(level) = *level else {
+            undecided.get_or_insert_with(|| format!("the level of the upgrade {key}, which the recording does not hold"));
+            continue;
+        };
+        match edit::can_raise(database.upgrade_design(key), level, researched) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(why) => {
+                undecided.get_or_insert(format!("whether the upgrade {key} can be raised ({why})"));
+            }
+        }
+    }
+    if let Some(why) = undecided {
+        return Err(why);
+    }
+    match design.map(|design| design.design_team) {
+        Some(0) => Ok(false),
+        Some(_) => Err(COMPANY_BONUSES.to_owned()),
+        None => Err("the design's company, which is not recorded at this hour".to_owned()),
+    }
+}
+
+fn upgrade_save_label(localisation: &Localisation, branch: edit::Experience, choice: &Result<edit::UpgradeSave, String>, cost: &Result<i64, String>) -> Result<String, String> {
+    let key = match choice.as_ref().map_err(|why| format!("The upgrade designer's Save label is not known: {why}"))? {
+        edit::UpgradeSave::Rename => return Ok(loc_or(localisation, "DESIGNER_RENAME")),
+        edit::UpgradeSave::Save => match branch {
+            edit::Experience::Army => "DESIGNER_ARMY_SAVE",
+            edit::Experience::Navy => "DESIGNER_NAVY_SAVE",
+            edit::Experience::Air => "DESIGNER_AIR_SAVE",
+        },
+    };
+    let cost = match cost {
+        Ok(cost) => Argument::Fixed5(*cost),
+        Err(_) => Argument::Text(super::BLANK_VALUE),
+    };
+    Ok(localisation.get(key).and_then(|_| localisation.localise_with_fallbacks(key.as_bytes(), &[("VALUE", cost)]).0.ok()).unwrap_or_else(|| key.to_owned()))
+}
+
+fn shown_save_label(localisation: &Localisation, data: &EquipmentDesignData) -> Option<(Result<String, String>, Option<String>)> {
+    let cost = data.save.as_ref()?;
+    let branch = edit::Experience::of(data.category_mask);
+    let priced = |label: String| -> (Result<String, String>, Option<String>) { (Ok(label), cost.as_ref().err().cloned()) };
+    Some(match &data.upgrade_save {
+        None => priced(save_label(localisation, branch, cost)),
+        Some(choice) => match upgrade_save_label(localisation, branch, choice, cost) {
+            Ok(label) if matches!(choice, Ok(edit::UpgradeSave::Save)) => priced(label),
+            Ok(label) => (Ok(label), None),
+            Err(why) => (Err(why.clone()), Some(why)),
+        },
+    })
+}
+
+fn module_factor_name(module: &str) -> String {
+    format!("module_{module}_design_cost_factor")
+}
+
+#[derive(Clone, Copy)]
+struct ModuleFactors<'f> {
+    frame: &'f DecodedFrame,
+    lexical: &'f [LexicalTokenRow],
+    country: u32,
+}
+
+impl ModuleFactors<'_> {
+    fn of(&self, module: &str) -> Result<i64, String> {
+        country_modifier(self.frame, self.lexical, self.country, &module_factor_name(module), true)
     }
 }
 
@@ -4195,7 +4287,11 @@ impl edit::SaveFacts for RecordedSaveFacts<'_> {
     }
 
     fn modifier(&self, name: &str) -> Result<i64, String> {
-        country_modifier(self.frame, self.lexical, self.country, name)
+        country_modifier(self.frame, self.lexical, self.country, name, false)
+    }
+
+    fn module_factor(&self, module: &str) -> Result<i64, String> {
+        ModuleFactors { frame: self.frame, lexical: self.lexical, country: self.country }.of(module)
     }
 
     fn discount(&self) -> Result<i64, String> {
@@ -4264,7 +4360,11 @@ fn save_cost(data: &EquipmentDesignData, inputs: &EditInputs<'_>) -> Result<i64,
         archetype: &archetype,
     };
     let facts = RecordedSaveFacts { frame, lexical, layers, country: definition.creator_link, equipment: [equipment_token, Some(definition.archetype_token).filter(|&token| token != 0)] };
-    edit::save_cost(&saving, &facts).map_err(|why| format!("The experience saving this design costs is not known: {why}"))
+    match data.kind {
+        DesignerKind::Upgrade(_) => edit::upgrade_save_cost(&saving, &facts, inputs.dlc_mask.ok_or_else(|| "the recording's DLC is not recorded at this hour".to_owned())),
+        _ => edit::save_cost(&saving, &facts),
+    }
+    .map_err(|why| format!("The experience saving this design costs is not known: {why}"))
 }
 
 fn production_cost_cap(frame: &DecodedFrame, lexical: &[LexicalTokenRow], definition: &VariantDefinitionRow) -> Option<Result<ProductionCostCap, String>> {

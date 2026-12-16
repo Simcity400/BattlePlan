@@ -57,6 +57,11 @@ pub fn compare(
     complete &= report.attempt("DesignCountryTemplates", |report| {
         compare_design_templates(frame, &saved.production, links, tokens, report)
     });
+    if report.refresh_is_current(TableId::VariantDefinitions, frame.hour) {
+        complete &= report.attempt("DesignCountryModifiers module factors", |report| {
+            compare_module_cost_factors(frame, tokens, report)
+        });
+    }
     complete &= report.attempt("ArmyUpgrades", |report| {
         compare_army_upgrades(frame, &saved.production, links, report)
     });
@@ -87,6 +92,67 @@ pub fn compare(
     } else {
         Err(invalid("one or more production comparisons failed"))
     }
+}
+
+fn compare_module_cost_factors(
+    frame: &DecodedFrame,
+    tokens: &TokenNames<'_>,
+    report: &mut Report,
+) -> io::Result<()> {
+    use replay_data::rows::DesignCountryModifierRow;
+    let modifiers = complete::<tables::DesignCountryModifiers>(frame)?;
+    let indices = complete::<tables::ModifierDefinitions>(frame)?
+        .iter()
+        .filter_map(|row| tokens.get(&row.token).map(|&name| (name, row.index)))
+        .collect::<BTreeMap<&[u8], u32>>();
+    let creators = complete::<tables::VariantDefinitions>(frame)?
+        .iter()
+        .map(|row| (row.id, row.creator_link))
+        .collect::<BTreeMap<u64, u32>>();
+    let row = |country: u32, key: u32| {
+        modifiers
+            .binary_search_by_key(&(country, key), |row| (row.country, row.modifier))
+            .ok()
+            .map(|at| &modifiers[at])
+    };
+    let mut compared = 0;
+    for module in complete::<tables::VariantModules>(frame)? {
+        let (Some(&country), Some(&name)) = (
+            creators.get(&module.variant),
+            tokens.get(&module.definition_token),
+        ) else {
+            continue;
+        };
+        let label = format!(
+            "variant {} module {}.design_cost_factor",
+            module.variant,
+            String::from_utf8_lossy(name)
+        );
+        let factor = [b"module_".as_slice(), name, b"_design_cost_factor".as_slice()].concat();
+        let Some(&key) = indices.get(factor.as_slice()) else {
+            report.difference(label, "no registered modifier", "the module's design cost factor");
+            continue;
+        };
+        compared += 1;
+        match row(country, key) {
+            Some(found) if found.failure != 0 => {
+                report.difference(label, "unreadable", "the creator's readable factor");
+            }
+            Some(_) => {}
+            None if row(country, DesignCountryModifierRow::BRIGADE_HEIGHT).is_some() => {}
+            None => report.difference(
+                label,
+                "absent",
+                "the creator's factor, recorded or zero beside its census row",
+            ),
+        }
+    }
+    report.compared("DesignCountryModifiers module design cost factors", compared);
+    report.limitation(
+        "the save holds no country modifiers, so each saved design's module is checked for its creator's readable design cost factor, written or zero beside the creator's census row, not for its value",
+        "DesignCountryModifiers",
+    );
+    Ok(())
 }
 
 fn compare_design_templates(
