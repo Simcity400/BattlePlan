@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use content_reader_defines::defines::Defines;
 use content_reader_focus::focus::{Database as FocusDatabase, StaticFocuses, StaticIcon};
