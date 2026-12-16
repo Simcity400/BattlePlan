@@ -126,11 +126,19 @@ impl TerrainSight {
         };
         let mut least = band;
         'walk: while u < end {
-            for (index, level) in self.levels.iter().enumerate().rev() {
+            let last = self
+                .levels
+                .iter()
+                .enumerate()
+                .position(|(index, _)| u + ((2u32 << index) as f32) >= end)
+                .unwrap_or(self.levels.len() - 1);
+            let from = point(u);
+            let from_height = height(u);
+            for (index, level) in self.levels[..=last].iter().enumerate().rev() {
                 let size = (2u32 << index) as f32;
                 let next = past(u, (u + size).min(end));
-                let low = height(u).min(height(next));
-                if low - self.block_high(index, level, point(u), point(next)) >= band {
+                let low = from_height.min(height(next));
+                if low - self.block_high(index, level, from, point(next)) >= band {
                     u = next;
                     continue 'walk;
                 }

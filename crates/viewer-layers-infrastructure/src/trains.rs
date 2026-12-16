@@ -926,6 +926,9 @@ impl Layer for Trains {
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let Some(continuity) = self.drawn_stale else { return Ok(()) };
+        if gpu.scene.awaits(viewer_world::scene::parts::Part::Trains) {
+            return Ok(());
+        }
         let drawn = self.shown && self.refused.is_none();
         if !drawn && !gpu.content.trains.is_ready() {
             self.drawn_stale = None;

@@ -40,6 +40,15 @@ impl<K: PartialEq + Clone + Send + 'static, T: Send + 'static> Reads<K, T> {
     }
 
     pub fn ask(&mut self, key: K, job: impl FnOnce() -> T + Send + 'static, wake: impl Fn() + Send + 'static) {
+        let _ = self.try_ask(key, job, wake);
+    }
+
+    pub fn try_ask(
+        &mut self,
+        key: K,
+        job: impl FnOnce() -> T + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<()> {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(Err(panic)) = self.worker.take().map(JoinHandle::join)
         {
@@ -50,8 +59,11 @@ impl<K: PartialEq + Clone + Send + 'static, T: Send + 'static> Reads<K, T> {
         if known(state.done.as_ref().map(|(held, _)| held)) || known(state.running.as_ref()) || known(state.queued.as_ref().map(|(held, _)| held)) {
             if self.worker.is_some() {
                 state.trash.push(Box::new(job));
+            } else {
+                drop(state);
+                self.start(wake)?;
             }
-            return;
+            return Ok(());
         }
         if let Some((_, replaced)) = state.queued.replace((key, Box::new(job))) {
             state.trash.push(Box::new(replaced));
@@ -59,9 +71,15 @@ impl<K: PartialEq + Clone + Send + 'static, T: Send + 'static> Reads<K, T> {
         drop(state);
         self.shared.1.notify_all();
         if self.worker.is_none() {
-            let shared = Arc::clone(&self.shared);
-            self.worker = std::thread::Builder::new().name(self.name.into()).spawn_carried(move || run(&shared, wake)).ok();
+            self.start(wake)?;
         }
+        Ok(())
+    }
+
+    fn start(&mut self, wake: impl Fn() + Send + 'static) -> std::io::Result<()> {
+        let shared = Arc::clone(&self.shared);
+        self.worker = Some(std::thread::Builder::new().name(self.name.into()).spawn_carried(move || run(&shared, wake))?);
+        Ok(())
     }
 
     pub fn latest(&self, keep: impl FnOnce(&K) -> bool) -> Option<(K, Landed<T>)>

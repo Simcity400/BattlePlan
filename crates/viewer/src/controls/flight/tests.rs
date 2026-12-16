@@ -91,40 +91,44 @@ fn steering_right_banks_into_a_right_turn_and_letting_go_levels_the_wings() {
 }
 
 #[test]
-fn the_pointer_moves_the_steering_point_by_its_motion_and_the_aircraft_follows() {
-    let mut flight = level(200.0);
-    let moved = Frame {
-        look: [100.0, -40.0],
-        captured: true,
-        ..idle()
-    };
-    flight.step(&moved, &base(), &flat, &PLANE);
-    assert!((flight.aim[0] - 100.0 * MOUSE_AIM).abs() < 1e-5);
-    assert!((flight.aim[1] - 40.0 * MOUSE_AIM).abs() < 1e-5);
-    fly(&mut flight, &idle(), &flat, 2.0);
-    assert!(
-        (flight.yaw - 100.0 * MOUSE_AIM).abs() < 0.01,
-        "{}",
-        flight.yaw
-    );
-    assert!(flight.position[1] > 200.0);
-    for pixels in [1_500.0, 1.0e5, -1_500.0] {
+fn mouse_orbits_or_looks_without_changing_flight_path() {
+    for view in [View::Chase, View::Nose] {
         let mut flight = level(200.0);
-        flight.step(
-            &Frame {
-                look: [pixels, 0.0],
-                ..idle()
-            },
-            &base(),
-            &flat,
-            &PLANE,
-        );
-        let lead = wrap(flight.aim[0] - flight.yaw) * f32::signum(pixels);
-        assert!(
-            (MAX_LEAD - TURN_RATE * STEP - 1e-4..=MAX_LEAD + 1e-4).contains(&lead),
-            "{pixels}: {lead}"
-        );
-        assert_eq!(flight.yaw.signum(), f32::signum(pixels), "{pixels}");
+        flight.view = view;
+        let mut straight = flight.clone();
+        straight.step(&idle(), &base(), &flat, &PLANE);
+        let mouse = Frame { look: [100.0, -40.0], captured: true, ..idle() };
+        flight.step(&mouse, &base(), &flat, &PLANE);
+        assert_eq!(flight.position, straight.position);
+        assert_eq!(flight.aim, straight.aim);
+        assert_eq!(flight.yaw, straight.yaw);
+        let looked = flight.sight(base(), &flat, &PLANE).camera;
+        let original = straight.sight(base(), &flat, &PLANE).camera;
+        assert_ne!(looked.look_direction(), original.look_direction());
+        assert_eq!(looked.eye() != original.eye(), view == View::Chase);
+        fly(&mut flight, &idle(), &flat, 0.5);
+        assert!(flight.look[0] > 0.2 && flight.look[1] > 0.05);
+        let center = Frame { pressed: vec![egui::Key::C], ..idle() };
+        flight.step(&center, &base(), &flat, &PLANE);
+        assert_eq!(flight.look, [0.0; 2]);
+    }
+}
+
+#[test]
+fn wasd_and_throttle_keys_do_not_cross_control_axes() {
+    for (key, above) in [(egui::Key::W, true), (egui::Key::S, false)] {
+        let mut flight = level(200.0);
+        fly(&mut flight, &keys(&[key]), &flat, 0.5);
+        assert_eq!(flight.position[1] > 200.0, above);
+        assert_ne!(flight.position[1], 200.0);
+        assert_eq!(flight.throttle, START_THROTTLE);
+    }
+    for (key, faster) in [(egui::Key::E, true), (egui::Key::Q, false)] {
+        let mut flight = level(200.0);
+        fly(&mut flight, &keys(&[key]), &flat, 0.5);
+        assert_eq!(flight.throttle > START_THROTTLE, faster);
+        assert_ne!(flight.throttle, START_THROTTLE);
+        assert_eq!(flight.pitch, 0.0);
     }
 }
 
@@ -169,7 +173,7 @@ fn it_never_stalls_and_the_throttle_and_boost_set_its_speed() {
     let mut flight = level(200.0);
     fly(
         &mut flight,
-        &keys(&[egui::Key::S, egui::Key::ArrowUp]),
+        &keys(&[egui::Key::Q, egui::Key::ArrowUp]),
         &flat,
         8.0,
     );
@@ -186,7 +190,7 @@ fn it_never_stalls_and_the_throttle_and_boost_set_its_speed() {
     );
     fly(
         &mut flight,
-        &keys(&[egui::Key::W]),
+        &keys(&[egui::Key::E]),
         &flat,
         1.0 / THROTTLE_RATE + 8.0,
     );
@@ -217,13 +221,13 @@ fn the_ceiling_and_the_map_edges_hold_it_and_east_and_west_wrap_round() {
     let mut flight = level(2900.0);
     fly(
         &mut flight,
-        &keys(&[egui::Key::ArrowUp, egui::Key::W]),
+        &keys(&[egui::Key::ArrowUp, egui::Key::E]),
         &flat,
         20.0,
     );
     assert!(flight.position[1] <= map.defines.heights[1] + 1e-3);
     let mut north = Flight::new([3000.0, 200.0, 2000.0], 0.0, 0.0, 0.0);
-    fly(&mut north, &keys(&[egui::Key::W]), &flat, 5.0);
+    fly(&mut north, &keys(&[egui::Key::E]), &flat, 5.0);
     assert!(north.position[2] <= map.map.y());
     let mut east = Flight::new([map.map.x() - 5.0, 200.0, 1000.0], FRAC_PI_2, 0.0, 0.0);
     fly(&mut east, &idle(), &flat, 2.0);
@@ -269,7 +273,8 @@ fn the_nose_view_looks_out_along_the_attitude_and_draws_no_aircraft() {
     let sight = flight.sight(base(), &flat, &PLANE);
     assert!(sight.aircraft.is_none());
     let free = *sight.camera.free().expect("a free eye");
-    assert_eq!([free.yaw, free.pitch, free.roll], [0.4, 0.1, 0.3]);
+    assert!((free.yaw - flight.yaw).abs() < 1e-6);
+    assert_eq!([free.pitch, free.roll], [flight.pitch, flight.roll]);
     let ahead = free.forward();
     let eye = sight.camera.eye();
     for axis in 0..3 {
@@ -321,7 +326,7 @@ fn the_instance_points_the_nose_along_the_heading_as_the_game_poses_planes() {
 }
 
 #[test]
-fn looking_around_turns_the_chase_camera_and_it_springs_back() {
+fn an_established_chase_camera_orbits_each_frame_and_recenters_on_press() {
     let mut flight = level(200.0);
     flight.step(&idle(), &base(), &flat, &PLANE);
     let relative = |flight: &Flight| {
@@ -331,17 +336,22 @@ fn looking_around_turns_the_chase_camera_and_it_springs_back() {
     let ahead = relative(&flight);
     let look = Frame {
         look: [17.0, 0.0],
-        ..keys(&[egui::Key::C])
+        captured: true,
+        ..idle()
     };
-    fly(&mut flight, &look, &flat, 1.0);
-    let turned = flight.sight(base(), &flat, &PLANE).camera.eye();
-    assert!(turned[0] < flight.position[0] - SIZE, "{turned:?}");
-    fly(&mut flight, &idle(), &flat, 1.5);
-    let [a, b] = [relative(&flight), ahead];
-    assert!(
-        (a[0] - b[0]).abs() < 0.05 && (a[1] - b[1]).abs() < 0.05,
-        "{a:?} {b:?}"
-    );
+    let mut previous = ahead;
+    for _ in 0..4 {
+        flight.step(&look, &base(), &flat, &PLANE);
+        let orbit = relative(&flight);
+        assert!(orbit[0] < previous[0] - 0.01, "{orbit:?} did not move past {previous:?}");
+        previous = orbit;
+    }
+    flight.step(&idle(), &base(), &flat, &PLANE);
+    assert!((relative(&flight)[0] - previous[0]).abs() < 0.01);
+    let recenter = Frame { pressed: vec![egui::Key::C], ..idle() };
+    flight.step(&recenter, &base(), &flat, &PLANE);
+    let [x, z] = relative(&flight);
+    assert!((x - ahead[0]).abs() < 0.01 && (z - ahead[1]).abs() < 0.01, "{x} {z}");
 }
 
 fn until_crash(flight: &mut Flight, frame: &Frame, floor: Floor<'_>, seconds: f32) -> usize {
@@ -412,7 +422,7 @@ fn flying_into_a_ridge_crashes_explodes_for_the_content_s_time_and_flies_again_a
         .expect("drawn");
     assert_eq!(alive.animation, 0);
     assert_eq!(alive.animation_identity, 2);
-    fly(&mut flight, &keys(&[egui::Key::W]), &cliff, 3.0);
+    fly(&mut flight, &keys(&[egui::Key::E]), &cliff, 3.0);
     assert_eq!(flight.phase, Phase::Flying);
 }
 

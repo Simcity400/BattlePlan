@@ -105,6 +105,20 @@ fn shortcuts_fire_outside_text_fields_but_ctrl_f3_fires_while_typing_and_find_mo
 }
 
 #[test]
+fn camera_capture_owns_playback_keys_until_it_releases() {
+    let mut input = Input::default();
+    let map = Surface::Map(0);
+    let space = InputEvent::KeyDown { code: 57, key: Key::Char(' '), mods: Mods::default(), repeat: false };
+    input.step(InputEvent::Focus(map));
+    input.step(InputEvent::SpeedKeys(true));
+    input.step(InputEvent::Grab { surface: map, on: true });
+    assert_eq!(delivered(input.step(space.clone())), map, "Space reaches the camera, not playback");
+    assert_eq!(delivered(input.step(InputEvent::KeyUp { code: 57 })), map);
+    input.step(InputEvent::Grab { surface: map, on: false });
+    assert_eq!(input.step(space).effects(), [InputEffect::Shortcut(Shortcut::Play)]);
+}
+
+#[test]
 fn losing_window_focus_releases_every_capture_and_tells_each_owner() {
     let mut input = Input::default();
     input.step(InputEvent::PointerDown { pointer: MOUSE, button: Button::Primary, over: Surface::Map(2) });

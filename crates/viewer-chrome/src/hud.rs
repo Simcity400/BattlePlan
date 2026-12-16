@@ -6,6 +6,13 @@ use viewer_runtime::map_frame::{Card, Hud, Key, Look, Row};
 pub(crate) fn paint(ui: &Ui, rect: Rect, points: f32, hud: &Hud, look: &Look) {
     let painter = ui.painter().with_clip_rect(rect);
     let p = points.max(look.sizes.hud_min_scale_ratio);
+    if let Some(at) = hud.marker.filter(|at| rect.contains(*at)) {
+        let radius = look.sizes.hud_card_dot_slot * p;
+        let dot = look.sizes.hud_dot_radius * p;
+        let width = p;
+        painter.circle(at, radius, look.plate, Stroke::new(width, look.ink));
+        painter.circle_filled(at, dot, look.ink);
+    }
     let mut bottom = rect.bottom() - look.sizes.hud_bottom * p;
     if let Some(pill) = &hud.pill {
         let height = paint_pill(&painter, rect, bottom, &pill.text, pill.warning, pill.alpha, p, look);

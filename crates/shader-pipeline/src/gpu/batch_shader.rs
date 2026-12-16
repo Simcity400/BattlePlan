@@ -952,6 +952,13 @@ impl Instanced {
     }
 }
 
+pub(super) fn uses_instance_index(source: &str) -> bool {
+    let Ok(parsed) = module(source) else {
+        return true;
+    };
+    reads_instance_index(&parsed)
+}
+
 pub(super) fn strip_safe(source: &str) -> bool {
     let Ok(parsed) = module(source) else {
         return false;

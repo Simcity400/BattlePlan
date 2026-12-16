@@ -126,19 +126,21 @@ fn ours(id: &str) -> Vec<Chord> {
         ZOOM_IN => &[K::PageUp],
         ZOOM_OUT => &[K::PageDown],
         CAMERA_NEXT => &[K::F12],
-        WALK_FORWARD | FLY_THROTTLE_UP => &[K::W],
-        WALK_BACK | FLY_THROTTLE_DOWN => &[K::S],
+        WALK_FORWARD => &[K::W],
+        WALK_BACK => &[K::S],
+        FLY_THROTTLE_UP => &[K::E],
+        FLY_THROTTLE_DOWN => &[K::Q],
         WALK_LEFT => &[K::A],
         WALK_RIGHT => &[K::D],
         WALK_JUMP => &[K::Space],
-        WALK_GROW => &[K::Plus],
-        WALK_SHRINK => &[K::Minus],
+        WALK_GROW => &[K::Q],
+        WALK_SHRINK => &[K::E],
         WALK_RESET_SIZE => &[K::Num0],
         WALK_PERSON | FLY_VIEW => &[K::V],
         FLY_TURN_LEFT => &[K::A, K::ArrowLeft],
         FLY_TURN_RIGHT => &[K::D, K::ArrowRight],
-        FLY_CLIMB => &[K::ArrowUp],
-        FLY_DIVE => &[K::ArrowDown],
+        FLY_CLIMB => &[K::W, K::ArrowUp],
+        FLY_DIVE => &[K::S, K::ArrowDown],
         FLY_FREE_LOOK => &[K::C],
         _ => &[],
     };
@@ -192,7 +194,7 @@ impl Keys {
 }
 
 pub const WALK_IDS: [&str; 9] = [WALK_FORWARD, WALK_BACK, WALK_LEFT, WALK_RIGHT, WALK_JUMP, WALK_GROW, WALK_SHRINK, WALK_RESET_SIZE, WALK_PERSON];
-pub const FLY_FREE_IDS: [&str; 8] = [WALK_FORWARD, WALK_BACK, WALK_LEFT, WALK_RIGHT, WALK_JUMP, WALK_GROW, WALK_SHRINK, WALK_RESET_SIZE];
+pub const FLY_FREE_IDS: [&str; 8] = [WALK_FORWARD, WALK_BACK, WALK_LEFT, WALK_RIGHT, WALK_JUMP, FLY_THROTTLE_UP, FLY_THROTTLE_DOWN, WALK_RESET_SIZE];
 pub const FLY_IDS: [&str; 8] = [FLY_THROTTLE_UP, FLY_THROTTLE_DOWN, FLY_TURN_LEFT, FLY_TURN_RIGHT, FLY_CLIMB, FLY_DIVE, FLY_FREE_LOOK, FLY_VIEW];
 
 #[cfg(test)]

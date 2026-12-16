@@ -12,7 +12,7 @@ pub const THROTTLE_RATE: f32 = 0.5;
 pub const BOOST: f32 = 3.0;
 pub const SPEED_EASE: f32 = 0.8;
 
-pub const MOUSE_AIM: f32 = 0.0025;
+pub const MOUSE_LOOK: f32 = 0.0025;
 pub const STEER_RATE: [f32; 2] = [1.3, 1.0];
 pub const MAX_LEAD: f32 = 1.4;
 pub const MAX_PITCH: f32 = 1.2;
@@ -37,8 +37,7 @@ pub const CHASE_DISTANCE: f32 = 4.0;
 pub const CHASE_RISE: f32 = 1.0;
 pub const CHASE_LEAD: f32 = 3.0;
 pub const CHASE_EASE: f32 = 0.12;
-pub const LOOK_RANGE: [f32; 2] = [2.6, 0.9];
-pub const LOOK_EASE: f32 = 0.15;
+pub const ORBIT_PITCH: f32 = 0.9;
 pub const NOSE: f32 = 1.0;
 
 pub const FOV_Y: f32 = 0.96;
@@ -209,38 +208,34 @@ impl Flight {
                 View::Nose => View::Chase,
             };
         }
-        let free_look = frame.held_action(crate::keys::FLY_FREE_LOOK);
-        let mouse = if free_look { [0.0; 2] } else { frame.look };
         let [steer_turn, steer_climb, steer_throttle] = frame.steer;
         let turn = (frame.axis_action(crate::keys::FLY_TURN_LEFT, crate::keys::FLY_TURN_RIGHT)
             + steer_turn)
             .clamp(-1.0, 1.0);
         let climb = (frame.axis_action(crate::keys::FLY_DIVE, crate::keys::FLY_CLIMB) + steer_climb).clamp(-1.0, 1.0);
-        let lead = wrap(self.aim[0] - self.yaw) + turn * STEER_RATE[0] * dt + mouse[0] * MOUSE_AIM;
+        let lead = wrap(self.aim[0] - self.yaw) + turn * STEER_RATE[0] * dt;
         self.aim[0] = wrap(self.yaw + lead.clamp(-MAX_LEAD, MAX_LEAD));
-        self.aim[1] = (self.aim[1] + climb * STEER_RATE[1] * dt - mouse[1] * MOUSE_AIM)
+        self.aim[1] = (self.aim[1] + climb * STEER_RATE[1] * dt)
             .clamp(-MAX_PITCH, MAX_PITCH);
         let throttle =
             (frame.axis_action(crate::keys::FLY_THROTTLE_DOWN, crate::keys::FLY_THROTTLE_UP) + steer_throttle).clamp(-1.0, 1.0);
         self.throttle = (self.throttle + throttle * THROTTLE_RATE * dt).clamp(0.0, 1.0);
         let boost = frame.modifiers.ctrl;
         let target_speed = cruise(self.throttle) * if boost { BOOST } else { 1.0 };
-        if free_look {
-            self.look[0] = (self.look[0] + frame.look[0] * MOUSE_AIM).clamp(-PI, PI);
-            self.look[1] =
-                (self.look[1] - frame.look[1] * MOUSE_AIM).clamp(-LOOK_RANGE[1], LOOK_RANGE[1]);
+        let center_view = frame.pressed_action(crate::keys::FLY_FREE_LOOK);
+        if center_view {
+            self.look = [0.0; 2];
         } else {
-            self.look = [0, 1].map(|axis| {
-                approach(
-                    self.look[axis],
-                    0.0,
-                    LOOK_EASE,
-                    dt,
-                )
-            });
+            self.look[0] = wrap(self.look[0] + frame.look[0] * MOUSE_LOOK);
+            let pitch = match self.view {
+                View::Chase => ORBIT_PITCH,
+                View::Nose => PITCH_LIMIT,
+            };
+            self.look[1] = (self.look[1] - frame.look[1] * MOUSE_LOOK).clamp(-pitch, pitch);
         }
         let target = self.chase_offset(size);
         self.chase = Some(match self.chase {
+            _ if center_view || frame.look != [0.0; 2] => target,
             Some(offset) if dt > 0.0 => {
                 [0, 1, 2].map(|axis| approach(offset[axis], target[axis], CHASE_EASE, dt))
             }
@@ -420,7 +415,8 @@ impl Flight {
                     near: (above * NEAR_PER_HEIGHT).clamp(NEAREST, FARTHEST_NEAR),
                     ..chase_lens
                 };
-                (eye, Free { lens, ..attitude })
+                let pitch = (attitude.pitch + self.look[1]).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                (eye, Free { yaw: wrap(attitude.yaw + self.look[0]), pitch, lens, ..attitude })
             }
             (Phase::Flying, View::Chase) => {
                 let offset = self.chase.unwrap_or_else(|| self.chase_offset(size));

@@ -22,6 +22,7 @@ struct Placement {
     slot: usize,
     instance: ModelInstance,
     bucket: Option<usize>,
+    tabletop_rim: bool,
 }
 #[derive(Clone)]
 struct Kind {
@@ -49,7 +50,7 @@ pub struct Presentation {
     last: Option<f32>,
     epoch: u32,
     revision: u64,
-    last_pushed: Option<(u64, bool, bool)>,
+    last_pushed: Option<(u64, bool, bool, bool)>,
 }
 
 impl FrameAssets {
@@ -174,6 +175,7 @@ impl FrameAssets {
                     slot,
                     instance,
                     bucket,
+                    tabletop_rim: is_tabletop_rim(&name),
                 });
             } else {
                 refused.push(format!("{name} (actor resources failed to load)"));
@@ -209,6 +211,13 @@ impl FrameAssets {
             strikes,
         })
     }
+}
+
+fn is_tabletop_rim(entity: &str) -> bool {
+    matches!(
+        entity,
+        "frame_border_entity" | "frame_border_bottom_entity" | "frame_border_logo_entity"
+    )
 }
 
 fn instance(kind: &ambient::AmbientObjectType, object: &ambient::AmbientObject) -> ModelInstance {
@@ -278,7 +287,7 @@ impl Presentation {
             .iter()
             .map(|b| admission.admits_box(*b))
             .collect();
-        self.advance(time, &visible)
+        self.advance(time, &visible, camera.free().is_none())
     }
 
     pub fn update_if_changed(
@@ -296,12 +305,13 @@ impl Presentation {
             .map(|b| admission.admits_box(*b))
             .collect();
         self.advance_state(time, &visible);
-        let state = (self.revision, map_table, has_impacts);
+        let show_rim = camera.free().is_none();
+        let state = (self.revision, map_table, has_impacts, show_rim);
         if !has_impacts && self.last_pushed == Some(state) {
             return None;
         }
         self.last_pushed = Some(state);
-        Some(self.collect_active())
+        Some(self.collect_active(show_rim))
     }
 
     fn ensure_buckets(&mut self) {
@@ -324,9 +334,9 @@ impl Presentation {
         }
     }
 
-    fn advance(&mut self, time: f32, visible: &[bool]) -> Vec<(usize, ModelInstance)> {
+    fn advance(&mut self, time: f32, visible: &[bool], show_rim: bool) -> Vec<(usize, ModelInstance)> {
         self.advance_state(time, visible);
-        self.collect_active()
+        self.collect_active(show_rim)
     }
 
     fn advance_state(&mut self, time: f32, visible: &[bool]) {
@@ -395,9 +405,10 @@ impl Presentation {
         }
     }
 
-    fn collect_active(&self) -> Vec<(usize, ModelInstance)> {
+    fn collect_active(&self, show_rim: bool) -> Vec<(usize, ModelInstance)> {
         self.active
             .iter()
+            .filter(|item| show_rim || !self.placements[item.placement].tabletop_rim)
             .map(|a| {
                 let p = &self.placements[a.placement];
                 let mut instance = p.instance;
@@ -449,6 +460,7 @@ fn ambient_buckets_keep_the_camera_side_margin() {
                 slot: 0,
                 instance: ModelInstance::default(),
                 bucket: Some(0),
+                tabletop_rim: false,
             }],
             kinds: vec![Kind {
                 duration: 0.,
@@ -460,6 +472,60 @@ fn ambient_buckets_keep_the_camera_side_margin() {
         };
         assert_eq!(presentation.update(camera, [1024, 768], 0.).len(), expected);
     }
+}
+
+#[test]
+fn only_the_tabletop_rim_disappears_in_free_views_and_it_returns_to_the_map() {
+    use viewer_gpu::camera::{Free, Lens, MapDefines, MapSize, Placement as CameraPlacement, Pose};
+
+    let mut presentation = Presentation {
+        placements: [
+            "frame_border_entity",
+            "frame_border_bottom_entity",
+            "frame_border_logo_entity",
+            "chinese_wall_entity",
+            "ambient_water_entity",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(slot, entity)| Placement {
+            kind: 0,
+            slot,
+            instance: ModelInstance::default(),
+            bucket: None,
+            tabletop_rim: is_tabletop_rim(entity),
+        })
+        .collect(),
+        kinds: vec![Kind {
+            duration: 0.0,
+            max_visible: -1,
+        }],
+        counters: vec![0],
+        ..Default::default()
+    };
+    let overview = CameraPlacement::map([128.0, 64.0], 80.0)
+        .on(MapSize::TEST, MapDefines::test());
+    let free = Camera {
+        pose: Pose::Free(Free::new(0.0, -0.25, Lens::MAP)),
+        ..overview
+    };
+    let size = [1024, 768];
+    let slots = |rows: Vec<(usize, ModelInstance)>| {
+        rows.into_iter().map(|(slot, _)| slot).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        slots(presentation.update_if_changed(overview, size, 1.0, true, false).unwrap()),
+        [0, 1, 2, 3, 4]
+    );
+    assert_eq!(
+        slots(presentation.update_if_changed(free, size, 1.0, true, false).unwrap()),
+        [3, 4]
+    );
+    assert!(presentation.update_if_changed(free, size, 1.0, true, false).is_none());
+    assert_eq!(
+        slots(presentation.update_if_changed(overview, size, 1.0, true, false).unwrap()),
+        [0, 1, 2, 3, 4]
+    );
 }
 
 #[test]
@@ -482,6 +548,7 @@ fn ambient_admission_expiry_and_recreation_preserve_native_order() {
         kind: slot,
         slot,
         bucket,
+        tabletop_rim: false,
         instance: ModelInstance {
             scale: 1.,
             ..Default::default()
@@ -514,20 +581,20 @@ fn ambient_admission_expiry_and_recreation_preserve_native_order() {
     let mut visible = vec![true; 16];
     let slots =
         |rows: Vec<(usize, ModelInstance)>| rows.into_iter().map(|(s, _)| s).collect::<Vec<_>>();
-    assert_eq!(slots(p.advance(10., &visible)), [1, 2, 0]);
+    assert_eq!(slots(p.advance(10., &visible, true)), [1, 2, 0]);
     let old_epoch = p.active[0].epoch;
     visible[0] = false;
-    assert_eq!(slots(p.advance(11., &visible)), [1, 2, 0]);
-    assert_eq!(slots(p.advance(12., &visible)), [0, 2]);
+    assert_eq!(slots(p.advance(11., &visible, true)), [1, 2, 0]);
+    assert_eq!(slots(p.advance(12., &visible, true)), [0, 2]);
     assert_eq!(p.counters, [0, 1, 0]);
     visible[0] = true;
-    assert_eq!(slots(p.advance(20., &visible)), [0, 2, 1]);
+    assert_eq!(slots(p.advance(20., &visible, true)), [0, 2, 1]);
     assert_ne!(p.active[2].epoch, old_epoch);
     assert_eq!(p.counters, [0, 0, 0]);
-    assert_eq!(slots(p.advance(1., &visible)), [1, 2, 0]);
+    assert_eq!(slots(p.advance(1., &visible, true)), [1, 2, 0]);
     p.active.retain(|a| a.placement != 1);
     p.counters[1] = 2;
-    assert_eq!(slots(p.advance(1., &visible)), [2, 0]);
+    assert_eq!(slots(p.advance(1., &visible, true)), [2, 0]);
 }
 
 #[test]

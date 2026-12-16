@@ -167,7 +167,7 @@ pub struct PreparedLand {
     pub countries: Arc<Countries>,
     pub templates: Arc<TemplateIcons>,
     pub vision: Arc<Vision>,
-    pub order: Vec<usize>,
+    pub order: Vec<(usize, [f32; 2], f32)>,
     pub pointer: Option<CounterPointer>,
     pub exits: Vec<super::CounterExit>,
     pub time: f32,
@@ -259,6 +259,7 @@ impl PreparedLand {
         at_sea: &mut Vec<AtSeaPlate>,
     ) -> io::Result<Vec<Arc<ColumnPlacement>>> {
         {
+            let _span = viewer_runtime::profiling::span("land_tracks");
             let mut history = inputs
                 .movement_history
                 .lock()
@@ -336,25 +337,32 @@ impl PreparedLand {
             };
             count_noted(gaps, STACK_WINDOW, &diagnostics);
         }
-        let view_projection = inputs.camera.view_projection(inputs.viewport);
-        let depth = |anchor: [f32; 3]| {
-            let offset = inputs.camera.wrap_offset(anchor, inputs.viewport);
-            Camera::map_icon_depth(&view_projection, [anchor[0] + offset, anchor[1], anchor[2]])
-        };
-        self.order.clear();
-        self.order.extend(0..self.groups.len());
-        let groups = &self.groups;
-        let hovered = &self.hovered;
-        self.order.sort_by(|a, b| {
-            hovered[*a]
-                .cmp(&hovered[*b])
-                .then_with(|| depth(groups[*b].anchor).total_cmp(&depth(groups[*a].anchor)))
-                .then_with(|| groups[*a].members.first().cmp(&groups[*b].members.first()))
-                .then_with(|| a.cmp(b))
-        });
+        {
+            let _span = viewer_runtime::profiling::span("land_column_order");
+            let camera = &inputs.camera;
+            let view_projection = camera.view_projection(inputs.viewport);
+            let groups = &self.groups;
+            let hovered = &self.hovered;
+            self.order.clear();
+            self.order.extend(groups.iter().enumerate().filter_map(|(index, group)| {
+                let world = group.anchor;
+                let screen = camera.project_map_icon_with(&view_projection, world, viewport)?.position;
+                let offset = camera.wrap_offset_with(&view_projection, world, inputs.viewport);
+                let depth = Camera::map_icon_depth(&view_projection, [world[0] + offset, world[1], world[2]]);
+                Some((index, screen, depth))
+            }));
+            self.order.sort_unstable_by(|(a, _, a_depth), (b, _, b_depth)| {
+                hovered[*a]
+                    .cmp(&hovered[*b])
+                    .then_with(|| b_depth.total_cmp(a_depth))
+                    .then_with(|| groups[*a].members.first().cmp(&groups[*b].members.first()))
+                    .then_with(|| a.cmp(b))
+            });
+        }
+        let _span = viewer_runtime::profiling::span("land_visible_columns");
         let mut ordinal = 0;
         let navy_size = inputs.navy_size();
-        let mut placed_columns = Vec::with_capacity(self.groups.len());
+        let mut placed_columns = Vec::with_capacity(self.order.len());
         let roots = [LAND_WINDOW, GUN_WINDOW, NAVY_WINDOW]
             .map(|name| window(&inputs.windows.guis, name).map_err(|why| why.to_string()));
         let styles = [false, true].map(|gun| PlateStyle::read(inputs, gun));
@@ -362,11 +370,8 @@ impl PreparedLand {
         let mut sizes = Vec::new();
         let mut items = Vec::new();
         for position in 0..self.order.len() {
-            let index = self.order[position];
+            let (index, screen, _) = self.order[position];
             let world = self.groups[index].anchor;
-            let Some(screen) = inputs.screen(world) else {
-                continue;
-            };
             let height = inputs.icon_height(world);
             let lift = zoom_lift(columns, inputs.content.defines.units_cutoff, height);
             let anchor = [screen[0], screen[1] + lift];

@@ -599,12 +599,42 @@ pub fn apply(
     })
 }
 
+pub fn mount_aircraft_catalogue(
+    base: &ResolvedLayers,
+    options: &ResolveOptions,
+    selected: &Choice,
+    recorded: &[RecordedMod],
+    cancel: &AtomicBool,
+) -> io::Result<(ResolvedLayers, Plan)> {
+    let mut scoped = base
+        .project_recorded()?
+        .unwrap_or_else(|| base.recorded_only())
+        .with_own_overlay_diagnostics();
+    let selected = std::slice::from_ref(selected);
+    let plan = apply_scope(&mut scoped, options, selected, recorded, cancel, true, || {
+        revision(options, selected, recorded, cancel)
+    })?;
+    Ok((scoped, plan))
+}
+
 fn apply_with(
     layers: &mut ResolvedLayers,
     options: &ResolveOptions,
     selected: &[Choice],
     recorded: &[RecordedMod],
     cancel: &AtomicBool,
+    revision: impl FnMut() -> io::Result<String>,
+) -> io::Result<Plan> {
+    apply_scope(layers, options, selected, recorded, cancel, false, revision)
+}
+
+fn apply_scope(
+    layers: &mut ResolvedLayers,
+    options: &ResolveOptions,
+    selected: &[Choice],
+    recorded: &[RecordedMod],
+    cancel: &AtomicBool,
+    aircraft_catalogue_scope: bool,
     mut revision: impl FnMut() -> io::Result<String>,
 ) -> io::Result<Plan> {
     if selected.is_empty() {
@@ -614,7 +644,7 @@ fn apply_with(
     }
     loop {
         let before = revision()?;
-        let mut plan = mount(layers, options, selected, recorded, cancel)?;
+        let mut plan = mount(layers, options, selected, recorded, cancel, aircraft_catalogue_scope)?;
         if revision()? == before {
             plan.revision = before;
             return Ok(plan);
@@ -628,6 +658,7 @@ fn mount(
     selected: &[Choice],
     recorded: &[RecordedMod],
     cancel: &AtomicBool,
+    aircraft_catalogue_scope: bool,
 ) -> io::Result<Plan> {
     layers.presentation = None;
     layers.presentation_defines = None;
@@ -696,7 +727,7 @@ fn mount(
     if overlays.is_empty() {
         return Ok(plan);
     }
-    let (presentation, refused) = layers.with_overlays(overlays);
+    let (presentation, refused) = layers.with_overlays(overlays, aircraft_catalogue_scope);
     for (layer, error) in refused {
         let name = layer
             .overlay
@@ -707,7 +738,11 @@ fn mount(
             "Visual mod {name} is not shown: it cannot be mounted with the others ({error})."
         ));
     }
-    layers.presentation_defines = match presentation.as_ref().map(ResolvedLayers::with_defines) {
+    layers.presentation_defines = match presentation
+        .as_ref()
+        .filter(|_| !aircraft_catalogue_scope)
+        .map(ResolvedLayers::with_defines)
+    {
         Some(Ok(defines)) => Some(std::sync::Arc::new(defines)),
         Some(Err(error)) => {
             plan.warnings.push(format!(

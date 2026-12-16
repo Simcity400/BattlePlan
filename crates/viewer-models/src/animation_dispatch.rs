@@ -139,16 +139,23 @@ impl Layout {
         if !layout.supported {
             return layout;
         }
-        let mut by_player = BTreeMap::<Key, Vec<usize>>::new();
+        let mut by_player: Vec<(Key, usize)> = Vec::with_capacity(layout.sources.len());
         for (at, source) in layout.sources.iter().enumerate() {
             if source.kind != 0 {
-                by_player.entry(source.key).or_default().push(at);
+                by_player.push((source.key, at));
             }
         }
-        for (key, sources) in by_player {
+        by_player.sort_unstable_by_key(|&(key, at)| (key, at));
+        let mut start = 0;
+        while start < by_player.len() {
+            let key = by_player[start].0;
+            let mut end = start + 1;
+            while end < by_player.len() && by_player[end].0 == key {
+                end += 1;
+            }
             let task = layout.tasks.len();
-            let mut calls = Vec::with_capacity(sources.len());
-            for source in sources {
+            let mut calls = Vec::with_capacity(end - start);
+            for &(_, source) in &by_player[start..end] {
                 layout.sources[source].call = Some((task, calls.len()));
                 calls.push(Call::default());
             }
@@ -159,6 +166,7 @@ impl Layout {
                 alive: false,
                 ordinary: false,
             });
+            start = end;
         }
         layout
     }
@@ -275,14 +283,14 @@ impl Dispatch {
                 .collect();
             drop(plan_span);
             run_span = viewer_runtime::profiling::span("animation_dispatch_run_commit");
-            for (player, task) in &mut bound {
+            viewer_runtime::parallel::for_each_mut(&mut bound, 24, |(player, task)| {
                 let Task { rig, calls, .. } = &mut **task;
                 for call in calls {
                     if call.active && !call.clocked {
                         player.evaluate(rig, call.instance, time, &mut [], &mut call.events);
                     }
                 }
-            }
+            });
         }
         for source in &layout.sources {
             if let Some((task, call)) = source.call {

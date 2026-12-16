@@ -213,6 +213,7 @@ pub enum AircraftAction {
     Close,
     Query(String),
     Origin(Option<OriginFilter>),
+    IncludeInstalled(bool),
     Retry,
     VisibleTags(Vec<String>),
 }
@@ -221,6 +222,7 @@ pub struct AircraftView<'a> {
     pub open: bool,
     pub query: &'a str,
     pub origin: Option<&'a OriginFilter>,
+    pub include_installed: bool,
     pub catalogue: Option<&'a CatalogueIndex>,
     pub loading: bool,
     pub failed: Option<&'a str>,

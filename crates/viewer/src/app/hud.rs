@@ -4,8 +4,7 @@ use eframe::egui::{self, Rect};
 use viewer_runtime::map_frame::{self, Card, Key, Row};
 
 const CARD_AUTO_HIDE: f64 = 3.0;
-const PILL_DWELL: f64 = 1.2;
-pub(super) const CHOOSE_START: &str = "Choose Starting Position";
+pub(super) const CHOOSE_START: &str = "Choose a spot";
 
 pub(crate) use chrome_controls::style::{Overlay as OverlayStyle, standalone_look as default_look};
 
@@ -13,7 +12,6 @@ pub(crate) use chrome_controls::style::{Overlay as OverlayStyle, standalone_look
 pub(super) enum AircraftHud {
     Free,
     Loading(String),
-    Ready(String),
     Refused(String),
 }
 
@@ -40,6 +38,7 @@ pub(super) enum ActiveHud {
 pub(super) enum HudState {
     StartPick {
         mode: CameraMode,
+        marker: Option<egui::Pos2>,
     },
     Active {
         active: ActiveHud,
@@ -48,21 +47,13 @@ pub(super) enum HudState {
 }
 
 #[derive(Clone, Debug)]
-struct Pill {
-    text: String,
-    warning: bool,
-    shown_at: f64,
-    last_asked: f64,
-}
-
-#[derive(Clone, Debug)]
 struct KeyNames {
     w: String,
     a: String,
     s: String,
     d: String,
-    equals: String,
-    minus: String,
+    q: String,
+    e: String,
     zero: String,
     v: String,
     c: String,
@@ -75,8 +66,8 @@ impl KeyNames {
             a: scan_label(0x1e, layout, "A"),
             s: scan_label(0x1f, layout, "S"),
             d: scan_label(0x20, layout, "D"),
-            equals: scan_label(0x0d, layout, "="),
-            minus: scan_label(0x0c, layout, "−"),
+            q: scan_label(0x10, layout, "Q"),
+            e: scan_label(0x12, layout, "E"),
             zero: scan_label(0x0b, layout, "0"),
             v: scan_label(0x2f, layout, "V"),
             c: scan_label(0x2e, layout, "C"),
@@ -177,14 +168,6 @@ fn current_layout() -> isize {
 pub(super) struct Hud {
     card_open: bool,
     card_dismiss_at: Option<f64>,
-    pill: Option<Pill>,
-    was_captured: bool,
-    last_walk_view: Option<walker::View>,
-    last_walk_gait: Option<walker::Gait>,
-    last_walk_scale: Option<f32>,
-    last_fly_view: Option<flight::View>,
-    last_free_speed: Option<f32>,
-    last_aircraft: Option<AircraftHud>,
     key_names: Option<(isize, KeyNames)>,
 }
 
@@ -203,14 +186,6 @@ impl Hud {
     pub(super) fn enter_mode(&mut self) {
         self.card_open = true;
         self.card_dismiss_at = None;
-        self.pill = None;
-        self.was_captured = false;
-        self.last_walk_view = None;
-        self.last_walk_gait = None;
-        self.last_walk_scale = None;
-        self.last_fly_view = None;
-        self.last_free_speed = None;
-        self.last_aircraft = None;
     }
 
     pub(super) fn leave(&mut self) {
@@ -221,143 +196,11 @@ impl Hud {
         };
     }
 
-    fn show_pill(&mut self, text: String, warning: bool, now: f64) {
-        let shown_at = self
-            .pill
-            .as_ref()
-            .filter(|pill| now < pill.last_asked + PILL_DWELL)
-            .map_or(now, |pill| pill.shown_at);
-        self.pill = Some(Pill {
-            text,
-            warning,
-            shown_at,
-            last_asked: now,
-        });
-    }
-
-    pub(super) fn observe(&mut self, active: &ActiveHud, controls: &Frame, now: f64) {
-        if self.was_captured && !controls.captured {
-            self.card_open = true;
-            self.card_dismiss_at = None;
-        }
-        self.was_captured = controls.captured;
+    pub(super) fn observe(&mut self, _active: &ActiveHud, _controls: &Frame, now: f64) {
         if self.card_open {
-            if self.card_dismiss_at.is_none() && controls.moved_or_looked() {
-                self.card_dismiss_at = Some(now + CARD_AUTO_HIDE);
-            }
-            if self.card_dismiss_at.is_some_and(|at| now >= at) {
+            let until = *self.card_dismiss_at.get_or_insert(now + CARD_AUTO_HIDE);
+            if now >= until {
                 self.card_open = false;
-                self.card_dismiss_at = None;
-            }
-        }
-        match active {
-            ActiveHud::Walk {
-                view,
-                gait,
-                scale,
-                scale_limit,
-                figure_missing,
-            } => {
-                self.last_fly_view = None;
-                self.last_free_speed = None;
-                self.last_aircraft = None;
-                if let Some(previous) = self.last_walk_scale
-                    && ((scale - previous).abs() / previous.max(1e-5)) > 1e-3
-                {
-                    let suffix = match scale_limit {
-                        Some(false) => " · Smallest",
-                        Some(true) => " · Largest",
-                        None => "",
-                    };
-                    self.show_pill(
-                        format!("Size {}{suffix}", format_multiplier(*scale)),
-                        false,
-                        now,
-                    );
-                }
-                if let Some(previous) = self.last_walk_view
-                    && previous != *view
-                {
-                    match view {
-                        walker::View::First => self.show_pill("First Person".into(), false, now),
-                        walker::View::Third if *figure_missing => {
-                            self.show_pill("Third Person · Figure Not Drawn".into(), true, now)
-                        }
-                        walker::View::Third => self.show_pill("Third Person".into(), false, now),
-                    }
-                }
-                if let Some(previous) = self.last_walk_gait {
-                    let was_flying = previous == walker::Gait::Flying;
-                    let now_flying = *gait == walker::Gait::Flying;
-                    if !was_flying && now_flying {
-                        self.show_pill("Flying".into(), false, now);
-                    } else if was_flying && !now_flying {
-                        self.show_pill("Walking".into(), false, now);
-                    }
-                }
-                self.last_walk_scale = Some(*scale);
-                self.last_walk_view = Some(*view);
-                self.last_walk_gait = Some(*gait);
-            }
-            ActiveHud::FlyFree {
-                speed,
-                speed_limit,
-                aircraft,
-            } => {
-                self.last_walk_view = None;
-                self.last_walk_gait = None;
-                self.last_walk_scale = None;
-                self.last_fly_view = None;
-                if let Some(previous) = self.last_free_speed
-                    && ((speed - previous).abs() / previous.max(1e-5)) > 1e-3
-                {
-                    let suffix = match speed_limit {
-                        Some(false) => " · Slowest",
-                        Some(true) => " · Fastest",
-                        None => "",
-                    };
-                    self.show_pill(
-                        format!("Speed {}{suffix}", format_multiplier(*speed)),
-                        false,
-                        now,
-                    );
-                }
-                if self.last_aircraft.as_ref() != Some(aircraft) {
-                    match (self.last_aircraft.as_ref(), aircraft) {
-                        (Some(_), AircraftHud::Free) => {
-                            self.show_pill("Free Camera".into(), false, now);
-                        }
-                        (_, AircraftHud::Refused(_)) => {
-                            self.show_pill("Aircraft Unavailable · Free Camera".into(), true, now);
-                        }
-                        _ => {}
-                    }
-                }
-                self.last_free_speed = Some(*speed);
-                self.last_aircraft = Some(aircraft.clone());
-            }
-            ActiveHud::FlyAircraft { title, view } => {
-                self.last_walk_view = None;
-                self.last_walk_gait = None;
-                self.last_walk_scale = None;
-                self.last_free_speed = None;
-                let badge = AircraftHud::Ready(title.clone());
-                if self.last_aircraft.as_ref() != Some(&badge) {
-                    if self.last_aircraft.is_some() {
-                        self.show_pill(format!("Flying {title}"), false, now);
-                    }
-                    self.last_aircraft = Some(badge);
-                }
-                if let Some(previous) = self.last_fly_view
-                    && previous != *view
-                {
-                    let label = match view {
-                        flight::View::Chase => "Chase View",
-                        flight::View::Nose => "Nose View",
-                    };
-                    self.show_pill(label.into(), false, now);
-                }
-                self.last_fly_view = Some(*view);
             }
         }
     }
@@ -368,65 +211,31 @@ impl Hud {
         rect: Rect,
         state: &HudState,
         now: f64,
-        style: &OverlayStyle,
+        _style: &OverlayStyle,
     ) -> Option<map_frame::Hud> {
         if rect.width() < 80.0 || rect.height() < 60.0 {
             return None;
         }
         match state {
-            HudState::StartPick { mode } => {
+            HudState::StartPick { mode, marker } => {
                 let mode_name = match mode {
                     CameraMode::Walk => "Walk",
                     _ => "Fly",
                 };
-                let rows = vec![row(vec![k("Click")], "Place Start"), row(vec![k("Esc")], "Back To Map")];
-                Some(map_frame::Hud { pill: None, card: Some(Card { title: mode_name.into(), subtitle: format!("· {CHOOSE_START}"), metric: None, warn: false, rows }) })
+                let rows = vec![row(vec![k("Click")], "Start here"), row(vec![k("Esc")], "Cancel")];
+                Some(map_frame::Hud { marker: *marker, pill: None, card: Some(Card { title: mode_name.into(), subtitle: format!("· {CHOOSE_START}"), metric: None, warn: false, rows }) })
             }
             HudState::Active { active, captured } => {
-                if self
-                    .pill
-                    .as_ref()
-                    .is_some_and(|pill| pill_expired(pill, now, style))
-                {
-                    self.pill = None;
-                }
-                let pill = self.pill.as_ref().and_then(|pill| {
-                    let alpha = pill_alpha(pill, now, style);
-                    ctx.request_repaint();
-                    (alpha > 0.0).then(|| map_frame::Pill { text: pill.text.clone(), warning: pill.warning, alpha })
-                });
                 let card = self.card_open.then(|| {
-                    let names = self.key_names();
-                    if self.card_dismiss_at.is_some() {
-                        ctx.request_repaint();
+                    if let Some(until) = self.card_dismiss_at {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
                     }
-                    card_content(active, *captured, &names)
+                    card_content(active, *captured, &self.key_names())
                 });
-                Some(map_frame::Hud { pill, card })
+                card.map(|card| map_frame::Hud { marker: None, pill: None, card: Some(card) })
             }
         }
     }
-}
-
-fn fades(style: &OverlayStyle) -> (f64, f64) {
-    if style.reduced { (0.0, 0.0) } else { (style.fade_in, style.fade_out) }
-}
-
-fn pill_leaves(pill: &Pill, style: &OverlayStyle) -> f64 {
-    let (fade_in, _) = fades(style);
-    pill.last_asked.max(pill.shown_at + fade_in) + PILL_DWELL
-}
-
-fn pill_expired(pill: &Pill, now: f64, style: &OverlayStyle) -> bool {
-    now >= pill_leaves(pill, style) + fades(style).1
-}
-
-fn pill_alpha(pill: &Pill, now: f64, style: &OverlayStyle) -> f32 {
-    let (fade_in, fade_out) = fades(style);
-    let leaves = pill_leaves(pill, style);
-    let rising = if fade_in > 0.0 { ((now - pill.shown_at).max(0.0) / fade_in).clamp(0.0, 1.0) } else { 1.0 };
-    let falling = if now < leaves { 1.0 } else if fade_out > 0.0 { (1.0 - (now - leaves) / fade_out).clamp(0.0, 1.0) } else { 0.0 };
-    rising.min(falling) as f32
 }
 
 fn k(text: impl Into<String>) -> Key {
@@ -464,7 +273,7 @@ fn card_parts(
             gait,
             scale,
             figure_missing,
-            ..
+            scale_limit,
         } => {
             let view_name = match view {
                 walker::View::First => "First Person",
@@ -481,13 +290,13 @@ fn card_parts(
                 walker::View::First => "Third Person",
                 walker::View::Third => "First Person",
             };
-            let metric = Some(format!("Size {}", format_multiplier(*scale)));
+            let metric = Some(format!("Size {}{}", format_multiplier(*scale), limit_note(*scale_limit, "Smallest", "Largest")));
             let mut rows = vec![
                 row(vec![k(&names.w), k(&names.a), k(&names.s), k(&names.d)], "Move"),
                 row(vec![k("Space")], "Jump"),
                 row(vec![k("Ctrl")], "Sprint"),
                 row(vec![k("Space"), k("Space")], "Fly / Stop Flying"),
-                row(vec![k(&names.equals), k(&names.minus)], "Grow / Shrink"),
+                row(vec![k(&names.q), k(&names.e)], "Grow / Shrink"),
                 row(vec![k("Space"), k("Shift")], "Up / Down While Flying"),
                 row(vec![k(&names.zero)], "Normal Size"),
                 row(vec![k(&names.v)], toggle_label),
@@ -498,21 +307,20 @@ fn card_parts(
             ("Walk".into(), subtitle, metric, warn, rows)
         }
         ActiveHud::FlyFree {
-            speed, aircraft, ..
+            speed, aircraft, speed_limit,
         } => {
             let (subtitle, warn) = match aircraft {
                 AircraftHud::Free => ("· Free Camera".to_owned(), false),
                 AircraftHud::Loading(_) => ("· Loading Aircraft".to_owned(), false),
                 AircraftHud::Refused(_) => ("· Aircraft Unavailable".to_owned(), true),
-                AircraftHud::Ready(_) => ("· Free Camera".to_owned(), false),
             };
-            let metric = Some(format!("Speed {}", format_multiplier(*speed)));
+            let metric = Some(format!("Speed {}{}", format_multiplier(*speed), limit_note(*speed_limit, "Slowest", "Fastest")));
             let rows = vec![
                 row(vec![k(&names.w), k(&names.a), k(&names.s), k(&names.d)], "Move"),
                 row(vec![k("Space")], "Up"),
                 row(vec![k("Ctrl")], "Boost"),
                 row(vec![k("Shift")], "Down"),
-                row(vec![k(&names.equals), k(&names.minus), note("Wheel")], "Speed"),
+                row(vec![k(&names.q), k(&names.e), note("Wheel")], "Slower / Faster"),
                 row(vec![k(&names.zero)], "Starting Speed"),
             ];
             ("Fly".into(), subtitle, metric, warn, rows)
@@ -524,16 +332,21 @@ fn card_parts(
             };
             let subtitle = format!("· {title} · {view_label}");
             let rows = vec![
-                row(vec![k(&names.w), k(&names.s)], "Throttle"),
-                row(vec![k("Mouse"), k("←"), k("→"), k("↑"), k("↓")], "Steer"),
+                row(vec![k(&names.w), k(&names.s)], "Climb / Dive"),
                 row(vec![k(&names.a), k(&names.d)], "Turn"),
-                row(vec![k(&names.c), note("Hold")], "Look Around"),
+                row(vec![k(&names.q), k(&names.e)], "Slow Down / Speed Up"),
+                row(vec![k("Mouse")], match view { flight::View::Chase => "Orbit", flight::View::Nose => "Look Around" }),
+                row(vec![k(&names.c)], "Center Camera"),
                 row(vec![k("Ctrl")], "Boost"),
                 row(vec![k(&names.v)], next_view),
             ];
             ("Fly".into(), subtitle, None, false, rows)
         }
     }
+}
+
+fn limit_note(limit: Option<bool>, low: &'static str, high: &'static str) -> String {
+    limit.map_or_else(String::new, |at_high| format!(" · {}", if at_high { high } else { low }))
 }
 
 pub(super) fn format_multiplier(value: f32) -> String {
@@ -603,52 +416,19 @@ mod tests {
     }
 
     #[test]
-    fn new_status_pill_survives_its_initial_frame_and_expires_after_fade_out() {
+    fn controls_hide_even_if_the_user_never_moves() {
         let mut hud = Hud::default();
-        let active = ActiveHud::Walk {
-            view: walker::View::First,
-            gait: walker::Gait::Ground,
-            scale: 1.0,
-            scale_limit: None,
-            figure_missing: false,
-        };
+        let active = ActiveHud::Walk { view: walker::View::First, gait: walker::Gait::Ground, scale: 1.0, scale_limit: None, figure_missing: false };
+        hud.enter_mode();
         hud.observe(&active, &Frame::default(), 10.0);
-        assert!(hud.pill.is_none());
-        let toggled = ActiveHud::Walk {
-            view: walker::View::Third,
-            gait: walker::Gait::Ground,
-            scale: 1.0,
-            scale_limit: None,
-            figure_missing: false,
-        };
-        hud.observe(&toggled, &Frame::default(), 10.0);
-        let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(800.0, 600.0));
-        let paint_at = |hud: &mut Hud, now: f64| {
-            let state = HudState::Active {
-                active: toggled.clone(),
-                captured: true,
-            };
-            hud.marks(&ctx, rect, &state, now, &OverlayStyle::default())
-        };
-        paint_at(&mut hud, 10.0);
-        let pill = hud
-            .pill
-            .as_ref()
-            .expect("pill survives its zero-opacity initial paint frame");
-        assert_eq!(pill.text, "Third Person");
-        let style = OverlayStyle::default();
-        assert_eq!(pill_alpha(pill, 10.0, &style), 0.0);
-        let risen = 10.0 + style.fade_in;
-        assert_eq!(pill_alpha(pill, risen + PILL_DWELL - 0.01, &style), 1.0, "the dwell starts once the pill has faded in");
-        paint_at(&mut hud, 10.0 + style.fade_in * 0.5);
-        assert!(hud.pill.is_some());
-        assert!(pill_alpha(hud.pill.as_ref().unwrap(), 10.0 + style.fade_in * 0.5, &style) > 0.0);
-        let still = OverlayStyle { reduced: true, ..style };
-        let held = hud.pill.clone().expect("the pill is shown");
-        assert_eq!((pill_alpha(&held, 10.0, &still), pill_alpha(&held, 10.0 + PILL_DWELL - 0.01, &still), pill_alpha(&held, 10.0 + PILL_DWELL, &still)), (1.0, 1.0, 0.0), "Reduced Motion shows and hides the pill with no fade");
-        paint_at(&mut hud, risen + PILL_DWELL + style.fade_out);
-        assert!(hud.pill.is_none());
+        assert!(hud.card_open);
+        let capture = Frame { captured: true, ..Frame::default() };
+        hud.observe(&active, &capture, 10.0 + CARD_AUTO_HIDE);
+        assert!(!hud.card_open);
+        hud.observe(&active, &Frame::default(), 14.0);
+        assert!(!hud.card_open, "releasing the pointer does not reopen the hint");
+        hud.enter_mode();
+        assert!(hud.card_open, "a new entry shows the controls");
     }
 
     #[test]
@@ -661,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_without_its_figure_warns_in_both_its_pill_and_its_card() {
+    fn a_walk_without_its_figure_warns_in_the_entry_hint() {
         let mut hud = Hud::default();
         hud.enter_mode();
         let walk = |view| ActiveHud::Walk {
@@ -676,8 +456,7 @@ mod tests {
         let state = HudState::Active { active: walk(walker::View::Third), captured: false };
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(640.0, 360.0));
         let marks = hud.marks(&egui::Context::default(), rect, &state, 10.2, &OverlayStyle::default()).expect("a map this large shows the HUD");
-        let pill = marks.pill.expect("the view change shows a pill");
-        assert_eq!((pill.text.as_str(), pill.warning), ("Third Person · Figure Not Drawn", true));
+        assert!(marks.pill.is_none(), "no separate status menu");
         let card = marks.card.expect("the card is open on entering the mode");
         assert!(card.warn, "the card's subtitle warns too");
         assert_eq!(hud.marks(&egui::Context::default(), Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(79.0, 360.0)), &state, 10.2, &OverlayStyle::default()), None, "a map too small for the HUD shows none");

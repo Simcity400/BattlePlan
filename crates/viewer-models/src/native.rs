@@ -2602,6 +2602,13 @@ impl ModelPass {
                                     return Err(PrepareError::Actor(invalid(why.clone())));
                                 }
                                 if !self.ready[source.material_index] {
+                                    if !settled && self.live_art.is_some() {
+                                        arena.request_frame();
+                                        if let Some(recording) = recording.as_deref_mut() {
+                                            recording.wait();
+                                        }
+                                        return Ok(());
+                                    }
                                     return Err(io::Error::other(format!(
                                         "{} material is not resident (slot {})",
                                         self.label, source.material_index
@@ -2693,6 +2700,13 @@ impl ModelPass {
                                     );
                                 }
                             }
+                            if built && !settled {
+                                for source in &descriptor.lods[lod] {
+                                    if !native.geometry.contains_key(&source.geometry_key) {
+                                        built &= native.builds.geometry_ready(&mut queued, source);
+                                    }
+                                }
+                            }
                             if !built {
                                 arena.request_frame();
                                 if let Some(recording) = recording.as_deref_mut() {
@@ -2756,15 +2770,19 @@ impl ModelPass {
                                         {
                                             Some(geometry) => geometry.clone(),
                                             None => {
-                                                let data = (source.geometry.load)(&mut decoded)
-                                                    .map_err(PrepareError::Actor)?;
-                                                let stride = if data.uv1 { 56 } else { 48 };
+                                                let data = match native.builds.take_geometry(&source.geometry_key) {
+                                                    Some(result) => result,
+                                                    None => {
+                                                        crate::count(crate::Count::PackedHere, 1);
+                                                        builds::PackedGeometry::load(&source.geometry, &mut decoded)
+                                                    }
+                                                }
+                                                .map_err(PrepareError::Actor)?;
+                                                let stride = data.stride;
                                                 let skin = (!data.skin.is_empty()).then(|| bytemuck::cast_slice(&data.skin));
-                                                crate::count(crate::Count::PackedHere, 1);
-                                                let packed = data.packed(data.uv1).map_err(PrepareError::Actor)?;
                                                 crate::count(
                                                     crate::Count::FirstGeometryBytes,
-                                                    (packed.len() * 4
+                                                    (data.vertices.len() * 4
                                                         + data.skin.len() * 16
                                                         + data.indices.len() * 4)
                                                         as u64,
@@ -2777,8 +2795,8 @@ impl ModelPass {
                                                         arena,
                                                         wgpu::BufferUsages::VERTEX,
                                                         [stride, 16],
-                                                        [Some(bytemuck::cast_slice(&packed)), skin],
-                                                        packed.len() as u64 * 4 / stride,
+                                                        [Some(bytemuck::cast_slice(&data.vertices)), skin],
+                                                        data.vertices.len() as u64 * 4 / stride,
                                                     )?;
                                                 let indices = native.indices.place(
                                                     arena,

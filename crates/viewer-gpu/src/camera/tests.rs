@@ -521,6 +521,33 @@ fn a_turning_free_eye_gathers_from_a_held_eye_whose_ground_holds_every_view_it_c
         }
     }
     assert_eq!(tested, 90);
+
+    let mut free_hold = Hold::default();
+    assert_eq!(free_hold.at_free_slack(start, VIEWPORT, 32.0, 0.20), (start, Slack::NONE));
+    let yawed = turned(start, [0.02, 0.0, 0.0], [2.0, 1.0]);
+    let (held_cam, held_slack) = free_hold.at_free_slack(yawed, VIEWPORT, 32.0, 0.20);
+    assert_eq!(held_cam, yawed);
+    assert_eq!(held_slack, Slack { pad: 32.0, turn: 0.20 });
+    let moved = turned(yawed, [0.08, -0.02, 0.0], [10.0, -5.0]);
+    let climbed_and_narrowed = Camera {
+        height: yawed.height - 2.0,
+        pose: Pose::Free(Free {
+            lens: Lens { fov_y: lens.fov_y - 0.08, ..lens },
+            ..*moved.free().unwrap()
+        }),
+        ..moved
+    };
+    assert_eq!(
+        free_hold.at_free_slack(climbed_and_narrowed, VIEWPORT, 32.0, 0.20).0,
+        held_cam,
+        "free slack holds across moderate 3D flight, yaw, and transition FOV narrowing"
+    );
+    let far_away = turned(yawed, [0.0, 0.0, 0.0], [40.0, 0.0]);
+    assert_eq!(
+        free_hold.at_free_slack(far_away, VIEWPORT, 32.0, 0.20).0,
+        far_away,
+        "moving past free_pad re-gathers at the new camera"
+    );
 }
 
 #[test]

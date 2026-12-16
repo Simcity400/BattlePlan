@@ -844,6 +844,7 @@ fn with_the_camera_still_a_unit_walking_out_or_in_crosses_the_cull_on_the_frame_
         sides: [[1., 0., 0., wide], [-1., 0., 0., wide], [0., 0., 1., wide], [0., 0., -1., wide]],
         x: 0.,
         pad: 0.,
+        turn: 0.,
     };
     let distance = content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED;
     let mut list = Kept::default();

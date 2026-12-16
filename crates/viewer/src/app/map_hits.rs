@@ -27,12 +27,12 @@ pub(crate) fn local(
     layer: u64,
     point: [f32; 2],
 ) -> Option<([f32; 2], u32)> {
+    let (point, rank) = match looks {
+        None => (point, 0),
+        Some(looks) => looks.hit(family, layer, point)?,
+    };
     let shift = shift(shifts, family, layer);
-    let point = [0, 1].map(|axis| point[axis] - shift[axis]);
-    match looks {
-        None => Some((point, 0)),
-        Some(looks) => looks.hit(family, layer, point),
-    }
+    Some(([0, 1].map(|axis| point[axis] - shift[axis]), rank))
 }
 
 pub(crate) fn shown(
@@ -754,5 +754,32 @@ mod tests {
             shown(Some(&shifts), None, family, counter, report.unit_hits[0].rect),
             Some([640.0, 375.0, 20.0, 28.0]),
         );
+
+        let mut looks = free_icons::Looks::default();
+        looks.show(
+            family,
+            counter,
+            free_icons::Present {
+                pivot: [640.0, 375.0],
+                scale: 0.6,
+                alpha: 1.0,
+                rank: 3,
+            },
+        );
+        let scaled_bounds = shown(Some(&shifts), Some(&looks), family, counter, report.unit_hits[0].rect)
+            .expect("hittable scaled shifted counter");
+        let scaled_centre = [
+            scaled_bounds[0] + scaled_bounds[2] * 0.5,
+            scaled_bounds[1] + scaled_bounds[3] * 0.5,
+        ];
+        let (untransformed, rank) = local(Some(&shifts), Some(&looks), family, counter, scaled_centre)
+            .expect("shifted and scaled point maps back to layout coordinates");
+        assert_eq!(rank, 3);
+        assert!(
+            (untransformed[0] - 610.0).abs() < 1e-3 && (untransformed[1] - 414.0).abs() < 1e-3,
+            "undo scale then shift must recover original rect centre (610, 414), got {untransformed:?}"
+        );
+        let scaled_shapes = Shapes { looks: Some(&looks), ..shapes };
+        assert_eq!(Index::of(&scaled_shapes).top(scaled_centre, &scaled_shapes, None), Some(MapHit::Unit(0)));
     }
 }

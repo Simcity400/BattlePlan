@@ -32,11 +32,15 @@ fn the_default_keymap_holds_the_keys_battleplan_handled_before_it() {
         (Action::CameraNext, "F12"),
         (Action::WalkForward, "W"),
         (Action::WalkJump, "Space"),
-        (Action::WalkGrow, "+"),
+        (Action::WalkGrow, "Q"),
+        (Action::WalkShrink, "E"),
         (Action::WalkResetSize, "0"),
         (Action::WalkPerson, "V"),
         (Action::FlyTurnLeft, "A, Left"),
-        (Action::FlyClimb, "Up"),
+        (Action::FlyClimb, "W, Up"),
+        (Action::FlyDive, "S, Down"),
+        (Action::FlyThrottleUp, "E"),
+        (Action::FlyThrottleDown, "Q"),
         (Action::FlyFreeLook, "C"),
     ];
     for (action, text) in today {

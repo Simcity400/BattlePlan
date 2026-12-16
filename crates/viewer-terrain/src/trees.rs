@@ -787,6 +787,11 @@ impl TreePass {
             return Ok(());
         };
         self.compile_lit(device, inputs.high)?;
+        let copy = inputs.view;
+        let batches = self.batches(frame, copy);
+        if batches.is_empty() {
+            return Ok(());
+        }
         let cached = self.compiled_lit.borrow();
         let compiled = &cached.as_ref().expect("compiled above").1;
         use content_reader_gui::pdxshader::program::Stage;
@@ -824,22 +829,22 @@ impl TreePass {
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         let fade = tree_fade(&frame.camera.defines, frame.camera.height);
         {
-            let copy = inputs.view;
             let scene = inputs.frames[copy];
-            let mut bindings = Vec::new();
-            for (diffuse, normal) in self.diffuse.iter().zip(&self.normal) {
-                textures.insert(binding(0, Stage::Pixel), diffuse.view.clone());
-                textures.insert(binding(1, Stage::Pixel), normal.view.clone());
-                bindings.push(compiled.bindings(
-                    arena,
-                    scene,
-                    fade,
-                    inputs.retained_pixel_b2,
-                    &textures,
-                )?);
+            let mut bindings: Vec<Option<_>> = (0..self.diffuse.len()).map(|_| None).collect();
+            for &(slot, ..) in batches.iter() {
+                if bindings[slot].is_none() {
+                    textures.insert(binding(0, Stage::Pixel), self.diffuse[slot].view.clone());
+                    textures.insert(binding(1, Stage::Pixel), self.normal[slot].view.clone());
+                    bindings[slot] = Some(compiled.bindings(
+                        arena,
+                        scene,
+                        fade,
+                        inputs.retained_pixel_b2,
+                        &textures,
+                    )?);
+                }
             }
             let mut previous = None;
-            let batches = self.batches(frame, copy);
             for &(slot, ref indices, ref instances) in batches.iter() {
                 if let Some(retained) = inputs.retained {
                     textures.insert(binding(0, Stage::Pixel), self.diffuse[slot].view.clone());
@@ -858,8 +863,9 @@ impl TreePass {
                         self.instance_bytes.clone(),
                     );
                 }
-                bindings[slot].bind_after(pass, previous);
-                previous = Some(&bindings[slot]);
+                let bound = bindings[slot].as_ref().expect("built for every used slot");
+                bound.bind_after(pass, previous);
+                previous = Some(bound);
                 self.drawn
                     .set(self.drawn.get() + instances.end - instances.start);
                 self.drawn_buckets.set(self.drawn_buckets.get() + 1);
@@ -893,24 +899,31 @@ impl TreePass {
         shader_pipeline::gpu::stats::state();
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         for (copy, offset) in frame.offsets.iter().copied().enumerate() {
+            let batches = self.batches(frame, copy);
+            if batches.is_empty() {
+                continue;
+            }
             let mut matrix = light_matrix;
             for (value, axis) in matrix[3].iter_mut().zip(light_matrix[0]) {
                 *value += axis * offset;
             }
-            let mut bindings = Vec::new();
-            for diffuse in &self.diffuse {
-                bindings.push(self.compiled_caster.bindings(
-                    arena,
-                    matrix,
-                    &diffuse.view,
-                    &self.mask.view,
-                    &self.null.view,
-                )?);
+            let mut bindings: Vec<Option<_>> = (0..self.diffuse.len()).map(|_| None).collect();
+            for &(slot, ..) in batches.iter() {
+                if bindings[slot].is_none() {
+                    bindings[slot] = Some(self.compiled_caster.bindings(
+                        arena,
+                        matrix,
+                        &self.diffuse[slot].view,
+                        &self.mask.view,
+                        &self.null.view,
+                    )?);
+                }
             }
             let mut previous = None;
-            for &(slot, ref indices, ref instances) in self.batches(frame, copy).iter() {
-                bindings[slot].bind_after(pass, previous);
-                previous = Some(&bindings[slot]);
+            for &(slot, ref indices, ref instances) in batches.iter() {
+                let bound = bindings[slot].as_ref().expect("built for every used slot");
+                bound.bind_after(pass, previous);
+                previous = Some(bound);
                 shader_pipeline::gpu::stats::draw();
                 pass.draw_indexed(indices.clone(), 0, instances.clone());
             }
@@ -959,26 +972,33 @@ impl TreePass {
         shader_pipeline::gpu::stats::state();
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         for (copy, offset) in frame.offsets.iter().copied().enumerate() {
+            let batches = self.batches(frame, copy);
+            if batches.is_empty() {
+                continue;
+            }
             let mut matrix = inputs.shadow_matrix;
             for (value, axis) in matrix[3].iter_mut().zip(inputs.shadow_matrix[0]) {
                 *value += axis * offset;
             }
-            let mut bindings = Vec::new();
-            for (diffuse, normal) in self.diffuse.iter().zip(&self.normal) {
-                textures.insert(binding(0, Stage::Pixel), diffuse.view.clone());
-                textures.insert(binding(1, Stage::Pixel), normal.view.clone());
-                bindings.push(self.compiled_receiver.bindings(
-                    arena,
-                    inputs.frames[copy],
-                    matrix,
-                    fade,
-                    &textures,
-                )?);
+            let mut bindings: Vec<Option<_>> = (0..self.diffuse.len()).map(|_| None).collect();
+            for &(slot, ..) in batches.iter() {
+                if bindings[slot].is_none() {
+                    textures.insert(binding(0, Stage::Pixel), self.diffuse[slot].view.clone());
+                    textures.insert(binding(1, Stage::Pixel), self.normal[slot].view.clone());
+                    bindings[slot] = Some(self.compiled_receiver.bindings(
+                        arena,
+                        inputs.frames[copy],
+                        matrix,
+                        fade,
+                        &textures,
+                    )?);
+                }
             }
             let mut previous = None;
-            for &(slot, ref indices, ref instances) in self.batches(frame, copy).iter() {
-                bindings[slot].bind_after(pass, previous);
-                previous = Some(&bindings[slot]);
+            for &(slot, ref indices, ref instances) in batches.iter() {
+                let bound = bindings[slot].as_ref().expect("built for every used slot");
+                bound.bind_after(pass, previous);
+                previous = Some(bound);
                 shader_pipeline::gpu::stats::draw();
                 pass.draw_indexed(indices.clone(), 0, instances.clone());
             }

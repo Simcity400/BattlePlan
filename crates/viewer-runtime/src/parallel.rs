@@ -37,6 +37,23 @@ where
         .collect()
 }
 
+pub fn for_each_mut<T, F>(items: &mut [T], min_len: usize, work: F)
+where
+    T: Send,
+    F: Fn(&mut T) + Sync,
+{
+    use rayon::prelude::*;
+    if items.len() < min_len || usable_processors() <= 1 {
+        items.iter_mut().for_each(&work);
+        return;
+    }
+    let context = job_priority::context();
+    items
+        .par_iter_mut()
+        .with_min_len((min_len / 2).max(1))
+        .for_each(|item| job_priority::with_context(context, || work(item)));
+}
+
 pub fn usable_processors() -> usize {
     job_priority::usable_processors()
 }

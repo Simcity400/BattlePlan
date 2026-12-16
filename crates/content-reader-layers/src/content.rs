@@ -239,6 +239,10 @@ fn overlay_sees(defines_visible: bool, lower: &[u8]) -> bool {
         || (defines_visible && below(lower, DEFINES_ROOT.as_bytes()))
 }
 
+fn aircraft_catalogue_path(path: &[u8]) -> bool {
+    below(path, b"common/units/equipment") || below(path, b"common/country_tags")
+}
+
 const OVERLAY_READS: &str = "Artwork from visual mods";
 
 pub fn overlay_refusal_line(refusals: &BTreeSet<String>) -> Option<String> {
@@ -955,6 +959,7 @@ pub struct ResolvedLayers {
     presentation: Option<std::sync::Arc<ResolvedLayers>>,
     presentation_defines: Option<std::sync::Arc<ResolvedLayers>>,
     defines_visible: bool,
+    aircraft_catalogue_scope: bool,
     overlay_reads: OverlayReads,
     effective: Arc<EffectiveList>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
@@ -3338,6 +3343,9 @@ impl ResolvedLayers {
         context.update(b"content-generation-stack/v3");
         context.update(&self.coverage.0.to_le_bytes());
         context.update(&[u8::from(self.defines_visible)]);
+        if self.aircraft_catalogue_scope {
+            context.update(b"installed-aircraft-catalogue");
+        }
         let digests = crate::parallel::map(&self.layers, |layer| {
             let mut hash = blake3::Hasher::new();
             hash.update(b"resolved-layer-content/v3");
@@ -3396,16 +3404,18 @@ impl ResolvedLayers {
         }
         self.context = context;
         let defines_visible = self.defines_visible;
+        let aircraft_catalogue_scope = self.aircraft_catalogue_scope;
         let pack = self
             .layers
             .iter()
             .find_map(|layer| layer.facts.as_ref())
             .map(|facts| Arc::clone(&facts.pack));
         let sees = |lower: &[u8]| {
-            overlay_sees(defines_visible, lower)
+            (aircraft_catalogue_scope && aircraft_catalogue_path(lower))
+                || (overlay_sees(defines_visible, lower)
                 && pack
                     .as_ref()
-                    .is_none_or(|pack| !fact_class(lower) || pack.is_art(lower))
+                    .is_none_or(|pack| !fact_class(lower) || pack.is_art(lower)))
         };
         let all = |_: &[u8]| true;
         let est: usize = self
@@ -4692,6 +4702,7 @@ impl ResolvedLayers {
 
     fn overlay_sees(&self, lower: &[u8]) -> bool {
         (self.defines_visible && below(lower, DEFINES_ROOT.as_bytes()))
+            || (self.aircraft_catalogue_scope && aircraft_catalogue_path(lower))
             || (overlay_sees(self.defines_visible, lower) && !self.recorded_fact(lower))
     }
 
@@ -4709,21 +4720,22 @@ impl ResolvedLayers {
     fn with_overlays(
         &self,
         overlays: Vec<ResolvedLayer>,
+        aircraft_catalogue_scope: bool,
     ) -> (Option<ResolvedLayers>, Vec<(ResolvedLayer, io::Error)>) {
-        if let Ok(presentation) = self.mounted(overlays.clone()) {
+        if let Ok(presentation) = self.mounted(overlays.clone(), aircraft_catalogue_scope) {
             return (Some(presentation), Vec::new());
         }
         let (mut kept, mut refused) = (Vec::new(), Vec::new());
         for overlay in overlays {
             let mut trial = kept.clone();
             trial.push(overlay.clone());
-            match self.mounted(trial) {
+            match self.mounted(trial, aircraft_catalogue_scope) {
                 Ok(_) => kept.push(overlay),
                 Err(error) => refused.push((overlay, error)),
             }
         }
         let presentation = (!kept.is_empty())
-            .then(|| self.mounted(kept).ok())
+            .then(|| self.mounted(kept, aircraft_catalogue_scope).ok())
             .flatten();
         (presentation, refused)
     }
@@ -4743,7 +4755,11 @@ impl ResolvedLayers {
         Ok(stack)
     }
 
-    fn mounted(&self, overlays: Vec<ResolvedLayer>) -> io::Result<ResolvedLayers> {
+    fn mounted(
+        &self,
+        overlays: Vec<ResolvedLayer>,
+        aircraft_catalogue_scope: bool,
+    ) -> io::Result<ResolvedLayers> {
         let mut layers = self.layers.clone();
         let at = layers.len().saturating_sub(self.above_mods);
         layers.splice(at..at, overlays);
@@ -4755,6 +4771,7 @@ impl ResolvedLayers {
             presentation: None,
             presentation_defines: None,
             defines_visible: false,
+            aircraft_catalogue_scope,
             overlay_reads: self.overlay_reads.clone(),
             uncovered_reads: self.uncovered_reads.clone(),
             ..ResolvedLayers::default()
@@ -6464,6 +6481,7 @@ fn gather_selected(
             presentation: None,
             presentation_defines: None,
             defines_visible: false,
+            aircraft_catalogue_scope: false,
             overlay_reads: Default::default(),
         };
         let mut order_notes = Vec::new();

@@ -207,3 +207,23 @@ fn terrain_hiding_the_anchor_fades_the_whole_icon() {
     let high = [1200.0, 300.0, 1000.0];
     assert_eq!(sight_alpha(&ground, high, hidden, 316.0), 1.0);
 }
+
+#[test]
+fn a_streaming_icon_waits_as_a_whole_without_hiding_resident_icons_or_leaving_hits() {
+    let a = Present { pivot: [2.0; 2], scale: 1.0, alpha: 1.0, rank: 1 };
+    let b = Present { rank: 2, ..a };
+    let mut ready = anchored([1.0; 3], 100.0, layer(10, 0, 0), [1.0; 4]);
+    ready.present = Some(a);
+    let mut partial = anchored([2.0; 3], 100.0, layer(10, 1, 0), [1.0; 4]);
+    partial.present = Some(b);
+    let mut cold = partial.clone();
+    cold.texture = 9;
+    let mut batch = batch(vec![ready.clone(), partial, cold]);
+    let mut looks = Looks::default();
+    looks.show(IconFamily::Columns, layer(10, 0, 0), a);
+    looks.show(IconFamily::Columns, layer(10, 1, 0), b);
+    assert_eq!(defer_cold_art(&mut batch, &mut looks, |id| id == 9), [9]);
+    assert_eq!(batch.quads, [ready]);
+    assert_eq!(looks.of(IconFamily::Columns, layer(10, 0, 0)), Some(&a));
+    assert_eq!(looks.of(IconFamily::Columns, layer(10, 1, 0)), None);
+}

@@ -36,6 +36,71 @@ fn map_camera() -> Camera {
     }
 }
 
+#[test]
+fn camera_interpolation_advances_on_the_host_frame_clock_while_paused() {
+    let ground_view = map_camera();
+    let overview = Camera {
+        center: [2000.0, 1000.0],
+        height: 3000.0,
+        pose: Pose::Map,
+        ..ground_view
+    };
+    let mut transition = Some((ground_view, None));
+    let mut drawn = ground_view;
+    for index in 0..72 {
+        (drawn, transition) = super::step_mode_transition(
+            transition,
+            overview,
+            [1440, 900],
+            120.0 + f64::from(index) * 0.016,
+            index == 0,
+            false,
+        );
+        if index == 0 {
+            assert_eq!(drawn, ground_view);
+        }
+        if index == 1 {
+            assert_ne!(drawn, ground_view, "the first frame after placement starts the move");
+        }
+        if index == 30 {
+            assert_ne!(drawn, ground_view);
+            assert_ne!(drawn, overview);
+        }
+    }
+    assert!(transition.is_none());
+    assert_eq!(drawn, overview);
+}
+
+#[test]
+fn a_long_frame_does_not_skip_the_camera_transition() {
+    let from = map_camera();
+    let to = Camera { height: 3000.0, pose: Pose::Map, ..from };
+    let pixels = [1440, 900];
+    let (_, start) = super::step_mode_transition(Some((from, None)), to, pixels, 20.0, false, false);
+    let (late, pending) = super::step_mode_transition(start, to, pixels, 22.0, false, false);
+    let (ordinary, _) = super::step_mode_transition(start, to, pixels, 20.0 + 1.0 / 30.0, false, false);
+    assert!(pending.is_some());
+    assert_eq!(late, ordinary);
+    assert_ne!(late, to);
+}
+
+#[test]
+fn choosing_a_map_point_starts_the_flight_above_that_terrain_not_the_overview() {
+    use crate::controls::flight::Airframe;
+
+    let overview = Camera {
+        height: 3000.0,
+        pose: Pose::Map,
+        ..map_camera()
+    };
+    let ground = 24.0;
+    let floor = |_, _| ground;
+    let flight = super::fly::flight_from_selection(&overview, Some(AT), floor, &Airframe::NONE);
+    assert_eq!([flight.position[0], flight.position[2]], AT);
+    assert!((36.0..=96.0).contains(&(flight.position[1] - ground)));
+    assert_eq!(flight.pitch, 0.0);
+}
+
 fn run(viewer: &mut Viewer, mode: CameraMode, ctx: &egui::Context) {
     viewer.set_camera_mode(mode, false, ctx);
     viewer.start_pick = drop::Pick::At(AT);
@@ -77,6 +142,7 @@ fn every_camera_mode_choice_is_taken_from_every_other() {
             match (from, to) {
                 (_, CameraMode::Map) => {
                     assert_eq!(viewer.start_pick, drop::Pick::Idle, "{from:?} -> {to:?}");
+                    assert!(viewer.mode_transition.is_none(), "{from:?} returns directly to Map");
                 }
                 (CameraMode::Map, _) => {
                     assert!(viewer.start_pick.choosing(), "{from:?} -> {to:?}");
@@ -183,4 +249,44 @@ fn releasing_viewer_input_clears_pointer_grab_and_held_keys_so_next_capture_grab
         .get(&egui::ViewportId::ROOT)
         .is_some_and(|root| root.commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::CursorGrab(egui::CursorGrab::Confined))));
     assert!(regrabbed, "after host release, recapturing sends CursorGrab::Confined again");
+}
+
+#[test]
+fn a_camera_transition_starts_at_the_previous_view_and_finishes_at_the_exact_target() {
+    let from = Camera { pose: Pose::Map, ..map_camera() };
+    let to = Camera {
+        center: [3009.0, 997.0],
+        height: 35.0,
+        ..map_camera()
+    };
+    let pixels = [1200, 760];
+    assert_eq!(super::camera_between(from, to, pixels, 0.0), from);
+    assert_eq!(super::camera_between(from, to, pixels, 1.0), to);
+    let early = super::camera_between(from, to, pixels, 0.25);
+    let middle = super::camera_between(from, to, pixels, 0.5);
+    let late = super::camera_between(from, to, pixels, 0.75);
+    assert!(from.height > early.height && early.height > middle.height);
+    assert!(middle.height > late.height && late.height > to.height);
+    assert_eq!(super::camera_between(middle, from, pixels, 0.0), middle);
+    let west = Camera { center: [MAP.x() - 1.0, 800.0], ..to };
+    let east = Camera { center: [1.0, 800.0], ..to };
+    let across = super::camera_between(west, east, pixels, 0.5).center[0];
+    assert!((across - MAP.x()).abs() < 1.0, "must take the short path over the seam");
+
+    let ctx = egui::Context::default();
+    let mut viewer = viewer();
+    viewer.camera_mode = CameraMode::Walk;
+    viewer.start_pick = drop::Pick::At(AT);
+    viewer.last_mode_camera = Some(middle);
+    viewer.set_camera_mode(CameraMode::Fly, false, &ctx);
+    assert_eq!(viewer.mode_transition, Some((middle, None)));
+    assert_eq!(viewer.start_pick.at(), Some(AT));
+    viewer.choose_aircraft(Some("aircraft_fixture".into()));
+    assert!(viewer.start_pick.choosing(), "a selected aircraft must place before flying");
+    assert_eq!(viewer.mode_transition, Some((middle, None)));
+    viewer.start_pick = drop::Pick::At(AT);
+    viewer.choose_aircraft(Some("aircraft_fixture".into()));
+    assert_eq!(viewer.start_pick.at(), Some(AT), "repeated host state cannot restart placement");
+    viewer.set_camera_mode(CameraMode::Map, false, &ctx);
+    assert!(viewer.mode_transition.is_none(), "return to Map is immediate");
 }

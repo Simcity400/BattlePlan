@@ -719,7 +719,10 @@ impl UnitModelAssets {
     }
 
     pub fn infantry_figure(&self, frame: &DecodedFrame, ours: u32) -> Result<Figure, String> {
-        let (level, entity) = self.infantry_entity(frame, ours)?;
+        self.bake_infantry(self.infantry_entity(frame, ours)?)
+    }
+
+    pub fn bake_infantry(&self, (level, entity): (Level, String)) -> Result<Figure, String> {
         if let Some(reason) = self.refusal(&entity) {
             return Err(reason);
         }

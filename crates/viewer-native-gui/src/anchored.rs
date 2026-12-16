@@ -100,15 +100,36 @@ impl Shifts {
         judge: bool,
         allow_zoom: bool,
     ) -> Result<Moved, Refused> {
+        let is_free = placed.free().is_some() && camera.free().is_some();
         let allowed = if allow_zoom {
-            zoomed_over_the_map(placed, camera)
+            if is_free {
+                free_moved(placed, camera)
+            } else {
+                zoomed_over_the_map(placed, camera)
+            }
         } else {
             moved_over_the_map(placed, camera)
         };
         if !allowed {
             return Err(Refused::NotAMove);
         }
-        let pad = if allow_zoom && placed.height != camera.height {
+        let placed_vp = placed.view_projection(viewport);
+        let cam_vp = camera.view_projection(viewport);
+        let free_near = if allow_zoom && is_free {
+            if placed == camera {
+                Some(false)
+            } else {
+                let Some(near) = free_covered(placed, &placed_vp, camera, viewport, extent) else {
+                    return Err(Refused::PastThePad);
+                };
+                Some(near)
+            }
+        } else {
+            None
+        };
+        let pad = if free_near.is_some() {
+            f32::INFINITY
+        } else if allow_zoom && placed.height != camera.height {
             if !zoom_covered(placed, camera, viewport, extent) {
                 return Err(Refused::PastThePad);
             }
@@ -139,13 +160,29 @@ impl Shifts {
             if wanted.contains_key(&key) {
                 continue;
             }
-            if allow_zoom
+            if allow_zoom && is_free {
+                if free_near.is_some_and(|elevated| elevated && anchor.world[1] > FREE_ICON_MAX_Y)
+                    || (placed.icon_distance(anchor.world) < anchor.cutoff)
+                        != (camera.icon_distance(anchor.world) < anchor.cutoff)
+                {
+                    return Err(Refused::PastThePad);
+                }
+            } else if allow_zoom
                 && placed.height != camera.height
                 && (placed.height <= anchor.cutoff) != (camera.height <= anchor.cutoff)
             {
                 return Err(Refused::PastThePad);
             }
-            let (step, by_the_camera, whole) = match step(placed, camera, &anchor, batch.track_of(&anchor), at, viewport, extent) {
+            let (step, by_the_camera, whole) = match step(
+                placed,
+                &placed_vp,
+                camera,
+                &cam_vp,
+                &anchor,
+                batch.track_of(&anchor),
+                at,
+                extent,
+            ) {
                 Ok(values) => values,
                 Err(Refused::Unprojected) => {
                     wanted.insert(key, [-100_000, -100_000]);
@@ -316,12 +353,88 @@ fn moved_over_the_map(placed: &Camera, camera: &Camera) -> bool {
             }
 }
 
+const FREE_ICON_MAX_Y: f32 = 40.0;
+
 fn zoomed_over_the_map(placed: &Camera, camera: &Camera) -> bool {
     placed.free().is_none()
         && camera.free().is_none()
         && placed.map == camera.map
         && placed.defines == camera.defines
         && (camera.height - placed.height).abs() <= placed.height.max(1.0) * 0.25
+}
+
+fn free_moved(placed: &Camera, camera: &Camera) -> bool {
+    let (Some(a), Some(b)) = (placed.free(), camera.free()) else {
+        return false;
+    };
+    if placed.map != camera.map
+        || placed.defines != camera.defines
+        || (a.lens.fov_y - b.lens.fov_y).abs() > 0.20
+        || camera.object_range() > placed.object_range() + 1e-3
+    {
+        return false;
+    }
+    placed.eye() == camera.eye()
+}
+
+fn free_covered(
+    placed: &Camera,
+    placed_vp: &[[f32; 4]; 4],
+    camera: &Camera,
+    viewport: [u32; 2],
+    extent: [i32; 2],
+) -> Option<bool> {
+    let [w, h] = viewport.map(|side| side.max(1) as f32);
+    let [ew, eh] = extent.map(|side| side.max(1) as f32);
+    let margin = PAD * 0.75;
+    let eye = camera.eye();
+    let forward = camera.free()?.forward();
+    let near_plane = (camera.lens().near * 0.5).max(1e-3);
+    let elevated = eye[1] > FREE_ICON_MAX_Y + near_plane;
+    let half = (placed.map.x() as i32 / 2) as f32;
+    let min_w = placed.lens().near * 0.5;
+    for corner in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
+        let dir = camera.ray(corner, viewport);
+        let cos_angle = (dir[0] * forward[0] + dir[1] * forward[1] + dir[2] * forward[2]).max(1e-3);
+        let d_near = if elevated {
+            (eye[1] - FREE_ICON_MAX_Y).max(near_plane)
+        } else {
+            near_plane / cos_angle
+        };
+        let d_far = camera.object_range().max(d_near + 1.0);
+        for dist in [d_near, d_far] {
+            let world = [
+                eye[0] + dir[0] * dist,
+                eye[1] + dir[1] * dist,
+                eye[2] + dir[2] * dist,
+            ];
+            if half > 0.0
+                && ((world[0] - placed.center[0]).abs() >= half
+                    || (world[0] - camera.center[0]).abs() >= half)
+            {
+                return None;
+            }
+            let clip_w = world[0] * placed_vp[0][3]
+                + world[1] * placed_vp[1][3]
+                + world[2] * placed_vp[2][3]
+                + placed_vp[3][3];
+            if !clip_w.is_finite() || clip_w <= min_w {
+                return None;
+            }
+            let at = Camera::project_map_icon_matrix(placed_vp, world, extent);
+            let [x, y] = at.position;
+            if !x.is_finite()
+                || !y.is_finite()
+                || x < -margin
+                || x > ew + margin
+                || y < -margin
+                || y > eh + margin
+            {
+                return None;
+            }
+        }
+    }
+    Some(elevated)
 }
 
 fn zoom_covered(placed: &Camera, camera: &Camera, viewport: [u32; 2], extent: [i32; 2]) -> bool {
@@ -347,25 +460,27 @@ fn zoom_covered(placed: &Camera, camera: &Camera, viewport: [u32; 2], extent: [i
     true
 }
 
+#[expect(clippy::too_many_arguments, reason = "precomputed view-projections for placed and current cameras")]
 fn step(
     placed: &Camera,
+    placed_vp: &[[f32; 4]; 4],
     camera: &Camera,
+    cam_vp: &[[f32; 4]; 4],
     anchor: &IconAnchor,
     track: Option<&Track>,
     at: Head,
-    viewport: [u32; 2],
     extent: [i32; 2],
 ) -> Result<([f32; 2], [f32; 2], [i32; 2]), Refused> {
-    let project = |camera: &Camera, world: [f32; 3]| {
+    let project = |camera: &Camera, vp: &[[f32; 4]; 4], world: [f32; 3]| {
         camera
-            .project_map_icon(world, viewport, extent)
+            .project_map_icon_with(vp, world, extent)
             .map(|projection| projection.position)
             .ok_or(Refused::Unprojected)
     };
-    let was = project(placed, anchor.world)?;
-    let standing = project(camera, anchor.world)?;
+    let was = project(placed, placed_vp, anchor.world)?;
+    let standing = project(camera, cam_vp, anchor.world)?;
     let now = match track {
-        Some(_) => project(camera, anchor.at(track, at))?,
+        Some(_) => project(camera, cam_vp, anchor.at(track, at))?,
         None => standing,
     };
     let step = [0, 1].map(|axis| now[axis] - was[axis]);
@@ -682,6 +797,72 @@ mod tests {
         assert_eq!(
             shifts.move_to_zoom(&mut batch, &placed, &far, VIEWPORT, EXTENT, Head::default(), false).err(),
             Some(Refused::NotAMove)
+        );
+    }
+
+    #[test]
+    fn free_camera_shifts_across_small_flight_and_transition_fov_interpolation() {
+        use viewer_gpu::camera::{Free, Lens, Pose};
+        let free = |center: [f32; 2], height: f32, yaw: f32, fov_y: f32| {
+            Placement {
+                center,
+                height,
+                pose: Pose::Free(Free {
+                    yaw,
+                    pitch: -0.45,
+                    roll: 0.0,
+                    lens: Lens { fov_y, ..Lens::MAP },
+                }),
+            }
+            .on(MapSize::TEST, MapDefines::test())
+        };
+        let placed = free([1000.0, 500.0], 70.0, 0.0, 0.85);
+        let transitioned = free([1000.0, 500.0], 70.0, 0.02, 0.78);
+        let flew_forward = free([1000.0, 505.0], 70.0, 0.0, 0.85);
+        let far_turned = free([1000.0, 500.0], 70.0, 1.2, 0.85);
+        let mut shifts = Shifts::default();
+        let mut batch = Batch::default();
+        paint(&mut batch, [800.0, 500.0, 4.0, 4.0]);
+        batch.quads[0].anchor.as_mut().unwrap().world = [1000.0, 10.0, 560.0];
+        shifts
+            .move_to_zoom(&mut batch, &placed, &transitioned, VIEWPORT, EXTENT, Head::default(), false)
+            .expect("stationary free-camera turn and FOV narrowing shift without rebuilding");
+        assert_eq!(
+            shifts.move_to_zoom(&mut batch, &placed, &flew_forward, VIEWPORT, EXTENT, Head::default(), false).err(),
+            Some(Refused::NotAMove),
+            "translating the free eye must rebuild so excluded distant labels crossing cutoffs appear"
+        );
+        assert_eq!(
+            shifts.move_to_zoom(&mut batch, &placed, &far_turned, VIEWPORT, EXTENT, Head::default(), false).err(),
+            Some(Refused::PastThePad),
+            "turning far outside the placed frustum must rebuild"
+        );
+        let walk_placed = Placement {
+            center: [1000.0, 500.0],
+            height: 15.0,
+            pose: Pose::Free(Free {
+                yaw: 0.0,
+                pitch: -0.05,
+                roll: 0.0,
+                lens: Lens::MAP,
+            }),
+        }
+        .on(MapSize::TEST, MapDefines::test());
+        let walk_strafed = Placement {
+            center: [1008.0, 500.0],
+            height: 15.0,
+            pose: Pose::Free(Free {
+                yaw: 0.0,
+                pitch: -0.05,
+                roll: 0.0,
+                lens: Lens::MAP,
+            }),
+        }
+        .on(MapSize::TEST, MapDefines::test());
+        assert_eq!(
+            shifts.move_to_zoom(&mut batch, &walk_placed, &walk_strafed, VIEWPORT, EXTENT, Head::default(), false).err(),
+            Some(Refused::NotAMove),
+            "sideways strafe near the ground must rebuild so near-field counters are never missed"
         );
     }
 

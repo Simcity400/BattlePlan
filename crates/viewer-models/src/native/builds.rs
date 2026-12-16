@@ -13,7 +13,33 @@ pub(super) struct Built {
     pub pass: mesh_shader::Pass,
 }
 
+pub(super) struct PackedGeometry {
+    pub vertices: Vec<f32>,
+    pub skin: Vec<mesh_shader::SkinVertex>,
+    pub indices: Vec<u32>,
+    pub stride: u64,
+}
+
+impl PackedGeometry {
+    pub(super) fn load(
+        source: &mesh_shader::ModelGeometry,
+        decoded: &mut Option<content_reader_mesh::mesh::Mesh>,
+    ) -> io::Result<Self> {
+        let data = (source.load)(decoded)?;
+        Ok(Self {
+            vertices: data.packed(data.uv1)?,
+            skin: data.skin,
+            indices: data.indices,
+            stride: if data.uv1 { 56 } else { 48 },
+        })
+    }
+}
+
 enum Request {
+    Geometry {
+        key: GeometryKey,
+        source: Arc<mesh_shader::ModelGeometry>,
+    },
     Flags {
         key: NodeKey,
         library: usize,
@@ -34,6 +60,13 @@ enum Request {
 struct State {
     flags: HashMap<NodeKey, Option<Result<[bool; 2], Failure>>>,
     parts: HashMap<PartKey, Option<Result<Built, Failure>>>,
+    geometry: HashMap<GeometryKey, GeometryWork>,
+    geometry_epoch: u64,
+}
+
+struct GeometryWork {
+    touched: u64,
+    packed: Option<Result<PackedGeometry, Failure>>,
 }
 
 fn part_keys(
@@ -93,6 +126,12 @@ impl Builds {
     }
 
     pub fn queue(&self, device: &wgpu::Device) -> Queued {
+        {
+            let mut state = lock(&self.state);
+            state.geometry_epoch += 1;
+            let epoch = state.geometry_epoch;
+            state.geometry.retain(|_, work| epoch - work.touched <= 8);
+        }
         Queued {
             requests: Vec::new(),
             libraries: Arc::clone(&self.libraries),
@@ -303,6 +342,37 @@ impl Builds {
         }
     }
 
+    pub fn geometry_ready(&self, queued: &mut Queued, part: &Part) -> bool {
+        let mut state = lock(&self.state);
+        let touched = state.geometry_epoch;
+        match state.geometry.entry(part.geometry_key.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let work = slot.get_mut();
+                work.touched = touched;
+                work.packed.is_some()
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(GeometryWork { touched, packed: None });
+                queued.requests.push(Request::Geometry {
+                    key: part.geometry_key.clone(),
+                    source: Arc::clone(&part.geometry),
+                });
+                false
+            }
+        }
+    }
+
+    pub fn take_geometry(
+        &self,
+        key: &GeometryKey,
+    ) -> Option<io::Result<PackedGeometry>> {
+        let mut state = lock(&self.state);
+        if let Some(Err(failure)) = state.geometry.get(key).and_then(|work| work.packed.as_ref()) {
+            return Some(Err(restore(failure.clone())));
+        }
+        state.geometry.remove(key).and_then(|work| work.packed).map(|result| result.map_err(restore))
+    }
+
     pub fn take(&self, key: &PartKey) -> io::Result<Built> {
         let mut state = lock(&self.state);
         if let Some(Some(Err(failure))) = state.parts.get(key) {
@@ -339,7 +409,9 @@ impl Drop for Queued {
             let work = move || {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
                 let (libraries, cache, state, device) = shared;
-                while let Some(request) = lock(&requests).pop_front() {
+                loop {
+                    let request = lock(&requests).pop_front();
+                    let Some(request) = request else { break };
                     run(request, (&libraries, &cache, &device), &state);
                 }
             };
@@ -362,6 +434,7 @@ impl Drop for Queued {
         for request in lock(&requests).drain(..) {
             let refusal = (io::ErrorKind::Other, reason.clone());
             match request {
+                Request::Geometry { key, .. } => finish_geometry(&mut state, &key, Err(refusal)),
                 Request::Flags { key, .. } => {
                     state.flags.insert(key, Some(Err(refusal)));
                 }
@@ -384,8 +457,22 @@ fn caught<T>(build: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
         .unwrap_or_else(|_| Err((io::ErrorKind::Other, "a model build panicked".to_string())))
 }
 
+fn finish_geometry(state: &mut State, key: &GeometryKey, result: Result<PackedGeometry, Failure>) {
+    if let Some(work) = state.geometry.get_mut(key)
+        && work.packed.is_none()
+    {
+        work.packed = Some(result);
+    }
+}
+
 fn run(request: Request, shared: Shared<'_>, state: &Mutex<State>) {
     match request {
+        Request::Geometry { key, source } => {
+            if lock(state).geometry.get(&key).is_some_and(|work| work.packed.is_none()) {
+                let geometry = caught(|| PackedGeometry::load(&source, &mut None).map_err(failure));
+                finish_geometry(&mut lock(state), &key, geometry);
+            }
+        }
         Request::Flags {
             key,
             library,

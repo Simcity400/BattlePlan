@@ -807,6 +807,7 @@ impl Prepared {
             *report.icon_gui_notes.entry(reason.clone()).or_default() += count;
         }
         let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, None);
+        let stamp = crate::naval_windows::resources_stamp(inputs, None);
         let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
         let context = Context {
             resources: &resources,
@@ -1042,7 +1043,7 @@ impl Prepared {
                     entry.tick_draws(item, &resources)?;
                     view.active |= entry.active();
                     if let Some(mut layout) = entry
-                        .layout(item, &resources, None)
+                        .layout_kept(item, &resources, false, stamp)
                         .map_err(|e| format!("{e:?}"))?
                     {
                         count_noted(&mut report.icon_gui_notes, ENTRY, &layout.diagnostics);

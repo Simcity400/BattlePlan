@@ -716,7 +716,14 @@ impl DeferredGui {
         }).as_ref()?.get(layer)
     }
 
-    pub fn warm_pages(&self, indices: &[usize]) {
+    pub fn has_pending_page(&self, index: usize) -> bool {
+        matches!(
+            self.pages.get(index).and_then(Option::as_ref),
+            Some(GuiPage::Packed { group, .. }) if self.groups[*group].loaded.get().is_none()
+        )
+    }
+
+    pub fn cold_page_representatives(&self, indices: &[usize]) -> Vec<usize> {
         let mut group_ids: Vec<usize> = indices
             .iter()
             .filter_map(|&index| match self.pages.get(index)?.as_ref()? {
@@ -724,21 +731,27 @@ impl DeferredGui {
                 _ => None,
             })
             .collect();
-        if group_ids.is_empty() {
-            return;
-        }
         group_ids.sort_unstable();
         group_ids.dedup();
-        if group_ids.len() == 1 {
-            if let Some(&first) = self.groups[group_ids[0]].indices.first() {
-                let _ = self.get(first);
+        group_ids.into_iter().filter_map(|group| self.groups[group].indices.first().copied()).collect()
+    }
+
+    pub fn all_cold_representatives(&self) -> Vec<usize> {
+        self.groups
+            .iter()
+            .filter(|group| group.loaded.get().is_none())
+            .filter_map(|group| group.indices.first().copied())
+            .collect()
+    }
+
+    pub fn warm_pages(&self, indices: &[usize]) {
+        let cold = self.cold_page_representatives(indices);
+        match cold.as_slice() {
+            [] => {}
+            [index] => { let _ = self.get(*index); }
+            _ => {
+                let _ = content_reader_layers::parallel::map(&cold, |index| { let _ = self.get(*index); });
             }
-        } else {
-            let _ = content_reader_layers::parallel::map(&group_ids, |&group| {
-                if let Some(&first) = self.groups[group].indices.first() {
-                    let _ = self.get(first);
-                }
-            });
         }
     }
 

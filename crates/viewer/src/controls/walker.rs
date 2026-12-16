@@ -16,6 +16,7 @@ pub const JUMP_HEIGHT: f32 = 0.6;
 pub const TERMINAL_SPEED: f32 = 30.0;
 pub const EASE: f32 = 0.15;
 pub const FLY_EASE: f32 = 0.3;
+const CREATIVE_EASE: f32 = 0.08;
 pub const TURN: f32 = 0.1;
 pub const STANDING: f32 = 0.2;
 pub const DOUBLING: f32 = 1.0;
@@ -226,10 +227,11 @@ impl Walker {
                 self.climb = 0.0;
             }
         }
-        let grow = f32::from(
-            i8::from(frame.held_action(crate::keys::WALK_GROW))
-                - i8::from(frame.held_action(crate::keys::WALK_SHRINK)),
-        );
+        let grow = if self.free_camera {
+            frame.axis_action(crate::keys::FLY_THROTTLE_DOWN, crate::keys::FLY_THROTTLE_UP)
+        } else {
+            frame.axis_action(crate::keys::WALK_SHRINK, crate::keys::WALK_GROW)
+        };
         let floor_here = world.floor(self.feet[0], self.feet[2]);
         let [smallest, largest] = if self.free_camera {
             free_speed_limits(world.ceiling)
@@ -277,10 +279,10 @@ impl Walker {
         if frame.modifiers.ctrl {
             pace *= BOOST;
         }
-        let ease = if self.gait == Gait::Flying {
-            FLY_EASE
-        } else {
-            EASE
+        let ease = match (self.gait, self.view) {
+            (Gait::Flying, View::First) => CREATIVE_EASE,
+            (Gait::Flying, View::Third) => FLY_EASE,
+            _ => EASE,
         };
         let (sin, cos) = self.view_yaw.sin_cos();
         let target = [
@@ -327,7 +329,7 @@ impl Walker {
                     i8::from(frame.held_action(crate::keys::WALK_JUMP))
                         - i8::from(frame.modifiers.shift),
                 );
-                self.climb = approach(self.climb, up * pace, FLY_EASE, dt);
+                self.climb = approach(self.climb, up * pace, ease, dt);
                 if up == 0.0 && self.climb.abs() < 1e-3 * stop_scale {
                     self.climb = 0.0;
                 }
@@ -509,13 +511,13 @@ impl Start {
                 "s" => start.held.push(Key::S),
                 "d" => start.held.push(Key::D),
                 "space" => start.held.push(Key::Space),
-                "plus" => start.held.push(Key::Plus),
-                "minus" => start.held.push(Key::Minus),
+                "q" | "plus" => start.held.push(Key::Q),
+                "e" | "minus" => start.held.push(Key::E),
                 "shift" => start.modifiers.shift = true,
                 "ctrl" => start.modifiers.ctrl = true,
                 other => {
                     return Err(format!(
-                        "--walk-keys takes w, a, s, d, space, shift, ctrl, plus and minus, not `{other}`"
+                        "--walk-keys takes w, a, s, d, space, shift, ctrl, q and e, not `{other}`"
                     ));
                 }
             }

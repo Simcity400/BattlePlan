@@ -594,18 +594,43 @@ impl SideThread {
     pub fn pick_divisions(&mut self) -> &std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>> {
         let made = self.products.frame.made;
         if self.products.pick_divisions_of != Some(made) {
-            self.products.pick_divisions_of = Some(made);
-            self.products.pick_divisions = self.with_side(|side| {
-                if side.draws("units")
+            let (same, divisions) = self.with_side(|side| {
+                let divisions = if side.draws("units")
                     && let Some(units) = viewer_layers_forces::units::of(side)
                 {
                     units.pick_divisions()
                 } else {
                     std::collections::HashMap::new()
-                }
+                };
+                (side.last_frame().made == made, divisions)
             });
+            self.products.pick_divisions_of = same.then_some(made);
+            self.products.pick_divisions = divisions;
         }
         &self.products.pick_divisions
+    }
+
+    pub fn try_pick_divisions(&mut self) -> Option<&std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>> {
+        let made = self.products.frame.made;
+        if self.products.pick_divisions_of != Some(made) {
+            let divisions = self.try_with_side(|side| {
+                if side.last_frame().made != made {
+                    return None;
+                }
+                Some(
+                    if side.draws("units")
+                        && let Some(units) = viewer_layers_forces::units::of(side)
+                    {
+                        units.pick_divisions()
+                    } else {
+                        std::collections::HashMap::new()
+                    },
+                )
+            })??;
+            self.products.pick_divisions_of = Some(made);
+            self.products.pick_divisions = divisions;
+        }
+        Some(&self.products.pick_divisions)
     }
 
     pub fn with_side<T>(&self, read: impl FnOnce(&MapSide) -> T) -> T {
