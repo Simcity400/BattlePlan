@@ -503,7 +503,6 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
 }
 
-/// An expanded row's detail line wraps beneath its title instead of ending in an ellipsis, so a list of names reads in full.
 pub fn wrapped_sub_lines(sub: &Formatted, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
     let st = &cx.styles.card;
     if sub.look.is_missing() || !sub.drawn.contains(' ') || width <= 0.0 || cx.text.width(&sub.drawn, &cx.ty(st.sub_font)) <= width {
