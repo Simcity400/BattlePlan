@@ -56,7 +56,7 @@ impl Srgb8 {
         if fits(wanted) {
             return Oklch { c: wanted, ..lch }.srgb();
         }
-        let (mut low, mut high) = (lch.c.min(wanted), wanted);
+        let (mut low, mut high) = (if wanted > lch.c { lch.c } else { 0.0 }, wanted);
         for _ in 0..24 {
             let mid = (low + high) / 2.0;
             if fits(mid) { low = mid } else { high = mid }
