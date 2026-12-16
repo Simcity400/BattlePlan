@@ -80,20 +80,20 @@ impl<K: Key, V: Clone + Eq> Values<K, V> {
         if self.get(&key) == Some(&value) {
             return;
         }
-        self.root = Some(edit(self.root.as_ref(), key, Some(value)).unwrap());
+        edit_mut(&mut self.root, key, Some(value));
         self.flat.take();
     }
     pub fn remove(&mut self, key: &K) {
         if !self.contains_key(key) {
             return;
         }
-        self.root = edit(self.root.as_ref(), *key, None);
+        edit_mut(&mut self.root, *key, None);
         self.flat.take();
     }
     pub fn from_iter(values: impl IntoIterator<Item = (K, V)>) -> Self {
         let mut out = Self::default();
         for (k, v) in values {
-            out.insert(k, v);
+            edit_mut(&mut out.root, k, Some(v));
         }
         out
     }
@@ -134,38 +134,83 @@ fn node<K: Key, V: Clone>(
         children,
     })
 }
-fn edit<K: Key, V: Clone>(
-    old: Option<&Arc<Node<K, V>>>,
+fn edit_mut<K: Key, V: Clone>(
+    current: &mut Option<Arc<Node<K, V>>>,
     key: K,
     value: Option<V>,
-) -> Option<Arc<Node<K, V>>> {
-    let Some(old) = old else {
-        return value.map(|v| node(key, 0, Some(v), std::array::from_fn(|_| None)));
+) {
+    let Some(old) = current.as_mut() else {
+        if let Some(v) = value {
+            *current = Some(node(key, 0, Some(v), std::array::from_fn(|_| None)));
+        }
+        return;
     };
     let mask = split(old.key.bits(), key.bits());
     if mask > old.mask {
         let Some(value) = value else {
-            return Some(Arc::clone(old));
+            return;
         };
+        let old_arc = current.take().unwrap();
+        let old_key = old_arc.key;
         let leaf = node(key, 0, Some(value), std::array::from_fn(|_| None));
         let mut children = std::array::from_fn(|_| None);
-        children[slot(old.key.bits(), mask)] = Some(Arc::clone(old));
+        children[slot(old_key.bits(), mask)] = Some(old_arc);
         children[slot(key.bits(), mask)] = Some(leaf);
-        return Some(node(old.key, mask, None, children));
+        *current = Some(node(old_key, mask, None, children));
+        return;
     }
     if old.mask == 0 {
-        return value.map(|v| node(key, 0, Some(v), std::array::from_fn(|_| None)));
+        match value {
+            Some(v) => {
+                if let Some(inner) = Arc::get_mut(old) {
+                    inner.value = Some(v);
+                } else {
+                    *current = Some(node(key, 0, Some(v), std::array::from_fn(|_| None)));
+                }
+            }
+            None => *current = None,
+        }
+        return;
     }
     let index = slot(key.bits(), old.mask);
-    let changed = edit(old.children[index].as_ref(), key, value);
-    let mut children = old.children.clone();
-    children[index] = changed;
-    let mut occupied = children.iter().flatten();
-    let first = occupied.next()?;
-    if occupied.next().is_none() {
-        return Some(Arc::clone(first));
+    if let Some(inner) = Arc::get_mut(old) {
+        edit_mut(&mut inner.children[index], key, value);
+        let mut first_idx = None;
+        let mut count = 0usize;
+        for (i, c) in inner.children.iter().enumerate() {
+            if c.is_some() {
+                if first_idx.is_none() {
+                    first_idx = Some(i);
+                }
+                count += 1;
+            }
+        }
+        if count == 0 {
+            *current = None;
+        } else if count == 1 {
+            let only = inner.children[first_idx.unwrap()].take();
+            *current = only;
+        } else {
+            inner.key = inner.children[first_idx.unwrap()].as_ref().unwrap().key;
+        }
+        return;
     }
-    Some(node(first.key, old.mask, None, children))
+    let mut child = old.children[index].clone();
+    edit_mut(&mut child, key, value);
+    let mut children = old.children.clone();
+    children[index] = child;
+    let mut occupied = children.iter().flatten();
+    let Some(first) = occupied.next() else {
+        *current = None;
+        return;
+    };
+    if occupied.next().is_none() {
+        *current = Some(Arc::clone(first));
+        return;
+    }
+    let first_key = first.key;
+    let old_mask = old.mask;
+    *current = Some(node(first_key, old_mask, None, children));
 }
 fn walk<K: Key, V>(n: Option<&Arc<Node<K, V>>>, visit: &mut impl FnMut(K)) {
     if let Some(n) = n {

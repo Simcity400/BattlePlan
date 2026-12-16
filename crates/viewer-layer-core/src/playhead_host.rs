@@ -2131,7 +2131,13 @@ impl<P: PlaybackProducts> MapSide<P> {
         let settles_lap = replay_frame::cpu::scope("side.settles", Some("other"));
         if !self.composing {
             let composing = compose.iter().any(|&wanted| wanted) && !composed_here;
-            let overlay_at = (!composing && self.overlay.is_some()).then(|| self.counter_at.unwrap_or(0));
+            if !composing && self.overlay.is_some() && !lay && !settling.strict() {
+                let layer = self.layers.iter().zip(&self.ready).zip(&self.reads).find_map(|((layer, &ready), reads)| {
+                    (ready && reads.is_ok()).then(|| layer.any().downcast_ref::<crate::vision::Vision>()).flatten()
+                });
+                self.vision.kick(layer, self.applied);
+            }
+            let overlay_at = (!composing && (lay || settling.strict()) && self.overlay.is_some()).then(|| self.counter_at.unwrap_or(0));
             if overlay_at.is_some() {
                 if viewer_runtime::view_record::on() {
                     let (movers, hours) = moved.counts();

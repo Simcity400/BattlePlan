@@ -642,7 +642,7 @@ pub fn over(mask: u64, columns: usize) -> u64 {
 
 fn make_threads() -> usize {
     std::thread::available_parallelism()
-        .map_or(4, |n| n.get().clamp(4, 6))
+        .map_or(4, |n| n.get().clamp(4, 8))
 }
 
 const MAKE_THREAD: &str = "map views: making";

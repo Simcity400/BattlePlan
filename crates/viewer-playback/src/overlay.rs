@@ -420,10 +420,12 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
         tables.extend([
             TableId::NavalCombatDetails,
             TableId::NavalCombatShips,
-            TableId::NavalCombatParticipants,
             TableId::NavalMissionTaskForces,
             TableId::LexicalTokens,
         ]);
+        if !left_out.has(Kinds::NAVAL_MARKERS) {
+            tables.push(TableId::NavalCombatParticipants);
+        }
     }
     if shown.units || shown.bases || shown.naval_missions {
         tables.extend([
@@ -455,25 +457,23 @@ fn declared_for(shown: Shown, by_key: bool, left_radar: bool, operatives: bool, 
         });
         if !shown.naval_missions && !shown.units {
             tables.retain(|table| !NAVAL_DEFERRED_BY_KEY.contains(table));
-        } else if !shown.naval_missions && left_out.has(Kinds::NAVAL_MARKERS) {
+        } else if left_out.has(Kinds::NAVAL_MARKERS) {
             tables.retain(|table| {
                 !matches!(
                     table,
-                    TableId::NavalCombatDetails
-                        | TableId::NavalCombatShips
+                    TableId::NavalCombatParticipants
                         | TableId::NavalCombatTransfers
-                        | TableId::NavalProvinceCombats
                         | TableId::NavalResults
                         | TableId::NavalResultMembers
                         | TableId::NavalResultCountries
                         | TableId::NavalTransferUnits
                         | TableId::NavalAccidentReports
-                )
+                ) && (shown.naval_missions || !matches!(table, TableId::NavalCombatDetails | TableId::NavalCombatShips))
             });
         }
         if !shown.bases {
             tables.retain(|table| !AIR_DEFERRED_BY_KEY.contains(table));
-        } else if !shown.naval_missions && left_out.has(Kinds::BASES) && left_out.has(Kinds::AIR_MISSIONS) {
+        } else if left_out.has(Kinds::BASES) && left_out.has(Kinds::AIR_MISSIONS) {
             tables.retain(|table| {
                 !matches!(
                     table,

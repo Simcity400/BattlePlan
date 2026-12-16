@@ -211,26 +211,35 @@ impl Paged<u8> {
     pub fn try_edited_quads(&self, cells: &[u32], texels: &[[u8; 4]]) -> io::Result<Self> {
         const CELLS_PER_PAGE: usize = PAGE_ITEMS / 4;
         let mut directory: Option<Vec<Retained<Vec<u8>>>> = None;
-        for &cell in cells {
-            let idx = cell as usize;
-            let quad = texels[idx];
-            let page_idx = idx / CELLS_PER_PAGE;
-            let offset = (idx % CELLS_PER_PAGE) * 4;
-            let current = directory.as_ref().map_or_else(
-                || &self.root().pages[page_idx][offset..offset + 4],
-                |pages| &pages[page_idx][offset..offset + 4],
-            );
-            if current == quad {
-                continue;
+        let root_pages = &self.root().pages;
+        let mut i = 0usize;
+        while i < cells.len() {
+            let page_idx = cells[i] as usize / CELLS_PER_PAGE;
+            let mut end = i + 1;
+            while end < cells.len() && cells[end] as usize / CELLS_PER_PAGE == page_idx {
+                end += 1;
             }
+            let run = &cells[i..end];
+            i = end;
+            let current_page: &[u8] = directory
+                .as_ref()
+                .map_or_else(|| &root_pages[page_idx], |pages| &pages[page_idx]);
+            let first_diff = run.iter().position(|&cell| {
+                let idx = cell as usize;
+                let offset = (idx % CELLS_PER_PAGE) * 4;
+                current_page[offset..offset + 4] != texels[idx]
+            });
+            let Some(diff_pos) = first_diff else {
+                continue;
+            };
             let pages = match &mut directory {
                 Some(pages) => pages,
                 None => {
                     let mut pages = Vec::new();
                     pages
-                        .try_reserve_exact(self.root().pages.len())
+                        .try_reserve_exact(root_pages.len())
                         .map_err(|_| overflow())?;
-                    pages.extend(self.root().pages.iter().cloned());
+                    pages.extend(root_pages.iter().cloned());
                     directory.insert(pages)
                 }
             };
@@ -238,7 +247,12 @@ impl Paged<u8> {
             if page.get_mut().is_none() {
                 *page = Retained::new(page.to_vec());
             }
-            page.get_mut().unwrap()[offset..offset + 4].copy_from_slice(&quad);
+            let dst = page.get_mut().unwrap();
+            for &cell in &run[diff_pos..] {
+                let idx = cell as usize;
+                let offset = (idx % CELLS_PER_PAGE) * 4;
+                dst[offset..offset + 4].copy_from_slice(&texels[idx]);
+            }
         }
         Ok(match directory {
             None => self.clone(),
@@ -255,26 +269,35 @@ impl<T: Clone + PartialEq> Paged<T> {
         T: Copy,
     {
         let mut directory: Option<Vec<Retained<Vec<T>>>> = None;
-        for &cell in cells {
-            let index = cell as usize;
-            let value = values[index];
-            let page_idx = index / PAGE_ITEMS;
-            let in_page = index % PAGE_ITEMS;
-            let current = directory.as_ref().map_or_else(
-                || self.root().pages[page_idx][in_page],
-                |pages| pages[page_idx][in_page],
-            );
-            if current == value {
-                continue;
+        let root_pages = &self.root().pages;
+        let mut i = 0usize;
+        while i < cells.len() {
+            let page_idx = cells[i] as usize / PAGE_ITEMS;
+            let mut end = i + 1;
+            while end < cells.len() && cells[end] as usize / PAGE_ITEMS == page_idx {
+                end += 1;
             }
+            let run = &cells[i..end];
+            i = end;
+            let current_page: &[T] = directory
+                .as_ref()
+                .map_or_else(|| &root_pages[page_idx], |pages| &pages[page_idx]);
+            let first_diff = run.iter().position(|&cell| {
+                let index = cell as usize;
+                let in_page = index % PAGE_ITEMS;
+                current_page[in_page] != values[index]
+            });
+            let Some(diff_pos) = first_diff else {
+                continue;
+            };
             let pages = match &mut directory {
                 Some(pages) => pages,
                 None => {
                     let mut pages = Vec::new();
                     pages
-                        .try_reserve_exact(self.root().pages.len())
+                        .try_reserve_exact(root_pages.len())
                         .map_err(|_| overflow())?;
-                    pages.extend(self.root().pages.iter().cloned());
+                    pages.extend(root_pages.iter().cloned());
                     directory.insert(pages)
                 }
             };
@@ -282,7 +305,11 @@ impl<T: Clone + PartialEq> Paged<T> {
             if page.get_mut().is_none() {
                 *page = Retained::new(page.to_vec());
             }
-            page.get_mut().unwrap()[in_page] = value;
+            let dst = page.get_mut().unwrap();
+            for &cell in &run[diff_pos..] {
+                let index = cell as usize;
+                dst[index % PAGE_ITEMS] = values[index];
+            }
         }
         Ok(match directory {
             None => self.clone(),

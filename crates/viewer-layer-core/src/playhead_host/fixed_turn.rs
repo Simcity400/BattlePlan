@@ -1239,10 +1239,11 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Exported::Waiting(vec![read]);
         }
         let mut preasked_tables = false;
+        let prof_pre_a = prof_t0.map(|_| std::time::Instant::now());
         if self.overlay.as_deref().is_some_and(|overlay| overlay.asked()) && self.vision_refused().is_none() {
-            self.post_makers();
             preasked_tables = self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
         }
+        let prof_pre_b = prof_t0.map(|_| std::time::Instant::now());
         match self.settle_makers() {
             Err(error) => return failed(error),
             Ok(false) => {
@@ -1288,14 +1289,16 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             Ok(true) => {}
         }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(pa), Some(pb)) = (prof_t0, prof_t1, prof_t2, prof_t3, prof_pre_a, prof_pre_b) {
             let total = t0.elapsed().as_secs_f64() * 1000.0;
             if total >= 15.0 {
                 eprintln!(
-                    "[PROF export-side] {:.1}ms (step={:.1} makers={:.1} motion={:.1} overlay={:.1}) h={}",
+                    "[PROF export-side] {:.1}ms (step={:.1} pre={:.1}[{}] makers={:.1} motion={:.1} overlay={:.1}) h={}",
                     total,
                     t1.duration_since(t0).as_secs_f64() * 1000.0,
-                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    pb.duration_since(pa).as_secs_f64() * 1000.0,
+                    preasked_tables,
+                    t2.duration_since(pb).as_secs_f64() * 1000.0,
                     t3.duration_since(t2).as_secs_f64() * 1000.0,
                     t3.elapsed().as_secs_f64() * 1000.0,
                     ask.hour,

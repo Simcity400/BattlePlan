@@ -602,17 +602,24 @@ impl Fold {
                     changed_cells.extend(part);
                 }
             } else if dirty.len() >= 4096 {
-                let chunk_len = 8_192usize;
+                let chunk_len = 65_536usize;
                 let dirty_bits = dirty.bits();
                 let parts: Vec<Vec<u32>> = viewer_runtime::parallel::map_chunks_mut(
                     texels,
                     unknown_buf,
                     chunk_len,
                     |start, tex_slice, unk_slice| {
-                        let mut changed = Vec::new();
                         let first_word = start >> 6;
                         let end_idx = start + tex_slice.len();
                         let last_word = end_idx.div_ceil(64).min(dirty_bits.len());
+                        let est: usize = dirty_bits[first_word..last_word]
+                            .iter()
+                            .map(|w| w.count_ones() as usize)
+                            .sum();
+                        if est == 0 {
+                            return Vec::new();
+                        }
+                        let mut changed = Vec::with_capacity(est);
                         for word_idx in first_word..last_word {
                             let mut w = dirty_bits[word_idx];
                             while w != 0 {

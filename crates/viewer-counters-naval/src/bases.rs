@@ -822,14 +822,23 @@ impl BaseIcons {
             }
             if !hq_tokens.is_empty() {
                 let all_rows = buildings.rows();
+                let single_hq = (hq_tokens.len() == 1).then(|| hq_tokens[0]);
                 let matching_provinces: Vec<u32> = if all_rows.len() >= 16_384 {
-                    let chunk_len = all_rows.len().div_ceil(8).max(4096);
+                    let chunk_len = all_rows.len().div_ceil(12).max(4096);
                     let chunks: Vec<&[BuildingRow]> = all_rows.chunks(chunk_len).collect();
                     let parts = viewer_runtime::parallel::map(&chunks, |slice| {
                         let mut hit = Vec::new();
-                        for row in *slice {
-                            if row.level > 0 && hq_tokens.contains(&row.building_type) && hit.last() != Some(&row.location) {
-                                hit.push(row.location);
+                        if let Some(hq0) = single_hq {
+                            for row in *slice {
+                                if row.building_type == hq0 && row.level > 0 && hit.last() != Some(&row.location) {
+                                    hit.push(row.location);
+                                }
+                            }
+                        } else {
+                            for row in *slice {
+                                if hq_tokens.contains(&row.building_type) && row.level > 0 && hit.last() != Some(&row.location) {
+                                    hit.push(row.location);
+                                }
                             }
                         }
                         hit
@@ -840,7 +849,7 @@ impl BaseIcons {
                 } else {
                     let mut out = Vec::new();
                     for row in all_rows {
-                        if row.level > 0 && hq_tokens.contains(&row.building_type) && out.last() != Some(&row.location) {
+                        if hq_tokens.contains(&row.building_type) && row.level > 0 && out.last() != Some(&row.location) {
                             out.push(row.location);
                         }
                     }

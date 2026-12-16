@@ -26,6 +26,10 @@ impl ShownVision {
         Self { progress: Some(progress), ..Self::default() }
     }
 
+    pub fn kick(&mut self, layer: Option<&crate::vision::Vision>, applied: Option<Hour>) {
+        let _ = self.shown(layer, applied, true, false);
+    }
+
     pub fn shown(&mut self, layer: Option<&crate::vision::Vision>, applied: Option<Hour>, parts_home: bool, exact: bool) -> Result<Landed<Arc<Vision>>, String> {
         use crate::layers::Layer as _;
         self.take_made();
