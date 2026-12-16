@@ -173,95 +173,49 @@ pub(crate) fn fast_top_level_names(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>
     Some(out)
 }
 
-pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("scripted_triggers/names/v1");
-    hasher.update_fixed(&layers.context_digest());
-    let key = hasher.finish();
-    layers.cached_serde("scripted_triggers", "names", 1, key, |layers| {
-        let paths = content_reader_layers::script_files::paths(layers, DIRECTORY, Some(".txt"))?;
-        let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
-            content_reader_layers::parallel::map(&paths, |path| {
-                let bytes = path.read(layers)?;
-                if let Some(fast) = fast_top_level_names(&bytes) {
-                    return Ok(fast.into_iter().map(|(folded, _)| folded).collect());
-                }
-                let read = content_reader_script::native::read(
-                    &bytes,
-                    content_reader_script::native::Mode::KeepMark,
-                    content_reader_script::native::Top::File(()),
-                    None,
-                    &mut |(), _| content_reader_script::native::Shape::SkipIfOpen,
-                );
-                Ok(read
-                    .items
-                    .iter()
-                    .map(|item| {
-                        content_reader_parser::parser::c_string(item.key.as_deref().unwrap_or_default())
-                            .to_ascii_lowercase()
-                    })
-                    .collect())
-            });
-        let mut out = BTreeSet::new();
-        for found in per_file {
-            out.extend(found?);
-        }
-        Ok(out)
-    })
+fn load_order_body_paths(
+    layers: &ResolvedLayers,
+) -> io::Result<Vec<content_reader_layers::script_files::ScriptPath>> {
+    let listed = layers.listed_layer_paths_with_suffix(DIRECTORY.as_bytes(), b".txt")?;
+    Ok(content_reader_defines::defines::load_order_paths(
+        DIRECTORY.as_bytes(),
+        b".txt",
+        listed.iter().map(Vec::as_slice),
+    )
+    .into_iter()
+    .map(content_reader_layers::script_files::ScriptPath::new)
+    .collect())
 }
 
-/// On-demand scripted trigger loader: lists `common/scripted_triggers/*.txt` in load order
-/// without parsing any bodies upfront, then locates and parses only the winning file & requested
-/// trigger name via a cached fast name index.
-pub struct LazyScriptedTriggers {
-    body_paths: Vec<content_reader_layers::script_files::ScriptPath>,
-    name_index: OnceLock<HashMap<Vec<u8>, (usize, Vec<u8>)>>,
-    lookup_cache: Mutex<HashMap<Vec<u8>, Option<Arc<Template>>>>,
-}
-
-impl LazyScriptedTriggers {
-    pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        let listed = layers.listed_layer_paths_with_suffix(DIRECTORY.as_bytes(), b".txt")?;
-        let body_paths = content_reader_defines::defines::load_order_paths(
-            DIRECTORY.as_bytes(),
-            b".txt",
-            listed.iter().map(Vec::as_slice),
-        )
-        .into_iter()
-        .map(content_reader_layers::script_files::ScriptPath::new)
-        .collect();
-        Ok(Self {
-            body_paths,
-            name_index: OnceLock::new(),
-            lookup_cache: Mutex::new(HashMap::new()),
-        })
-    }
-
-    fn build_index(&self, layers: &ResolvedLayers) -> io::Result<HashMap<Vec<u8>, (usize, Vec<u8>)>> {
+fn shared_lazy_index(
+    layers: &ResolvedLayers,
+) -> io::Result<Arc<HashMap<Vec<u8>, (usize, Vec<u8>)>>> {
+    layers.retained_recorded_product("scripted trigger lazy index", 1, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("scripted_triggers/lazy_index/v1");
         hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
-        layers.cached_serde("scripted_triggers", "lazy_index", 1, key, |layers| {
-            let per_file: Vec<io::Result<Vec<(Vec<u8>, Vec<u8>)>>> =
-                content_reader_layers::parallel::map(&self.body_paths, |path| {
-                    let bytes = path.read(layers)?;
-                    if let Some(fast) = fast_top_level_names(&bytes) {
-                        return Ok(fast);
+        layers.cached_serde_lazy("scripted_triggers", "lazy_index", 1, key, |layers| {
+            let body_paths = load_order_body_paths(layers)?;
+            let raw_paths: Vec<Vec<u8>> =
+                body_paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+            let per_file: Vec<Vec<(Vec<u8>, Vec<u8>)>> =
+                layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
+                    if let Some(fast) = fast_top_level_names(bytes) {
+                        return fast;
                     }
-                    let read = ScriptedTriggers::parse_names(&bytes);
-                    Ok(read
-                        .items
+                    let read = ScriptedTriggers::parse_names(bytes);
+                    read.items
                         .iter()
                         .map(|item| {
                             let orig = c_string(item.key.as_deref().unwrap_or_default()).to_vec();
                             (orig.to_ascii_lowercase(), orig)
                         })
-                        .collect())
-                });
+                        .collect()
+                })?;
             let mut index: HashMap<Vec<u8>, (usize, Vec<u8>)> = HashMap::with_capacity(2048);
             for (file_idx, found) in per_file.into_iter().enumerate() {
-                for (kf, orig) in found? {
+                for (kf, orig) in found {
                     // Last file wins for body, first original casing is preserved.
                     index
                         .entry(kf)
@@ -271,6 +225,35 @@ impl LazyScriptedTriggers {
             }
             Ok(index)
         })
+    })
+}
+
+pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
+    let index = shared_lazy_index(layers)?;
+    Ok(index.keys().cloned().collect())
+}
+
+/// On-demand scripted trigger loader: lists `common/scripted_triggers/*.txt` in load order
+/// without parsing any bodies upfront, then locates and parses only the winning file & requested
+/// trigger name via a cached fast name index.
+pub struct LazyScriptedTriggers {
+    body_paths: Vec<content_reader_layers::script_files::ScriptPath>,
+    name_index: OnceLock<Arc<HashMap<Vec<u8>, (usize, Vec<u8>)>>>,
+    lookup_cache: Mutex<HashMap<Vec<u8>, Option<Arc<Template>>>>,
+}
+
+impl LazyScriptedTriggers {
+    pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
+        let body_paths = load_order_body_paths(layers)?;
+        Ok(Self {
+            body_paths,
+            name_index: OnceLock::new(),
+            lookup_cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn build_index(&self, layers: &ResolvedLayers) -> io::Result<Arc<HashMap<Vec<u8>, (usize, Vec<u8>)>>> {
+        shared_lazy_index(layers)
     }
 
     pub fn lookup(

@@ -2062,10 +2062,14 @@ impl FormedRead {
             let chunk_size = ordered.len().div_ceil(12).max(32);
             let n_chunks = ordered.len().div_ceil(chunk_size);
             let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(n_chunks);
-            let mut iter = ordered.into_iter();
-            for _ in 0..n_chunks {
-                chunks.push(iter.by_ref().take(chunk_size).collect());
+            while ordered.len() > chunk_size {
+                let at = ordered.len() - chunk_size;
+                chunks.push(ordered.split_off(at));
             }
+            if !ordered.is_empty() {
+                chunks.push(ordered);
+            }
+            chunks.reverse();
             if has_finish {
                 let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
                     let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);

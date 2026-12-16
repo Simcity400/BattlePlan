@@ -6,11 +6,18 @@ use std::io;
 pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
     layers
         .retained_product("sub-unit database", 1, &[], |layers| {
-            layers.cached_content(
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("combat");
+            hasher.update_str("sub_units");
+            hasher.update_u32(1);
+            hasher.update_fixed(&layers.context_digest());
+            hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+            layers.cached_serde_lazy(
                 "combat",
                 "sub_units",
                 1,
-                |layers| read_sub_units(layers),
+                hasher.finish(),
+                read_sub_units,
             )
         })
         .map(|units| units.as_ref().clone())
@@ -18,12 +25,11 @@ pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
 
 fn read_sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
     let paths = sub_unit_files(layers)?;
-    let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
-        content_reader_layers::parallel::map(&paths, |path| Ok((path.text().into_owned(), path.read(layers)?)));
+    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let loaded: Vec<Vec<u8>> = layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| bytes.to_vec())?;
     let mut indices = SubUnits::default();
-    for item in loaded {
-        let (text, bytes) = item?;
-        indices.read(&bytes, &text);
+    for (path, bytes) in paths.iter().zip(&loaded) {
+        indices.read(bytes, &path.text());
     }
     Ok(indices)
 }

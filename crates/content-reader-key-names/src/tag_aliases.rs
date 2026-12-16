@@ -272,9 +272,12 @@ fn alias(item: &Item) -> TagAlias {
 const FOLDER: &str = "common/country_tag_aliases/";
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
+    let paths = script_files::paths(layers, FOLDER, Some(".txt"))?;
+    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let files: Vec<Vec<u8>> = layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| bytes.to_vec())?;
     let mut names = BTreeSet::new();
-    for path in script_files::paths(layers, FOLDER, Some(".txt"))? {
-        let read = name_pass(&path.read(layers)?, &|name| names.contains(name));
+    for bytes in &files {
+        let read = name_pass(bytes, &|name| names.contains(name));
         names.extend(
             read.items
                 .iter()
@@ -289,10 +292,14 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<TagAliases> {
 }
 
 fn read_aliases(layers: &ResolvedLayers) -> io::Result<TagAliases> {
-    let mut files = Vec::new();
-    for path in script_files::paths(layers, FOLDER, Some(".txt"))? {
-        files.push((path.to_string(), path.read(layers)?));
-    }
+    let paths = script_files::paths(layers, FOLDER, Some(".txt"))?;
+    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let contents: Vec<Vec<u8>> = layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| bytes.to_vec())?;
+    let files: Vec<(String, Vec<u8>)> = paths
+        .into_iter()
+        .zip(contents)
+        .map(|(path, bytes)| (path.to_string(), bytes))
+        .collect();
     let mut aliases = TagAliases::default();
     let mut trig_names = None;
     let mut full_names = None;

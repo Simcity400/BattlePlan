@@ -716,16 +716,26 @@ impl OnDemand {
         }
         let built = Arc::new(match indexed {
             IndexedFile::Lazy { spans } => {
-                if let Some(cache_path) = self.layers.cache_entry_path("scripted_loc", &cache_name)
-                    && let Some(payload) = encode_lazy_spans(&spans)
-                {
-                    content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);
+                if let Some(cache_path) = self.layers.cache_entry_path("scripted_loc", &cache_name) {
+                    let mut map = HashMap::with_capacity(spans.len());
+                    for (name, start, end) in &spans {
+                        map.insert(name.clone(), (*start, *end));
+                    }
+                    content_reader_layers::disk_cache::write_witnessed_lazy(
+                        cache_path,
+                        1,
+                        key,
+                        witnesses,
+                        move || encode_lazy_spans(&spans),
+                    );
+                    OnDemandFile::Lazy(map)
+                } else {
+                    let mut map = HashMap::with_capacity(spans.len());
+                    for (name, start, end) in spans {
+                        map.insert(name, (start, end));
+                    }
+                    OnDemandFile::Lazy(map)
                 }
-                let mut map = HashMap::with_capacity(spans.len());
-                for (name, start, end) in spans {
-                    map.insert(name, (start, end));
-                }
-                OnDemandFile::Lazy(map)
             }
             IndexedFile::Eager(file) => {
                 let unknown = file
@@ -798,7 +808,7 @@ impl OnDemand {
             // Find the highest unindexed file <= idx whose raw bytes contain `name`,
             // scanning top-down in parallel batches so early hits avoid reading lower files.
             let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
-            const SCAN_BATCH: usize = 8;
+            const SCAN_BATCH: usize = 16;
             let mut floor = 0usize;
             let mut scan_hi = idx + 1;
             let mut prefetched_map: HashMap<

@@ -1543,6 +1543,13 @@ impl Layer for Units {
             inputs.after("vision");
         }
         self.place(view);
+        if !self.showing {
+            self.columns = None;
+            if self.models.is_some() {
+                inputs.table(TableId::Divisions, false)?;
+            }
+            return Ok(());
+        }
         for table in [TableId::Divisions, TableId::DivisionMovement, TableId::ArmyIconInputs, TableId::DivisionStatus, TableId::LandCombats, TableId::CountryLinks] {
             inputs.table(table, true)?;
         }

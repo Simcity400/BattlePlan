@@ -169,7 +169,7 @@ impl KeyNameProducts {
         hasher.update_str("trigger_key_names/v2");
         hasher.update_fixed(&layers.recorded_cache_digest());
         let key = hasher.finish();
-        layers.cached_serde("key-names", "trigger_names", 2, key, |layers| {
+        layers.cached_serde_lazy("key-names", "trigger_names", 2, key, |layers| {
             use content_reader_layers::parallel::{join, spawn};
             let has_buildings = layers.paths()?.any(buildings::is_building_file);
             let (ideologies, resources, scripted, countries, aliases, sub_units, columns, characters, fast_buildings) =
@@ -280,13 +280,14 @@ fn template_columns(layers: &ResolvedLayers) -> Result<[i32; 3], String> {
 pub fn country_tags(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     let paths =
         content_reader_layers::script_files::paths(layers, "common/country_tags/", Some(".txt"))?;
-    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
-        content_reader_layers::parallel::map(&paths, |path| {
-            Ok(file_tags(&path.read(layers)?).into_iter().collect())
-        });
+    let raw_paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let per_file: Vec<Vec<Vec<u8>>> =
+        layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
+            file_tags(bytes).into_iter().collect()
+        })?;
     let mut tags = BTreeSet::new();
     for found in per_file {
-        tags.extend(found?);
+        tags.extend(found);
     }
     Ok(tags)
 }
