@@ -1296,9 +1296,10 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_only_
     assert_eq!(unknown.auto_upgraded, None);
     let layout = lay_out(&unknown);
     assert!(hidden(&layout, "auto_upgraded_checkbox_button"));
-    for control in ["save_button", "experience_bg", "experience", "refit_cost"] {
-        assert!(hidden(&layout, control), "{control} would change the game rather than the design, so it is not drawn");
+    for control in ["reset_button", "duplicate_button", "auto_button", "auto_upgrade_button", "save_button", "experience_bg", "experience"] {
+        assert!(!hidden(&layout, control), "{control} is drawn as the game draws the designer's bar");
     }
+    assert!(hidden(&layout, "refit_cost"), "no refit is under way, so the refit cost is not drawn");
     for control in ["btn_inc", "btn_dec"] {
         assert!(!hidden(&layout, control), "{control} steps an upgrade in the window, as the game's does");
     }
