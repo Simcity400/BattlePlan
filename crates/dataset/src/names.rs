@@ -29,6 +29,10 @@ pub trait NameSource: Send + Sync {
         None
     }
 
+    fn withheld_with(&self, key: &str, _args: &[(&str, Arg<'_>)]) -> Option<String> {
+        self.withheld(key)
+    }
+
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
         if args.is_empty() {
             return self.lookup(key);
@@ -353,7 +357,14 @@ impl Names {
     }
 
     pub fn has(&self, key: &str) -> bool {
-        matches!(self.get(key), Ok(Some(_)))
+        self.is_withheld(key) || matches!(self.get(key), Ok(Some(_)))
+    }
+
+    pub fn shown(&self, key: &str) -> Option<String> {
+        if self.is_withheld(key) {
+            return Some(WITHHELD_LABEL.to_owned());
+        }
+        self.get(key).ok().flatten()
     }
 
     fn withheld(&self, key: &str) -> Option<String> {
@@ -363,8 +374,15 @@ impl Names {
         }
     }
 
-    fn withheld_text(&self, key: &str) -> Option<TextValue> {
-        let why = self.withheld(key)?;
+    fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        match &self.held().backing {
+            Backing::Source(source) => source.withheld_with(key, args),
+            _ => None,
+        }
+    }
+
+    fn withheld_text(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<TextValue> {
+        let why = self.withheld_with(key, args)?;
         Some(TextValue::NotRecorded(Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("withheld").expect("fixed reason"))))
     }
 
@@ -372,7 +390,7 @@ impl Names {
         match &self.held().backing {
             Backing::Map(entries) => Ok(entries.get(key).map(|value| value.to_string())),
             Backing::Source(source) => match source.withheld(key) {
-                Some(_) => Ok(Some(WITHHELD_LABEL.to_owned())),
+                Some(why) => Err(why),
                 None => source.lookup(key),
             },
             Backing::Unavailable(reason) => Err(reason.to_string()),
@@ -385,8 +403,8 @@ impl Names {
         match &held.backing {
             Backing::Map(_) if !args.is_empty() => Err(format!("{NO_FORMATTER} {key} with its arguments")),
             Backing::Map(_) | Backing::Unavailable(_) | Backing::Later(_) => held.get(key),
-            Backing::Source(source) => match source.withheld(key) {
-                Some(_) => Ok(Some(WITHHELD_LABEL.to_owned())),
+            Backing::Source(source) => match source.withheld_with(key, args) {
+                Some(why) => Err(why),
                 None => source.format(key, args),
             },
         }
@@ -405,7 +423,7 @@ impl Names {
     }
 
     pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
-        if let Some(withheld) = self.withheld_text(key) {
+        if let Some(withheld) = self.withheld_text(key, args) {
             return withheld;
         }
         let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
@@ -429,7 +447,7 @@ impl Names {
     }
 
     pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
-        if let Some(withheld) = self.withheld_text(key) {
+        if let Some(withheld) = self.withheld_text(key, args) {
             return withheld;
         }
         let Backing::Source(source) = &self.held().backing else { return self.text_with(key, args) };
@@ -449,7 +467,7 @@ impl Names {
     }
 
     pub fn text_in_occurrence(&self, key: &str, scripted: &Scripted, hour: i32, occurrence: impl FnOnce() -> Option<Occurrence>) -> TextValue {
-        if let Some(withheld) = self.withheld_text(key) {
+        if let Some(withheld) = self.withheld_text(key, &[]) {
             return withheld;
         }
         let Backing::Source(source) = &self.held().backing else { return self.text(key) };
@@ -583,7 +601,8 @@ mod tests {
         let TextValue::NotRecorded(reason) = names.text("GER") else { panic!("{:?}", names.text("GER")) };
         assert!(format!("{reason:?}").contains("Utility"), "{reason:?}");
         assert!(matches!(names.text_with_in("GER", &[], &Scripted::default(), Scope::Country(1), 0), TextValue::NotRecorded(_)));
-        assert_eq!(names.get("GER"), Ok(Some(WITHHELD_LABEL.to_owned())), "a direct read shows the withheld state, never the raw key or a fallback");
+        assert!(names.get("GER").unwrap_err().contains("Utility"), "a structured read keeps the reason");
+        assert_eq!(names.shown("GER").as_deref(), Some(WITHHELD_LABEL), "a plain display shows the withheld state, never the raw key or a fallback");
         assert!(names.has("GER"), "a withheld key is chosen over a generic one");
         assert_eq!(names.label("GER"), WITHHELD_LABEL);
         assert!(matches!(names.text("ENG"), TextValue::Known(_)));

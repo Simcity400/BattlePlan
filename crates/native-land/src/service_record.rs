@@ -240,6 +240,9 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
         Ok(s) => s,
         Err(_) => return Some(TextValue::NotRecorded(reason("Entry subject is not UTF-8"))),
     };
+    if !raw_subject.is_empty() && names.is_withheld(raw_subject) {
+        return Some(names.text(raw_subject));
+    }
     let subject = if raw_subject.is_empty() { String::new() } else { names.text(raw_subject).text().map_or_else(|| raw_subject.to_owned(), |t| t.as_str().to_owned()) };
     if matches!(kind, HISTORY_OPERATION | HISTORY_OPERATION_EXCELLED) && !subject.is_empty() {
         return Some(Text::new(subject).map_or_else(|_| TextValue::NotRecorded(reason("Entry subject is blank")), TextValue::Known));
@@ -253,6 +256,7 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
     };
     let country = match country {
         NameKey::Code(NONE) => String::new(),
+        NameKey::Recorded(tag) if names.is_withheld(tag) => return Some(names.text(tag)),
         NameKey::Recorded(tag) => names.text(tag).text().map_or_else(|| tag.to_string(), |t| t.as_str().to_owned()),
         _ => return Some(TextValue::NotRecorded(reason("The entry's country is not recorded"))),
     };

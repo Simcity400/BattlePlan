@@ -554,6 +554,11 @@ fn differing_mounts<'a>(
     }
     let mut owner: Vec<Option<usize>> = allocation::filled(expected.len(), None)?;
     fn place(position: usize, candidates: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+        if let Some(&free) = candidates[position].iter().find(|&&at| owner[at].is_none() && !seen[at]) {
+            seen[free] = true;
+            owner[free] = Some(position);
+            return true;
+        }
         for &at in &candidates[position] {
             if std::mem::replace(&mut seen[at], true) {
                 continue;
@@ -1406,6 +1411,11 @@ mod tests {
         overlapping[1] = "C:/mods/top".into();
         overlapping[2] = "C:/mods/base".into();
         roster.verify(&mut value, &overlapping, &layers, &files, &[]).expect("a flexible mount gives way to one only it can explain");
+
+        let (roster, mut value) = modded(&["C:/mods/shared", "C:/mods/middle", "C:/mods/shared", "F:/game"]);
+        let twice = ["C:/mods/shared", "C:/mods/middle", "C:/mods/shared", "F:/game"].map(str::to_owned);
+        roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
+        assert!(matches!(value.verification, Verification::Verified { .. }), "one folder mounted twice keeps its order: {:?}", value.verification);
 
         let (roster, mut value) = modded(&["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"]);
         let mut unknown = expected.clone();
