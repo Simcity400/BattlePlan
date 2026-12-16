@@ -1,8 +1,15 @@
 
 use super::*;
 use crate::{scripted_text::EventScope, triggers::Eval};
-use content_reader_military::doctrines::DefinitionSources;
+use content_reader_military::doctrines::{DefinitionSources, RewardSource};
 use content_reader_parser::tokens::Token;
+
+struct Wanted<'a> {
+    kind: &'a str,
+    own: &'a dyn Fn(&DefinitionSources) -> Result<bool, String>,
+    milestone: &'a dyn Fn(&DefinitionSources, usize) -> Option<Result<bool, String>>,
+    reward: &'a dyn Fn(&RewardSource) -> Result<bool, String>,
+}
 
 pub fn doctrine_tactic_sources(
     context: &Context<'_, '_>,
@@ -11,13 +18,55 @@ pub fn doctrine_tactic_sources(
     resolve_tactic: impl Fn(&[u8]) -> Result<i32, String>,
     refused: &mut BTreeMap<String, usize>,
 ) -> Result<Vec<String>, String> {
+    let matches = |tactics: &[Vec<u8>]| -> Result<bool, String> {
+        for tactic in tactics {
+            if resolve_tactic(tactic)? == tactic_id {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let wanted = Wanted {
+        kind: "tactic",
+        own: &|definition: &DefinitionSources| matches(&definition.tactics),
+        milestone: &|definition: &DefinitionSources, index: usize| definition.milestones.get(index).map(|milestone| matches(milestone)),
+        reward: &|reward: &RewardSource| matches(&reward.tactics),
+    };
+    doctrine_sources(context, country, &wanted, refused)
+}
+
+pub fn doctrine_modifier_sources(
+    context: &Context<'_, '_>,
+    country: u32,
+    modifier: &str,
+    refused: &mut BTreeMap<String, usize>,
+) -> Result<Vec<String>, String> {
+    let raises = |modifiers: &content_reader_script::modifiers::Modifiers| {
+        modifiers.values.iter().find(|held| held.name.eq_ignore_ascii_case(modifier)).is_some_and(|held| held.value > 0)
+    };
+    let wanted = Wanted {
+        kind: "modifier",
+        own: &|definition: &DefinitionSources| Ok(raises(&definition.benefits.modifiers)),
+        milestone: &|definition: &DefinitionSources, index: usize| definition.milestone_benefits.get(index).map(|(_, benefits)| Ok(raises(&benefits.modifiers))),
+        reward: &|reward: &RewardSource| Ok(raises(&reward.benefits.modifiers)),
+    };
+    doctrine_sources(context, country, &wanted, refused)
+}
+
+fn doctrine_sources(
+    context: &Context<'_, '_>,
+    country: u32,
+    wanted: &Wanted<'_>,
+    refused: &mut BTreeMap<String, usize>,
+) -> Result<Vec<String>, String> {
+    let kind = wanted.kind;
     let database = context.content.doctrines.ok_or_else(|| {
         context
             .content
             .gaps
             .and_then(|gaps| gaps.get("doctrines"))
-            .map(|why| format!("Doctrine tactic sources unavailable: {why}"))
-            .unwrap_or_else(|| "Doctrine tactic sources unavailable".into())
+            .map(|why| format!("Doctrine {kind} sources unavailable: {why}"))
+            .unwrap_or_else(|| format!("Doctrine {kind} sources unavailable"))
     })?;
     let sources = &database.tactic_sources;
     let mut renderer = Renderer {
@@ -30,19 +79,11 @@ pub fn doctrine_tactic_sources(
     };
     let mut output = Vec::new();
     let mut gaps = BTreeMap::<String, usize>::new();
-    let matches = |tactics: &[Vec<u8>]| -> Result<bool, String> {
-        for tactic in tactics {
-            if resolve_tactic(tactic)? == tactic_id {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
     let mut record = |label: &str, value: Result<String, String>| match value {
         Ok(text) => output.push(text),
         Err(why) => {
             *gaps
-                .entry(format!("Doctrine tactic source {label}: {why}"))
+                .entry(format!("Doctrine {kind} source {label}: {why}"))
                 .or_default() += 1
         }
     };
@@ -103,7 +144,7 @@ pub fn doctrine_tactic_sources(
                     .localise_with(&name.value, &[])
                     .map_err(|why| why.to_string())
             };
-            match matches(&definition.tactics) {
+            match (wanted.own)(definition) {
                 Ok(true) if grand => record(
                     &label,
                     name().and_then(|name| {
@@ -143,14 +184,14 @@ pub fn doctrine_tactic_sources(
                     continue;
                 }
                 for (index, track) in definition.tracks.iter().enumerate() {
-                    let Some(milestone) = definition.milestones.get(index) else {
+                    let Some(milestone) = (wanted.milestone)(definition, index) else {
                         record(
                             &label,
                             Err(format!("milestone {index} is absent for a resolved track")),
                         );
                         continue;
                     };
-                    match matches(milestone) {
+                    match milestone {
                         Ok(true) => {
                             let result = name().and_then(|name| {
                                 tracked_source(
@@ -179,7 +220,7 @@ pub fn doctrine_tactic_sources(
                         Ok(reward.mastery)
                     };
                     mastery = mastery.and_then(|sum| amount.map(|amount| sum.wrapping_add(amount)));
-                    match matches(&reward.tactics) {
+                    match (wanted.reward)(reward) {
                         Ok(true) => {
                             if let Some(why) = track_gap {
                                 record(&label, Err(why.clone()));

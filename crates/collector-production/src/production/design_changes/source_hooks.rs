@@ -97,6 +97,7 @@ fn direct(
     array(log, memory, header + native::BONUS_STATS, 16)?;
     array(log, memory, header + native::BONUS_TERRAIN, 8)?;
     if size > native::BONUS_IDEA {
+        string(log, memory, header + native::TRAIT_BONUS_NAME)?;
         let idea = u64_at(log, header + native::BONUS_IDEA) as usize;
         if idea != 0 {
             let header = take(log, memory, idea, engine_native_parts::cidea::TOKEN + 32)?;

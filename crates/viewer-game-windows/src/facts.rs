@@ -102,6 +102,7 @@ pub struct View {
     pub scale: f32,
     pub sub_view: Option<String>,
     pub scroll: BTreeMap<String, f32>,
+    pub unlocked_only: bool,
 }
 
 pub struct Art {
@@ -223,12 +224,22 @@ pub fn request_of(facts: &Facts, view: &View, target: serde_json::Value) -> supe
     }
 }
 
+#[derive(Hash)]
+pub struct Defined {
+    pub frames: Reads,
+    pub definitions: super::division_designer::Defs,
+}
+
 pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Result<super::equipment_designer::RenderContext<'a>, GameWindowError> {
-    let frames = &facts.get::<Reads>()?.0;
+    let (frames, definitions) = match facts.get::<Defined>() {
+        Ok(defined) => (&defined.frames.0, defined.definitions.0.as_deref()),
+        Err(_) => (&facts.get::<Reads>()?.0, None),
+    };
     let mut extra_warnings = art.warnings.clone();
     extra_warnings.extend(facts.notes().iter().cloned());
     Ok(super::equipment_designer::RenderContext {
         frames,
+        definitions,
         content: &art.content,
         layers: &art.layers,
         resolve: &art.resolve,

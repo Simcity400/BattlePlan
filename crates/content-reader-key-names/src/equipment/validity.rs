@@ -56,6 +56,16 @@ impl ModuleCountLimit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleValidity {
     pub failures: Vec<String>,
+    pub problems: Vec<ModuleProblem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModuleProblem {
+    RequiredEmpty { slot: Vec<u8> },
+    ForbiddenBy { slot: Vec<u8>, category: Vec<u8>, module: Vec<u8> },
+    NotAllowedInSlot { slot: Vec<u8>, category: Vec<u8> },
+    MissingDependency { slot: Vec<u8>, category: Vec<u8>, providers: Vec<(Vec<u8>, Vec<u8>)> },
+    Count { limit: ModuleCountLimit, actual: i32 },
 }
 
 pub struct Assignment<'a> {
@@ -324,6 +334,7 @@ impl Database {
                         "required slot {} is empty",
                         String::from_utf8_lossy(slot)
                     ));
+                    result.problems.push(ModuleProblem::RequiredEmpty { slot: slot.clone() });
                 }
                 continue;
             }
@@ -334,45 +345,75 @@ impl Database {
                     String::from_utf8_lossy(name)
                 )
             })?;
-            if assignments
-                .iter()
-                .filter_map(|row| self.validation_module(row.module))
-                .any(|held| {
+            if let Some(forbidding) = assignments.iter().find(|row| {
+                self.validation_module(row.module).is_some_and(|held| {
                     held.forbidden_categories
                         .iter()
                         .any(|category| Token::c_str(category) == Token::c_str(&module.category))
                 })
-            {
+            }) {
                 result.failures.push(format!(
                     "slot {} category {} is forbidden by an assigned module",
                     String::from_utf8_lossy(slot),
                     String::from_utf8_lossy(&module.category)
                 ));
+                result.problems.push(ModuleProblem::ForbiddenBy {
+                    slot: slot.clone(),
+                    category: module.category.clone(),
+                    module: forbidding.module.to_vec(),
+                });
                 continue;
             }
             let node = (Token::c_str(slot), Token::c_str(&module.category));
-            let admitted = graph.get(&node).map_or_else(
-                || {
-                    rule.categories
-                        .iter()
-                        .any(|category| Token::c_str(category) == node.1)
-                },
-                |edges| {
-                    edges.is_empty()
+            let problem = match graph.get(&node) {
+                None if rule
+                    .categories
+                    .iter()
+                    .any(|category| Token::c_str(category) == node.1) =>
+                {
+                    None
+                }
+                None => Some(ModuleProblem::NotAllowedInSlot {
+                    slot: slot.clone(),
+                    category: module.category.clone(),
+                }),
+                Some(edges)
+                    if edges.is_empty()
                         || edges.iter().any(|((provider, _), module)| {
                             assignments.iter().any(|row| {
                                 Token::c_str(row.slot) == *provider
                                     && Token::c_str(row.module) == *module
                             })
+                        }) =>
+                {
+                    None
+                }
+                Some(edges) => Some(ModuleProblem::MissingDependency {
+                    slot: slot.clone(),
+                    category: module.category.clone(),
+                    providers: edges
+                        .iter()
+                        .filter_map(|((provider, _), needed)| {
+                            let slot = equipment
+                                .module_slots
+                                .iter()
+                                .find(|held| Token::c_str(held) == *provider)?;
+                            let name = self
+                                .module_designs
+                                .keys()
+                                .find(|held| Token::c_str(held) == *needed)?;
+                            Some((slot.clone(), name.clone()))
                         })
-                },
-            );
-            if !admitted {
+                        .collect(),
+                }),
+            };
+            if let Some(problem) = problem {
                 result.failures.push(format!(
                     "slot {} category {} has no installed dependency",
                     String::from_utf8_lossy(slot),
                     String::from_utf8_lossy(&module.category)
                 ));
+                result.problems.push(problem);
             }
         }
         let mut limits: Vec<&ModuleCountLimit> = equipment.module_count_limits.iter().collect();
@@ -422,6 +463,7 @@ impl Database {
                     limit.count,
                     actual
                 ));
+                result.problems.push(ModuleProblem::Count { limit: limit.clone(), actual: *actual });
             }
         }
         Ok(result)

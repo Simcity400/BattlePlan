@@ -1,5 +1,5 @@
 use super::*;
-use content_reader_military::doctrines::{Database, Name, RewardSource};
+use content_reader_military::doctrines::{Benefits, Database, Name, RewardSource};
 use content_reader_script::localization_binding::BoundLocalization;
 use dashboard_text::catalogue::tests::script_game;
 
@@ -82,6 +82,21 @@ fn run(
     database: &Database,
     country: u32,
 ) -> (Result<Vec<String>, String>, BTreeMap<String, usize>) {
+    run_listing(database, |context, refused| {
+        doctrine_tactic_sources(
+            context,
+            country,
+            7,
+            |token| Ok(if token == b"Target" { 7 } else { 0 }),
+            refused,
+        )
+    })
+}
+
+fn run_listing(
+    database: &Database,
+    list: impl FnOnce(&Context<'_, '_>, &mut BTreeMap<String, usize>) -> Result<Vec<String>, String>,
+) -> (Result<Vec<String>, String>, BTreeMap<String, usize>) {
     let mut fixture = super::super::tests::Fixture::new();
     *fixture.frame.tables[replay_data::rows::TableId::CompletedFocuses.index()] =
         replay_frame::frame::TableView::Unavailable {
@@ -114,16 +129,46 @@ fn run(
                     ..Default::default()
                 },
             );
-            doctrine_tactic_sources(
-                &context,
-                country,
-                7,
-                |token| Ok(if token == b"Target" { 7 } else { 0 }),
-                &mut refused,
-            )
+            list(&context, &mut refused)
         },
     );
     (value, refused)
+}
+
+#[test]
+fn a_modifier_s_sources_are_every_grand_doctrine_milestone_subdoctrine_and_reward_that_raises_it() {
+    script_game::enter();
+    let raise = |value| {
+        let mut modifiers = content_reader_script::modifiers::Modifiers::default();
+        modifiers.values.push(content_reader_script::modifiers::Modifier {
+            key: "Division_Brigade_Height".into(),
+            name: "division_brigade_height".into(),
+            text: String::new(),
+            value,
+        });
+        Benefits { modifiers, ..Default::default() }
+    };
+    let mut database = database();
+    let sources = &mut database.tactic_sources;
+    let grand = sources.grand.get_mut(&Token::c_str(b"g")).unwrap();
+    grand.benefits = raise(100_000);
+    grand.milestone_benefits = vec![(0, raise(0)), (0, raise(100_000))];
+    sources.sub.get_mut(&Token::c_str(b"s")).unwrap().rewards[0].benefits = raise(100_000);
+    let (listed, refused) = run_listing(&database, |context, refused| doctrine_modifier_sources(context, 1, "division_brigade_height", refused));
+    assert!(refused.is_empty(), "{refused:?}");
+    let track = "Track Inner V [ROOT.GetName]";
+    assert_eq!(
+        listed.unwrap(),
+        vec![
+            "G:Grand".to_owned(),
+            format!("M:Grand/{track}"),
+            "G:Grand".to_owned(),
+            format!("M:Grand/{track}"),
+            format!("R:Sub/{track}/2"),
+            format!("R:Sub/{track}/2"),
+        ],
+        "only what raises the modifier, a zero milestone left out, each reward at the mastery it needs"
+    );
 }
 
 #[test]

@@ -71,7 +71,7 @@ mod concise;
 pub use ability::ability_description;
 mod diplomacy;
 mod doctrine_sources;
-pub use doctrine_sources::{doctrine_benefits, doctrine_tactic_sources};
+pub use doctrine_sources::{doctrine_benefits, doctrine_modifier_sources, doctrine_tactic_sources};
 pub use static_lists::scaled_static_modifiers;
 mod dispatch;
 mod empty;

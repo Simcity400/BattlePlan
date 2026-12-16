@@ -15167,6 +15167,7 @@ dependencies = [
  "replay-capture-spool",
  "replay-columnar",
  "replay-data",
+ "replay-derive",
  "replay-frame",
  "replay-identity",
  "scene-marks",

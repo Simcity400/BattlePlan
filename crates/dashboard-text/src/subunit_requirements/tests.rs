@@ -474,6 +474,7 @@ fn a_mod_sub_unit_reads_its_stat_sheet() {
                 group = support
                 categories = { category_synthetic category_line }
                 essential = { rifles }
+                allowed_battalion_groups = { infantry Mobile }
                 combat_width = 1.5
                 manpower = 750
                 training_time = 120
@@ -483,8 +484,14 @@ fn a_mod_sub_unit_reads_its_stat_sheet() {
                 can_be_parachuted = yes
                 battalion_mult = { category = category_line add = yes entrenchment = 0.5 }
                 need = { rifles = 50 }
+                deployment_cost = 1.5
+                forest = { attack = -0.1 movement = -0.25 }
+                River = { defence = 0.2 }
+                FOREST = { defence = 0.05 }
+                deployed_leader_modifiers = { skill_bonus_factor = 0.2 }
             }
             synthetic_broken = {
+                hills = { attack = steep }
                 can_be_parachuted = maybe
                 battalion_mult = { category = category_line synthetic_unknown = 1 }
             }
@@ -497,6 +504,7 @@ fn a_mod_sub_unit_reads_its_stat_sheet() {
     assert_eq!(sheet.group.as_deref(), Some("support"));
     assert_eq!(sheet.categories, ["category_synthetic", "category_line"]);
     assert_eq!(sheet.essential, ["rifles"]);
+    assert_eq!(sheet.battalion_groups, ["infantry", "Mobile"], "the battalion groups a regimental support company may stand beside");
     let words: Vec<(&str, &str)> = sheet
         .words
         .iter()
@@ -519,8 +527,18 @@ fn a_mod_sub_unit_reads_its_stat_sheet() {
         }]
     );
     assert!(sheet.refused.is_empty(), "{:?}", sheet.refused);
+    assert_eq!(sheet.deployment_cost, 150_000, "an army headquarters' command power comes from each sub-unit's deployment_cost");
+    let adjuster = |name: &str| {
+        let adjuster = sheet.adjuster(name);
+        (adjuster.attack, adjuster.defence, adjuster.movement)
+    };
+    assert_eq!(adjuster("forest"), (-10_000, 5_000, -25_000), "a repeated terrain block reads into the same adjuster, keeping what it does not name");
+    assert_eq!(adjuster("river"), (0, 20_000, 0), "a block is found under the lexer's fold");
+    assert_eq!(adjuster("desert"), (0, 0, 0), "a terrain the sub-unit names nothing for adjusts nothing");
+    assert_eq!(sheet.adjusters.len(), 2, "a block that adjusts no attack, defence or movement is no adjuster");
     assert_eq!(ranger.can_be_parachuted, Ok(true));
     let broken = content.subunit("synthetic_broken").unwrap();
+    assert!(broken.sheet.refused.iter().any(|refusal| refusal.why == "sub-unit synthetic_broken: hills attack is not a number"), "an adjuster that is not a number is refused by name: {:?}", broken.sheet.refused);
     assert!(broken.can_be_parachuted.is_err());
     assert_eq!(
         broken.sheet.grants[0].words,
@@ -555,14 +573,18 @@ fn a_redefinition_keeps_what_the_reset_leaves() {
                 division_3d_model_priority = 7
                 categories = { category_line }
                 essential = { rifles }
+                allowed_battalion_groups = { infantry }
                 soft_attack = 0.5
                 need = { rifles = 10 }
+                deployment_cost = 2
+                forest = { attack = 0.3 }
             }
         }
         sub_units = {
             ranger = {
                 categories = { category_extra CATEGORY_LINE "category_quoted" }
                 essential = { Rifles tanks }
+                allowed_battalion_groups = { mobile }
                 need = { tanks = 5 }
             }
         }"#,
@@ -572,8 +594,10 @@ fn a_redefinition_keeps_what_the_reset_leaves() {
     assert_eq!(ranger.model_priority, Some(7));
     assert_eq!(ranger.sheet.categories, ["category_line", "category_extra"]);
     assert_eq!(ranger.sheet.essential, ["rifles", "tanks"]);
+    assert_eq!(ranger.sheet.battalion_groups, ["infantry", "mobile"]);
     assert_eq!(ranger.category, 0);
     assert!(ranger.sheet.words.is_empty());
+    assert!(ranger.sheet.adjusters.is_empty() && ranger.sheet.deployment_cost == 0, "the game's reset clears the adjusters and the deployment cost, as it clears the stats");
     assert_eq!(ranger.requirements, [("tanks".to_owned(), 500_000)]);
     let regrouped = content_with(
         b"sub_units = { ranger = { group = support } } sub_units = { ranger = { group = mobile } }",

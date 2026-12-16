@@ -141,7 +141,7 @@ fn strength_factor_applies_before_counting_battalions_without_moving_speed_or_co
 
 #[test]
 fn the_newest_type_then_upgrades_then_own_newest_design_is_picked() {
-    let candidate = |id: u64, creator, depth, upgrade_rank| Candidate { variant: (id << 32) | 70, creator, depth, upgrade_rank, valid: true };
+    let candidate = |id: u64, creator, depth, upgrade_rank| Candidate { variant: (id << 32) | 70, creator, depth, upgrade_rank, plane: false, valid: true };
     let canonical = |tag: u32| tag;
     let (old, deeper_foreign) = (candidate(5, 1, 1, 0), candidate(3, 2, 2, 0));
     assert_eq!(pick(1, &[&old, &deeper_foreign], &[], &canonical), Some(&deeper_foreign));
@@ -158,6 +158,19 @@ fn the_newest_type_then_upgrades_then_own_newest_design_is_picked() {
         "the cost estimate's best design is ordered as the pick is, with neither module validation nor the template's exclusions"
     );
     assert_eq!(super::pick::best(1, &[], &canonical), None, "a type the owner has no best design of adds nothing to the estimate");
+    use super::pick::{Preference, preferred};
+    let preference = |id: u64, depth, level, organisation| Preference { variant: (id << 32) | 70, depth, level, organisation };
+    let (shallow, deep) = (preference(9, 1, 5, 4), preference(2, 2, 0, 0));
+    assert_eq!(preferred(&[&deep, &shallow]), Some(&shallow), "the designer's lower estimate takes the lowest-ranked design: the shallower type first");
+    let (plain, upgraded) = (preference(9, 2, 0, 4), preference(4, 2, 2, 0));
+    assert_eq!(preferred(&[&upgraded, &plain]), Some(&plain), "then the lower level");
+    let (unmarked, marked) = (preference(9, 2, 0, 0), preference(4, 2, 0, 3));
+    assert_eq!(preferred(&[&marked, &unmarked]), Some(&unmarked), "then the lower design company marker");
+    let (older, newer) = (preference(4, 2, 0, 0), preference(9, 2, 0, 0));
+    assert_eq!((preferred(&[&newer, &older]), preferred(&[&older, &newer])), (Some(&older), Some(&older)), "then the lower id, whatever the roster's order");
+    assert_eq!(preferred(&[]), None, "a type the owner has no design of adds nothing to the lower estimate");
+    assert_eq!(Preference::level(true, 2, 5, 7, 1), 2, "a plane's level is its version");
+    assert_eq!(Preference::level(false, 2, 5, 7, 1), 13, "any other design's is its upgrade levels plus its module priorities plus its module count");
 }
 
 #[test]

@@ -594,11 +594,18 @@ pub struct BattleView {
     pub choices: BTreeMap<String, u8>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowViews {
     pub battle: BattleView,
     pub dossier_columns: DossierColumns,
+    pub designers_unlocked_only: bool,
+}
+
+impl Default for WindowViews {
+    fn default() -> Self {
+        Self { battle: BattleView::default(), dossier_columns: DossierColumns::default(), designers_unlocked_only: true }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1098,6 +1098,11 @@ sample_struct!(SubunitListing {
     unlocked: bool,
     module_needs: Vec<SubunitModuleNeed>
 });
+sample_struct!(SubunitAdjuster {
+    attack: i64,
+    defence: i64,
+    movement: i64
+});
 impl Fixture for SubunitDesignRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
@@ -1123,6 +1128,11 @@ impl Fixture for SubunitDesignRow {
                 fill_weights: Vec::sample(tick + 1),
             },
             listing: Recorded::Value(SubunitListing::sample(tick)),
+            cost_modifier: Recorded::Value(tick as u32),
+            adjusters: Recorded::Value(SubunitAdjusters {
+                fixed: (0..SubunitAdjusters::FIXED).map(|at| SubunitAdjuster::sample(tick + at)).collect(),
+                terrain: Vec::sample(tick),
+            }),
         }
     }
 }
@@ -1470,6 +1480,7 @@ impl Fixture for UnitLeaderRow {
             formation_reference: Recorded::Value(Option::<u64>::sample(tick)),
             visible_state: Recorded::Value(Option::<u8>::sample(tick).map(|state| state % 3)),
             visible_origin: Recorded::Value(Option::<ScientistTemplateOrigin>::sample(tick)),
+            deployment_command_power: Recorded::Value(Option::<i64>::sample(tick)),
         }
     }
 }
@@ -2139,6 +2150,16 @@ impl Fixture for LogisticsEquipmentRow {
             balance_raw: i64::sample(tick),
             stock_raw: i64::sample(tick),
             available_raw: Recorded::Value(Option::<i64>::sample(tick).map(|value| value.max(0))),
+        }
+    }
+}
+impl Fixture for EquipmentAvailabilityRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        Self {
+            country: (key >> 32) as u32,
+            archetype: key as u32,
+            token: u32::sample(tick),
+            state: if tick % 2 == 0 { Self::AVAILABLE } else { Self::UNDECIDED },
         }
     }
 }
@@ -3803,6 +3824,9 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::SentVolunteers => TableRows::SentVolunteers(rows::<SentVolunteerRow>(tick)),
         TableId::LogisticsEquipment => {
             TableRows::LogisticsEquipment(rows::<LogisticsEquipmentRow>(tick))
+        }
+        TableId::EquipmentAvailability => {
+            TableRows::EquipmentAvailability(rows::<EquipmentAvailabilityRow>(tick))
         }
         TableId::IndustrialOrganisations => {
             TableRows::IndustrialOrganisations(rows::<IndustrialOrganisationRow>(tick))
@@ -6157,6 +6181,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<RadarCoverageRow>(TableId::RadarCoverage);
     check_table::<SentVolunteerRow>(TableId::SentVolunteers);
     check_table::<LogisticsEquipmentRow>(TableId::LogisticsEquipment);
+    check_table::<EquipmentAvailabilityRow>(TableId::EquipmentAvailability);
     check_table::<IndustrialOrganisationRow>(TableId::IndustrialOrganisations);
     check_table::<IndustrialOrganisationHistoryRow>(TableId::IndustrialOrganisationHistory);
     check_table::<IndustrialOrganisationPoliciesRow>(TableId::IndustrialOrganisationPolicies);
@@ -7248,12 +7273,10 @@ impl Fixture for VariantBonusSnapshotRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let source = VariantBonusSource {
             terrain_attrition: vec![tick as i64],
+            trait_name: tick.is_multiple_of(2).then(|| format!("trait {tick}").into_bytes()),
             ..Default::default()
         };
-        Self {
-            id: key as u64,
-            source,
-        }
+        Self::new(key as u64, source)
     }
 }
 

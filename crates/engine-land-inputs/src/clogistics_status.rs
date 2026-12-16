@@ -16,6 +16,8 @@ use crate::{
 };
 use engine_sites::Rva;
 
+pub mod availability;
+
 pub const VTABLE_RVA: Rva = Rva(0x02a2_ec48);
 pub const SERIES: usize = 0x08;
 pub const SERIES_COUNT: u32 = 19;

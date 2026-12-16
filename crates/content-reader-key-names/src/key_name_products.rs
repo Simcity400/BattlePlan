@@ -54,7 +54,7 @@ impl KeyNameProducts {
         let wire = layers.cached_serde(
             "key-names",
             "products",
-            1,
+            2,
             key,
             |layers| {
                 let built = Self::read_uncached(layers)?;

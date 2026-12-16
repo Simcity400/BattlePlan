@@ -347,7 +347,7 @@ impl DefinitionSource for LandDefs {
     }
 
     fn equipment_rank(&self, query: &definitions::EquipmentRankQuery<'_>) -> Result<Option<definitions::EquipmentRank>, String> {
-        Ok((query.equipment == "zq_rifle_1").then(|| definitions::EquipmentRank { depth: 1, modular: false, failures: Vec::new() }))
+        Ok((query.equipment == "zq_rifle_1").then(|| definitions::EquipmentRank { depth: 1, modular: false, plane: false, failures: Vec::new() }))
     }
 
     fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
@@ -835,7 +835,7 @@ fn designed_rows() -> DesignedRows {
     let (requirements, fill_weights) = needs(1_000_000);
     let grant = UnitBonusGrant { category_token: LINE, add: 1, display_as_percentage: 0, stats: vec![UnitBonusStat { selector: stat::MAXIMUM_ORGANISATION as u32, value_raw: 500_000 }] };
     let engineers = SubunitDesign { stats: block(&[(stat::MAXIMUM_ORGANISATION, 2_000_000)]), group: 20, types: 1, requirements, fill_weights, battalion_mults: vec![grant], ..SubunitDesign::default() };
-    let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded };
+    let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded, cost_modifier: Recorded::NotRecorded, adjusters: Recorded::NotRecorded };
     let handle = design_handle(1);
     let stat_cache = [(0x04_u32, 300_000), (0x01, 2_000_000)].map(|(index, value)| replay_data::rows::VariantStatEntry { index, value }).to_vec();
     let variant = VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: KRR, design: Recorded::Value(VariantDesignState { stat_cache, ..VariantDesignState::default() }), ..Default::default() };
@@ -888,4 +888,8 @@ fn a_template_read_from_the_frame_has_the_designer_stats_the_dashboard_gives_it_
     assert!(unedited.changed(&unedited).is_empty(), "no change, no difference");
     let unknown = [TemplateSubunit { token: 9, local: 0, count: 1 }];
     assert!(framed.figures(&Template { subunits: &unknown, scope: KRR, owner: KRR, excluded: &[], own: &[] }).is_err_and(|why| why.contains("stat block")), "a sub-unit the recording holds no stat block of is refused by name");
+    let needs = |subunits: &[TemplateSubunit]| crate::template_stats::needs(&rows, KRR, subunits);
+    assert_eq!(needs(&fixture.icon.subunits[..]), Ok(vec![(30, 31_000_000)]), "the template needs each sub-unit's recorded equipment times its count, summed by equipment type: three battalions of 100 rifles and a company of 10");
+    assert_eq!(needs(&added[..]), Ok(vec![(30, 41_000_000)]), "an edit changes the need");
+    assert!(needs(&unknown[..]).is_err_and(|why| why.contains("stat block") && why.contains("token 9")), "a sub-unit the recording holds no stat block of is refused by name");
 }

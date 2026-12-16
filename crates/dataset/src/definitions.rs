@@ -283,6 +283,7 @@ pub struct EquipmentLogistics {
 pub struct EquipmentRank {
     pub depth: i32,
     pub modular: bool,
+    pub plane: bool,
     pub failures: Vec<String>,
 }
 

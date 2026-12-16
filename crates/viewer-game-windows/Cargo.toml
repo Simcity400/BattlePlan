@@ -35,6 +35,7 @@ native-land.workspace = true
 png.workspace = true
 pollster.workspace = true
 replay-data.workspace = true
+replay-derive.workspace = true
 replay-frame.workspace = true
 scene-marks.workspace = true
 serde = { workspace = true, features = ["derive"] }

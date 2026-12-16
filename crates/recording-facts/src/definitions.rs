@@ -1416,9 +1416,11 @@ impl Decoded {
         let equipment = &db.equipment[at];
         scoped(from, || {
             let modular = !equipment.module_slots.is_empty() && db.category(equipment) & modular_categories(query.dlc_mask)? != 0;
+            let in_plane_family = |index: usize| db.category(&db.equipment[index]) & engine_executable::native_values::equipment_type::PLANE_MASK != 0;
+            let plane = in_plane_family(at) || equipment.archetype.is_some_and(in_plane_family);
             let assignments: Vec<Assignment<'_>> = query.modules.iter().map(|&(slot, module, active)| Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active }).collect();
             let validity = db.validate_modules(equipment, &assignments)?;
-            Ok(Some(dataset::definitions::EquipmentRank { depth: equipment.depth, modular, failures: validity.failures }))
+            Ok(Some(dataset::definitions::EquipmentRank { depth: equipment.depth, modular, plane, failures: validity.failures }))
         })
     }
 

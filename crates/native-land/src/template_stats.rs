@@ -17,7 +17,7 @@ pub mod division;
 pub mod pick;
 
 use division::{Defines, Equipment, NoFillWeight, STATS, Unit};
-use pick::Candidate;
+use pick::{Candidate, Preference};
 
 struct Stat {
     index: usize,
@@ -60,7 +60,7 @@ pub const COLUMNS: [ColumnSpec; 26] = [
     spec("equipment-capture", "Equipment Capture"),
     spec("fuel-capacity", "Fuel Capacity"),
     spec("fuel-usage", "Fuel Usage"),
-    ColumnSpec::new("production-cost", CellKind::Value, "The upper end of the production cost the game's division designer estimates for the template: the equipment a division needs, priced with the owner's best design of each equipment type from the game's own best-design list, as the designer's estimate prices it (a type the owner has no design of adds nothing); where the designer's preferred designs are cheaper it shows a range that starts lower, whose lower end the recording does not hold the inputs to rank; not recorded, naming why, when an input is not recorded").label("Production Cost").decimals(5),
+    ColumnSpec::new("production-cost", CellKind::Value, "The upper end of the production cost the game's division designer estimates for the template: the equipment a division needs, priced with the owner's best design of each equipment type from the game's own best-design list, as the designer's estimate prices it (a type the owner has no design of adds nothing); where the designer's preferred designs are cheaper the designer window shows a range that starts at their estimate; not recorded, naming why, when an input is not recorded").label("Production Cost").decimals(5),
 ];
 
 const STATS_SHOWN: [Stat; 26] = [
@@ -150,13 +150,17 @@ const BEST_ROSTER: u8 = 2;
 const SUPPORT_GROUP: &str = "support";
 const SUPPORT_CATEGORY: &str = "support";
 const NO_DESIGNS: &str = "The recording holds no sub-unit stat blocks at this hour";
+const UNRECORDED_DESIGN: &str = "The owner's equipment names a design that was not recorded";
 const NO_COMPOSITION: &str = "The template's grouped sub-units were not recorded at this hour";
+const NO_PREFERENCE: &str = "The division designer's lower cost estimate ranks the owner's designs by their module priorities, design company and, for planes, version, which the recording does not hold for a design the template's equipment could use";
 
 struct Variant {
     archetype: u32,
     equipment: u32,
     creator: u32,
     stats: Result<Box<[i64; STATS]>, String>,
+    version: Option<u8>,
+    design: Option<[i32; 2]>,
 }
 
 pub struct Designer {
@@ -189,6 +193,7 @@ struct Ready {
     groups: HashMap<u32, bool>,
     picks: HashMap<(u32, u32), Option<u64>>,
     best_picks: HashMap<(u32, u32), Option<u64>>,
+    preferred_picks: HashMap<(u32, u32), Option<u64>>,
     clones: clones::Holders,
 }
 
@@ -277,7 +282,11 @@ impl Source for Fold<'_, '_> {
         let number = |column: usize| variants.number(self.designer.variant[column], slot).unwrap_or(0) as u32;
         let state = variants.opaque::<Recorded<VariantDesignState>>(self.designer.variant[3], slot);
         let lane = lanes.find(u128::from(handle)).map(|lane| std::array::from_fn(|column| lanes.number(self.designer.lanes[column], lane)));
-        Some(Variant { archetype: number(1), equipment: number(0), creator: number(2), stats: variant_stats(state.as_ref().map(|read| read.as_ref().map_err(|_| ())), lane) })
+        let design = match &state {
+            Some(Ok(Recorded::Value(state))) => Some(ranking(state)),
+            _ => None,
+        };
+        Some(Variant { archetype: number(1), equipment: number(0), creator: number(2), stats: variant_stats(state.as_ref().map(|read| read.as_ref().map_err(|_| ())), lane), version: None, design })
     }
 
     fn literal(&self, token: u32) -> Result<String, String> {
@@ -317,7 +326,15 @@ impl Source for Rows<'_> {
     fn variant(&self, handle: u64) -> Option<Variant> {
         let row = &self.variants[self.variants.binary_search_by_key(&handle, |row| row.id).ok()?];
         let lane = self.lanes.binary_search_by_key(&handle, |row| row.variant).ok().map(|at| self.lanes[at].values);
-        Some(Variant { archetype: row.archetype_token, equipment: row.equipment_token, creator: row.creator_link, stats: variant_stats(Some(Ok(&row.design)), lane) })
+        let version = match row.version {
+            Recorded::Value(version) => Some(version),
+            Recorded::NotRecorded => None,
+        };
+        let design = match &row.design {
+            Recorded::Value(state) => Some(ranking(state)),
+            Recorded::NotRecorded => None,
+        };
+        Some(Variant { archetype: row.archetype_token, equipment: row.equipment_token, creator: row.creator_link, stats: variant_stats(Some(Ok(&row.design)), lane), version, design })
     }
 
     fn literal(&self, token: u32) -> Result<String, String> {
@@ -327,6 +344,10 @@ impl Source for Rows<'_> {
     fn canonical(&self, tag: u32) -> u32 {
         self.links.binary_search_by_key(&tag, |row| row.id).map_or(u32::MAX, |at| self.links[at].canonical_slot)
     }
+}
+
+fn ranking(state: &VariantDesignState) -> [i32; 2] {
+    [state.module_priority_sum, state.design_team_traits]
 }
 
 fn variant_stats(state: Option<Result<&Recorded<VariantDesignState>, ()>>, lane: Option<[Option<i64>; 10]>) -> Result<Box<[i64; STATS]>, String> {
@@ -363,6 +384,18 @@ pub struct Figures {
     stats: Box<[i64; STATS]>,
     cost: Result<i64, String>,
     pub width: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ranged {
+    pub figures: Figures,
+    floor: Result<i64, String>,
+}
+
+impl Ranged {
+    pub fn production(&self) -> Result<[i64; 2], String> {
+        Ok([self.floor.clone()?, self.figures.cost.clone()?])
+    }
 }
 
 impl Figures {
@@ -431,6 +464,24 @@ pub fn grouped(layout: &TemplateLayout) -> Vec<TemplateSubunit> {
     grouped
 }
 
+pub fn needs(rows: &Rows<'_>, scope: u32, subunits: &[TemplateSubunit]) -> Result<Vec<(u32, i64)>, String> {
+    let mut needs: Vec<(u32, i64)> = Vec::new();
+    for unit in subunits {
+        let (key, local) = if unit.local != 0 { (scope, "country's own") } else { (SubunitDesignRow::GLOBAL, "global") };
+        let Some(row) = rows.design_row(key, unit.token) else {
+            return Err(format!("The recording holds no {local} stat block for sub-unit {}", spell(rows, unit.token)));
+        };
+        for need in &row.design.requirements {
+            let amount = need.amount_raw.wrapping_mul(i64::from(unit.count));
+            match needs.iter_mut().find(|(archetype, _)| *archetype == need.archetype_token) {
+                Some((_, sum)) => *sum = sum.wrapping_add(amount),
+                None => needs.push((need.archetype_token, amount)),
+            }
+        }
+    }
+    Ok(needs)
+}
+
 pub struct Framed<'a> {
     designer: Designer,
     rows: Rows<'a>,
@@ -466,6 +517,19 @@ impl<'a> Framed<'a> {
     }
 
     pub fn figures(&mut self, template: &Template<'_>) -> Result<Figures, String> {
+        self.with_ready(|designer, ready, rows| designer.calculate(ready, rows, template))
+    }
+
+    pub fn ranged(&mut self, template: &Template<'_>) -> Result<Ranged, String> {
+        self.with_ready(|designer, ready, rows| {
+            let designs = designer.designs(ready, rows, template)?;
+            let units = units(&designs);
+            let figures = designer.equipped(ready, rows, template, &units)?;
+            Ok(Ranged { figures, floor: designer.floor(ready, rows, template.owner, &units) })
+        })
+    }
+
+    fn with_ready<T>(&mut self, calculate: impl FnOnce(&Designer, &mut Ready, &Rows<'a>) -> Result<T, String>) -> Result<T, String> {
         let mut ready = match self.designer.ready.take() {
             Some(Ok(ready)) => ready,
             Some(Err(why)) => {
@@ -474,9 +538,9 @@ impl<'a> Framed<'a> {
             }
             None => return Err(NO_DESIGNS.to_owned()),
         };
-        let figures = self.designer.calculate(&mut ready, &self.rows, template);
+        let result = calculate(&self.designer, &mut ready, &self.rows);
         self.designer.ready = Some(Ok(ready));
-        figures
+        result
     }
 }
 
@@ -572,7 +636,7 @@ impl Designer {
         for roster in rosters.values_mut().chain(best.values_mut()) {
             roster.sort_unstable();
         }
-        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), clones: clones::Holders::of(clone_rows) })
+        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), preferred_picks: HashMap::new(), clones: clones::Holders::of(clone_rows) })
     }
 
     pub fn refresh(&mut self, inputs: &Inputs<'_>) {
@@ -620,8 +684,8 @@ impl Designer {
         Ok((subunits, scope, excluded))
     }
 
-    fn calculate(&self, ready: &mut Ready, source: &impl Source, template: &Template<'_>) -> Result<Figures, String> {
-        let Template { subunits, scope, owner, excluded, own } = *template;
+    fn designs(&self, ready: &mut Ready, source: &impl Source, template: &Template<'_>) -> Result<Vec<Placed>, String> {
+        let Template { subunits, scope, own, .. } = *template;
         let mut designs = Vec::with_capacity(subunits.len());
         for subunit in subunits {
             let key = if subunit.local != 0 {
@@ -637,19 +701,23 @@ impl Designer {
             let support = design.types & ready.support_category != 0;
             designs.push((design, subunit.count, support_group, support));
         }
-        let units: Vec<Unit<'_>> = designs.iter().map(|(design, count, support_group, support)| Unit { design, count: *count, support_group: *support_group, support: *support }).collect();
+        Ok(designs)
+    }
+
+    fn calculate(&self, ready: &mut Ready, source: &impl Source, template: &Template<'_>) -> Result<Figures, String> {
+        let designs = self.designs(ready, source, template)?;
+        self.equipped(ready, source, template, &units(&designs))
+    }
+
+    fn equipped(&self, ready: &mut Ready, source: &impl Source, template: &Template<'_>, units: &[Unit<'_>]) -> Result<Figures, String> {
         let mut picked: HashMap<u32, Arc<Variant>> = HashMap::new();
         let mut best: HashMap<u32, Arc<Variant>> = HashMap::new();
         let mut priced = Ok(());
-        let mut seen = std::collections::HashSet::new();
-        for archetype in units.iter().flat_map(|unit| unit.design.requirements.iter().map(|need| need.archetype_token)) {
-            if !seen.insert(archetype) {
-                continue;
-            }
-            if let Some(variant) = self.pick(ready, source, owner, archetype, excluded)? {
+        for archetype in archetypes(units) {
+            if let Some(variant) = self.pick(ready, source, template.owner, archetype, template.excluded)? {
                 picked.insert(archetype, variant);
             }
-            match self.best_pick(ready, source, owner, archetype) {
+            match self.best_pick(ready, source, template.owner, archetype) {
                 Ok(Some(variant)) => {
                     best.insert(archetype, variant);
                 }
@@ -662,25 +730,24 @@ impl Designer {
                 return Err(why.clone());
             }
         }
-        let result = division::division(
-            &units,
-            |archetype| picked.get(&archetype).and_then(|variant| variant.stats.as_ref().ok().map(|stats| Equipment { stats, archetype: variant.archetype })),
-            &ready.defines,
-        );
-        let no_fill = |NoFillWeight(archetype)| format!("The recording holds no fill weight for equipment type {}", spell(source, archetype));
-        let division = result.map_err(no_fill)?;
-        let cost = priced.and_then(|()| {
-            if let Some(why) = best.values().find_map(|variant| variant.stats.as_ref().err()) {
-                return Err(why.clone());
-            }
-            let estimate = division::division(
-                &units,
-                |archetype| best.get(&archetype).and_then(|variant| variant.stats.as_ref().ok().map(|stats| Equipment { stats, archetype: variant.archetype })),
-                &ready.defines,
-            );
-            Ok(estimate.map_err(no_fill)?.stats[division::stat::BUILD_COST_IC])
-        });
+        let division = equip(units, &picked, &ready.defines, source)?;
+        let cost = priced.and_then(|()| price(units, &best, &ready.defines, source));
         Ok(Figures { stats: Box::new(division.stats), cost, width: division.combat_width })
+    }
+
+    fn floor(&self, ready: &mut Ready, source: &impl Source, owner: u32, units: &[Unit<'_>]) -> Result<i64, String> {
+        let mut preferred: HashMap<u32, Arc<Variant>> = HashMap::new();
+        let mut preferring = Ok(());
+        for archetype in archetypes(units) {
+            match self.preferred_pick(ready, source, owner, archetype) {
+                Ok(Some(variant)) => {
+                    preferred.insert(archetype, variant);
+                }
+                Ok(None) => {}
+                Err(why) => preferring = Err(why),
+            }
+        }
+        preferring.and_then(|()| price(units, &preferred, &ready.defines, source))
     }
 
     fn design(&self, ready: &mut Ready, source: &impl Source, key: (u32, u32)) -> Result<Arc<SubunitDesign>, String> {
@@ -741,7 +808,7 @@ impl Designer {
                 .equipment_rank(&EquipmentRankQuery { equipment: &equipment, dlc_mask: ready.dlc_mask, modules: &modules })?
                 .ok_or_else(|| format!("Equipment type {equipment} is not in the recording's equipment definitions"))?;
             let upgrades = ready.upgrades.get(&handle).copied().unwrap_or(0);
-            Ok(Candidate { variant: handle, creator: variant.creator, depth: rank.depth, upgrade_rank: if rank.modular { 0 } else { upgrades }, valid: rank.failures.is_empty() })
+            Ok(Candidate { variant: handle, creator: variant.creator, depth: rank.depth, upgrade_rank: if rank.modular { 0 } else { upgrades }, plane: rank.plane, valid: rank.failures.is_empty() })
         })();
         ready.ranks.insert(handle, ranked.clone());
         ranked
@@ -772,6 +839,28 @@ impl Designer {
         Ok(chosen.and_then(|handle| ready.variants.get(&handle).cloned()))
     }
 
+    fn preferred_pick(&self, ready: &mut Ready, source: &impl Source, owner: u32, archetype: u32) -> Result<Option<Arc<Variant>>, String> {
+        if let Some(known) = ready.preferred_picks.get(&(owner, archetype)) {
+            return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
+        }
+        let roster = ready.rosters.get(&owner).cloned().unwrap_or_default();
+        let candidates = self.candidates(ready, source, roster, archetype, UNRECORDED_DESIGN)?;
+        let mut preferences = Vec::with_capacity(candidates.len());
+        for candidate in &candidates {
+            let variant = ready.variants.get(&candidate.variant).ok_or(UNRECORDED_DESIGN)?;
+            let [module_priorities, organisation] = variant.design.ok_or(NO_PREFERENCE)?;
+            let version = if candidate.plane { variant.version.ok_or(NO_PREFERENCE)? } else { 0 };
+            let upgrades = ready.upgrades.get(&candidate.variant).copied().unwrap_or(0);
+            let modules = ready.modules.get(&candidate.variant).map_or(0, |modules| i32::try_from(modules.len()).unwrap_or(i32::MAX));
+            let level = Preference::level(candidate.plane, version, upgrades, module_priorities, modules);
+            preferences.push(Preference { variant: candidate.variant, depth: candidate.depth, level, organisation });
+        }
+        let shown: Vec<&Preference> = preferences.iter().collect();
+        let chosen = pick::preferred(&shown).map(|preference| preference.variant);
+        ready.preferred_picks.insert((owner, archetype), chosen);
+        Ok(chosen.and_then(|handle| ready.variants.get(&handle).cloned()))
+    }
+
     fn pick(&self, ready: &mut Ready, source: &impl Source, owner: u32, archetype: u32, excluded: &[u64]) -> Result<Option<Arc<Variant>>, String> {
         if excluded.is_empty()
             && let Some(known) = ready.picks.get(&(owner, archetype))
@@ -779,7 +868,7 @@ impl Designer {
             return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
         }
         let roster = ready.rosters.get(&owner).cloned().unwrap_or_default();
-        let candidates = self.candidates(ready, source, roster, archetype, "The owner's equipment names a design that was not recorded")?;
+        let candidates = self.candidates(ready, source, roster, archetype, UNRECORDED_DESIGN)?;
         let shown: Vec<&Candidate> = candidates.iter().collect();
         let chosen = pick::pick(owner, &shown, excluded, &|tag| source.canonical(tag)).map(|candidate| candidate.variant);
         if excluded.is_empty() {
@@ -787,6 +876,29 @@ impl Designer {
         }
         Ok(chosen.and_then(|handle| ready.variants.get(&handle).cloned()))
     }
+}
+
+type Placed = (Arc<SubunitDesign>, i32, bool, bool);
+
+fn units(designs: &[Placed]) -> Vec<Unit<'_>> {
+    designs.iter().map(|(design, count, support_group, support)| Unit { design, count: *count, support_group: *support_group, support: *support }).collect()
+}
+
+fn archetypes(units: &[Unit<'_>]) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::new();
+    units.iter().flat_map(|unit| unit.design.requirements.iter().map(|need| need.archetype_token)).filter(|&archetype| seen.insert(archetype)).collect()
+}
+
+fn equip(units: &[Unit<'_>], pool: &HashMap<u32, Arc<Variant>>, defines: &Defines, source: &impl Source) -> Result<division::Division, String> {
+    division::division(units, |archetype| pool.get(&archetype).and_then(|variant| variant.stats.as_ref().ok().map(|stats| Equipment { stats, archetype: variant.archetype })), defines)
+        .map_err(|NoFillWeight(archetype)| format!("The recording holds no fill weight for equipment type {}", spell(source, archetype)))
+}
+
+fn price(units: &[Unit<'_>], pool: &HashMap<u32, Arc<Variant>>, defines: &Defines, source: &impl Source) -> Result<i64, String> {
+    if let Some(why) = pool.values().find_map(|variant| variant.stats.as_ref().err()) {
+        return Err(why.clone());
+    }
+    Ok(equip(units, pool, defines, source)?.stats[division::stat::BUILD_COST_IC])
 }
 
 fn spell(source: &impl Source, token: u32) -> String {

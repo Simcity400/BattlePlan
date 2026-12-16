@@ -2,9 +2,8 @@ use crate::{
     hook::Hook,
     watch_registry::{Notification, WatchRegistry},
 };
-use engine_mutations::{
-    unit_leader_mutations::EXILE_GENERATION, unit_leader_mutations::EXILE_REMOVAL,
-    unit_leader_mutations::MUTATIONS,
+use engine_mutations::unit_leader_mutations::{
+    DEPLOYMENT_PAYMENTS, EXILE_GENERATION, EXILE_REMOVAL, MUTATIONS,
 };
 use engine_native_memory::Memory;
 use std::{
@@ -226,6 +225,8 @@ impl Hooks {
                 trait_progress_complete as *const () as usize,
                 trait_factor_set as *const () as usize,
                 trait_factor_remove as *const () as usize,
+                deployment_payment as *const () as usize,
+                deployment_payment_refresh as *const () as usize,
             ];
             for (index, site) in MUTATIONS.iter().enumerate() {
                 let code = engine_sites::hook(base, site.rva)?;
@@ -314,6 +315,8 @@ callback!(trait_progress_prune, 28);
 callback!(trait_progress_complete, 29);
 callback!(trait_factor_set, 30);
 callback!(trait_factor_remove, 31);
+callback!(deployment_payment, DEPLOYMENT_PAYMENTS[0]);
+callback!(deployment_payment_refresh, DEPLOYMENT_PAYMENTS[1]);
 
 #[cfg(test)]
 mod tests {

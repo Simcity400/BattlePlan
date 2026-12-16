@@ -1896,6 +1896,7 @@ pub(super) fn copy_appended_roles(job: &mut CharactersJob, memory: &impl Memory,
                 category,
             } => {
                 let _ = cunit_leader::read_formation_reference(&source, pointer, kind, category);
+                let _ = cunit_leader::read_deployment_command_power(&source, pointer, kind, category);
             }
             AppendedRole::Visibility { leader, character } => {
                 let mut used = 0;

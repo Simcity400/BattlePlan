@@ -3078,6 +3078,11 @@ fn army_formation_suffix_is_fresh_in_prepared_copy_and_preserves_prefix_on_fault
     };
     let mut job = CharactersJob::new_part(0);
     let field = UNITS[1] + carmy_leader::FORMATION_REFERENCE;
+    put(
+        &mut bytes,
+        UNITS[1] + carmy_leader::DEPLOYMENT_COMMAND_POWER_COST,
+        1_500_000_i64.to_le_bytes(),
+    );
     for (reference, blocked) in [
         (0, false),
         (0, false),
@@ -3108,6 +3113,16 @@ fn army_formation_suffix_is_fresh_in_prepared_copy_and_preserves_prefix_on_fault
         let row = &decoded.units.rows.rows[1];
         assert_eq!(row.formation_reference, (!blocked).then_some(reference));
         assert_eq!(row.formation_reason.is_some(), blocked);
+        assert_eq!(
+            row.deployment_command_power,
+            Some(1_500_000),
+            "the command power the army paid for its headquarters is read in the same copy"
+        );
+        assert_eq!(
+            leader_row(row, &decoded.units.bytes.first).deployment_command_power,
+            replay_data::rows::Recorded::Value(Some(1_500_000))
+        );
+        assert_eq!(decoded.units.rows.rows[2].deployment_command_power, None, "an admiral has none");
         assert_eq!(row.native.components, [11, 22, 33, 44]);
         assert_eq!(
             leader_row(row, &decoded.units.bytes.first).inherited_text_a,
@@ -3153,6 +3168,7 @@ fn army_formation_suffix_is_fresh_in_prepared_copy_and_preserves_prefix_on_fault
     decoded.decode_characters_payload(IMAGE, &job, &mut [0; N]);
     assert_eq!(decoded.units.rows.rows[1].formation_reference, None);
     assert_eq!(decoded.units.rows.rows[1].formation_reason, None);
+    assert_eq!(decoded.units.rows.rows[1].deployment_command_power, None);
     assert!(
         !source
             .reads

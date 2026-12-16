@@ -8,7 +8,7 @@ use super::{
         RenderContext, designer_database, script_tables, witnessed_rows,
         witnessed_single_key,
     },
-    layout_window, missing_window_refusal, strip_markup,
+    layout_window, missing_window_refusal,
 };
 use super::compose::{
     collect_template_assets, disable_by_name, find_direct, hide_by_name, row_size, set_frame_by_name,
@@ -454,12 +454,12 @@ fn organisation_scripts_readable() -> Result<(), String> {
     })
 }
 
-fn trait_catalog(layers: &ResolvedLayers) -> Result<Arc<mio_traits::Catalog>, String> {
+pub(crate) fn trait_catalog(layers: &ResolvedLayers) -> Result<Arc<mio_traits::Catalog>, String> {
     organisation_scripts_readable()?;
     mio_traits::cached(layers)
 }
 
-fn cached_organisation_database(
+pub(crate) fn cached_organisation_database(
     layers: &ResolvedLayers,
 ) -> Result<Arc<OrganisationDatabase>, String> {
     organisation_scripts_readable()?;
@@ -481,7 +481,7 @@ fn cached_organisation_database(
         .clone()
 }
 
-fn cached_scripted_content(
+pub(crate) fn cached_scripted_content(
     layers: &ResolvedLayers,
     content: &Arc<ResolvedContent>,
     language: &str,
@@ -718,7 +718,7 @@ impl<'a> Loc<'a> {
             .and_then(|text| text.organisation_template(data.organisation_id));
         let (name, scopes) = match (&scripted, template) {
             (Ok(text), Ok((template, scopes))) => (
-                text.expand_in(&template, &scopes).map(|name| strip_markup(&name)),
+                text.expand_in(&template, &scopes),
                 scopes,
             ),
             (_, Err(why)) => (Err(why), EventScopes::organisation(data.organisation_id, None)),
@@ -751,7 +751,7 @@ impl<'a> Loc<'a> {
 
     fn expand(&self, raw: &str) -> Result<String, String> {
         let scripted = self.scripted.as_ref().map_err(Clone::clone)?;
-        scripted.expand_in(raw, &self.scopes).map(|text| strip_markup(&text))
+        scripted.expand_in(raw, &self.scopes)
     }
 
     fn localise(&self, key: &str) -> Result<String, String> {
@@ -809,7 +809,7 @@ impl<'a> Loc<'a> {
             Ok(text) => text,
             Err(why) => {
                 self.fail(key, &why);
-                strip_markup(&filled)
+                filled
             }
         }
     }
@@ -841,9 +841,6 @@ impl<'a> Loc<'a> {
             Content::default(),
         );
         mio_text(text, &context, &self.scopes)
-            .into_iter()
-            .map(|line| line.map(|text| strip_markup(&text)))
-            .collect()
     }
 
     fn evaluate<R>(
@@ -2563,6 +2560,8 @@ fn push_tree_scroll_regions(
             close: false,
             passthrough: true,
             view: None,
+            preview: None,
+            modified_views: Vec::new(),
             tooltip: None,
             alpha_mask: None,
             scroll: Some(GameWindowScroll {
@@ -2622,6 +2621,8 @@ fn push_tree_scroll_regions(
             close: false,
             passthrough: false,
             view: None,
+            preview: None,
+            modified_views: Vec::new(),
             tooltip: None,
             alpha_mask: None,
             scroll: Some(GameWindowScroll {
@@ -4576,6 +4577,7 @@ fn made(
 ) -> Result<Made, GameWindowError> {
     let RenderContext {
         frames,
+        definitions: _,
         content,
         layers,
         resolve,

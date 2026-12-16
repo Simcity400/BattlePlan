@@ -602,17 +602,27 @@ fn compare_design_state(
     } else {
         complete::<tables::VariantBonusSnapshots>(frame)?
     };
+    let mut unnamed = 0_usize;
     for id in &actual.bonus_sources {
-        let source = &snapshots[snapshots
+        let row = &snapshots[snapshots
             .binary_search_by_key(id, |row| row.id)
-            .map_err(|_| invalid("design bonus snapshot reference missing"))?]
-        .source;
+            .map_err(|_| invalid("design bonus snapshot reference missing"))?];
+        if matches!(row.trait_name, replay_data::rows::Recorded::NotRecorded) {
+            unnamed += 1;
+        }
+        let source = &row.source;
         if let Some(token) = source.idea_token
             && !ideas.contains(&token)
         {
             ideas.push(token);
         }
     }
+    equal(
+        report,
+        format!("{label}.bonus_sources.trait_name_unrecorded"),
+        unnamed,
+        0,
+    );
     equal(
         report,
         format!("{label}.ideas.present"),
