@@ -19,31 +19,31 @@ sha256 = "91469fd015e9728363e71a78be1a15ed431f2085a2cbfee385f4d4e61b0c3bdb"
 [[operation]]
 name = "dashboard_load_cold"
 label = "Dashboard load (cold: Economy)"
-baseline_ms = 4994.34
+baseline_ms = 154.43
 target_ms = 50
 
 [[operation]]
 name = "dashboard_page_switch_cold"
 label = "Dashboard page switch (cold: Army)"
-baseline_ms = 1613.32
+baseline_ms = 49.18
 target_ms = 50
 
 [[operation]]
 name = "dashboard_page_switch_warm"
 label = "Dashboard page switch (warm: Economy)"
-baseline_ms = 1559.59
+baseline_ms = 7.54
 target_ms = 50
 
 [[operation]]
 name = "dashboard_seek_cold_p50"
 label = "Dashboard seek (cold p50)"
-baseline_ms = 2713.59
+baseline_ms = 41.26
 target_ms = 50
 
 [[operation]]
 name = "dashboard_seek_warm_p50"
 label = "Dashboard seek (warm p50)"
-baseline_ms = 1032.57
+baseline_ms = 33.04
 target_ms = 50
 
 [[operation]]
@@ -67,7 +67,7 @@ target_ms = 16.67
 [[operation]]
 name = "dashboard_play_frame_p95"
 label = "Dashboard playback frame (p95)"
-baseline_ms = 117.86
+baseline_ms = 5.69
 target_ms = 50
 
 [[operation]]
@@ -115,7 +115,7 @@ target_ms = 50
 [[operation]]
 name = "dashboard_drag_warm_p50"
 label = "Dashboard timeline drag (warm p50)"
-baseline_ms = 135.31
+baseline_ms = 15.74
 target_ms = 50
 
 [[operation]]
@@ -157,31 +157,31 @@ target_ms = 50
 [[operation]]
 name = "map_load_cold"
 label = "Map load (cold, exempt from 50 ms)"
-baseline_ms = 9356.02
+baseline_ms = 4153.43
 target_ms = 500
 
 [[operation]]
 name = "map_seek_cold_p50"
 label = "Map seek (cold p50)"
-baseline_ms = 538.80
+baseline_ms = 47.33
 target_ms = 50
 
 [[operation]]
 name = "map_seek_warm_p50"
 label = "Map seek (warm p50)"
-baseline_ms = 290.11
+baseline_ms = 45.09
 target_ms = 50
 
 [[operation]]
 name = "map_zoom_cold_p50"
 label = "Map zoom (cold p50)"
-baseline_ms = 71.53
+baseline_ms = 7.97
 target_ms = 50
 
 [[operation]]
 name = "map_zoom_warm_p50"
 label = "Map zoom (warm p50)"
-baseline_ms = 32.16
+baseline_ms = 9.53
 target_ms = 50
 
 [[operation]]
@@ -199,19 +199,19 @@ target_ms = 50
 [[operation]]
 name = "map_drag_cold_p50"
 label = "Map timeline drag (cold p50)"
-baseline_ms = 74.91
+baseline_ms = 3.92
 target_ms = 50
 
 [[operation]]
 name = "map_drag_warm_p50"
 label = "Map timeline drag (warm p50)"
-baseline_ms = 61.41
+baseline_ms = 4.14
 target_ms = 50
 
 [[operation]]
 name = "map_hover_cold_p50"
 label = "Map hover (cold p50)"
-baseline_ms = 58.59
+baseline_ms = 4.33
 target_ms = 50
 
 [[operation]]
@@ -229,19 +229,19 @@ target_ms = 50
 [[operation]]
 name = "map_click_warm"
 label = "Map click (warm)"
-baseline_ms = 70.43
+baseline_ms = 7.03
 target_ms = 50
 
 [[operation]]
 name = "export_preview_scrub_cold_p50"
 label = "Export preview scrub (cold p50)"
-baseline_ms = 927.57
+baseline_ms = 62.49
 target_ms = 50
 
 [[operation]]
 name = "export_preview_scrub_warm_p50"
 label = "Export preview scrub (warm p50)"
-baseline_ms = 812.94
+baseline_ms = 43.38
 target_ms = 50
 
 [[operation]]
@@ -265,25 +265,25 @@ ceiling_mib = 180.0
 [[memory]]
 name = "analytics_idle_private_ws_mib"
 label = "Memory: analytics idle Private WS"
-baseline_mib = 365.8
+baseline_mib = 232.2
 ceiling_mib = 220.0
 
 [[memory]]
 name = "analytics_idle_commit_mib"
 label = "Memory: analytics idle Commit"
-baseline_mib = 498.4
+baseline_mib = 372.2
 ceiling_mib = 300.0
 
 [[memory]]
 name = "analytics_play_private_ws_mib"
 label = "Memory: analytics play Private WS"
-baseline_mib = 732.1
+baseline_mib = 246.6
 ceiling_mib = 300.0
 
 [[memory]]
 name = "analytics_play_commit_mib"
 label = "Memory: analytics play Commit"
-baseline_mib = 838.4
+baseline_mib = 360.6
 ceiling_mib = 350.0
 
 [[memory]]
@@ -295,11 +295,11 @@ ceiling_mib = 953.7
 [[memory]]
 name = "after_map_private_ws_mib"
 label = "Memory: after map Private WS"
-baseline_mib = 479.9
+baseline_mib = 378.6
 ceiling_mib = 360.0
 
 [[memory]]
 name = "peak_private_ws_mib"
 label = "Memory: peak Private WS (< 1 GB)"
-baseline_mib = 1748.7
+baseline_mib = 1496.6
 ceiling_mib = 953.7
