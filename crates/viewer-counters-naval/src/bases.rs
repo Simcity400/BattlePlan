@@ -74,24 +74,10 @@ pub struct BuildingIconContent {
     refused_facilities: BTreeMap<String, String>,
     keys: TokenKeys,
     records: BTreeMap<(u32, String), [f32; 3]>,
-    tokens: TokenMemo,
     carried: TokenCarry,
 }
 
 type BuildingTokens = (BTreeMap<String, u32>, BTreeSet<String>);
-
-const TOKEN_TABLES: &[replay_data::rows::TableId] = &[replay_data::rows::TableId::LexicalTokens];
-
-#[derive(Clone)]
-struct TokenMemo(Arc<viewer_runtime::memo::Keyed<BuildingTokens>>);
-
-impl Default for TokenMemo {
-    fn default() -> Self {
-        Self(Arc::new(viewer_runtime::memo::Keyed::new(
-            TOKEN_TABLES,
-        )))
-    }
-}
 
 #[derive(Clone, Default)]
 struct TokenCarry;
@@ -146,12 +132,6 @@ impl TokenCarry {
         let (mut found, mut several) = (BTreeMap::new(), BTreeMap::new());
         add_tokens(names, keys, needed, &mut found, &mut several);
         Ok(Arc::new(tokens_of(&found, &several)))
-    }
-}
-
-impl std::fmt::Debug for TokenMemo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TokenMemo")
     }
 }
 
@@ -289,7 +269,6 @@ impl BuildingIconContent {
             refused_facilities,
             keys,
             records,
-            tokens: TokenMemo::default(),
             carried: TokenCarry::default(),
         }
     }
@@ -321,9 +300,7 @@ impl BuildingIconContent {
     }
 
     fn tokens(&self, frame: &DecodedFrame) -> io::Result<Arc<BuildingTokens>> {
-        self.tokens.0.get_or_build_without_waiting(frame, (), |projected| {
-            building_tokens(projected, &self.keys, &self.names()).map(Arc::new)
-        })
+        building_tokens(frame, &self.keys, &self.names()).map(Arc::new)
     }
 
     fn facility_names(&self) -> impl Iterator<Item = &str> {

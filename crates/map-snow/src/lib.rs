@@ -468,8 +468,8 @@ impl SnowCells {
         &self.province_cells[start..end]
     }
 
+    #[inline]
     pub fn cell_bytes(&self, cell: usize, bytes: impl Fn(u32) -> [u8; 2]) -> [u8; 2] {
-        let area = SNOW_MUD_BLOCK * SNOW_MUD_BLOCK;
         let mut snow = u32::from(self.perm[cell]) * u32::from(u8::MAX);
         let mut mud = 0u32;
         for &(province, snow_pixels, pixels) in &self.entries[self.offsets[cell] as usize..self.offsets[cell + 1] as usize] {
@@ -477,7 +477,23 @@ impl SnowCells {
             snow += u32::from(snow_pixels) * u32::from(province_snow);
             mud += u32::from(pixels) * u32::from(province_mud);
         }
-        [(snow / area) as u8, (mud / area) as u8]
+        debug_assert_eq!(SNOW_MUD_BLOCK * SNOW_MUD_BLOCK, 16);
+        [(snow >> 4) as u8, (mud >> 4) as u8]
+    }
+
+    #[inline]
+    pub fn cell_bytes_slice(&self, cell: usize, display: &[[u8; 2]]) -> [u8; 2] {
+        let mut snow = u32::from(self.perm[cell]) * u32::from(u8::MAX);
+        let mut mud = 0u32;
+        let start = self.offsets[cell] as usize;
+        let end = self.offsets[cell + 1] as usize;
+        for &(province, snow_pixels, pixels) in &self.entries[start..end] {
+            let [province_snow, province_mud] = display.get(province as usize).copied().unwrap_or([0; 2]);
+            snow += u32::from(snow_pixels) * u32::from(province_snow);
+            mud += u32::from(pixels) * u32::from(province_mud);
+        }
+        debug_assert_eq!(SNOW_MUD_BLOCK * SNOW_MUD_BLOCK, 16);
+        [(snow >> 4) as u8, (mud >> 4) as u8]
     }
 
     fn unknown(&self, known: &[bool]) -> Vec<u8> {

@@ -719,7 +719,7 @@ impl EquipmentDesigns {
                 Vec::new()
             };
             let mut dirty_orgs: HashSet<u64, KeyHash> = HashSet::with_hasher(KeyHash);
-            let org_entries: Vec<(u64, (TextValue, Option<Art>, bool))> = if unique_orgs.len() >= 4 {
+            let org_entries: Vec<(u64, (TextValue, Option<Art>, bool))> = if unique_orgs.len() >= 64 {
                 let names_ref = &self.names;
                 let definitions_ref = &self.definitions;
                 let scripted_ref = &self.scripted;
@@ -784,7 +784,7 @@ impl EquipmentDesigns {
             let mut old_sigs = std::mem::take(&mut self.row_sigs);
             let mut new_sigs: HashMap<u64, (u32, u128), KeyHash> = HashMap::with_capacity_and_hasher(ordered.len(), KeyHash);
             let mut dirty_items: Vec<(Option<u32>, u32, u64, u32)> = Vec::new();
-            let sig_entries: Vec<(u32, u64, u32, u128, u64, Option<u32>)> = if ordered.len() >= 256 {
+            let sig_entries: Vec<(u32, u64, u32, u128, u64, Option<u32>)> = if ordered.len() >= 16_384 {
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(ordered.len());
                 let chunk = ordered.len().div_ceil(threads);
                 let country_sigs_ref = &country_sigs;

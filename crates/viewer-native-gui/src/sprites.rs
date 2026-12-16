@@ -946,6 +946,7 @@ pub struct SpritePass {
     array_views: shader_pipeline::gpu::batch::Views,
     native_format: wgpu::TextureFormat,
     bakes: Vec<CachedBake>,
+    bake_index: HashMap<(u64, u64), Vec<usize>>,
     bake_buffers: Vec<wgpu::CommandBuffer>,
     bake_stream: shader_pipeline::stream::Stream,
     pub native_refusals: BTreeMap<String, u64>,
@@ -1201,6 +1202,7 @@ impl SpritePass {
             fade_packets: Vec::new(),
             array_views: Default::default(),
             bakes: Vec::new(),
+            bake_index: HashMap::new(),
             bake_buffers: Vec::new(),
             bake_stream: shader_pipeline::stream::Stream::gui(),
             native_format: format,
@@ -1502,6 +1504,8 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
     ) {
+        let prof_su = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let su_t0 = prof_su.then(std::time::Instant::now);
         self.written = 0;
         self.uploaded += 1;
         self.recording = resident::every().is_some();
@@ -1515,13 +1519,16 @@ impl SpritePass {
                 .retained
                 .as_ref()
                 .is_some_and(|retained| retained.matches(batch, size, ui_scale, self.synced));
+        let mut already_sorted = false;
         let reordered = current && !same && self.retained.is_some() && {
             let _order = viewer_runtime::profiling::span("sprite_order");
             sort_order(batch, &mut self.scratch.order);
+            already_sorted = true;
             self.retained.as_ref().is_some_and(|retained| {
                 retained.matches_in_order(batch, &self.scratch.order, size, ui_scale, self.synced)
             })
         };
+        let su_t1 = prof_su.then(std::time::Instant::now);
         if !(same || reordered) || !self.drawn_dynamic_valid {
             self.drawn_dynamic.clear();
             for quad in &batch.quads {
@@ -1568,6 +1575,7 @@ impl SpritePass {
             .flatten()
             .filter(|windows| !windows.is_empty());
         let keeps = self.keeps_packets(batch, moved.as_deref());
+        let su_t2 = prof_su.then(std::time::Instant::now);
         if same || reordered {
             self.retained_diagnostics.credit();
             if reordered {
@@ -1581,9 +1589,11 @@ impl SpritePass {
             self.logged.clear();
             uploads.reset();
             let before = uploads.written_bytes();
-            self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps);
+            let su_inner = self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, already_sorted);
             self.note_waiting(arena);
+            let su_tf = prof_su.then(std::time::Instant::now);
             uploads.flush(queue);
+            let su_tr = prof_su.then(std::time::Instant::now);
             self.written += uploads.written_bytes() - before;
             let order = &self.scratch.order;
             match self.retained.as_mut() {
@@ -1596,6 +1606,22 @@ impl SpritePass {
                         ui_scale,
                         self.synced,
                     ));
+                }
+            }
+            if let (Some(t0), Some(t1), Some(t2), Some(tf), Some(tr)) = (su_t0, su_t1, su_t2, su_tf, su_tr) {
+                let tot = t0.elapsed().as_secs_f64() * 1000.0;
+                if tot >= 2.0 {
+                    eprintln!(
+                        "[PROF sprite-up] {:.1}ms (chk={:.1} dyn+mov={:.1} ord={:.1} warm={:.1} emit={:.1} batch={:.1} flush={:.1} ret={:.1}) q={} kept={}",
+                        tot,
+                        t1.duration_since(t0).as_secs_f64() * 1000.0,
+                        t2.duration_since(t1).as_secs_f64() * 1000.0,
+                        su_inner[0], su_inner[1], su_inner[2], su_inner[3],
+                        tr.duration_since(tf).as_secs_f64() * 1000.0,
+                        tr.elapsed().as_secs_f64() * 1000.0,
+                        batch.quads.len(),
+                        moved.is_some(),
+                    );
                 }
             }
         }
@@ -1644,7 +1670,7 @@ impl SpritePass {
         self.waited = false;
         self.logged.clear();
         arena.reset();
-        self.upload_changed(device, queue, arena, batch, size, ui_scale, None);
+        let _ = self.upload_changed(device, queue, arena, batch, size, ui_scale, None, false);
         self.note_waiting(arena);
         arena.flush(queue);
         resident::check(&held, &self.resident, self.written);
@@ -1694,7 +1720,8 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
         keeps: Option<Vec<bool>>,
-    ) {
+        already_sorted: bool,
+    ) -> [f64; 4] {
         if keeps.is_none() {
             self.packets.begin();
         }
@@ -1724,10 +1751,11 @@ impl SpritePass {
         if batch.is_empty() || size[0] == 0 || size[1] == 0 {
             self.prepared_packets.clear();
             self.bakes.clear();
+            self.bake_index.clear();
             self.array_views.finish();
             self.fade.fit(device, &[]);
             self.packets.finish();
-            return;
+            return [0.0; 4];
         }
         let mut prepared = std::mem::take(&mut self.prepared_packets);
         match &keeps {
@@ -1745,10 +1773,13 @@ impl SpritePass {
             mut composites,
             mut icons,
         } = std::mem::take(&mut self.scratch);
-        {
+        let prof_uc = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let uc_t0 = prof_uc.then(std::time::Instant::now);
+        if !already_sorted {
             let _order = viewer_runtime::profiling::span("sprite_order");
             sort_order(batch, &mut order);
         }
+        let uc_t1 = prof_uc.then(std::time::Instant::now);
         let emit = viewer_runtime::profiling::span("sprite_emit");
         {
             let mut static_textures = Vec::new();
@@ -1786,6 +1817,7 @@ impl SpritePass {
             }
             self.textures.warm_pages(&static_textures);
         }
+        let uc_t2 = prof_uc.then(std::time::Instant::now);
         let owners = self
             .recording
             .then(|| resident::owners(&batch.windows().collect::<Vec<_>>(), batch.quads.len()))
@@ -1935,6 +1967,7 @@ impl SpritePass {
         self.window = None;
 
         drop(emit);
+        let uc_t3 = prof_uc.then(std::time::Instant::now);
         {
             use viewer_runtime::redraws::note;
             let mut native = 0;
@@ -1978,7 +2011,19 @@ impl SpritePass {
         }
         self.array_views.finish();
         if keeps.is_none() {
+            let before_bakes = self.bakes.len();
             self.bakes.retain(|bake| bake.used);
+            if self.bakes.len() != before_bakes {
+                self.bake_index.clear();
+                for (idx, bake) in self.bakes.iter().enumerate() {
+                    if bake.stable {
+                        self.bake_index
+                            .entry((bake.revision, bake.hash))
+                            .or_default()
+                            .push(idx);
+                    }
+                }
+            }
             self.packets.finish();
         }
         if self.recording {
@@ -2019,6 +2064,16 @@ impl SpritePass {
             note("sprite.runs", self.runs.len() as u64);
             note("sprite.submissions", self.native_draws.len() as u64);
             note("sprite.legacy_vertices", u64::from(self.count));
+        }
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (uc_t0, uc_t1, uc_t2, uc_t3) {
+            [
+                t1.duration_since(t0).as_secs_f64() * 1000.0,
+                t2.duration_since(t1).as_secs_f64() * 1000.0,
+                t3.duration_since(t2).as_secs_f64() * 1000.0,
+                t3.elapsed().as_secs_f64() * 1000.0,
+            ]
+        } else {
+            [0.0; 4]
         }
     }
 
@@ -2631,20 +2686,32 @@ impl SpritePass {
         arena: &shader_pipeline::gpu::Arena,
         bake: &Arc<super::native_shader::draw::Bake>,
     ) -> Result<wgpu::TextureView, String> {
+        let revision = self.lazy.version();
+        let hash = bake_fingerprint(bake);
+        if let Some(indices) = self.bake_index.get(&(revision, hash)) {
+            for &idx in indices {
+                let cached = &mut self.bakes[idx];
+                if cached.revision == revision
+                    && (Arc::ptr_eq(&cached.source, bake) || cached.source == *bake)
+                {
+                    cached.used = true;
+                    cached.diagnostics.credit();
+                    return Ok(cached.view.clone());
+                }
+            }
+        }
         let (result, diagnostics) = content_reader_layers::content::diagnostics::capture(|| {
-            self.prepare_bake_inner(device, queue, arena, bake)
+            self.prepare_bake_inner(device, queue, arena, bake, revision, hash)
         });
         diagnostics.credit();
-        let revision = self.lazy.version();
-        if result.is_ok()
-            && let Some(cached) = self
-                .bakes
-                .iter_mut()
-                .find(|cached| cached.revision == revision && cached.source == *bake)
-        {
-            cached.diagnostics = diagnostics;
+        match result {
+            Ok((view, Some(idx))) => {
+                self.bakes[idx].diagnostics = diagnostics;
+                Ok(view)
+            }
+            Ok((view, None)) => Ok(view),
+            Err(why) => Err(why),
         }
-        result
     }
 
     fn prepare_bake_inner(
@@ -2653,20 +2720,11 @@ impl SpritePass {
         queue: &wgpu::Queue,
         arena: &shader_pipeline::gpu::Arena,
         bake: &Arc<super::native_shader::draw::Bake>,
-    ) -> Result<wgpu::TextureView, String> {
+        revision: u64,
+        hash: u64,
+    ) -> Result<(wgpu::TextureView, Option<usize>), String> {
         let _span = viewer_runtime::profiling::span("sprite_bake");
-        let revision = self.lazy.version();
         let stable = bake.draws.iter().all(self_contained);
-        if stable
-            && let Some(cached) = self
-                .bakes
-                .iter_mut()
-                .find(|c| c.revision == revision && c.source == *bake)
-        {
-            cached.used = true;
-            cached.diagnostics.credit();
-            return Ok(cached.view.clone());
-        }
         let _made = viewer_runtime::profiling::span("sprite_bake_made");
         let [width, height] = bake.size;
         if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d
@@ -2761,14 +2819,23 @@ impl SpritePass {
         }
         arena.flush(queue);
         self.bake_buffers.push(encoder.finish());
+        let idx = self.bakes.len();
         self.bakes.push(CachedBake {
             source: bake.clone(),
             revision,
+            hash,
+            stable,
             view: view.clone(),
             used: true,
             diagnostics: Default::default(),
         });
-        Ok(view)
+        if stable {
+            self.bake_index
+                .entry((revision, hash))
+                .or_default()
+                .push(idx);
+        }
+        Ok((view, Some(idx)))
     }
 }
 
@@ -2846,9 +2913,37 @@ fn batch_runs(
 
 const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
+fn bake_fingerprint(bake: &super::native_shader::draw::Bake) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, (u64::from(bake.size[0]) << 32) | u64::from(bake.size[1]));
+    mix(&mut h, bake.draws.len() as u64);
+    for draw in &bake.draws {
+        mix(&mut h, draw.vertices.len() as u64);
+        for chunk in draw.vertices.chunks_exact(8) {
+            mix(&mut h, u64::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        for &b in draw.vertices.chunks_exact(8).remainder() {
+            mix(&mut h, u64::from(b));
+        }
+        for &(slot, tex) in &draw.textures {
+            mix(&mut h, (u64::from(slot) << 32) | (tex.unwrap_or(usize::MAX) as u64));
+        }
+        for &c in &draw.constants {
+            mix(&mut h, u64::from(c.to_bits()));
+        }
+    }
+    h
+}
+
 struct CachedBake {
     source: Arc<super::native_shader::draw::Bake>,
     revision: u64,
+    hash: u64,
+    stable: bool,
     view: wgpu::TextureView,
     used: bool,
     diagnostics: content_reader_layers::content::diagnostics::Diagnostics,

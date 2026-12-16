@@ -1688,7 +1688,9 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             }
         }
         let sl_t4 = prof_sl.then(std::time::Instant::now);
-        content_reader_layers::parallel::par_sort_unstable_by(&mut all, |a, b| {
+        const GFX_PREFIX: u64 = u64::from_be_bytes(*b"GFX_\0\0\0\0");
+        const GFX_MASK: u64 = 0xFFFF_FFFF_0000_0000;
+        let cmp_item = |a: &(u64, u64, u32, u32, u16), b: &(u64, u64, u32, u32, u16)| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| {
@@ -1697,7 +1699,58 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
                     sa.cmp(sb)
                 })
                 .then(a.4.cmp(&b.4))
-        });
+        };
+        if all.len() >= 1024 {
+            // Partition into lexicographically ordered disjoint buckets (< "GFX_", "GFX_" + next byte [256], > "GFX_")
+            // and sort non-empty buckets in parallel with zero merge passes.
+            let mut buckets: Vec<Vec<(u64, u64, u32, u32, u16)>> = (0..258).map(|_| Vec::new()).collect();
+            for item in all.drain(..) {
+                let top = item.0 & GFX_MASK;
+                let b = if top < GFX_PREFIX {
+                    0
+                } else if top > GFX_PREFIX {
+                    257
+                } else {
+                    1 + (((item.0 >> 24) & 0xFF) as usize)
+                };
+                buckets[b].push(item);
+            }
+            let non_empty: Vec<usize> = buckets
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.len() > 1)
+                .map(|(i, _)| i)
+                .collect();
+            let raw_ref = &raw_text;
+            let sorted_non_empty: Vec<(usize, Vec<(u64, u64, u32, u32, u16)>)> = {
+                let taken: Vec<(usize, Vec<(u64, u64, u32, u32, u16)>)> = non_empty
+                    .into_iter()
+                    .map(|idx| (idx, std::mem::take(&mut buckets[idx])))
+                    .collect();
+                content_reader_layers::parallel::map(&taken, |(idx, items)| {
+                    let mut v = items.clone();
+                    v.sort_unstable_by(|a, b| {
+                        a.0.cmp(&b.0)
+                            .then_with(|| a.1.cmp(&b.1))
+                            .then_with(|| {
+                                let sa = &raw_ref[a.2 as usize..(a.2 + a.3) as usize];
+                                let sb = &raw_ref[b.2 as usize..(b.2 + b.3) as usize];
+                                sa.cmp(sb)
+                            })
+                            .then(a.4.cmp(&b.4))
+                    });
+                    (*idx, v)
+                })
+            };
+            for (idx, v) in sorted_non_empty {
+                buckets[idx] = v;
+            }
+            for b in buckets {
+                all.extend(b);
+            }
+        } else {
+            all.sort_unstable_by(cmp_item);
+        }
         let sl_t5 = prof_sl.then(std::time::Instant::now);
         let mut text = Vec::with_capacity(total_slab);
         let mut entries = Vec::with_capacity(all.len());

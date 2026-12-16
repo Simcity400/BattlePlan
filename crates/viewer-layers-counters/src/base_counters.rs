@@ -10,12 +10,44 @@ use replay_data::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     io,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+        self.0 = (self.0.rotate_left(5) ^ ((i >> 64) as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 use viewer_counters_naval::bases::{AirBaseCount, BaseFacts, BaseValues, RadarCircle, RadarOutcome, RegistrationFacts, WingCensus, base_count, controlled_of, merge_count, radar_notes_of, site_kind, wing_base_of, wing_country};
 use viewer_foundation::perspective::{Choice, Vision};
 
@@ -95,7 +127,7 @@ struct Registered {
     missing: u32,
 }
 
-fn take_from<K: std::hash::Hash + Eq + Ord, T: PartialEq>(map: &mut HashMap<K, Vec<T>>, key: K, item: &T) {
+fn take_from<K: std::hash::Hash + Eq + Ord, T: PartialEq, S: std::hash::BuildHasher>(map: &mut HashMap<K, Vec<T>, S>, key: K, item: &T) {
     if let std::collections::hash_map::Entry::Occupied(mut held) = map.entry(key) {
         if let Some(at) = held.get().iter().position(|held| held == item) {
             held.get_mut().swap_remove(at);
@@ -108,17 +140,17 @@ fn take_from<K: std::hash::Hash + Eq + Ord, T: PartialEq>(map: &mut HashMap<K, V
 
 #[derive(Default)]
 struct Index {
-    placed: HashMap<u64, (u32, i32)>,
-    wings: HashMap<u64, WingRow>,
-    registrations: HashMap<u128, Vec<u64>>,
-    listing: HashMap<u64, Vec<u128>>,
-    bases: HashMap<u64, Aggregate>,
-    groups: HashMap<u128, (u32, u32)>,
+    placed: FastMap<u64, (u32, i32)>,
+    wings: FastMap<u64, WingRow>,
+    registrations: FastMap<u128, Vec<u64>>,
+    listing: FastMap<u64, Vec<u128>>,
+    bases: FastMap<u64, Aggregate>,
+    groups: FastMap<u128, (u32, u32)>,
     hosts: BTreeMap<u32, Vec<u32>>,
-    stationed: HashMap<u32, Vec<u64>>,
-    hosting: HashMap<u32, Vec<u32>>,
-    controllers: HashMap<u32, u32>,
-    controls: HashMap<u32, Vec<u32>>,
+    stationed: FastMap<u32, Vec<u64>>,
+    hosting: FastMap<u32, Vec<u32>>,
+    controllers: FastMap<u32, u32>,
+    controls: FastMap<u32, Vec<u32>>,
 }
 
 impl Index {
@@ -322,7 +354,7 @@ pub struct BaseCounters {
     ours: Option<u32>,
     census: Option<Census>,
     circle: RadarCircle,
-    outcomes: HashMap<u32, RadarOutcome>,
+    outcomes: FastMap<u32, RadarOutcome>,
     withheld: usize,
     uncontrolled: usize,
     provinces: Vec<u32>,
@@ -364,7 +396,7 @@ impl BaseCounters {
             ours: None,
             census: None,
             circle: RadarCircle::default(),
-            outcomes: HashMap::new(),
+            outcomes: FastMap::default(),
             withheld: 0,
             uncontrolled: 0,
             provinces: Vec::new(),
@@ -590,7 +622,7 @@ impl BaseCounters {
         RadarCircle::of(link, &members, whole(mirrors.get(TableId::FactionMembers)).is_some(), appearance.as_ref(), ours)
     }
 
-    fn decide(&mut self, state: u32, mirrors: &Mirrors, columns: Columns, link: &dyn Fn(u32) -> Option<u32>) {
+    fn decide_in(&mut self, state: u32, mirrors: &Mirrors, columns: Columns, link: &dyn Fn(u32) -> Option<u32>, write_values: bool) {
         self.scoped.state(state);
         let hosting: Vec<u32> = self.index.hosts.get(&state).into_iter().flatten().filter_map(|&country| link(country)).collect();
         let controller = row(mirrors.get(TableId::States), u128::from(state)).map(|(states, slot)| states.number(columns.state_controller, slot).value().unwrap_or(0));
@@ -613,13 +645,17 @@ impl BaseCounters {
             RadarOutcome::Hidden => self.outcomes.remove(&state),
             _ => self.outcomes.insert(state, outcome),
         };
-        if (old == RadarOutcome::Shown) != (outcome == RadarOutcome::Shown) {
+        if write_values && (old == RadarOutcome::Shown) != (outcome == RadarOutcome::Shown) {
             match outcome == RadarOutcome::Shown {
                 true => self.edit().radar.insert(state, ()),
                 false => self.edit().radar.remove(&state),
             };
         }
         self.notes_stale = true;
+    }
+
+    fn decide(&mut self, state: u32, mirrors: &Mirrors, columns: Columns, link: &dyn Fn(u32) -> Option<u32>) {
+        self.decide_in(state, mirrors, columns, link, true);
     }
 
     fn make_whole(&mut self, mirrors: &Mirrors, columns: Columns, ours: u32, link: &dyn Fn(u32) -> Option<u32>) {
@@ -636,40 +672,64 @@ impl BaseCounters {
         site_bases.values_mut().for_each(|bases| bases.sort_unstable());
         let sites: BTreeSet<(u32, usize)> = site_bases.keys().map(|&(state, kind)| (state, site_kind(kind))).collect();
         self.work += (self.index.wings.len() + self.index.registrations.len() + controlled.len() + site_bases.len()) as u64;
-        self.edit_parts(|values| {
-            values.controlled.assign(controlled);
-            values.site_bases.assign(site_bases);
-            values.complete = census.bases;
-            values.aircraft_complete = census.wings;
-        });
+        let mut made = self.values.as_deref().cloned().unwrap_or_default();
+        made.controlled.assign(controlled);
+        made.site_bases.assign(site_bases);
+        made.complete = census.bases;
+        made.aircraft_complete = census.wings;
         let wing_census = census.wings(ours);
-        let wings: BTreeMap<(u32, usize), AirBaseCount> = sites.into_iter().filter_map(|site| Some((site, self.site(site, mirrors, columns, &wing_census, link)?))).collect();
-        self.edit_parts(|values| values.wings.assign(wings));
+        let wings: BTreeMap<(u32, usize), AirBaseCount> = sites
+            .into_iter()
+            .filter_map(|site| {
+                self.scoped.state(site.0);
+                let bases: Vec<u64> = made
+                    .site_bases
+                    .keys_from((site.0, i32::MIN))
+                    .take_while(|&(state, _)| state == site.0)
+                    .filter(|&(_, kind)| site_kind(kind) == site.1)
+                    .flat_map(|key| made.site_bases[&key].iter().copied())
+                    .collect();
+                let mut bases = bases.into_iter();
+                let first = bases.next()?;
+                let mut count = self.base(first, site.0, mirrors, columns, &wing_census, link);
+                let mut worked = 1u64;
+                for base in bases {
+                    merge_count(&mut count, self.base(base, site.0, mirrors, columns, &wing_census, link));
+                    worked += 1;
+                }
+                self.work += worked;
+                Some((site, count))
+            })
+            .collect();
+        made.wings.assign(wings);
         self.circle = Self::circle(mirrors, columns, ours, link);
-        (self.outcomes, self.withheld, self.uncontrolled) = (HashMap::new(), 0, 0);
+        (self.outcomes, self.withheld, self.uncontrolled) = (FastMap::default(), 0, 0);
         let states: Vec<u32> = self.index.hosts.keys().copied().collect();
         let mut shown = BTreeMap::new();
         for state in states {
-            self.decide(state, mirrors, columns, link);
+            self.decide_in(state, mirrors, columns, link, false);
             if self.outcomes.get(&state) == Some(&RadarOutcome::Shown) {
                 shown.insert(state, ());
             }
         }
-        self.edit_parts(|values| values.radar.assign(shown));
-        self.make_notes(mirrors);
+        made.radar.assign(shown);
+        let coverage = match Census::unavailable(mirrors) {
+            Some(reason) => Err(reason),
+            None => Ok(whole(mirrors.get(TableId::RadarCoverage)).is_some()),
+        };
+        let notes = radar_notes_of(coverage, self.withheld, self.uncontrolled, &self.circle.undecided);
+        if *made.radar_notes != notes {
+            made.radar_notes = Arc::new(notes);
+        }
+        self.notes_stale = false;
+        if self.values.as_deref() != Some(&made) {
+            self.values = Some(Arc::new(made));
+        }
         self.provinces.clear();
         self.touched.clear();
         (self.moved, self.bases, self.states, self.sites, self.radar) = Default::default();
         (self.sweep_sites, self.sweep_radar, self.circle_stale) = (None, None, false);
         self.made += 1;
-    }
-
-    fn edit_parts(&mut self, change: impl FnOnce(&mut BaseValues)) {
-        let mut made = self.values.as_deref().cloned().unwrap_or_default();
-        change(&mut made);
-        if self.values.as_deref() != Some(&made) {
-            *self.edit() = made;
-        }
     }
 
     fn make_notes(&mut self, mirrors: &Mirrors) {

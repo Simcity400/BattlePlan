@@ -27,17 +27,20 @@ pub fn map_entering<T: Sync, R: Send>(
 }
 
 struct HelperJob {
+    id: u64,
     run: *const (dyn Fn() + Sync),
     tickets: usize,
+    active: *const AtomicUsize,
 }
 
-// SAFETY: `HelperJob::run` points to a stack-pinned closure on the caller's thread,
-// and the caller blocks in a Drop guard until every dispatched helper has finished
-// calling `run` and released the pointer.
+// SAFETY: `HelperJob::run` and `HelperJob::active` point to stack-pinned locals on the caller's
+// thread; the caller's `WaitGuard::drop` removes the job from `HelperQueue` under `pool.mu`
+// before waiting until `active` drops to 0, guaranteeing every helper that claimed a ticket has
+// finished calling `run` before the stack frame exits.
 unsafe impl Send for HelperJob {}
 
 struct HelperQueue {
-    idle: usize,
+    next_id: u64,
     jobs: std::collections::VecDeque<HelperJob>,
 }
 
@@ -52,7 +55,7 @@ impl HelperPool {
         *POOL.get_or_init(|| {
             let pool: &'static HelperPool = Box::leak(Box::new(HelperPool {
                 mu: std::sync::Mutex::new(HelperQueue {
-                    idle: 0,
+                    next_id: 1,
                     jobs: std::collections::VecDeque::new(),
                 }),
                 cv: std::sync::Condvar::new(),
@@ -66,10 +69,12 @@ impl HelperPool {
                         loop {
                             let run_ptr = {
                                 let mut q = pool_ref.mu.lock().unwrap_or_else(|e| e.into_inner());
-                                q.idle += 1;
                                 loop {
                                     if let Some(front) = q.jobs.front_mut() {
                                         let ptr = front.run;
+                                        // Increment `active` while holding `pool.mu` so `WaitGuard::drop`
+                                        // always observes every helper that claimed a ticket.
+                                        unsafe { (*front.active).fetch_add(1, Ordering::AcqRel) };
                                         front.tickets -= 1;
                                         if front.tickets == 0 {
                                             q.jobs.pop_front();
@@ -79,13 +84,12 @@ impl HelperPool {
                                     q = pool_ref.cv.wait(q).unwrap_or_else(|e| e.into_inner());
                                 }
                             };
-                            // SAFETY: caller keeps `run_ptr` alive until this call completes
-                            // and signals the caller's completion condvar inside `run_ptr`.
+                            // SAFETY: caller keeps `run_ptr` alive until `active` returns to 0.
                             unsafe { (&*run_ptr)() };
                         }
                     });
             }
-            // Brief yield so newly spawned helpers can register as idle on first call.
+            // Brief yield so newly spawned helpers can register before first call.
             std::thread::yield_now();
             pool
         })
@@ -96,7 +100,7 @@ impl HelperPool {
             work();
             return;
         }
-        let remaining = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
         let done_mu = std::sync::Mutex::new(());
         let done_cv = std::sync::Condvar::new();
         let helper_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> =
@@ -110,59 +114,61 @@ impl HelperPool {
                     *guard = Some(payload);
                 }
             }
-            if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
-                let _g = done_mu.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = done_mu.lock().unwrap_or_else(|e| e.into_inner());
+            if active.fetch_sub(1, Ordering::AcqRel) == 1 {
                 done_cv.notify_all();
             }
         };
         let helper_dyn: &(dyn Fn() + Sync) = &helper_fn;
-        // Erase lifetime for transport to helper threads; Drop guard below guarantees
-        // all helpers finish before `helper_dyn` or `work` leave scope.
+        // Erase lifetime for transport to helper threads; WaitGuard::drop below removes the job
+        // under `self.mu` and waits for `active == 0` before `helper_dyn` or `work` leave scope.
         let run_ptr: *const (dyn Fn() + Sync + 'static) = unsafe {
             std::mem::transmute::<*const (dyn Fn() + Sync + '_), *const (dyn Fn() + Sync + 'static)>(
                 helper_dyn,
             )
         };
+        let active_ptr: *const AtomicUsize = &active;
 
-        let dispatched = {
+        let job_id = {
             let mut q = self.mu.lock().unwrap_or_else(|e| e.into_inner());
-            let take = max_helpers.min(q.idle);
-            if take > 0 {
-                q.idle -= take;
-                remaining.store(take, Ordering::Release);
-                q.jobs.push_back(HelperJob {
-                    run: run_ptr,
-                    tickets: take,
-                });
-                self.cv.notify_all();
-            }
-            take
+            let id = q.next_id;
+            q.next_id = q.next_id.wrapping_add(1);
+            q.jobs.push_back(HelperJob {
+                id,
+                run: run_ptr,
+                tickets: max_helpers,
+                active: active_ptr,
+            });
+            self.cv.notify_all();
+            id
         };
 
         struct WaitGuard<'a> {
-            remaining: &'a AtomicUsize,
+            pool: &'a HelperPool,
+            job_id: u64,
+            active: &'a AtomicUsize,
             mu: &'a std::sync::Mutex<()>,
             cv: &'a std::sync::Condvar,
         }
         impl Drop for WaitGuard<'_> {
             fn drop(&mut self) {
-                if self.remaining.load(Ordering::Acquire) != 0 {
-                    let mut g = self.mu.lock().unwrap_or_else(|e| e.into_inner());
-                    while self.remaining.load(Ordering::Acquire) != 0 {
-                        g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
-                    }
+                {
+                    let mut q = self.pool.mu.lock().unwrap_or_else(|e| e.into_inner());
+                    q.jobs.retain(|job| job.id != self.job_id);
+                }
+                let mut g = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+                while self.active.load(Ordering::Acquire) != 0 {
+                    g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
                 }
             }
         }
 
-        let _wait = if dispatched > 0 {
-            Some(WaitGuard {
-                remaining: &remaining,
-                mu: &done_mu,
-                cv: &done_cv,
-            })
-        } else {
-            None
+        let _wait = WaitGuard {
+            pool: self,
+            job_id,
+            active: &active,
+            mu: &done_mu,
+            cv: &done_cv,
         };
 
         let caller_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));

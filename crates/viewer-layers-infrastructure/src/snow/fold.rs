@@ -185,9 +185,11 @@ impl Fold {
         if let Some(built) = self.built.as_ref().filter(|_| unchanged) {
             return Ok((Some(Arc::clone(built)), Some(Vec::new())));
         }
+        let prof_gr = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_gr0 = prof_gr.then(std::time::Instant::now);
         let [width, height] = self.content.cells.dimensions();
         let cells = &self.texels;
-        let edited = self.changed_cells.len().saturating_mul(4) < self.texels.len()
+        let edited = self.changed_cells.len().saturating_mul(2) < self.texels.len()
             && self.built.as_ref().is_some_and(|built| built.unknown.len() == self.unknown.len() && built.province_snow.len() == self.provinces.len() && built.post_factors.as_ref().is_some_and(|factors| factors.len() == self.factors.len()));
         let (texels, unknown, province_snow, post_factors) = match &self.built {
             Some(built) if edited => (
@@ -215,6 +217,12 @@ impl Fold {
             refresh: self.display.as_ref().map(|(refresh, _)| *refresh),
         });
         self.built = Some(Arc::clone(&built));
+        if let Some(t0) = t_gr0 {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 2.0 {
+                eprintln!("[PROF snow-grid] {:.1}ms edited={} changed={}/{}", ms, edited, self.changed_cells.len(), self.texels.len());
+            }
+        }
         let changed = std::mem::take(&mut self.changed_cells);
         self.changed_provinces.clear();
         self.changed_volumes.clear();
@@ -570,9 +578,7 @@ impl Fold {
                             if content.on_boundary[idx] {
                                 continue;
                             }
-                            let [snow, mud] = content
-                                .cells
-                                .cell_bytes(idx, |province| display_ref.get(province as usize).copied().unwrap_or([0; 2]));
+                            let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
                             let unknown = if complete {
                                 0
                             } else {
@@ -617,9 +623,7 @@ impl Fold {
                                     break;
                                 }
                                 let local = idx - start;
-                                let [snow, mud] = content
-                                    .cells
-                                    .cell_bytes(idx, |province| display_ref.get(province as usize).copied().unwrap_or([0; 2]));
+                                let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
                                 let unknown = if complete {
                                     0
                                 } else {
@@ -648,9 +652,7 @@ impl Fold {
                 let dirty_cells = dirty.take_list();
                 for cell in dirty_cells {
                     let idx = cell as usize;
-                    let [snow, mud] = content
-                        .cells
-                        .cell_bytes(idx, |province| display_ref.get(province as usize).copied().unwrap_or([0; 2]));
+                    let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
                     let unknown = if complete {
                         0
                     } else {

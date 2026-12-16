@@ -12,10 +12,39 @@ use replay_data::{
 use std::{
     cell::{Cell as Counter, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
+    hash::{BuildHasherDefault, Hasher},
     io,
     sync::Arc,
     time::Instant,
 };
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+        self.0 = (self.0.rotate_left(5) ^ ((i >> 64) as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
+type FastSet<K> = HashSet<K, BuildHasherDefault<FastIntHasher>>;
 use viewer_runtime::presentation::Continuity;
 use dashboard_text::table_access::TokenError;
 use viewer_rail::{
@@ -69,12 +98,12 @@ struct Counted {
 
 #[derive(Default)]
 struct Census {
-    entries: HashMap<u128, Entry>,
-    subtype_zero: HashMap<(u32, u32), u32>,
+    entries: FastMap<u128, Entry>,
+    subtype_zero: FastMap<(u32, u32), u32>,
     errors: [u32; 2],
-    by_country: HashMap<u32, BTreeSet<u128>>,
+    by_country: FastMap<u32, FastSet<u128>>,
     natives: BTreeSet<(u32, u32)>,
-    native_slots: HashMap<u32, u32>,
+    native_slots: FastMap<u32, u32>,
     country_natives: BTreeSet<u32>,
     touched: BTreeSet<u128>,
     recount: bool,
@@ -595,20 +624,21 @@ impl Maker {
 
     fn weights(&self) -> Option<(Vec<u128>, Vec<i64>)> {
         let country = self.country?;
-        Some(
-            self.census
-                .by_country
-                .get(&country)
-                .into_iter()
-                .flatten()
-                .filter(|&&key| (key as u32) & SupplyNodeRow::VERTEX == 0)
-                .filter_map(|&key| {
-                    let node = self.store.nodes.get(key)?;
-                    let weight = node_weight(&NodeValues { index: key as u32, kind: node.kind, flag: node.flag, available: node.available, consumed: node.consumed, ..NodeValues::default() });
-                    (weight != 0).then_some((key, weight))
-                })
-                .unzip(),
-        )
+        let mut pairs: Vec<(u128, i64)> = self
+            .census
+            .by_country
+            .get(&country)
+            .into_iter()
+            .flatten()
+            .filter(|&&key| (key as u32) & SupplyNodeRow::VERTEX == 0)
+            .filter_map(|&key| {
+                let node = self.store.nodes.get(key)?;
+                let weight = node_weight(&NodeValues { index: key as u32, kind: node.kind, flag: node.flag, available: node.available, consumed: node.consumed, ..NodeValues::default() });
+                (weight != 0).then_some((key, weight))
+            })
+            .collect();
+        pairs.sort_unstable_by_key(|&(key, _)| key);
+        Some(pairs.into_iter().unzip())
     }
 
     pub(super) fn held(&self) -> usize {
@@ -800,7 +830,7 @@ impl TrainRows for PlanRows<'_> {
 
     fn nodes(&self, country: u32) -> io::Result<Vec<NodeValues>> {
         let started = Instant::now();
-        let nodes = self
+        let mut nodes: Vec<NodeValues> = self
             .census
             .by_country
             .get(&country)
@@ -823,6 +853,7 @@ impl TrainRows for PlanRows<'_> {
                 })
             })
             .collect();
+        nodes.sort_unstable_by_key(|node| node.index);
         self.nodes_ns.set(self.nodes_ns.get() + started.elapsed().as_nanos() as u64);
         Ok(nodes)
     }

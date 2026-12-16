@@ -12,9 +12,36 @@ use replay_data::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     io,
     sync::Arc,
 };
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 use viewer_foundation::allegiance::{Allegiance, ongoing};
 use viewer_runtime::label_reads::{label_name, overrides_ladder, unreadable};
 
@@ -67,14 +94,14 @@ pub struct Labels {
     shown: bool,
     perspective: Option<String>,
     refused: Option<String>,
-    links: HashMap<u32, u32>,
-    raws_of_slot: HashMap<u32, BTreeSet<u32>>,
+    links: FastMap<u32, u32>,
+    raws_of_slot: FastMap<u32, BTreeSet<u32>>,
     natives: BTreeSet<(u32, u32)>,
-    native_slot: HashMap<u32, u32>,
-    state_provinces: HashMap<u32, BTreeSet<u32>>,
-    province_state: HashMap<u32, u32>,
-    capital_of_slot: HashMap<u32, u32>,
-    stars: HashMap<u32, u32>,
+    native_slot: FastMap<u32, u32>,
+    state_provinces: FastMap<u32, Vec<u32>>,
+    province_state: FastMap<u32, u32>,
+    capital_of_slot: FastMap<u32, u32>,
+    stars: FastMap<u32, u32>,
     withheld: BTreeMap<u32, &'static str>,
     unreadable: BTreeSet<u32>,
     renamed: BTreeSet<u32>,
@@ -82,7 +109,7 @@ pub struct Labels {
     notes_stale: bool,
     capitals: BTreeSet<u32>,
     candidates: BTreeMap<u32, LabelCandidate>,
-    controller_of: HashMap<u32, u32>,
+    controller_of: FastMap<u32, u32>,
     allegiances: BTreeMap<u32, u32>,
     next_war_end: Option<Hour>,
     original_tags: BTreeMap<u32, Result<String, String>>,
@@ -117,14 +144,14 @@ impl Labels {
             shown: true,
             perspective: None,
             refused: Some("not composed yet".into()),
-            links: HashMap::new(),
-            raws_of_slot: HashMap::new(),
+            links: FastMap::default(),
+            raws_of_slot: FastMap::default(),
             natives: BTreeSet::new(),
-            native_slot: HashMap::new(),
-            state_provinces: HashMap::new(),
-            province_state: HashMap::new(),
-            capital_of_slot: HashMap::new(),
-            stars: HashMap::new(),
+            native_slot: FastMap::default(),
+            state_provinces: FastMap::default(),
+            province_state: FastMap::default(),
+            capital_of_slot: FastMap::default(),
+            stars: FastMap::default(),
             withheld: BTreeMap::new(),
             unreadable: BTreeSet::new(),
             renamed: BTreeSet::new(),
@@ -132,7 +159,7 @@ impl Labels {
             notes_stale: true,
             capitals: BTreeSet::new(),
             candidates: BTreeMap::new(),
-            controller_of: HashMap::new(),
+            controller_of: FastMap::default(),
             allegiances: BTreeMap::new(),
             next_war_end: None,
             original_tags: BTreeMap::new(),
@@ -294,13 +321,19 @@ impl Labels {
         self.provinces.clear();
         self.moved.clear();
         self.renamed_states.clear();
+        let mut vp_by_prov: FastMap<u32, i32> = FastMap::default();
         if let Some(provinces) = mirrors.get(TableId::Provinces) {
+            self.province_state.reserve(provinces.slots().saturating_sub(self.province_state.len()));
             for slot in provinces.rows() {
                 let (Some(key), Some(state)) = (provinces.key(slot), provinces.number(columns.state, slot).value()) else { continue };
                 let id = key as u32;
                 self.province_state.insert(id, state);
-                self.state_provinces.entry(state).or_default().insert(id);
-                self.provinces.mark(id, self.frame);
+                self.state_provinces.entry(state).or_default().push(id);
+                let points = provinces.number(columns.points, slot).value().unwrap_or(0);
+                if points > 0 {
+                    vp_by_prov.insert(id, points);
+                    self.provinces.mark(id, self.frame);
+                }
             }
         }
         let slots: Vec<u32> = self.raws_of_slot.keys().copied().collect();
@@ -318,20 +351,41 @@ impl Labels {
         self.stars.clear();
         self.withheld.clear();
         if let Some(states) = rows(mirrors.get(TableId::States)) {
-            let ids: Vec<u32> = states.rows().filter_map(|row| states.key(row)).map(|key| key as u32).collect();
-            for state in ids {
-                match self.star_of(mirrors, state) {
-                    Some(Ok(province)) => {
+            for row in states.rows() {
+                let Some(key) = states.key(row) else { continue };
+                let state = key as u32;
+                let controller = states.number(columns.state_controller, row).value().unwrap_or(0);
+                if self.links.get(&controller).and_then(|slot| self.capital_of_slot.get(slot)) != Some(&state) {
+                    continue;
+                }
+                let (mut most, mut holders) = (0, Vec::new());
+                for &province in self.state_provinces.get(&state).into_iter().flatten() {
+                    let points = vp_by_prov.get(&province).copied().unwrap_or(0);
+                    if points > most {
+                        most = points;
+                        holders.clear();
+                    }
+                    if points > 0 && points == most {
+                        holders.push(province);
+                    }
+                }
+                match holders[..] {
+                    [province] => {
                         self.stars.insert(state, province);
                     }
-                    Some(Err(why)) => {
-                        self.withheld.insert(state, why);
+                    [] => {
+                        self.withheld.insert(state, viewer_map_icons::labels::NO_VICTORY_POINTS);
                     }
-                    None => {}
+                    _ => {
+                        self.withheld.insert(state, viewer_map_icons::labels::TIED_VICTORY_POINTS);
+                    }
                 }
             }
         }
         self.capitals = self.stars.values().copied().collect();
+        for &id in &self.capitals {
+            self.provinces.mark(id, self.frame);
+        }
         self.unreadable.clear();
         self.renamed.clear();
         let named: Vec<u32> = rows(mirrors.get(TableId::ProvinceNames)).map(|names| names.rows().filter_map(|row| names.key(row)).map(|key| key as u32).collect()).unwrap_or_default();
@@ -501,13 +555,18 @@ impl Labels {
             return;
         }
         if let Some(old) = held {
-            if let Some(set) = self.state_provinces.get_mut(&old) {
-                set.remove(&id);
+            if let Some(list) = self.state_provinces.get_mut(&old)
+                && let Some(at) = list.iter().position(|&p| p == id)
+            {
+                list.swap_remove(at);
             }
             self.star_states.insert(old);
         }
         if let Some(state) = state {
-            self.state_provinces.entry(state).or_default().insert(id);
+            let list = self.state_provinces.entry(state).or_default();
+            if !list.contains(&id) {
+                list.push(id);
+            }
             self.star_states.insert(state);
         }
     }

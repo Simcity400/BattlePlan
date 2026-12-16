@@ -846,10 +846,28 @@ impl Rails {
                 target.reserve(vertices, kept)?;
             }
             writes.sort_unstable_by_key(|&(at, _)| at);
+            let mut batch_start: Option<u32> = None;
+            let mut batch_end: u32 = 0;
+            let mut batch_verts: Vec<[f32; 6]> = Vec::new();
             for (at, province) in writes {
                 if let Some(run) = self.runs.get(&province) {
-                    target.write(at, &run.vertices);
+                    let len = run.vertices.len() as u32;
+                    if let Some(start) = batch_start {
+                        if at == batch_end {
+                            batch_verts.extend_from_slice(&run.vertices);
+                            batch_end += len;
+                            continue;
+                        }
+                        target.write(start, &batch_verts);
+                        batch_verts.clear();
+                    }
+                    batch_start = Some(at);
+                    batch_end = at + len;
+                    batch_verts.extend_from_slice(&run.vertices);
                 }
+            }
+            if let Some(start) = batch_start {
+                target.write(start, &batch_verts);
             }
         } else {
             let mut processed = 0usize;

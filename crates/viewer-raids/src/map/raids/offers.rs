@@ -1,5 +1,32 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FastIntHasher(u64);
+
+impl Hasher for FastIntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 
 use std::sync::OnceLock;
 
@@ -70,8 +97,8 @@ pub struct Sweep<'s, 'f> {
 const PART_ROWS: usize = 8;
 
 struct BuildingLevels {
-    province: Result<HashMap<(u32, u32), i16>, String>,
-    state: Result<HashMap<(u32, u32), i16>, String>,
+    province: Result<FastMap<(u32, u32), i16>, String>,
+    state: Result<FastMap<(u32, u32), i16>, String>,
 }
 
 impl BuildingLevels {
@@ -80,7 +107,7 @@ impl BuildingLevels {
         let province = frame
             .complete::<tables::ProvinceBuildings>()
             .map(|rows| {
-                let mut map = HashMap::with_capacity(rows.len());
+                let mut map = FastMap::with_capacity_and_hasher(rows.len(), Default::default());
                 for row in rows {
                     map.insert((row.location, row.building_type), row.level);
                 }
@@ -90,7 +117,7 @@ impl BuildingLevels {
         let state = frame
             .complete::<tables::StateBuildings>()
             .map(|rows| {
-                let mut map = HashMap::with_capacity(rows.len());
+                let mut map = FastMap::with_capacity_and_hasher(rows.len(), Default::default());
                 for row in rows {
                     map.insert((row.location, row.building_type), row.level);
                 }
@@ -181,14 +208,14 @@ struct Status<'s, 'f> {
     allowed: Allowed,
     unlocked: BTreeMap<usize, Eval>,
     unlocked_types: Vec<usize>,
-    buildings: HashMap<u32, Result<&'s BuildingType, String>>,
+    buildings: FastMap<u32, Result<&'s BuildingType, String>>,
     levels: Option<BuildingLevels>,
-    by_building: HashMap<u32, Vec<usize>>,
-    by_province: HashMap<u32, Vec<usize>>,
+    by_building: FastMap<u32, Vec<usize>>,
+    by_province: FastMap<u32, Vec<usize>>,
     state_kinds: Vec<usize>,
     leader_kinds: Vec<usize>,
     country_only_show: Vec<bool>,
-    country_show: HashMap<(usize, Option<u32>), Eval>,
+    country_show: FastMap<(usize, Option<u32>), Eval>,
     launcher: super::launch::Launcher<'s, 'f>,
 }
 
@@ -289,7 +316,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .iter()
             .filter_map(|(&index, eval)| (*eval != Eval::False).then_some(index))
             .collect();
-        let mut buildings = HashMap::new();
+        let mut buildings = FastMap::default();
         for row in targets {
             let token = row.scope.building_type;
             if token != 0 {
@@ -298,8 +325,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     .or_insert_with(|| assets.building(world, token));
             }
         }
-        let mut by_building: HashMap<u32, Vec<usize>> = HashMap::with_capacity(buildings.len());
-        let mut by_province: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut by_building: FastMap<u32, Vec<usize>> =
+            FastMap::with_capacity_and_hasher(buildings.len(), Default::default());
+        let mut by_province: FastMap<u32, Vec<usize>> = FastMap::default();
         let mut state_kinds = Vec::new();
         let mut leader_kinds = Vec::new();
         for &index in &unlocked_types {
@@ -396,7 +424,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .filter(|&index| country_only_show.get(index).copied().unwrap_or(false))
             .flat_map(|index| unique_countries.iter().copied().map(move |c| (index, c)))
             .collect();
-        let mut country_show = HashMap::with_capacity(pairs.len());
+        let mut country_show = FastMap::with_capacity_and_hasher(pairs.len(), Default::default());
         if !pairs.is_empty() {
             let parts = out.workers.threads().min(pairs.len().div_ceil(32)).max(1);
             if parts > 1 {
@@ -473,7 +501,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             Some(hour) if parts > 1 => self.split(status, hour, rows, parts),
             _ => {
                 let local = status.launcher.local();
-                let mut memo = HashMap::new();
+                let mut memo = FastMap::default();
                 let shown: Vec<Shown> = rows
                     .iter()
                     .map(|&at| self.shown(status, at, &mut memo))
@@ -487,7 +515,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         &self,
         status: &Status<'s, 'f>,
         at: usize,
-        memo: &mut HashMap<(usize, Option<u32>), Eval>,
+        memo: &mut FastMap<(usize, Option<u32>), Eval>,
     ) -> Shown {
         let row = &self.targets[at];
         if row.valid == 0 {
@@ -566,7 +594,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let shown: Vec<OnceLock<(Vec<Shown>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
             let (items, found) = discovery.run(|| {
-                let mut memo = HashMap::new();
+                let mut memo = FastMap::default();
                 chunks[part]
                     .iter()
                     .map(|&at| self.shown(status, at, &mut memo))
@@ -638,8 +666,15 @@ impl<'s, 'f> Sweep<'s, 'f> {
         if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (t0, t1, t2, t3) {
             let tot = t0.elapsed().as_secs_f64() * 1000.0;
             if tot >= 5.0 {
+                let non_co: Vec<&str> = status
+                    .unlocked_types
+                    .iter()
+                    .copied()
+                    .filter(|&i| !status.country_only_show.get(i).copied().unwrap_or(false))
+                    .map(|i| self.assets.catalog.types[i].name.as_str())
+                    .collect();
                 eprintln!(
-                    "[PROF raids-split] {:.1}ms (shown={:.1} pref={:.1}[tasks={}] part={:.1} merge={:.1}[rerun={}]) rows={} parts={} kinds={}",
+                    "[PROF raids-split] {:.1}ms (shown={:.1} pref={:.1}[tasks={}] part={:.1} merge={:.1}[rerun={}]) rows={} parts={} kinds={} unlocked={} state_k={} non_co={:?}",
                     tot,
                     t1.duration_since(t0).as_secs_f64() * 1000.0,
                     t2.duration_since(t1).as_secs_f64() * 1000.0,
@@ -650,6 +685,9 @@ impl<'s, 'f> Sweep<'s, 'f> {
                     rows.len(),
                     parts,
                     kinds.len(),
+                    status.unlocked_types.len(),
+                    status.state_kinds.len(),
+                    non_co,
                 );
             }
         }
@@ -837,11 +875,11 @@ fn shown_types(
     allowed: &Allowed,
     unlocked: &BTreeMap<usize, Eval>,
     unlocked_types: &[usize],
-    buildings: &HashMap<u32, Result<&BuildingType, String>>,
+    buildings: &FastMap<u32, Result<&BuildingType, String>>,
     levels: Option<&BuildingLevels>,
     country_only_show: &[bool],
-    country_show: &HashMap<(usize, Option<u32>), Eval>,
-    memo: &mut HashMap<(usize, Option<u32>), Eval>,
+    country_show: &FastMap<(usize, Option<u32>), Eval>,
+    memo: &mut FastMap<(usize, Option<u32>), Eval>,
     target: &Target<'_>,
 ) -> Shown {
     let row = target.row;

@@ -207,12 +207,12 @@ struct Boundary {
 
 type RiverPoint = ([f32; 2], [f32; 2]);
 
-type CrossingsCache = Box<[Mutex<HashMap<(u32, u32, u8), Crossing>>]>;
+type CrossingsCache = Box<[std::sync::RwLock<HashMap<(u32, u32, u8), Crossing>>]>;
 
 const CROSSING_SHARDS: usize = 64;
 
 fn new_crossings_cache() -> CrossingsCache {
-    (0..CROSSING_SHARDS).map(|_| Mutex::new(HashMap::new())).collect()
+    (0..CROSSING_SHARDS).map(|_| std::sync::RwLock::new(HashMap::new())).collect()
 }
 
 pub struct RailGeometry {
@@ -702,7 +702,7 @@ impl RailGeometry {
         let cache_key = (key.0, key.1, port_mask);
         let shard = (key.0.wrapping_mul(0x9e37_79b1) ^ key.1.wrapping_mul(0x85eb_ca77)) as usize
             & (CROSSING_SHARDS - 1);
-        if let Ok(guard) = self.crossings_cache[shard].lock()
+        if let Ok(guard) = self.crossings_cache[shard].read()
             && let Some(&cached) = guard.get(&cache_key)
         {
             return Some(cached);
@@ -712,7 +712,7 @@ impl RailGeometry {
             return None;
         };
         let computed = self.crossing(key, a, b, heights);
-        if let Ok(mut guard) = self.crossings_cache[shard].lock() {
+        if let Ok(mut guard) = self.crossings_cache[shard].write() {
             guard.insert(cache_key, computed);
         }
         Some(computed)
@@ -1357,14 +1357,32 @@ impl Curve {
         // Reserve 2 leading degenerate vertices, patched after first sample.
         mesh.native_vertices.push([0.0; 6]);
         mesh.native_vertices.push([0.0; 6]);
+        let start_delta = sub(self.controls[0], self.start.position);
+        let end_delta = sub(self.controls[3], self.end.position);
         let mut emit_t = |t: f32| {
             let u = ((t - begin) / curved).clamp(0.0, 1.0);
             let s = 1.0 - u;
-            let center = self.center(t);
-            let c0 = -3.0 * s * s;
-            let c1 = 3.0 * s * s - 6.0 * s * u;
-            let c2 = 6.0 * s * u - 3.0 * u * u;
-            let c3 = 3.0 * u * u;
+            let s2 = s * s;
+            let u2 = u * u;
+            let center = if t < begin {
+                add(self.start.position, start_delta, t / begin)
+            } else if finish > 0.0 && 1.0 - t < finish {
+                add(self.end.position, end_delta, (1.0 - t) / finish)
+            } else {
+                let b0 = s2 * s;
+                let b1 = 3.0 * s2 * u;
+                let b2 = 3.0 * s * u2;
+                let b3 = u2 * u;
+                [
+                    self.controls[0][0] * b0 + self.controls[1][0] * b1 + self.controls[2][0] * b2 + self.controls[3][0] * b3,
+                    self.controls[0][1] * b0 + self.controls[1][1] * b1 + self.controls[2][1] * b2 + self.controls[3][1] * b3,
+                    self.controls[0][2] * b0 + self.controls[1][2] * b1 + self.controls[2][2] * b2 + self.controls[3][2] * b3,
+                ]
+            };
+            let c0 = -3.0 * s2;
+            let c1 = 3.0 * s2 - 6.0 * s * u;
+            let c2 = 6.0 * s * u - 3.0 * u2;
+            let c3 = 3.0 * u2;
             let dx = self.controls[0][0] * c0
                 + self.controls[1][0] * c1
                 + self.controls[2][0] * c2
