@@ -571,8 +571,21 @@ impl EquipmentDesigns {
         let mut country_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
         let mut token_sigs: HashMap<u32, u128, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
         let mut origin_slots_map: HashMap<u32, Option<u32>, KeyHash> = HashMap::with_capacity_and_hasher(128, KeyHash);
+        let next_customised_err = match (modules.complete(), upgrades.complete()) {
+            (true, true) => None,
+            (false, _) => Some(modules.refusal().to_string()),
+            (_, false) => Some(upgrades.refusal().to_string()),
+        };
+        let stats_complete = stats.complete();
+        let can_diff = !self.row_sigs.is_empty()
+            && dirty_design_slots.is_some()
+            && stats_complete == self.last_stats_complete
+            && next_customised_err == self.last_customised_err
+            && lexical.complete()
+            && extra.complete();
+        let defer_cust = !can_diff && next_customised_err.is_none();
         let (mod_up, speed_index, mut ordered) = std::thread::scope(|s| {
-            let t_cust = (modules.complete() && upgrades.complete()).then(|| {
+            let t_cust = (!defer_cust && next_customised_err.is_none()).then(|| {
                 s.spawn(|| (CustomisableKeys::from_input(&modules, at.fresh), CustomisableKeys::from_input(&upgrades, at.fresh)))
             });
             let speed_index = self.speed_index();
@@ -627,32 +640,23 @@ impl EquipmentDesigns {
             }
             (t_cust.map(|h| h.join().expect("customisable keys worker")), speed_index, ordered)
         });
-        match (modules.complete(), upgrades.complete(), mod_up) {
-            (true, true, Some((mk, uk))) => {
-                self.module_keys = mk;
-                self.upgrade_keys = uk;
-                self.customised_err = None;
+        if !defer_cust {
+            match (next_customised_err, mod_up) {
+                (None, Some((mk, uk))) => {
+                    self.module_keys = mk;
+                    self.upgrade_keys = uk;
+                    self.customised_err = None;
+                }
+                (Some(err), _) => {
+                    self.module_keys.clear();
+                    self.upgrade_keys.clear();
+                    self.customised_err = Some(err);
+                }
+                _ => unreachable!(),
             }
-            (false, _, _) => {
-                self.module_keys.clear();
-                self.upgrade_keys.clear();
-                self.customised_err = Some(modules.refusal().to_string());
-            }
-            (_, false, _) => {
-                self.module_keys.clear();
-                self.upgrade_keys.clear();
-                self.customised_err = Some(upgrades.refusal().to_string());
-            }
-            _ => unreachable!(),
+        } else {
+            self.customised_err = None;
         }
-
-        let stats_complete = stats.complete();
-        let can_diff = !self.row_sigs.is_empty()
-            && dirty_design_slots.is_some()
-            && stats_complete == self.last_stats_complete
-            && self.customised_err == self.last_customised_err
-            && lexical.complete()
-            && extra.complete();
         let compute_sig = |country_slot: u32,
                            variant: u64,
                            slot_row: u32,
@@ -1121,26 +1125,8 @@ impl EquipmentDesigns {
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
         let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         let rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = if ordered.len() >= 128 {
-            // Pre-populate equip_cache and org_cache once for the small set of unique tokens/MIOs.
-            for &(_, _, slot_row) in &ordered {
-                let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-                equip_cache.entry(token_id).or_insert_with(|| equipment_type(&self.names, &lexical, self.literal_col, token_id));
-            }
-            // Overlap unique_orgs (including scripted MIO names) with design_batch_with_slots!
-            let unique_orgs: Vec<u64> = if stats.complete() {
-                let mut ids: Vec<u64> = Vec::new();
-                for (slot, _) in stats.rows() {
-                    let id = stats.number(self.organisation_col, slot).unwrap_or(0) as u64;
-                    if id != 0 {
-                        ids.push(id);
-                    }
-                }
-                ids.sort_unstable();
-                ids.dedup();
-                ids
-            } else {
-                Vec::new()
-            };
+            // Overlap equip_cache, unique_orgs (including scripted MIO names), and deferred
+            // CustomisableKeys with design_batch_held_with_slots!
             let variant_slots: Vec<(u64, u32)> = ordered.iter().map(|&(_, variant, slot_row)| (variant, slot_row)).collect();
             let names_ref = &self.names;
             let definitions_ref = &self.definitions;
@@ -1151,11 +1137,41 @@ impl EquipmentDesigns {
             let literal_col = self.literal_col;
             let orgs_ref = &orgs;
             let org_cols = &self.org_cols;
+            let equip_col = self.equipment_col;
+            let organisation_col = self.organisation_col;
+            let definitions_in = &definitions;
+            let stats_in = &stats;
+            let ordered_ref = &ordered;
+            let modules_ref = &modules;
+            let upgrades_ref = &upgrades;
+            let fresh = at.fresh;
             let hour = at.hour;
             let designs_mut = &mut self.designs;
-            let ((orgs_out, orgs_ms), (resolved_designs, batch_ms)) = std::thread::scope(|scope| {
+            let ((built_equip, orgs_out, orgs_ms), deferred_cust, (resolved_designs, batch_ms)) = std::thread::scope(|scope| {
+                let cust_handle = defer_cust.then(|| {
+                    scope.spawn(|| (CustomisableKeys::from_input(modules_ref, fresh), CustomisableKeys::from_input(upgrades_ref, fresh)))
+                });
                 let org_handle = scope.spawn(|| {
                     let t_o = prof_t0.map(|_| std::time::Instant::now());
+                    let mut local_equip: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
+                    for &(_, _, slot_row) in ordered_ref {
+                        let token_id = definitions_in.number(equip_col, slot_row).unwrap_or(0) as u32;
+                        local_equip.entry(token_id).or_insert_with(|| equipment_type(names_ref, lexical_ref, literal_col, token_id));
+                    }
+                    let unique_orgs: Vec<u64> = if stats_in.complete() {
+                        let mut ids: Vec<u64> = Vec::new();
+                        for (slot, _) in stats_in.rows() {
+                            let id = stats_in.number(organisation_col, slot).unwrap_or(0) as u64;
+                            if id != 0 {
+                                ids.push(id);
+                            }
+                        }
+                        ids.sort_unstable();
+                        ids.dedup();
+                        ids
+                    } else {
+                        Vec::new()
+                    };
                     let out = if unique_orgs.is_empty() {
                         Vec::new()
                     } else if unique_orgs.len() >= 4 {
@@ -1191,14 +1207,20 @@ impl EquipmentDesigns {
                             })
                             .collect()
                     };
-                    (out, t_o.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+                    (local_equip, out, t_o.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
                 });
                 let t_b = prof_t0.map(|_| std::time::Instant::now());
                 let resolved_designs = designs_mut.design_batch_held_with_slots(at, holders, &variant_slots);
                 let batch_ms = t_b.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                let orgs_res = org_handle.join().unwrap_or_default();
-                (orgs_res, (resolved_designs, batch_ms))
+                let orgs_res = org_handle.join().expect("design equip/org worker panicked");
+                let cust_res = cust_handle.map(|h| h.join().expect("customisable keys worker"));
+                (orgs_res, cust_res, (resolved_designs, batch_ms))
             });
+            equip_cache = built_equip;
+            if let Some((mk, uk)) = deferred_cust {
+                self.module_keys = mk;
+                self.upgrade_keys = uk;
+            }
             org_cache.reserve(orgs_out.len());
             for (id, entry) in orgs_out {
                 org_cache.insert(id, entry);
@@ -1383,6 +1405,10 @@ impl EquipmentDesigns {
             }
             rows
         } else {
+            if defer_cust {
+                self.module_keys = CustomisableKeys::from_input(&modules, at.fresh);
+                self.upgrade_keys = CustomisableKeys::from_input(&upgrades, at.fresh);
+            }
             let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
             for (country_slot, variant, slot_row) in ordered {
                 if let Some((row_key, cells)) = self.build_row(at, &definitions, &extra, &lexical, &stats, &orgs, &links, &speed_index, &mut equip_cache, &mut org_cache, country_slot, variant, slot_row) {

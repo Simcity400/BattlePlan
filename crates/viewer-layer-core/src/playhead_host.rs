@@ -2295,6 +2295,16 @@ impl<P: PlaybackProducts> MapSide<P> {
                     frame.layers[at].settle_ns += started.elapsed().as_nanos() as u64;
                 }
             }
+            let preask_export_overlay = overlay_at.is_none()
+                && matches!(&self.feed, Feed::Reader(reader) if reader.strict())
+                && !composing
+                && !self.superseded
+                && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
+                && self.vision_refused().is_none();
+            if preask_export_overlay {
+                self.export_overlay_preasked =
+                    self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
+            }
             let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             timeline::joining();
             watch.lap(&mut frame.stages, 3);
@@ -2319,16 +2329,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 let published = layer.published();
                 self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
             }
-            if overlay_at.is_none()
-                && matches!(&self.feed, Feed::Reader(reader) if reader.strict())
-                && !composing
-                && !self.superseded
-                && self.overlay.as_deref().is_some_and(|overlay| overlay.asked())
-                && self.vision_refused().is_none()
-            {
+            if preask_export_overlay {
                 self.post_makers();
-                self.export_overlay_preasked =
-                    self.ask_overlay_step(true, false, self.export.moved().unwrap_or_default());
             } else if overlay_at.is_some()
                 && self.overlay.as_deref().is_some_and(|overlay| {
                     overlay.offered_stale(self.layer_parts(), self.branch)
