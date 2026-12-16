@@ -715,7 +715,7 @@ impl<'r> Ctx<'r> {
                 } {
                     end += 1;
                 }
-                s.lanes.push((key, lanes.take(key), start..end));
+                s.lanes.push((key, lanes.take_for(key, self.follow), start..end));
                 start = end;
             }
         }

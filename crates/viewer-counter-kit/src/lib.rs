@@ -1695,6 +1695,12 @@ impl Countries {
             && self.flag_tags_map() == other.flag_tags_map()
             && self.groups == other.groups
     }
+
+    pub fn same_flag(&self, other: &Self, owner: u32) -> bool {
+        self.tags_map().get(&owner) == other.tags_map().get(&owner)
+            && self.flag_tags_map().get(&owner) == other.flag_tags_map().get(&owner)
+            && self.groups.get(&owner) == other.groups.get(&owner)
+    }
 }
 
 #[derive(Clone, Debug, Default)]

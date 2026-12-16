@@ -12,7 +12,7 @@ use viewer_runtime::unit_handle::Unit;
 use viewer_buildings::map_buildings::BuildingHistory;
 use viewer_scene_base::mesh_budget::Budget;
 use viewer_models::{ModelField, ModelInstance};
-use viewer_gpu::{camera::Camera, province_admission::Admission, province_schedule::Update};
+use viewer_gpu::{camera::Camera, province_schedule::Update};
 use viewer_unit_reads::model_admission::Gates;
 
 pub mod naval;
@@ -1105,8 +1105,6 @@ impl History {
         frame: Option<&ProvinceFrame>,
     ) -> FrameModels {
         let _update_span = viewer_runtime::profiling::span("step_update_models");
-        let province_admission = std::cell::LazyCell::new(|| Admission::new(camera, viewport));
-        let bounds = Arc::clone(&self.bounds);
         let building_time = self.building_time.take().unwrap_or(time);
         let mut buildings = buildings.frame(camera, viewport, building_time, buildings_enabled, self.steady);
         use viewer_runtime::frame_budget;
@@ -1153,7 +1151,9 @@ impl History {
                 gates,
                 [land_shown, ship_shown],
                 arrows_shown,
-                |id| province_admission.admits_province(&bounds, id),
+                |schedule, _, bounds, steady, boxes| {
+                    schedule.advance_frame_boxes(bounds, camera, viewport, steady, boxes);
+                },
                 &mut budget,
                 |id, budget| buildings.through(id, budget),
                 frame,
@@ -1236,8 +1236,19 @@ impl History {
         budget: &mut Budget,
         buildings: impl FnMut(u32, &mut Budget),
     ) -> Vec<(usize, ModelInstance)> {
-        let moving =
-            self.step_with_frame(time, gates, shown, arrows, in_view, budget, buildings, None, None);
+        let moving = self.step_with_frame(
+            time,
+            gates,
+            shown,
+            arrows,
+            |schedule, provinces, _, steady, _| {
+                schedule.advance(provinces.keys().copied(), &in_view, steady);
+            },
+            budget,
+            buildings,
+            None,
+            None,
+        );
         self.drawn(&moving)
     }
 
@@ -1248,7 +1259,9 @@ impl History {
             gates,
             shown,
             true,
-            |_| true,
+            |schedule, provinces, _, steady, _| {
+                schedule.advance(provinces.keys().copied(), &|_| true, steady);
+            },
             budget,
             |_, _| {},
             None,
@@ -1279,7 +1292,13 @@ impl History {
         gates: Gates,
         shown: [bool; 2],
         arrows: bool,
-        in_view: impl Fn(u32) -> bool,
+        advance_schedule: impl FnOnce(
+            &mut viewer_gpu::province_schedule::Schedule,
+            &Provinces,
+            &[(u32, Option<[f32; 4]>)],
+            bool,
+            u64,
+        ),
         budget: &mut Budget,
         mut buildings: impl FnMut(u32, &mut Budget),
         province_frame: Option<&ProvinceFrame>,
@@ -1336,7 +1355,13 @@ impl History {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if !schedule.take_pending() {
-                    schedule.advance(self.provinces.keys().copied(), &in_view, self.steady);
+                    advance_schedule(
+                        &mut schedule,
+                        &self.provinces,
+                        &self.province_bounds,
+                        self.steady,
+                        self.province_boxes,
+                    );
                     schedule.take_pending();
                 }
                 self.updates.extend(schedule.updates());
@@ -1686,7 +1711,19 @@ pub mod tests {
     }
 
     fn walk(h: &mut History, time: f32) -> viewer_models::Moving {
-        h.step_with_frame(time, GATES, [true; 2], true, |_| true, &mut Budget::new(i32::MAX, h.steady), |_, _| {}, None, None)
+        h.step_with_frame(
+            time,
+            GATES,
+            [true; 2],
+            true,
+            |schedule, provinces, _, steady, _| {
+                schedule.advance(provinces.keys().copied(), &|_| true, steady);
+            },
+            &mut Budget::new(i32::MAX, h.steady),
+            |_, _| {},
+            None,
+            None,
+        )
     }
 
     #[test]
@@ -2961,7 +2998,9 @@ pub mod tests {
                     GATES,
                     [true; 2],
                     true,
-                    in_view,
+                    |schedule, provinces, _, steady, _| {
+                        schedule.advance(provinces.keys().copied(), &in_view, steady);
+                    },
                     &mut Budget::new(i32::MAX, steady),
                     |_, _| {},
                     taken.as_ref().map(|(frame, _)| frame),

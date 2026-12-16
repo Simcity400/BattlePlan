@@ -180,6 +180,23 @@ pub fn visible_layout_kept<K: Copy>(
     visible_layout_with(icon, name, notes, |instance| instance.layout_kept(root, resources, false, stamp))
 }
 
+pub fn visible_layout_stamped<K: Copy>(
+    icon: &Visible<'_, K>,
+    root: &native::Element,
+    name: &str,
+    resources: &dyn native_gui::Resources,
+    notes: &mut BTreeMap<String, usize>,
+    regions: bool,
+    stamp: Option<u64>,
+) -> Option<Drawn<K>> {
+    match stamp {
+        Some(stamp) => visible_layout_with(icon, name, notes, |instance| {
+            instance.layout_kept(root, resources, regions, stamp)
+        }),
+        None => visible_layout_regions(icon, root, name, resources, notes, regions),
+    }
+}
+
 fn visible_layout_regions<K: Copy>(
     icon: &Visible<'_, K>,
     root: &native::Element,
@@ -301,6 +318,7 @@ pub struct PoolView<K = u32> {
     bypassed: bool,
     quiet: bool,
     cleaning: bool,
+    resources_stamp: Option<u64>,
     last_drawn: HashMap<K, ([i32; 2], [f32; 2])>,
 }
 
@@ -308,6 +326,7 @@ struct Kept<K> {
     windows: Vec<Shown<K>>,
     keep: bool,
     whole: bool,
+    resources_stamp: Option<u64>,
 }
 
 struct Shown<K> {
@@ -347,6 +366,7 @@ impl<K> Default for PoolView<K> {
             bypassed: false,
             quiet: false,
             cleaning: false,
+            resources_stamp: None,
             last_drawn: HashMap::new(),
         }
     }
@@ -391,6 +411,10 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
 
     pub fn set_cleaning(&mut self, cleaning: bool) {
         self.cleaning = cleaning;
+    }
+
+    pub fn set_resources_stamp(&mut self, stamp: Option<u64>) {
+        self.resources_stamp = stamp;
     }
 
     pub fn retry(&self) -> Option<Retry> {
@@ -472,7 +496,12 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         regions: bool,
         notes: &mut BTreeMap<String, usize>,
     ) -> bool {
-        if !self.same_with_build(context, build.flatten()) {
+        if !self.same_with_build(context, build.flatten())
+            || self
+                .kept
+                .as_ref()
+                .is_some_and(|kept| kept.resources_stamp != self.resources_stamp)
+        {
             self.records.clear();
         }
         let records = std::cell::RefCell::new(std::mem::take(&mut self.records));
@@ -564,7 +593,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         let held = self
             .kept
             .take()
-            .filter(|kept| kept.keep)
+            .filter(|kept| kept.keep && kept.resources_stamp == self.resources_stamp)
             .map(|kept| {
                 kept.windows
                     .into_iter()
@@ -598,6 +627,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
             windows: shown,
             keep,
             whole: !self.quiet,
+            resources_stamp: self.resources_stamp,
         });
         tally.kept
     }
@@ -664,6 +694,9 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         let Some(kept) = self.kept.as_ref() else {
             return Some("pool.due.no_frame_kept");
         };
+        if kept.resources_stamp != self.resources_stamp {
+            return Some("pool.due.resources");
+        }
         if !kept.keep {
             return Some("pool.due.frame_not_kept");
         }
@@ -791,10 +824,10 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
             if context.time.is_none() {
                 return Ok(false);
             }
-            let (generations, cleaning) = (self.generations, self.cleaning);
+            let (generations, cleaning, resources_stamp) = (self.generations, self.cleaning, self.resources_stamp);
             let painted = std::mem::take(&mut self.painted);
             *self = Self::default();
-            (self.generations, self.cleaning) = (generations, cleaning);
+            (self.generations, self.cleaning, self.resources_stamp) = (generations, cleaning, resources_stamp);
             self.painted = painted;
             let pool = if build.is_some() || plan.kind == MapIconPool::AdjacencyRule {
                 Pool::new_for_build(
@@ -844,7 +877,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 }
             }
             for icon in pool.visible().filter(|icon| owners.contains_key(icon.owner)) {
-                shown.push(lay_out(&icon, root, plan.name, context.resources, regions, &mut self.generations));
+                shown.push(lay_out(&icon, root, plan.name, context.resources, regions, self.resources_stamp, &mut self.generations));
                 tally.laid += 1;
             }
             return Ok(false);
@@ -887,7 +920,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 pool.tick(root, context.resources, tick)?;
                 count_noted(notes, plan.name, &pool.take_diagnostics());
                 for icon in pool.visible().filter(|icon| owners.contains_key(icon.owner)) {
-                    shown.push(lay_out(&icon, root, plan.name, context.resources, regions, &mut self.generations));
+                    shown.push(lay_out(&icon, root, plan.name, context.resources, regions, self.resources_stamp, &mut self.generations));
                     tally.laid += 1;
                 }
                 self.active |= pool.active();
@@ -971,7 +1004,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 }
                 None => {
                     on_screen_laid |= on_screen(icon.instance.position());
-                    shown.push(lay_out(&icon, root, plan.name, context.resources, regions, &mut self.generations));
+                    shown.push(lay_out(&icon, root, plan.name, context.resources, regions, self.resources_stamp, &mut self.generations));
                     tally.laid += 1;
                 }
             }
@@ -1069,7 +1102,9 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 if context.time.is_none() {
                     return Ok(());
                 }
+                let resources_stamp = self.resources_stamp;
                 *self = Self::default();
+                self.resources_stamp = resources_stamp;
                 let pool = if plan.kind == MapIconPool::AdjacencyRule {
                     Pool::new_for_build(
                         root,
@@ -1151,13 +1186,14 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
                 if !owners.contains_key(icon.owner) {
                     continue;
                 }
-                if let Some(layout) = visible_layout_regions(
+                if let Some(layout) = visible_layout_stamped(
                     &icon,
                     root,
                     plan.name,
                     context.resources,
                     notes,
                     regions,
+                    self.resources_stamp,
                 ) {
                     drawn.push(layout);
                 }
@@ -1197,10 +1233,11 @@ fn lay_out<K: Copy + PartialEq>(
     name: &str,
     resources: &dyn native_gui::Resources,
     regions: bool,
+    stamp: Option<u64>,
     generations: &mut u64,
 ) -> Shown<K> {
     let mut notes = BTreeMap::new();
-    let drawn = visible_layout_regions(icon, root, name, resources, &mut notes, regions);
+    let drawn = visible_layout_stamped(icon, root, name, resources, &mut notes, regions, stamp);
     *generations += 1;
     Shown {
         slot: icon.slot,
@@ -2052,5 +2089,60 @@ mod tests {
             })
             .unwrap();
         assert!(drew);
+    }
+
+    #[test]
+    fn resources_stamp_change_invalidates_kept_pool_and_survives_rebuild() {
+        content_reader_script::test_game::enter();
+        let resources = fixture();
+        let windows = windows(GUI);
+        let owners = [Owner { id: 1, screen: [10., 10.], dirty: false }];
+        let mut view = PoolView::default();
+        let run = |view: &mut PoolView<u32>, viewport: [i32; 2], time: f32, stamp: u64| {
+            view.set_resources_stamp(Some(stamp));
+            let context = Context {
+                resources: &resources,
+                windows: &windows,
+                viewport,
+                time: Some(time),
+            };
+            let plan = Plan {
+                name: "test_icon",
+                kind: MapIconPool::Ping,
+                alignment: 0x0A,
+                owners: &owners,
+            };
+            let why = view.why_still(&context);
+            let mut updates = 0usize;
+            view.present_recorded(
+                &context,
+                &plan,
+                Box::new(|_, _| Ok(())),
+                |_, _, _, _| {
+                    updates += 1;
+                    Ok(())
+                },
+                |&id| id,
+                false,
+                &mut BTreeMap::new(),
+            );
+            let generation = view.kept.as_ref().unwrap().windows[0].generation;
+            (why, updates, generation)
+        };
+        let (_, updates0, gen0) = run(&mut view, [640, 480], 1.0, 11);
+        assert_eq!(updates0, 1);
+        let (why1, updates1, gen1) = run(&mut view, [640, 480], 1.1, 11);
+        assert_eq!(why1, None);
+        assert_eq!(updates1, 0);
+        assert_eq!(gen1, gen0);
+        let (why2, updates2, gen2) = run(&mut view, [640, 480], 1.2, 12);
+        assert_eq!(why2, Some("pool.due.resources"));
+        assert_eq!(updates2, 1);
+        assert!(gen2 > gen1, "changing resources_stamp advances painting generation");
+        let (_, updates3, gen3) = run(&mut view, [800, 600], 1.3, 12);
+        assert_eq!(updates3, 1);
+        assert!(gen3 > gen2);
+        assert_eq!(view.resources_stamp, Some(12), "resources_stamp survives pool rebuild");
+        assert_eq!(view.kept.as_ref().unwrap().resources_stamp, Some(12));
     }
 }

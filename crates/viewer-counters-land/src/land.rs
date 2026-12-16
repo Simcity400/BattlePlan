@@ -221,25 +221,31 @@ impl PreparedLand {
     }
 
     pub fn keep_drawn_by_value(&mut self, old: &mut PreparedLand) {
-        if !(self.countries.same_flags(&old.countries)
-            && Arc::ptr_eq(&self.templates, &old.templates)
-            && self.vision.ours() == old.vision.ours())
-        {
+        if self.vision.ours() != old.vision.ours() {
             return;
         }
-        let held: std::collections::HashMap<&[u64], usize> = old
+        let same_all_flags = Arc::ptr_eq(&self.countries, &old.countries);
+        let same_all_templates = Arc::ptr_eq(&self.templates, &old.templates);
+        let held: std::collections::HashMap<(bool, &[u64]), usize> = old
             .stacks
             .iter()
             .enumerate()
             .filter(|(member, _)| old.sprites[*member].is_some())
-            .map(|(member, stack)| (&*stack.divisions, member))
+            .map(|(member, stack)| ((stack.gun.is_some(), &*stack.divisions), member))
             .collect();
         let mut carried = Vec::new();
         for (member, stack) in self.stacks.iter().enumerate() {
             if self.sprites[member].is_none()
-                && let Some(&from) = held.get(&*stack.divisions)
-                && old.stacks[from] == *stack
+                && let Some(&from) = held.get(&(stack.gun.is_some(), &*stack.divisions))
                 && old.styles[from] == self.styles[member]
+                && old.stacks[from].same_plate(stack, &self.styles[member])
+                && (same_all_flags
+                    || self.countries.same_flag(&old.countries, stack.flag_owner))
+                && (same_all_templates
+                    || (self.templates.by_template.get(&stack.template)
+                        == old.templates.by_template.get(&stack.template)
+                        && self.templates.by_template.get(&stack.alternate_template)
+                            == old.templates.by_template.get(&stack.alternate_template)))
             {
                 carried.push((member, from));
             }
@@ -873,6 +879,34 @@ pub struct Stack {
     pub defending_area: bool,
     pub gun: Option<GunStack>,
     pub abilities: Option<Vec<AbilityIcon>>,
+}
+
+impl Stack {
+    fn same_plate(&self, other: &Self, style: &StackStyle) -> bool {
+        self.selected == other.selected
+            && self.owner == other.owner
+            && self.plate == other.plate
+            && self.flag_owner == other.flag_owner
+            && self.coarse == other.coarse
+            && self.type_tint == other.type_tint
+            && self.hq == other.hq
+            && self.portrait == other.portrait
+            && self.hidden == other.hidden
+            && self.bars == other.bars
+            && self.members.is_empty() == other.members.is_empty()
+            && self.template == other.template
+            && self.alternate_template == other.alternate_template
+            && self.disclosure == other.disclosure
+            && self.action == other.action
+            && self.marker == other.marker
+            && self.leader_en_route == other.leader_en_route
+            && self.defending_area == other.defending_area
+            && self.gun == other.gun
+            && self.abilities == other.abilities
+            && (self.hidden
+                || style.glyphs.supply != counter_status::SupplyFrame::Uncertain
+                || self.members == other.members)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -3399,6 +3433,147 @@ mod cached_division_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(signature(&cached), signature(&fresh));
+    }
+
+    #[test]
+    fn keep_drawn_by_value_carries_sprites_across_unrelated_changes_and_invalidates_own_changes() {
+        use super::{
+            Countries, Movement, PreparedLand, Stack, StackStyle, TemplateIcon, TemplateIcons,
+            counter_move, counter_status, hovers,
+        };
+        use std::collections::BTreeMap;
+
+        let make_countries = |owner1_tag: &str, owner2_tag: &str| {
+            let mut countries = Countries::default();
+            countries.tags.insert(1, owner1_tag.to_owned());
+            countries.tags.insert(2, owner2_tag.to_owned());
+            Arc::new(countries)
+        };
+        let make_templates = |t1: &str, t2: &str| {
+            let mut by_template = BTreeMap::new();
+            by_template.insert(
+                10,
+                TemplateIcon { name: t1.to_owned(), custom_icon: -1, custom_icon_nato: 0 },
+            );
+            by_template.insert(
+                20,
+                TemplateIcon { name: t2.to_owned(), custom_icon: -1, custom_icon_nato: 0 },
+            );
+            Arc::new(TemplateIcons {
+                by_template,
+                grouping: BTreeMap::new(),
+                priorities: BTreeMap::new(),
+            })
+        };
+        let make_stack = |eta: Option<(i64, i64)>, plate_r: f32| Stack {
+            selected: false,
+            owner: 1,
+            logical: Some(1),
+            plate: Ok([plate_r, 0.5, 0.5, 1.0]),
+            flag_owner: 1,
+            coarse: false,
+            type_tint: None,
+            hq: false,
+            portrait: None,
+            hidden: false,
+            hit_points: vec![100],
+            organisation: vec![100],
+            bars: true,
+            status_recorded: true,
+            members: vec![counter_status::Member::default()],
+            divisions: Arc::from([42_u64]),
+            timing: Arc::from([]),
+            template: 10,
+            alternate_template: 10,
+            disclosure: Ok(true),
+            grouping_unknown: None,
+            moving: Some(Movement {
+                path: vec![1, 2],
+                eta,
+                ..Default::default()
+            }),
+            action: Ok(0),
+            marker: Ok(None),
+            leader_en_route: None,
+            defending_area: false,
+            gun: None,
+            abilities: None,
+        };
+        let make_prepared = |stack: Stack, countries: Arc<Countries>, templates: Arc<TemplateIcons>, with_sprite: bool| PreparedLand {
+            stacks: vec![stack],
+            styles: vec![StackStyle {
+                organisation: 1.0,
+                strength: 1.0,
+                glyphs: counter_status::Glyphs::default(),
+                count: "1".to_owned(),
+            }],
+            sprites: vec![with_sprite.then(|| hovers::Sprite { painting: 77, ..Default::default() })],
+            plans: vec![None],
+            flotillas: Vec::new(),
+            positions: Vec::new(),
+            units: Vec::new(),
+            layout: counter_move::DrawnLayout::new(1),
+            icons: Vec::new(),
+            source_kinds: Vec::new(),
+            groups: Vec::new(),
+            items: Vec::new(),
+            hovered: Vec::new(),
+            levels: Vec::new(),
+            extents: Default::default(),
+            countries,
+            templates,
+            vision: Arc::new(Vision::sharing(1, [])),
+            order: Vec::new(),
+            pointer: None,
+            exits: Vec::new(),
+            time: 0.0,
+            exits_running: Default::default(),
+            pointer_running: Default::default(),
+            pointer_refused: Default::default(),
+            pointer_drawn: Default::default(),
+        };
+
+        let mut old = make_prepared(
+            make_stack(Some((5, 10)), 0.25),
+            make_countries("GER", "FRA"),
+            make_templates("infantry", "armor"),
+            true,
+        );
+        let mut next = make_prepared(
+            make_stack(Some((4, 9)), 0.25),
+            make_countries("GER", "ENG"),
+            make_templates("infantry", "motorized"),
+            false,
+        );
+        next.keep_drawn_by_value(&mut old);
+        assert_eq!(next.sprites[0].as_ref().map(|s| s.painting), Some(77));
+
+        let mut own_flag_changed = make_prepared(
+            make_stack(Some((4, 9)), 0.25),
+            make_countries("SOV", "ENG"),
+            make_templates("infantry", "motorized"),
+            false,
+        );
+        own_flag_changed.keep_drawn_by_value(&mut next);
+        assert!(own_flag_changed.sprites[0].is_none());
+
+        let mut own_template_changed = make_prepared(
+            make_stack(Some((4, 9)), 0.25),
+            make_countries("GER", "ENG"),
+            make_templates("cavalry", "motorized"),
+            false,
+        );
+        own_template_changed.keep_drawn_by_value(&mut next);
+        assert!(own_template_changed.sprites[0].is_none());
+
+        let mut plate_changed = make_prepared(
+            make_stack(Some((4, 9)), 0.75),
+            make_countries("GER", "ENG"),
+            make_templates("infantry", "motorized"),
+            false,
+        );
+        plate_changed.keep_drawn_by_value(&mut next);
+        assert!(plate_changed.sprites[0].is_none());
     }
 }
 
