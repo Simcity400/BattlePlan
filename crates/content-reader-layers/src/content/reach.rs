@@ -28,6 +28,11 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn withholding<'a>(keys: impl IntoIterator<Item = &'a str>, why: &str) -> Self {
+        Self { whole: None, keys: keys.into_iter().map(|key| (key.to_ascii_lowercase(), why.to_owned())).collect() }
+    }
+
     pub fn key(&self, key: &str) -> Result<(), String> {
         if let Some(why) = &self.whole {
             return Err(why.clone());
