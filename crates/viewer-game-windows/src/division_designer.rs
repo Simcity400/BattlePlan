@@ -117,6 +117,8 @@ const NO_EXPERIENCE: &str = "Whether the country can afford a change is read aga
 const NO_COST_DEFINES: &str = "The army experience an edit costs is set by NMilitary BASE_DIVISION_BRIGADE_CHANGE_COST, BASE_DIVISION_BRIGADE_GROUP_COST, BASE_DIVISION_SUPPORT_SLOT_COST and REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER, which the recording's definitions do not give";
 const CONTENT_MANPOWER: &str = "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank";
 const CONTENT_TRAINING: &str = "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank";
+const SAVE_BUTTON: &str = "save_button";
+const NO_HQ_COMMAND_POWER: &str = "Saving an army headquarters costs or refunds, for each of the country's deployed armies led from it, the difference between its command power cost and what that army paid, which the recording does not hold, so the game's label for it is not chosen";
 const PRIORITY_ICON: &str = "GFX_division_priority_icon_strip";
 const NO_STAT: &str = "DESIGNER_NO_STAT";
 const UNIT_ICON_FRAME: i32 = 1;
@@ -893,6 +895,11 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         _ => None,
     };
     let grouped = if template_stats::grouped(recorded.unwrap_or(&TemplateLayout::default())) == raw.subunits { Ok(()) } else { Err(NOT_GROUPED.to_owned()) };
+    let save = match (&editing, &layout) {
+        _ if !edit.edited() => Ok(0),
+        (Some(editing), Some(layout)) => editing.edit_cost(None, layout, None),
+        _ => Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned())),
+    };
     let (stats, figures) = match (editing.as_mut(), &layout) {
         (Some(editing), Some(layout)) if edit.edited() => edited_stats(editing, &edit, layout, &grouped),
         (Some(editing), Some(layout)) => {
@@ -922,6 +929,8 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         production: figures.as_ref().map_err(Clone::clone).and_then(Figures::production),
         needs: needs_of(&frame, &raw, layout.as_ref(), read.shown.template),
         priorities: read.definitions.0.as_deref().ok_or_else(|| NO_DEFINITIONS.to_owned()).and_then(|definitions| definitions.define_i32("NCountry", "REINFORCEMENT_DIVISION_PRIORITY_COUNT").map_err(|why| format!("{NO_PRIORITY_COUNT}: {why}"))),
+        save,
+        command_power: if template.hq { Err(NO_HQ_COMMAND_POWER.to_owned()) } else { Ok(0) },
     };
     let back = edit.closed().view();
     let overrides = BTreeMap::new();
@@ -935,6 +944,9 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             let mut assets = Assets::default();
             collect_template_assets(shared.guis.as_ref(), shared.localisation.as_ref(), &[REGIMENT_ENTRY, SUPPORT_ENTRY, STAT_ENTRY, CATEGORY_ENTRY, SUBUNIT_ENTRY, ADJUSTER_ENTRY], &mut assets);
             assets.add_text(&format!("{ICON}increase_reversed_texticon {ICON}decrease_reversed_texticon {ICON}army_experience "));
+            if let Ok(label) = save_label(shared.localisation.as_ref(), &panels.save, &panels.command_power) {
+                assets.add_text(&label);
+            }
             for need in panels.needs.iter().flatten() {
                 assets.add_text(&need_value(need));
             }
@@ -1092,13 +1104,16 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     for name in HIDDEN {
         hide_by_name(instance, root, name);
     }
-    if template.hq {
-        disable_by_name(instance, root, "save_and_deploy_button");
-    } else {
-        hide_by_name(instance, root, "save_and_deploy_button");
-    }
-    for name in ["duplicate_button", "save_button"] {
+    hide_by_name(instance, root, "save_and_deploy_button");
+    for name in ["duplicate_button", SAVE_BUTTON] {
         disable_by_name(instance, root, name);
+    }
+    let save = save_label(localisation, &panels.save, &panels.command_power);
+    if let Ok(text) = &save {
+        set_text_by_name(instance, root, SAVE_BUTTON, text.clone());
+    }
+    if let (Some(why), Some(button)) = (save.err().or_else(|| panels.save.as_ref().err().cloned()), find_direct(root, SAVE_BUTTON)) {
+        tooltips.insert(button.path.clone(), missing(&why));
     }
     if !panels.edited {
         disable_by_name(instance, root, "reset_button");
@@ -1169,6 +1184,19 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
         Some(text) => set_text_by_name(instance, root, PRODUCTION_LINE, text),
         None => hide_by_name(instance, root, PRODUCTION_LINE),
     }
+}
+
+fn save_label(localisation: &Localisation, experience: &Result<i64, String>, command_power: &Result<i64, String>) -> Result<String, String> {
+    let command_power = *command_power.as_ref().map_err(Clone::clone)?;
+    let experience = match experience {
+        Ok(points) => Argument::Fixed5(*points),
+        Err(_) => Argument::Text(super::BLANK_VALUE),
+    };
+    Ok(match command_power.signum() {
+        0 => localised(localisation, "DESIGNER_ARMY_SAVE", &[("VALUE", experience)]),
+        1 => localised(localisation, "DESIGNER_ARMY_SAVE_HQ", &[("XP", experience), ("CP", Argument::Fixed5(command_power))]),
+        _ => localised(localisation, "DESIGNER_ARMY_SAVE_HQ_REFUND", &[("XP", experience), ("CP", Argument::Fixed5(command_power.saturating_neg()))]),
+    })
 }
 
 fn production_text(localisation: &Localisation, [low, high]: [i64; 2]) -> Option<String> {
@@ -1598,6 +1626,8 @@ struct Panels {
     production: Result<[i64; 2], String>,
     needs: Result<Vec<Need>, String>,
     priorities: Result<i32, String>,
+    save: Result<i64, String>,
+    command_power: Result<i64, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -2711,6 +2741,29 @@ mod tests {
         assert!(body.ends_with(&format!("4 divisions, Rifles by 40, 1000 stored, {COLOR}G960{COLOR}! left")), "an edit's change names the divisions using the template and the stock it leaves: {body}");
         let unknown = need_row(&localisation, "", &Need { units: Err(NO_DIVISIONS.to_owned()), ..need(320, 310) });
         assert_eq!(unknown.tooltip.unwrap().missing, [NO_DIVISIONS], "a count the recording lacks is named, never guessed");
+    }
+
+    #[test]
+    fn the_save_button_reads_the_game_s_label_with_what_the_edit_costs_and_an_army_headquarters_command_power() {
+        let localisation: Localisation = [
+            ("DESIGNER_ARMY_SAVE", "Save £army_experience $VALUE|Y0$"),
+            ("DESIGNER_ARMY_SAVE_HQ", "Save £army_experience $XP|Y0$ £command_power $CP|Y0$"),
+            ("DESIGNER_ARMY_SAVE_HQ_REFUND", "Save £army_experience $XP|Y0$ refund £command_power $CP|G0$"),
+        ]
+        .into_iter()
+        .map(|(key, text)| (key.to_owned(), text.to_owned()))
+        .collect();
+        let edited = save_label(&localisation, &Ok(1_500_000), &Ok(0)).expect("a division's label needs no command power");
+        assert!(edited.starts_with("Save \u{13}army_experience ") && edited.contains("15"), "the edit's army experience cost: {edited:?}");
+        let unedited = save_label(&localisation, &Ok(0), &Ok(0)).expect("an unedited template has a label");
+        assert!(unedited.contains('0') && !unedited.contains("command_power"), "an unedited template saves for nothing: {unedited:?}");
+        let hq = save_label(&localisation, &Ok(1_000_000), &Ok(2_000_000)).expect("a known command power picks the label");
+        assert!(hq.contains("\u{13}command_power") && hq.contains("10") && hq.contains('2'), "an army headquarters that costs command power shows both costs: {hq:?}");
+        let refund = save_label(&localisation, &Ok(0), &Ok(-3_000_000)).expect("a known command power picks the label");
+        assert!(refund.contains("refund") && refund.contains('3') && !refund.contains('-'), "one that refunds command power shows the refund as a positive figure: {refund:?}");
+        assert_eq!(save_label(&localisation, &Ok(0), &Err(NO_HQ_COMMAND_POWER.to_owned())), Err(NO_HQ_COMMAND_POWER.to_owned()), "without the armies' paid command power the label is not chosen");
+        let blank = save_label(&localisation, &Err(EDIT_COST.to_owned()), &Ok(0)).expect("the label is known without the cost");
+        assert!(blank.starts_with("Save \u{13}army_experience") && !blank.chars().any(|c| c.is_ascii_digit()), "a cost the recording cannot give is left blank: {blank:?}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use content_reader_key_names::equipment::{CountKey, Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleDesign, ModuleProblem, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup};
+use content_reader_key_names::equipment::{CountKey, Database, DesignParts, Equipment, MissionGroup, MissionTerm, ModularPlane, ModuleDesign, ModuleProblem, ModuleSlot, ModuleXpRules, ResourcePool, StatComponents, StatGroup, UpgradeCurrency, UpgradeXpRules, module_save_xp};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_parser::parser::{Item, Operator};
 use content_reader_script::equipment_stats::{category_mask, category_names, stat_metadata};
@@ -318,13 +318,113 @@ pub fn role_equipment<'a>(database: &'a Database, equipment: &'a Equipment, mask
     copies.into_iter().find(|copy| database.category(copy) == wanted)
 }
 
+fn module_named<'a>(database: &'a Database, name: &'a str) -> Result<(&'a [u8], &'a ModuleDesign), String> {
+    database.module_design(name).map(|design| (name.as_bytes(), design)).ok_or_else(|| format!("Module {name} is not in the recorded content"))
+}
+
 pub fn experience(rules: &ModuleXpRules, database: &Database, target: Option<&str>, parent: Option<&str>) -> Result<i64, String> {
-    fn design<'a>(database: &'a Database, name: &'a str) -> Result<(&'a [u8], &'a content_reader_key_names::equipment::ModuleDesign), String> {
-        database.module_design(name).map(|design| (name.as_bytes(), design)).ok_or_else(|| format!("Module {name} is not in the recorded content"))
-    }
-    let target = target.map(|name| design(database, name)).transpose()?;
-    let source = parent.map(|name| design(database, name)).transpose()?;
+    let target = target.map(|name| module_named(database, name)).transpose()?;
+    let source = parent.map(|name| module_named(database, name)).transpose()?;
     rules.slot(target, source, true, 0)
+}
+
+const COMMON_DESIGN_COST: &str = "equipment_upgrade_xp_cost";
+
+fn branch_design_cost(currency: UpgradeCurrency) -> &'static str {
+    match currency {
+        UpgradeCurrency::Land => "land_equipment_upgrade_xp_cost",
+        UpgradeCurrency::Naval => "naval_equipment_upgrade_xp_cost",
+        UpgradeCurrency::Air => "air_equipment_upgrade_xp_cost",
+    }
+}
+
+pub trait SaveFacts {
+    fn rules(&self) -> Result<(ModuleXpRules, UpgradeXpRules), String>;
+    fn modifier(&self, name: &str) -> Result<i64, String>;
+    fn discount(&self) -> Result<i64, String>;
+}
+
+#[derive(Clone, Copy)]
+pub struct Saving<'a> {
+    pub database: &'a Database,
+    pub slots: &'a [String],
+    pub recorded: &'a BTreeMap<String, String>,
+    pub unresolved: &'a BTreeMap<String, String>,
+    pub edit: &'a Edit,
+    pub upgrades: &'a [(String, Option<u8>, Option<u8>)],
+    pub upgrades_missing: Option<&'a str>,
+    pub licensed: bool,
+    pub category: u64,
+    pub archetype: &'a str,
+}
+
+pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts) -> Result<i64, String> {
+    use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
+    let mut fits = Vec::new();
+    for slot in saving.slots {
+        let source = saving.recorded.get(slot).map(String::as_str);
+        let target = saving.edit.module(slot, source);
+        if target == source {
+            continue;
+        }
+        if let Some(why) = saving.unresolved.get(slot) {
+            return Err(why.clone());
+        }
+        fits.push((target, source));
+    }
+    if let Some(why) = saving.upgrades_missing.filter(|_| !saving.edit.levels.is_empty()) {
+        return Err(why.to_owned());
+    }
+    let mut levels = Vec::new();
+    for (key, recorded, edited) in saving.upgrades {
+        match (recorded, edited) {
+            _ if recorded == edited => {}
+            (Some(from), Some(to)) => levels.push((key.as_str(), *from, *to)),
+            _ => return Err(format!("the level of the upgrade {key}, which the recording does not hold")),
+        }
+    }
+    if fits.is_empty() && levels.is_empty() {
+        return Ok(0);
+    }
+    let (module_rules, upgrade_rules) = facts.rules()?;
+    let mut modules = 0_i64;
+    for (target, source) in fits {
+        let paying = target.or(source).unwrap_or_default();
+        let factor = facts.modifier(&format!("module_{paying}_design_cost_factor"))?;
+        let target = target.map(|name| module_named(saving.database, name)).transpose()?;
+        let source = source.map(|name| module_named(saving.database, name)).transpose()?;
+        modules = modules.wrapping_add(module_rules.slot(target, source, true, factor)?);
+    }
+    let archetype = format!("{}_design_cost_factor", saving.archetype);
+    let mut raw = 0_i64;
+    for (key, from, to) in levels {
+        let design = saving.database.upgrade_design(key).ok_or_else(|| format!("Upgrade {key} is not in the recorded content"))?;
+        raw = raw.wrapping_add(upgrade_rules.change(design, from, to, saving.licensed)?);
+    }
+    let upgrades = if raw == 0 {
+        0
+    } else {
+        let currency = match saving.upgrades.first() {
+            None => UpgradeCurrency::Land,
+            Some((key, _, _)) => saving.database.upgrade_design(key).ok_or_else(|| format!("Upgrade {key} is not in the recorded content"))?.currency,
+        };
+        upgrade_rules.finish(raw, facts.modifier(COMMON_DESIGN_COST)?, facts.modifier(branch_design_cost(currency))?, facts.modifier(&archetype)?, saving.licensed)
+    };
+    let slots = if saving.licensed { modules.wrapping_mul(upgrade_rules.licensed_factor) / 100_000 } else { modules }.max(0);
+    if upgrades.wrapping_add(slots) == 0 {
+        return Ok(0);
+    }
+    let family = if saving.category & SHIP_MASK != 0 {
+        Some(UpgradeCurrency::Naval)
+    } else if saving.category & TANK_MASK != 0 {
+        Some(UpgradeCurrency::Land)
+    } else if saving.category & PLANE_MASK != 0 {
+        Some(UpgradeCurrency::Air)
+    } else {
+        None
+    };
+    let family = family.map(|family| facts.modifier(branch_design_cost(family))).transpose()?.unwrap_or(0);
+    Ok(module_save_xp(upgrades, modules, saving.licensed, upgrade_rules.licensed_factor, facts.modifier(COMMON_DESIGN_COST)?, family, facts.modifier(&archetype)?, facts.discount()?))
 }
 
 pub struct Composed {
@@ -919,6 +1019,63 @@ mod tests {
         assert_eq!(experience(&rules, &database, Some("tank_heavy_machine_gun"), Some("tank_flamethrower")), Ok(600_000), "and for replacing an unrelated module");
         assert_eq!(experience(&rules, &database, Some("tank_flamethrower"), Some("tank_flamethrower")), Ok(0), "the same module costs nothing");
         assert_eq!(experience(&rules, &database, None, Some("tank_flamethrower")), Ok(100_000), "removing costs the define for removing");
+    }
+
+    struct Facts {
+        rules: bool,
+        modifiers: BTreeMap<String, i64>,
+        discount: i64,
+    }
+
+    impl SaveFacts for Facts {
+        fn rules(&self) -> Result<(ModuleXpRules, UpgradeXpRules), String> {
+            if !self.rules {
+                return Err("no defines".to_owned());
+            }
+            Ok((ModuleXpRules { add: 500_000, replace: 600_000, convert: 300_000, remove: 100_000 }, UpgradeXpRules { base: [2, 3, 4], ramp: [1, 1, 1], licensed_factor: 50_000 }))
+        }
+
+        fn modifier(&self, name: &str) -> Result<i64, String> {
+            self.modifiers.get(name).copied().ok_or_else(|| format!("the country's {name}, which this recording does not hold"))
+        }
+
+        fn discount(&self) -> Result<i64, String> {
+            Ok(self.discount)
+        }
+    }
+
+    #[test]
+    fn a_save_costs_the_games_design_conversion_of_the_changed_modules_and_upgrades_after_the_countrys_modifiers() {
+        use engine_executable::native_values::equipment_type::TANK_MASK;
+        let (database, _) = content_reader_key_names::equipment::fixture::load(&[
+            ("common/units/equipment/modules/test.txt", MODULES),
+            ("common/units/equipment/upgrades/test.txt", "upgrades = { tank_engine = { cost = land max_level = 5 soft_attack = 1 } }"),
+        ]);
+        let slots = ["turret_slot".to_owned(), "special_slot".to_owned()];
+        let recorded = BTreeMap::from([("turret_slot".to_owned(), "tank_heavy_machine_gun".to_owned())]);
+        let unresolved = BTreeMap::new();
+        let unedited = Edit::default();
+        let still = [("tank_engine".to_owned(), Some(1), Some(1))];
+        let base = Saving { database: &database, slots: &slots, recorded: &recorded, unresolved: &unresolved, edit: &unedited, upgrades: &still, upgrades_missing: None, licensed: false, category: TANK_MASK, archetype: "light_tank_chassis" };
+        let none = Facts { rules: false, modifiers: BTreeMap::new(), discount: 0 };
+        assert_eq!(save_cost(&base, &none), Ok(0), "an unchanged design converts for nothing, whatever the recording holds");
+
+        let edited = Edit::default().fitting("special_slot", Some("tank_flamethrower"), None).leveled("tank_engine", 3, Some(1));
+        let raised = [("tank_engine".to_owned(), Some(1), Some(3))];
+        let changed = Saving { edit: &edited, upgrades: &raised, ..base };
+        let modifiers = [("equipment_upgrade_xp_cost", -10_000), ("land_equipment_upgrade_xp_cost", 0), ("light_tank_chassis_design_cost_factor", 0), ("module_tank_flamethrower_design_cost_factor", 20_000)];
+        let facts = Facts { rules: true, modifiers: modifiers.iter().map(|&(name, value)| (name.to_owned(), value)).collect(), discount: 25_000 };
+        assert_eq!(
+            save_cost(&changed, &facts),
+            Ok(830_250),
+            "adding the module costs the add define under its own modifier (6), the two engine levels 3 and 4 under the upgrade modifiers (6.3); the sum takes the country's modifiers (11.07) and the template discount of 25%"
+        );
+        let mut lacking = Facts { modifiers: facts.modifiers.clone(), ..facts };
+        lacking.modifiers.remove("module_tank_flamethrower_design_cost_factor");
+        assert!(save_cost(&changed, &lacking).is_err_and(|why| why.contains("module_tank_flamethrower_design_cost_factor")), "a modifier the recording lacks is named, never taken as zero");
+        let unknown = BTreeMap::from([("special_slot".to_owned(), "the special slot's module is not recorded".to_owned())]);
+        assert_eq!(save_cost(&Saving { unresolved: &unknown, ..changed }, &facts), Err("the special slot's module is not recorded".to_owned()), "a slot whose recorded module is unknown cannot be priced once changed");
+        assert_eq!(save_cost(&Saving { unresolved: &unknown, ..base }, &none), Ok(0), "and costs nothing while it is left alone");
     }
 
     #[test]
