@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use viewer_foundation::{allegiance::Allegiance, visibility::{self, Families}};
-use replay_derive::directed_wars::Owner;
+use replay_derive::directed_wars::{Owner, OwnerLookup};
 use viewer_runtime::memo::Keyed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +167,7 @@ struct FrameFacts<'a> {
     frame: &'a DecodedFrame,
     links: &'a BTreeMap<u32, u32>,
     families: Result<Families, &'static str>,
+    lookup: OwnerLookup<'a>,
 }
 
 impl RelationFacts for FrameFacts<'_> {
@@ -176,7 +177,7 @@ impl RelationFacts for FrameFacts<'_> {
         Self: 'r;
 
     fn receiver(&self, raw: u32) -> Result<Owner<'_>, String> {
-        Owner::new(self.frame, raw)
+        self.lookup.owner(raw)
     }
 
     fn counter_shared(&self, viewer: &Owner<'_>, raw: u32) -> Result<bool, String> {
@@ -313,7 +314,12 @@ impl Index {
     }
 
     fn new(frame: &DecodedFrame, links: &BTreeMap<u32, u32>, key: &Key) -> Self {
-        let facts = FrameFacts { frame, links, families: Families::read(frame, links) };
+        let facts = FrameFacts {
+            frame,
+            links,
+            families: Families::read(frame, links),
+            lookup: OwnerLookup::new(frame),
+        };
         Self::compute(&facts, links, key.ours, key.hosts.as_deref().map_err(Clone::clone))
     }
 

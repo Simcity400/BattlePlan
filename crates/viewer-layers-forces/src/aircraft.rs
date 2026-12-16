@@ -36,34 +36,8 @@ pub const TABLES: &[TableId] = &[
     TableId::LocalPlayer,
     TableId::AirReferenceWitnesses,
     TableId::AirBases,
-    TableId::AirMissionInputs,
-    TableId::AirSortieBaseCountries,
-    TableId::AirSortieModifiers,
-    TableId::AirSortieSpecialBases,
-    TableId::AirSortieModifierMetadata,
-    TableId::States,
-    TableId::StateBuildings,
-    TableId::ProvinceBuildings,
-    TableId::Divisions,
-    TableId::DivisionMovement,
-    TableId::LandCombats,
-    TableId::LandCombatSides,
-    TableId::NavalCombats,
-    TableId::NavalCombatDetails,
-    TableId::NavalCombatShips,
-    TableId::Politics,
-    TableId::PoliticalParties,
-    TableId::Factions,
-    TableId::FactionMembers,
-    TableId::Subjects,
-    TableId::RelationLinks,
     TableId::CountryAppearance,
     TableId::LexicalTokens,
-    TableId::ScriptVariables,
-    TableId::ScriptVariableNames,
-    TableId::Characters,
-    TableId::CountryCounterInputs,
-    TableId::GlobalSavedEventTargets,
 ];
 
 pub type Aircraft = Whole<Flights>;
@@ -139,6 +113,10 @@ impl Build for Flights {
 
     fn exact_columns(&self) -> &[TableId] {
         &[TableId::VariantDefinitions]
+    }
+
+    fn lagging(&self) -> bool {
+        true
     }
 
     fn hourly(&self) -> bool {

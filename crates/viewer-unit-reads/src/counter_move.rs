@@ -1324,7 +1324,11 @@ pub struct MovementFrame {
 
 impl MovementFrame {
     pub fn clock_speed(frame: &replay_frame::frame::DecodedFrame) -> Option<i32> {
-        let clock = rows::<replay_data::rows::tables::Clock>(frame).ok()?;
+        let clock = viewer_foundation::tables::rows_fields::<replay_data::rows::tables::Clock>(
+            frame,
+            replay_data::rows::mask::<replay_data::rows::ClockRow>(&["speed"]),
+        )
+        .ok()?;
         clock
             .rows()
             .first()

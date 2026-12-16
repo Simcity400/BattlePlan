@@ -1,6 +1,7 @@
 
 use super::*;
 use replay_derive::modifier_registry::Registry;
+use replay_frame::frame::Tables as _;
 use std::collections::BTreeMap;
 use viewer_unit_reads::counter_attrition::{Content, Terrain};
 use viewer_foundation::movement_timing::HourTerms;
@@ -112,14 +113,19 @@ fn supply(
 }
 
 fn weather_lines(context: &Context<'_>, id: u64, province: u32) -> Result<bool, String> {
+    const WEATHER_MODIFIERS: u64 =
+        replay_data::rows::mask::<replay_data::rows::WeatherProvinceRow>(&["modifiers"]);
     let rows = context
         .frame
-        .complete::<tables::WeatherProvinces>()
+        .complete_rows::<tables::WeatherProvinces>(WEATHER_MODIFIERS)
         .map_err(|e| e.to_string())?;
-    let Ok(at) = rows.binary_search_by_key(&province, |row| row.id) else {
+    let Some(row) = rows
+        .get(u128::from(province))
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(false);
     };
-    let modifiers = rows[at]
+    let modifiers = row
         .modifiers
         .require("WeatherProvinces.modifiers")?
         .as_ref()
