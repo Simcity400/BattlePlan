@@ -150,6 +150,7 @@ const BEST_ROSTER: u8 = 2;
 const SUPPORT_GROUP: &str = "support";
 const SUPPORT_CATEGORY: &str = "support";
 const NO_DESIGNS: &str = "The recording holds no sub-unit stat blocks at this hour";
+const UNRECORDED_DESIGN: &str = "The owner's equipment names a design that was not recorded";
 const NO_COMPOSITION: &str = "The template's grouped sub-units were not recorded at this hour";
 const NO_PREFERENCE: &str = "The division designer's lower cost estimate ranks the owner's designs by their module priorities, design company and, for planes, version, which the recording does not hold for a design the template's equipment could use";
 
@@ -828,10 +829,10 @@ impl Designer {
             return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
         }
         let roster = ready.rosters.get(&owner).cloned().unwrap_or_default();
-        let candidates = self.candidates(ready, source, roster, archetype, "The owner's equipment names a design that was not recorded")?;
+        let candidates = self.candidates(ready, source, roster, archetype, UNRECORDED_DESIGN)?;
         let mut preferences = Vec::with_capacity(candidates.len());
         for candidate in &candidates {
-            let variant = ready.variants.get(&candidate.variant).ok_or("The owner's equipment names a design that was not recorded")?;
+            let variant = ready.variants.get(&candidate.variant).ok_or(UNRECORDED_DESIGN)?;
             let [module_priorities, organisation] = variant.design.ok_or(NO_PREFERENCE)?;
             let version = if candidate.plane { variant.version.ok_or(NO_PREFERENCE)? } else { 0 };
             let upgrades = ready.upgrades.get(&candidate.variant).copied().unwrap_or(0);
@@ -852,7 +853,7 @@ impl Designer {
             return Ok(known.and_then(|handle| ready.variants.get(&handle).cloned()));
         }
         let roster = ready.rosters.get(&owner).cloned().unwrap_or_default();
-        let candidates = self.candidates(ready, source, roster, archetype, "The owner's equipment names a design that was not recorded")?;
+        let candidates = self.candidates(ready, source, roster, archetype, UNRECORDED_DESIGN)?;
         let shown: Vec<&Candidate> = candidates.iter().collect();
         let chosen = pick::pick(owner, &shown, excluded, &|tag| source.canonical(tag)).map(|candidate| candidate.variant);
         if excluded.is_empty() {
