@@ -1590,8 +1590,13 @@ fn made(
             if let Some(Err(why)) = &data.experience {
                 visuals.prep_warnings.push(format!("experience is not drawn: {why}"));
             }
-            if let Some((Ok(label), _)) = shown_save_label(localisation, &data) {
-                extra.add_text(&label);
+            if let Some((label, missing)) = shown_save_label(localisation, &data) {
+                if let Ok(label) = label {
+                    extra.add_text(&label);
+                }
+                if let Some(why) = missing {
+                    visuals.prep_warnings.push(format!("{SAVE_BUTTON}: {why}"));
+                }
             }
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
@@ -2810,12 +2815,9 @@ fn configure_main_window(
     for name in ["duplicate_button", "auto_button", "auto_upgrade_button", SAVE_BUTTON] {
         disable_by_name(instance, root, name);
     }
-    if let Some((label, missing)) = shown_save_label(localisation, data) {
+    if let Some((label, _)) = shown_save_label(localisation, data) {
         if let Ok(label) = label {
             set_text_by_name(instance, root, SAVE_BUTTON, label);
-        }
-        if let (Some(why), Some(button)) = (missing, find_direct(root, SAVE_BUTTON)) {
-            tooltips.insert(button.path.clone(), GameWindowTooltip { title: super::BLANK_VALUE.to_owned(), body: None, detail: None, missing: vec![why] });
         }
     }
     if !data.editing.edit.edited() {
@@ -4202,7 +4204,7 @@ fn raisable(data: &EquipmentDesignData, database: &Database, researched: &Result
     match design.map(|design| design.design_team) {
         Some(0) => Ok(false),
         Some(_) => Err(COMPANY_BONUSES.to_owned()),
-        None => Err("the design's company, which is not recorded at this hour".to_owned()),
+        None => Err("the design's company, which is missing at this hour".to_owned()),
     }
 }
 
@@ -4362,7 +4364,7 @@ fn save_cost(data: &EquipmentDesignData, inputs: &EditInputs<'_>) -> Result<i64,
     };
     let facts = RecordedSaveFacts { frame, lexical, layers, country: definition.creator_link, equipment: [equipment_token, Some(definition.archetype_token).filter(|&token| token != 0)] };
     match data.kind {
-        DesignerKind::Upgrade(_) => edit::upgrade_save_cost(&saving, &facts, inputs.dlc_mask.ok_or_else(|| "the recording's DLC is not recorded at this hour".to_owned())),
+        DesignerKind::Upgrade(_) => edit::upgrade_save_cost(&saving, &facts, inputs.dlc_mask.ok_or_else(|| "the recording's DLC is missing at this hour".to_owned())),
         _ => edit::save_cost(&saving, &facts),
     }
     .map_err(|why| format!("The experience saving this design costs is not known: {why}"))

@@ -1007,6 +1007,9 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         |root, _, _, localisation, instance, tooltips, state| configure(root, localisation, instance, tooltips, &template, &stats, opened.is_some(), &panels, state),
         |plan, layout, root, guis, resources, localisation, state| {
             plan.title = Some(display_name(&template, localisation));
+            for why in [panels.save.as_ref().err(), panels.command_power.as_ref().err()].into_iter().flatten() {
+                plan.warnings.push(format!("{SAVE_BUTTON}: {why}"));
+            }
             if let Err(why) = &sheets {
                 plan.warnings.push(why.to_string());
             }
@@ -1121,12 +1124,8 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     for name in ["duplicate_button", SAVE_BUTTON] {
         disable_by_name(instance, root, name);
     }
-    let save = save_label(localisation, &panels.save, &panels.command_power);
-    if let Ok(text) = &save {
-        set_text_by_name(instance, root, SAVE_BUTTON, text.clone());
-    }
-    if let (Some(why), Some(button)) = (save.err().or_else(|| panels.save.as_ref().err().cloned()), find_direct(root, SAVE_BUTTON)) {
-        tooltips.insert(button.path.clone(), missing(&why));
+    if let Ok(text) = save_label(localisation, &panels.save, &panels.command_power) {
+        set_text_by_name(instance, root, SAVE_BUTTON, text);
     }
     if !panels.edited {
         disable_by_name(instance, root, "reset_button");
@@ -1229,14 +1228,14 @@ fn hq_command_power(frame: &DecodedFrame, owner: u32, template: u64, cost: &Resu
             Some(Recorded::Value(Some(deployment))) => deployment,
             Some(Recorded::Value(None)) => return Err(named(format!("the headquarters of army {army} was not readable at this hour"))),
             Some(Recorded::NotRecorded) => return Err(predates("each army's headquarters template")),
-            None => return Err(named(format!("army {army} is not recorded at this hour"))),
+            None => return Err(named(unknown_army(army))),
         };
         if deployment.target != template {
             continue;
         }
         let deploying = deployment.deployed != 0
             || deployment.queued != 0
-            || orders.iter().find(|row| row.handle == army).map(|row| row.leader != 0 && row.hq_provider != 0).ok_or_else(|| named(format!("army {army} is not recorded at this hour")))?;
+            || orders.iter().find(|row| row.handle == army).map(|row| row.leader != 0 && row.hq_provider != 0).ok_or_else(|| named(unknown_army(army)))?;
         if !deploying {
             continue;
         }
@@ -1249,6 +1248,10 @@ fn hq_command_power(frame: &DecodedFrame, owner: u32, template: u64, cost: &Resu
         total = total.wrapping_add(cost.wrapping_sub(paid));
     }
     Ok(total)
+}
+
+fn unknown_army(army: u64) -> String {
+    format!("army {army} is missing from the armies at this hour")
 }
 
 fn save_label(localisation: &Localisation, experience: &Result<i64, String>, command_power: &Result<i64, String>) -> Result<String, String> {
