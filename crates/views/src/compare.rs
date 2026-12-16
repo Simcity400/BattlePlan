@@ -171,7 +171,9 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
             if let Some(max) = scale {
                 figure = figure.bar(Value::known(Fixed::from_f64(m.approx_f64().abs() / max).unwrap_or(Fixed::ZERO)));
             }
-            figure = figure.marked(if best { Tone::Accent } else { Tone::Grey });
+            if stat.higher.is_some() {
+                figure = figure.marked(if best { Tone::Accent } else { Tone::Grey });
+            }
             if best {
                 figure = figure.strong();
             }
@@ -330,6 +332,9 @@ mod tests {
         let equal = [v(95_000), v(95_000)];
         assert!(row_facts(&equal, Some(true)).equal);
         assert_eq!(row_facts(&equal, Some(true)).best, [false, false], "when all agree there is no best");
+        let marks = |higher: Option<bool>| figures(&Stat { higher, ..stat("speed") }, &[v(100_000), v(200_000)], &[0, 1], &[None, None]).0.into_iter().map(|f| f.mark).collect::<Vec<_>>();
+        assert_eq!(marks(Some(true)), [Some(Tone::Grey), Some(Tone::Accent)], "with a direction the best bar leads in the accent and the rest stand back");
+        assert_eq!(marks(None), [None, None], "with no direction no bar stands back: each is drawn as the table's own bar, not a grey placeholder");
     }
 
     #[test]

@@ -112,7 +112,7 @@ impl Choices {
     }
 
     pub fn names(&self, model: &TableModel, column: usize) -> bool {
-        self.column(&model.columns()[column].key).names.unwrap_or(model.look(column).names)
+        self.column(&model.columns()[column].key).names.unwrap_or(model.look(column).names || (self.opened && model.look(column).kind == Kind::Flags))
     }
 
     pub fn named(model: &TableModel, column: usize) -> bool {

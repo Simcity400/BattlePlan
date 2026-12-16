@@ -652,6 +652,7 @@ pub struct Lines {
     point: Option<widget_data::drill::Sibling>,
     band: Option<PartBand>,
     breakdown: Option<Arc<Breakdown>>,
+    owner_paint: Option<fn(u64) -> Paint>,
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
@@ -756,7 +757,12 @@ impl Lines {
             point: None,
             band: None,
             breakdown: None,
+            owner_paint: None,
         }
+    }
+
+    pub fn painted_by(self, paint: fn(u64) -> Paint) -> Lines {
+        Lines { owner_paint: Some(paint), ..self }
     }
 
     pub fn choosing(self, keys: &[Arc<str>]) -> Lines {
@@ -945,7 +951,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -969,7 +975,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -1341,6 +1347,7 @@ impl Lines {
                         return (name, paint, None, Role::Part);
                     }
                     let (name, paint, art) = self.labels.who(self.owner(key));
+                    let paint = paint.or_else(|| self.owner_paint.map(|of| of(self.owner(key))));
                     return match self.drawn_part(split(key).1).filter(|_| matches!(self.keys, Keys::Ranked { .. } | Keys::Paired { .. })) {
                         Some((role, label)) => (joined(name, label.as_deref()), paint, art, role),
                         None => (name, paint, art, Role::Primary),

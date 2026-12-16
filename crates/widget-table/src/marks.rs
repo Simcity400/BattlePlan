@@ -50,6 +50,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
         Mark::Sector { centre, radius, angles, colour } => out.b.sector(key, *centre, (0.0, *radius), *angles, 0.0, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
+        Mark::Sliding { origin, text, ink } => out.b.text(key, *origin, text, *ink),
         Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
     }
@@ -88,7 +89,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
         Mark::Sector { .. } => "sector",
-        Mark::Text { .. } => "text",
+        Mark::Text { .. } | Mark::Sliding { .. } => "text",
         Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
     }

@@ -425,6 +425,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     let b0_tf = butterfly_fn(&top_follow_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_tf), vec!["KRR#0", "MNN#1"]);
     assert_eq!(b0_tf.spec.0.followed, Some(RowKey::from("MNN#1")));
+    assert_eq!(b0_tf.spec.0.top, Some(1), "the widget draws the Top, so an expanded plate can show more");
     assert_eq!(widget_data::frame::said(&b0_tf.spec.0.foot), "Top 1 By Losses \u{b7} Aircraft");
 
     let only_absent_opts = butterfly

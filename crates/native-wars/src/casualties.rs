@@ -229,22 +229,6 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         nothing = keep_places(&mut selected, widget_data::body::NOTHING_RANKED, |e| followed_key.as_ref() == Some(&e.key), |e| Place::of(e.shown(butterfly)));
     }
 
-    if chosen.is_empty()
-        && let Some(limit) = options.count(TOP.name).map(|n| n as usize)
-        && limit > 0
-        && limit < selected.len()
-    {
-        let extra = followed_key
-            .as_ref()
-            .and_then(|key| selected.iter().position(|e| &e.key == key))
-            .filter(|&pos| pos >= limit)
-            .map(|pos| selected.remove(pos));
-        selected.truncate(limit);
-        if let Some(entry) = extra {
-            selected.push(entry);
-        }
-    }
-
     let bases: Vec<String> = selected.iter().map(|e| base_name_str(&e.base_name, &e.key)).collect();
     let dates: Vec<Option<String>> = selected.iter().map(|e| e.last_hour.map(format_day)).collect();
     let ordinals: Vec<String> = (1..=selected.len()).map(|n| n.to_string()).collect();
@@ -259,7 +243,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         }
         b.ordered_by(Head::Right);
         match options.count(TOP.name).filter(|_| chosen.is_empty()) {
-            Some(n) => b.counted_of(n, n).foot([widget_models::bars::top_by(n, DEALT.label)]),
+            Some(n) => b.top(n).foot([widget_models::bars::top_by(n, DEALT.label)]),
             None => b.foot([widget_models::bars::chosen_by(DEALT.label)]),
         };
         b
@@ -301,7 +285,11 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         let country_tag = entry.tag.as_deref().unwrap_or_else(|| entry.key.as_str());
         row.country(country_tag.split_once('#').map_or(country_tag, |(base, _)| base));
     }
-    b.build().map_err(views::not_built)
+    let mut model = b.finish().map_err(views::not_built)?;
+    if !butterfly {
+        model.spec.0.top = options.count(TOP.name).filter(|&n| n > 0 && chosen.is_empty());
+    }
+    widget_data::model::Valid::new(model).map_err(|refused| views::not_built(widget_models::bars::BuildError::Refused(refused)))
 }
 
 fn project_butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {

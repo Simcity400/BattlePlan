@@ -1942,6 +1942,9 @@ fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not
     let crowded = crowded.build().unwrap().into_model();
     let small = draw(&kit, &crowded, None, &ChartState::default(), 500.0, 200.0);
     assert!(small.layout.labels.iter().any(|e| e.key.as_str() == "LIVE"), "when labels must give way, a series read at the hour keeps its label before ones with nothing to say: {:?}", small.layout.labels.iter().map(|e| e.key.as_str()).collect::<Vec<_>>());
+    let page = draw(&kit, &crowded, None, &ChartState::default(), 1600.0, 800.0);
+    let named: Vec<&str> = page.layout.legend.as_ref().map(|(_, entries, _)| entries.iter().filter_map(|e| e.id.as_deref()).collect()).unwrap_or_default();
+    assert!(page.layout.label_more.is_none() && named.contains(&"GONE00") && named.contains(&"LIVE"), "on a page, lines that end before the chart's edge are named in a legend rather than folded into +N More: {named:?}");
 }
 
 #[test]

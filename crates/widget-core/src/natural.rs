@@ -7,10 +7,12 @@ pub struct Natural {
     pub grows: bool,
     pub aspect: Option<f32>,
     pub every: Option<f32>,
+    pub stretches: bool,
+    pub scrolls: bool,
 }
 
 impl Natural {
-    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None };
+    pub const FILLS: Natural = Natural { width: None, height: None, grows: false, aspect: None, every: None, stretches: false, scrolls: false };
 
     pub fn size(width: f32, height: f32) -> Self {
         Self { width: Some(width), height: Some(height), ..Self::FILLS }
@@ -30,6 +32,14 @@ impl Natural {
 
     pub fn growing(self, grows: bool) -> Self {
         Self { grows, ..self }
+    }
+
+    pub fn scrolling(self, scrolls: bool) -> Self {
+        Self { scrolls, ..self }
+    }
+
+    pub fn stretching(self, stretches: bool) -> Self {
+        Self { stretches, ..self }
     }
 
     pub fn every(self, every: Option<f32>) -> Self {
@@ -53,7 +63,7 @@ impl Natural {
 }
 
 pub fn column(frame: &FrameStyle, width: f32, natural: Option<Natural>) -> Option<f32> {
-    (width > frame.column_max_width && natural.is_some_and(|n| n.width.is_some())).then_some(frame.column_max_width)
+    (width > frame.column_max_width && natural.is_some_and(|n| n.width.is_some() && !n.stretches)).then_some(frame.column_max_width)
 }
 
 pub fn wide(frame: &FrameStyle, width: f32) -> bool {
@@ -113,11 +123,18 @@ pub struct Details {
     pub width: f32,
     pub least: (f32, f32),
     pub lines: usize,
+    pub wants: f32,
 }
 
 impl Details {
     pub fn of(details: &scene_style::DetailsStyle) -> Self {
-        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height), lines: usize::try_from(details.pane_least_lines_count).unwrap_or(usize::MAX) }
+        let lines = usize::try_from(details.pane_least_lines_count).unwrap_or(usize::MAX);
+        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height), lines, wants: details.pane_least_height }
+    }
+
+    pub fn reading(self, lines: usize) -> Self {
+        let line = self.least.1 / self.lines.max(1) as f32;
+        Self { wants: (line * lines as f32).ceil().max(self.least.1), ..self }
     }
 
     pub fn holds(self, lines: usize) -> bool {
@@ -130,7 +147,7 @@ impl Details {
             return (whole.width() - self.width - gap >= self.width).then_some(Reserve::Beside(self.width));
         }
         let beside = natural.width.map(|need| (whole.width() - need - gap).floor()).filter(|&spare| spare >= least_w);
-        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h);
+        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h.max(self.wants));
         beside.map(Reserve::Beside).or_else(|| below.map(Reserve::Below))
     }
 }
@@ -141,13 +158,14 @@ pub struct Grow {
     pub list: f32,
     pub chart: f32,
     pub step: f32,
+    pub shared: f32,
 }
 
 impl Grow {
-    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0 };
+    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0, shared: 1.0 };
 
     pub fn of(frame: &FrameStyle) -> Self {
-        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio }
+        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio, shared: frame.grow_type_ratio }
     }
 
     pub fn by(self, natural: Natural, (width, height): (f32, f32)) -> f32 {
@@ -157,8 +175,10 @@ impl Grow {
             self.chart
         } else {
             let down = fit(if natural.grows { natural.every } else { natural.height }, height);
-            let most = if natural.grows { self.list } else { self.most };
-            if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) }
+            let cut = natural.grows && !(natural.every.is_some() && down >= 1.0);
+            let most = if cut { self.list } else { self.most };
+            let fitted = if down >= 1.0 { across.min(down).min(most) } else { across.min(self.list) };
+            if natural.scrolls { fitted.max(across.min(self.list)) } else { fitted }
         };
         let step = if self.step > 0.0 { self.step } else { 1.0 };
         if grown.is_finite() { ((grown / step + f32::EPSILON.sqrt()).floor() * step).max(1.0) } else { 1.0 }
@@ -218,16 +238,30 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let (width, height) = room.area;
     let Some(natural) = natural else { return Plate::Whole };
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
-    let natural = natural.at(room.grow.by(natural, (whole.width(), whole.height())));
-    let lent = || room.lends.then(|| Reserve::for_companion(whole, natural, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
+    let grow = room.grow.by(natural, (whole.width(), whole.height()));
+    let shared = natural.at(grow.min(room.grow.shared.max(1.0)));
+    let base = natural;
+    let natural = natural.at(grow);
+    let lent = || room.lends.then(|| Reserve::for_companion(whole, shared, (room.gap, room.companion), room.aspect)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
     let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
     let docked = || {
         let details = room.details?;
-        let reserve = details.room(whole, natural, room.gap)?;
-        let read = natural.width.filter(|_| matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
+        let step = room.grow.step.max(f32::EPSILON);
+        let mut g = grow.min(room.grow.shared.max(1.0));
+        let (reserve, shared) = loop {
+            let at = base.at(g);
+            if let Some(reserve) = details.room(whole, at, room.gap) {
+                break (reserve, at);
+            }
+            if g <= 1.0 {
+                return None;
+            }
+            g = (g - step).max(1.0);
+        };
+        let read = shared.width.filter(|_| !natural.stretches && matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
         Some(read.map_or(Plate::Pane(reserve, Pane::Details), |column| Plate::Read(column, details.width)))
     };
-    let column = || natural.width.map(centred).filter(|&column| column < width).map(Plate::Column);
+    let column = || natural.width.filter(|_| !natural.stretches).map(centred).filter(|&column| column < width).map(Plate::Column);
     lent().or_else(docked).or_else(column).unwrap_or(Plate::Whole)
 }
 
@@ -261,7 +295,7 @@ mod tests {
 
     #[test]
     fn expanded_content_grows_to_fill_its_room_up_to_a_ceiling() {
-        let grow = Grow { most: 1.5, list: 1.3, chart: 1.2, step: 0.05 };
+        let grow = Grow { most: 1.5, list: 1.3, chart: 1.2, step: 0.05, shared: 1.5 };
         let room = (1600.0, 800.0);
         let by = |natural: Natural| (grow.by(natural, room) * 100.0).round() / 100.0;
         assert_eq!(by(Natural::size(1000.0, 200.0)), 1.5, "a short block grows to the ceiling, never past it");
@@ -271,7 +305,9 @@ mod tests {
         assert_eq!(by(Natural::size(600.0, 2400.0)), 1.3, "a list that scrolls anyway grows by its width, to the list ceiling");
         assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(3000.0))), 1.3, "a Top that cannot show every row grows only to the list ceiling");
         assert_eq!(by(Natural::size(600.0, 300.0).growing(true).every(Some(700.0))), 1.1, "a Top whose every row fits grows until they meet the room");
-        assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.3, "and never past the list ceiling, so a ranked list keeps room for its rows and its pane");
+        assert_eq!(by(Natural::size(600.0, 200.0).growing(true).every(Some(300.0))), 1.5, "a list that shows every row has no more rows to trade for size, so it grows like any short block; a plate shared with a pane holds it to the shared ceiling instead");
+        assert_eq!(by(Natural::size(600.0, 790.0).scrolling(true)), 1.3, "a list that already fills the height grows to the list ceiling and scrolls, rather than staying tile-sized beside its siblings");
+        assert_eq!(by(Natural::size(600.0, 790.0)), 1.0, "content that cannot scroll keeps to the room it fits");
         assert_eq!(by(Natural::chart(0.66)), 1.2, "a chart that fills is lifted by the chart ratio");
         assert_eq!(Grow::NONE.by(Natural::size(100.0, 100.0), room), 1.0, "no grow leaves everything at its size");
     }
@@ -289,7 +325,7 @@ mod tests {
 
     #[test]
     fn an_expanded_plate_is_the_whole_area_and_its_room_goes_to_a_companion_then_a_reading_then_a_centred_column() {
-        let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3 };
+        let details = Details { width: 360.0, least: (280.0, 140.0), lines: 3, wants: 140.0 };
         let room = Room { area: (1600.0, 880.0), column_least: 560.0, aspect: 0.66, lends: false, details: None, gap: 12.0, companion: 1.0 / 3.0, grow: Grow::NONE };
         let chrome = (24.0, 80.0);
         let at = |natural: Option<Natural>, room: Room| plate(natural, chrome, room);
@@ -312,5 +348,8 @@ mod tests {
         assert_eq!(at(Some(Natural::size(1400.0, 700.0).growing(true)), own), Plate::Column(1424.0), "content that leaves no room for a reading is centred");
         assert_eq!(at(None, own), Plate::Whole, "a body that says nothing has no reading");
         assert!(details.holds(3) && !details.holds(2), "a reading of fewer than three lines docks nothing, so the room goes to the content");
+        let grown = Room { details: Some(details.reading(9)), grow: Grow { most: 2.4, list: 1.4, chart: 1.3, step: 0.05, shared: 2.0 }, ..room };
+        let Some(Plate::Pane(Reserve::Below(spare), Pane::Details)) = Some(at(Some(Natural::tall(280.0)), grown)) else { panic!("a long reading docks below: {:?}", at(Some(Natural::tall(280.0)), grown)) };
+        assert!(spare >= details.reading(9).wants, "a reading of nine lines keeps room for all nine, the content growing less to give it: {spare}");
     }
 }

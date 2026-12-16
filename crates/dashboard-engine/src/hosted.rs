@@ -171,6 +171,12 @@ pub trait Hosted: Send {
 
     fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
 
+    fn grown(&self) -> f32 {
+        1.0
+    }
+
+    fn follow_grow(&mut self, _grow: Option<f32>) {}
+
     fn says_nothing(&self) -> bool {
         false
     }

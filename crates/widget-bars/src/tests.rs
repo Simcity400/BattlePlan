@@ -254,16 +254,21 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     assert_eq!(l.heads[1].swatch.map(|(_, c)| c), Some(SWATCH_LEFT.resolve(cx.tokens)), "each side's head carries its colour");
     let foot = crate::layout::foot(&m);
     assert_eq!(foot.scope.map(|s| s.text()).as_deref(), Some("Top 10 By Industry Received"), "the ranking basis goes to the frame's foot; the side heads already name the unit");
-    let x_of = |key: &str, said: &str| {
-        l.placed(&RowKey::from(key)).unwrap().marks.iter().find_map(|m| match m {
-            Mark::Text { origin, text, .. } if glyph_string(text) == said => Some((origin.from.x, origin.from.x + text.width)),
+    let on_axis = |key: &str, said: &str| {
+        let marks = &l.placed(&RowKey::from(key)).unwrap().marks;
+        let (axis, at) = marks.iter().find_map(|m| match m {
+            Mark::Text { axis: Some(axis), origin, text, .. } if glyph_string(text) == said => Some((*axis, origin.from.x)),
             _ => None,
-        })
+        })?;
+        let tip = marks.iter().find_map(|m| match m {
+            Mark::Bar { axis: on, rect, .. } if *on == axis => Some(rect.from.x1),
+            _ => None,
+        });
+        Some((axis, at, tip))
     };
-    assert!(x_of("ITA", "1,166").is_some_and(|(x, _)| x < l.geo.plot_left), "the left value sits outside the left bars: {:?}", texts(l, "ITA"));
-    assert!(x_of("ITA", "400").is_some_and(|(x, _)| x > l.geo.plot_right), "the right value sits outside the right bars");
-    let (Some((_, a)), Some((_, b))) = (x_of("ITA", "400"), x_of("ETH", "0")) else { panic!("right values drawn") };
-    assert!((a - b).abs() < 1.0, "values sit in a column whose digits line up at the right, not at their bar's end: {a} {b}");
+    assert!(matches!(on_axis("ITA", "1,166"), Some((0, at, Some(tip))) if (at - tip).abs() < 1e-3), "the left value rides its bar's tip: {:?}", on_axis("ITA", "1,166"));
+    assert!(matches!(on_axis("ITA", "400"), Some((1, at, Some(tip))) if (at - tip).abs() < 1e-3), "a short right bar's value rides its tip, not a far column");
+    assert!(matches!(on_axis("ETH", "0"), Some((_, at, None)) if at == 0.0), "a zero sits at the centre line, where its bar would start");
     let mut b = BarsBuilder::butterfly(5, "Industry Received", "Industry Sent", Format::Decimal1);
     b.name_header("Country").ratio(RatioTone::Neutral, 2);
     b.sides_row("ITA", who("Italy", 2), known(1166), known(400));
@@ -396,7 +401,10 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
         }
         for key in ["DEI", "WIDE", "ZERO", "UNDIVIDED"] {
             let spans: Vec<(String, f32, f32)> = l.placed(&RowKey::from(key)).unwrap().marks.iter().filter_map(|m| match m {
-                Mark::Text { origin, text, .. } => Some((glyph_string(text), origin.from.x, origin.from.x + text.width)),
+                Mark::Text { axis, origin, text, .. } => {
+                    let x = axis.map_or(origin.from.x, |a| l.axes[a].px(origin.from.x) + text.glyphs.first().map_or(0.0, |g| g.x as f32));
+                    Some((glyph_string(text), x, x + text.width))
+                }
                 _ => None,
             }).collect();
             let value = spans.iter().filter(|s| s.1 > l.geo.centre).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
@@ -680,6 +688,10 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     });
     let l = layout_of(&kit, &counted, None, 640.0, 300.0);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (132.0, 65.0), "as counts each bar is as long as its total");
+    let total = |l: &BarsLayout| l.visible[0].marks.iter().find_map(|m| match m { Mark::Text { axis, origin, text, .. } if glyph_string(text) == "132" => Some((*axis, origin.from.x)), _ => None });
+    assert!(matches!(total(&l), Some((None, _))), "a tile keeps each total in its column at the right: {:?}", total(&l));
+    let open = Bars::layout(&counted, None, &BarsState { expanded: true, ..BarsState::default() }, canvas(&kit, 1600.0, 300.0), &kit.cx());
+    assert_eq!(total(&open), Some((Some(0), 132.0)), "expanded, each total rides its bar's tip instead of sitting a plate's width from a short bar");
     assert!(!texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "labels on bars are off");
     assert_eq!(crate::layout::foot(&counted).scope.map(|s| s.text()).as_deref(), Some("Battalions"), "counts without a whole name their unit in the foot");
     let shared = model(&|b| {

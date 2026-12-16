@@ -463,7 +463,8 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
         .collect();
     by_dealt.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let expected: Vec<String> = by_dealt.into_iter().take(3).map(|(_, k)| k).collect();
-    assert_eq!(keys(&model.rows), expected, "the countries that dealt the most casualties first, as the footer says");
+    assert_eq!(keys(&model.rows)[..3], expected[..], "the countries that dealt the most casualties first, as the footer says");
+    assert!(model.spec.0.top == Some(3) && keys(&model.rows).len() > 3, "the model holds every ranked country and the widget draws its Top, or more where an expanded plate has room");
     assert_eq!((model.spec.0.order, widget_data::frame::said(&model.spec.0.foot).as_str(), model.spec.0.ratio), (Some(widget_models::bars::Head::Right), "Top 3 By Casualties Dealt", Some((widget_models::bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
     let (left, right) = (model.rows.column(widget_models::bars::col::LEFT).unwrap(), model.rows.column(widget_models::bars::col::RIGHT).unwrap());
     assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(0, 10))), "casualties taken on the left");
@@ -546,6 +547,8 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     let fresh = State::new(fresh_table);
     let b_fresh = butterfly(&top(&crate::casualties::BUTTERFLY), &fresh, &dataset::rows::population(&fresh), &empty_beside, 10).unwrap();
     assert_eq!(keys(&b_fresh.rows), ["KAA#0", "KBB#1"], "when every country's recorded total is zero, as just after a load, the top list shows those zeros instead of nothing");
+    let r_fresh = race(&top(&crate::casualties::RACE), &fresh, &dataset::rows::population(&fresh), &empty_beside, 10).unwrap();
+    assert!(r_fresh.spec.0.empty.is_none() && keys(&r_fresh.rows).len() == 2 && r_fresh.spec.0.top == Some(3), "and so does the race, its Top kept for the widget to draw: {:?}", keys(&r_fresh.rows));
     assert_eq!(keys(&r_rank.rows), ["KBB#1", "KCC#2", "KAA#0"], "race ranks by taken (500 > 300 > 100)");
     let unknown = |view: &'static View| view.options([("includeUnknown".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();

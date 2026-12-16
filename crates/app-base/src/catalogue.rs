@@ -766,13 +766,12 @@ fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View,
     if own.is_none_or(|own| own.kind != pane.kind) {
         return pane.title.to_owned();
     }
-    let title = widget.title.clone().unwrap_or_else(|| pane.title.to_owned());
     if !spans_time(pane.program) {
-        return format!("{title} \u{b7} {}", view_label(pane));
+        return view_label(pane).to_owned();
     }
     match measure_label(&view_ref(pane), options) {
-        Some(measure) => format!("{title} Over Time \u{b7} {measure}"),
-        None => format!("{title} Over Time"),
+        Some(measure) => format!("Over Time \u{b7} {measure}"),
+        None => "Over Time".to_owned(),
     }
 }
 
@@ -795,6 +794,7 @@ pub fn lent(catalogue: &Catalogue, widget: &app_state::layout::Placement, shown:
         lent.options.insert(views::common::COUNTRIES.name.to_owned(), OptionValue::Countries(vec![tag]));
     }
     lent.countries = widget.countries.clone();
+    lent.zoom = widget.zoom;
     lent.reads = widget.reads;
     lent.title = find(&view).map(|pane| pane_title(widget, pane, &lent.options));
     Some(lent)
@@ -993,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lent_pane_is_headed_by_what_it_shows_never_its_bare_view_label() {
+    fn a_lent_pane_is_a_section_of_its_widget_named_by_what_it_adds() {
         use app_state::layout::{OptionValue, PlacementId, ViewRef};
         let catalogue = super::build();
         let head = |kind: &str, view: &str, options: &[(&str, &str)]| {
@@ -1004,9 +1004,9 @@ mod tests {
             }
             super::lent(&catalogue, &widget, &shown, None, PlacementId(2)).and_then(|lent| lent.title)
         };
-        assert_eq!(head("army-size", "race", &[]).as_deref(), Some("Army Size Over Time \u{b7} Fielded Manpower"), "an over-time pane names its measure");
-        assert_eq!(head("faction-strength", "lines", &[]).as_deref(), Some("Faction Strength \u{b7} Race"), "a pane at the hour names the widget and its view");
-        assert_eq!(head("dockyard-spending", "parts", &[]).as_deref(), Some("Dockyard Spending Over Time"));
+        assert_eq!(head("army-size", "race", &[]).as_deref(), Some("Over Time \u{b7} Fielded Manpower"), "an over-time pane is a section of its widget, named by what it adds and its measure, never the widget's title again");
+        assert_eq!(head("faction-strength", "lines", &[]).as_deref(), Some("Race"), "a pane at the hour names its view");
+        assert_eq!(head("dockyard-spending", "parts", &[]).as_deref(), Some("Over Time"));
         assert_eq!(head("campaign-clock", "default", &[]).as_deref(), Some("Pauses & Speed"), "a partner of another kind keeps its own title");
     }
 

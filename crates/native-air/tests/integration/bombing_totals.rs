@@ -208,6 +208,7 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
     let m0_tf = project(&top_follow, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&m0_tf), vec!["MNN#1", "KRR#0"]);
     assert_eq!(m0_tf.spec.0.followed, Some(RowKey::from("KRR#0")));
+    assert_eq!((m0_tf.spec.0.top, m0_tf.spec.0.counted), (Some(1), None), "the widget draws the Top from every ranked row, so an expanded plate can show more");
 
     let only_absent = view
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])

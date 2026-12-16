@@ -71,14 +71,14 @@ impl Family for Timeline {
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, id.as_str()));
                 }
                 ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
-                    toggle(model, &mut next, &lane);
+                    toggle(model, layout.every, &mut next, &lane);
                 }
                 ListEvent::Activate(target @ (TimelineTarget::Lane(_) | TimelineTarget::Run(..))) => {
                     let lane = target.lane();
                     if let Some((endpoint, subject)) = model.lanes.row(lane).and_then(detail_of).filter(|(endpoint, _)| cx.offers(endpoint)) {
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(endpoint, subject)));
                     } else if matches!(target, TimelineTarget::Lane(_)) {
-                        toggle(model, &mut next, lane);
+                        toggle(model, layout.every, &mut next, lane);
                     }
                 }
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
@@ -113,9 +113,17 @@ impl Family for Timeline {
         Some(&mut state.list.scroll)
     }
 
+    fn expanded(state: &mut TimelineState, on: bool) -> bool {
+        if !on {
+            state.shut.clear();
+        }
+        std::mem::replace(&mut state.expanded, on) != on
+    }
+
     fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {
         let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
-        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref(), layout.room), flipped, legend_open: state.legend_open }
+        let shut = state.shut.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
+        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref(), layout.room), flipped, legend_open: state.legend_open, expanded: state.expanded, shut }
     }
 
     fn says_nothing(_: &TimelineModel, layout: &TimelineLayout) -> bool {
@@ -178,15 +186,16 @@ fn stepped(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState
     }
 }
 
-fn toggle(model: &TimelineModel, state: &mut TimelineState, lane: &widget_core::model::RowKey) {
+fn toggle(model: &TimelineModel, every: bool, state: &mut TimelineState, lane: &widget_core::model::RowKey) {
     if !model.lanes.row(lane).is_some_and(|r| opens_of(r).is_some()) {
         return;
     }
-    match state.flipped.iter().position(|k| k == lane) {
+    let keys = if every { &mut state.shut } else { &mut state.flipped };
+    match keys.iter().position(|k| k == lane) {
         Some(i) => {
-            state.flipped.remove(i);
+            keys.remove(i);
         }
-        None => state.flipped.push(lane.clone()),
+        None => keys.push(lane.clone()),
     }
 }
 
