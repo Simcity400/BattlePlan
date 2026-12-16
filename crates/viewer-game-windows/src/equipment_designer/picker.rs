@@ -402,7 +402,7 @@ impl Picking<'_> {
             };
             let cost = match entry {
                 Entry::Remove => recorded.and_then(|_| self.experience(&slot, None)),
-                Entry::Module(module) if blocked.is_none() && recorded != Some(module.as_str()) => self.experience(&slot, Some(module)),
+                Entry::Module(module) if recorded != Some(module.as_str()) => self.experience(&slot, Some(module)),
                 Entry::Module(_) | Entry::Category(_) => None,
             };
             let cost = match cost {
@@ -410,7 +410,7 @@ impl Picking<'_> {
                     costless.insert(why);
                     None
                 }
-                known => known.and_then(Result::ok),
+                known => known.and_then(Result::ok).filter(|_| blocked.is_none()),
             };
             let layout = layout_window(template, resources, viewport, |instance| {
                 match validity {
