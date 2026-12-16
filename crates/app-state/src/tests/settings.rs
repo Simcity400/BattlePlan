@@ -55,6 +55,12 @@ fn a_settings_document_holding_dropped_appearance_fields_restores_without_them()
     let before = text.replacen(",\"expanded_align\":\"TopCentre\"", "", 1);
     assert_ne!(before, text);
     assert_eq!(serde_json::from_str::<crate::document::Stored<Settings>>(&before).unwrap().0.appearance.expanded_align, crate::settings::ExpandedAlign::TopCentre, "a file saved before the alignment choice expands widgets top centre");
+    let unsaturated = text.replacen(",\"colour_saturation\":120", "", 1);
+    assert_ne!(unsaturated, text);
+    assert_eq!(serde_json::from_str::<crate::document::Stored<Settings>>(&unsaturated).unwrap().0.appearance.colour_saturation, 120, "a file saved before the saturation slider opens at the default 120%");
+    let mut intense = value;
+    intense.appearance.colour_saturation = 201;
+    assert!(crate::document::Document::check(&intense).is_err(), "a saturation past the slider's range is refused");
 }
 
 #[test]

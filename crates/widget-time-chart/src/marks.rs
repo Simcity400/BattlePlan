@@ -346,7 +346,7 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
         let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
         out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));
-        out.b.band(key.child(i), s.bar, edges, &BandStyle::grained(p.colour.with_alpha(p.opacity * faded)));
+        out.b.band(key.child(i), s.bar, edges, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
         out.b.select_slot(bars);
     }
 }
@@ -1020,7 +1020,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             Some((p, _)) => {
                 lone = None;
                 if let Some(fill) = area {
-                    out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { first }, bottom: 0.0 }, &AreaPaint::Grained(fill));
+                    out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
                 }
                 if run.is_some_and(|r| r.2 != ink) {
                     flush(out, &mut run, line, gk, &mut n, o);
@@ -1533,7 +1533,7 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, (slots, orig
             let fill = line.colour.with_alpha(st.stack_fill_opacity * line.opacity);
             for &(x0, x1, e) in bands {
                 match edges {
-                    false => out.b.band(next(lk, &mut n), (x0, x1), e, &BandStyle::grained(fill).tiled()),
+                    false => out.b.band(next(lk, &mut n), (x0, x1), e, &BandStyle::solid(fill).tiled()),
                     true => out.b.line(next(lk, &mut n), (Point::new(x0, e.a0), Point::new(x1, e.b0)), st.stack_edge, separator.with_alpha(line.opacity)),
                 }
             }

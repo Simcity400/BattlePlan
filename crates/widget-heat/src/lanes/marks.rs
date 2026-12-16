@@ -188,14 +188,14 @@ fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l
             out.b.rect(key, rect, &legend::shade(crate::scale::Ramp::Status, *at, cx).radius(radius).corners(corners));
         }
         TileLook::Ramp { t: at } => {
-            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).grained().radius(radius).corners(corners));
+            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
         }
         TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
         TileLook::Missing => {
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
             legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
         }
-        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).grained().radius(radius).corners(corners)),
+        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
         TileLook::Track | TileLook::Nothing => {}
     }
 }

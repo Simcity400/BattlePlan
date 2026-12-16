@@ -88,7 +88,6 @@ pub mod flag {
     pub const TWO_STATE: u8 = 1;
     pub const GRADIENT: u8 = 2;
     pub const GRADIENT_HORIZONTAL: u8 = 4;
-    pub const GRAIN: u8 = GRADIENT_HORIZONTAL;
     pub const RAMP: u8 = 8;
     pub const SQUARE_TOP_LEFT: u8 = 16;
     pub const SQUARE_TOP_RIGHT: u8 = 32;

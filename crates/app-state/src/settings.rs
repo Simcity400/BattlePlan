@@ -64,6 +64,18 @@ pub struct Appearance {
     pub country_colours: CountryColours,
     #[serde(default)]
     pub expanded_align: ExpandedAlign,
+    #[serde(default = "colour_saturation")]
+    pub colour_saturation: u16,
+}
+
+fn colour_saturation() -> u16 {
+    120
+}
+
+impl Appearance {
+    pub fn saturation(&self) -> f32 {
+        f32::from(self.colour_saturation) / 100.0
+    }
 }
 
 fn smooth_numbers() -> bool {
@@ -653,6 +665,7 @@ impl Default for Settings {
                 frame_rate: FrameRate::Sixty,
                 country_colours: CountryColours::default(),
                 expanded_align: ExpandedAlign::default(),
+                colour_saturation: colour_saturation(),
             },
             typography: Typography::default(),
             sidebar_icons: BTreeMap::new(),
@@ -698,6 +711,7 @@ pub fn fitted_scale(chosen: u16, room: [u32; 2]) -> u16 {
     INTERFACE_SCALES.into_iter().filter(|step| *step < chosen && interface_fits(*step, room)).max().unwrap_or(100)
 }
 pub const MAP_SCALE: Range = 50.0..=300.0;
+pub const COLOUR_SATURATION: Range = 50.0..=200.0;
 pub const FRAME_LIMIT: Range = 1.0..=1000.0;
 
 pub fn map_percent(scale: f32) -> u16 {
@@ -730,6 +744,7 @@ impl Document for Settings {
             return Err(Refusal::new("The sidebar is between 200 and 400 pixels wide."));
         }
         within(f32::from(self.map.interface_scale), INTERFACE_SCALE, "Interface scale")?;
+        within(f32::from(self.appearance.colour_saturation), COLOUR_SATURATION, "Colour saturation")?;
         if let Some(scale) = self.map.map_scale {
             within(f32::from(scale), MAP_SCALE, "Map interface scale")?;
         }
