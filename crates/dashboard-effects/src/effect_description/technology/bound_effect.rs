@@ -12,12 +12,10 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
     ) -> Result<String, String> {
         let catalog = self.technology_catalog()?;
+        self.withheld("technologies", token.as_bytes())?;
         let template = match database_index {
             Some(index) => Some(catalog.template(index, token.as_bytes())?.ok_or_else(|| format!("technology {token}: recorded template {index} is absent from the content"))?),
-            None => {
-                self.withheld("technologies", token.as_bytes())?;
-                catalog.get(token.as_bytes())?
-            }
+            None => catalog.get(token.as_bytes())?,
         };
         let Some(template) = template.cloned() else {
             return Ok(String::new());
@@ -129,6 +127,7 @@ impl Renderer<'_, '_, '_> {
                 .value
                 .scalar()
                 .ok_or("technology equipment reader is unsettled")?;
+            self.withheld("equipment", name)?;
             let Some(index) = catalog.equipment.get(name) else {
                 continue;
             };
@@ -201,6 +200,7 @@ impl Renderer<'_, '_, '_> {
                     .value
                     .scalar()
                     .ok_or("technology module unlock is not scalar")?;
+                self.withheld("equipment", operand)?;
                 if let Some(name) = catalog.equipment.module(operand)
                     && !modules
                         .iter()

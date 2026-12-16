@@ -233,7 +233,10 @@ impl Renderer<'_, '_, '_> {
                 .token(token)
                 .map_err(|why| why.to_string())?
                 .ok_or_else(|| format!("lexical tokens lacks equipment variable token {token}"))?;
-            return Ok(database.get(literal));
+            cached = database.get(literal);
+        }
+        if let Some(index) = cached {
+            self.withheld("equipment", &database.equipment[index].name)?;
         }
         Ok(cached)
     }

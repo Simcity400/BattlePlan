@@ -4359,12 +4359,20 @@ impl ResolvedLayers {
         None
     }
 
-    fn unproven_art(&self, path: &[u8]) -> Option<(usize, String)> {
+    pub fn unproven_answer(&self, path: &[u8]) -> Option<(usize, String)> {
         let reach = self.unproven_reach();
-        let (layer, why) = reach.path_layer(path)?;
+        let (layer, why) = reach.answer(path)?;
         let lower = path.to_ascii_lowercase();
-        let shadowed = self.layers[layer + 1..].iter().any(|above| !self.hides(above, &lower) && above.listed_keys().any(|listed| listed.eq_ignore_ascii_case(path)));
-        (!shadowed).then(|| (layer, format!("its art is withheld: {why}")))
+        let shadowed = self.layers[layer + 1..].iter().any(|above| {
+            !self.hides(above, &lower)
+                && (above.listed_keys().any(|listed| listed.eq_ignore_ascii_case(path))
+                    || above.replace_paths.iter().any(|root| replaced_by(&lower, &root.to_ascii_lowercase())))
+        });
+        (!shadowed).then(|| (layer, why.to_owned()))
+    }
+
+    fn unproven_art(&self, path: &[u8]) -> Option<(usize, String)> {
+        self.unproven_answer(path).map(|(layer, why)| (layer, format!("its art is withheld: {why}")))
     }
 
     pub fn art_file_source(&self, relative: &[u8]) -> io::Result<ArtFileSource> {
@@ -6773,7 +6781,14 @@ pub fn resolve_cancellable(
             game_dir: options.game_dir.clone(),
             user_dir: options.user_dir.clone(),
             cache_dir: options.cache_dir.clone(),
-            dlc_order: Some(identity.dlc.iter().map(|dlc| dlc.id.clone()).collect()),
+            dlc_order: Some(
+                identity
+                    .dlc
+                    .iter()
+                    .filter(|dlc| !identity.verification.loaded().is_some_and(|loaded| loaded.absent(true, &dlc.id)))
+                    .map(|dlc| dlc.id.clone())
+                    .collect(),
+            ),
         },
         Some(identity),
         cancelled,
@@ -7503,7 +7518,9 @@ fn gather_selected(
             }
         }
         let mut descriptors = if let Some(identity) = recorded {
-            recorded_dlc_paths(&game_dir, &identity.dlc)?
+            let loaded = identity.verification.loaded();
+            let mounted: Vec<Dlc> = identity.dlc.iter().filter(|dlc| !loaded.is_some_and(|loaded| loaded.absent(true, &dlc.id))).cloned().collect();
+            recorded_dlc_paths(&game_dir, &mounted)?
         } else {
             let mut paths = Vec::new();
             find_descriptors(&game_dir.join("dlc"), &mut paths)?;
@@ -7674,6 +7691,9 @@ fn gather_selected(
                 .unwrap_or_default()
                 .to_owned();
             let recorded_mod = recorded.map(|identity| &identity.mods[index]);
+            if recorded.zip(recorded_mod).is_some_and(|(identity, recorded)| identity.verification.loaded().is_some_and(|loaded| loaded.absent(false, &recorded.id))) {
+                continue;
+            }
             if let (Some(expected), Some(document), None) = (recorded_mod, &document, &reason)
                 && let Ok(found) = mod_id(document, Path::new(&descriptor))
                 && !same_mod_id(&found, &expected.id)

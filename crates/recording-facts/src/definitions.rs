@@ -1918,6 +1918,7 @@ pub(crate) const IDEAS_AND_CHARACTERS: &[&str] = &["common/ideas", "common/chara
 pub(crate) const CHARACTERS: &[&str] = &["common/characters"];
 pub(crate) const DECISIONS: &[&str] = &["common/decisions"];
 pub(crate) const FOCUSES: &[&str] = &["common/national_focus"];
+pub(crate) const CONTINUOUS_FOCUSES: &[&str] = &["common/continuous_focus"];
 pub(crate) const FACTIONS: &[&str] = &["common/factions"];
 pub(crate) const LEADERS: &[&str] = &["common/unit_leader"];
 pub(crate) const OPERATIONS: &[&str] = &["common/operations"];
@@ -1943,6 +1944,7 @@ pub(crate) const ON_ACTIONS: &[&str] = &["common/on_actions"];
 pub(crate) const DIVISION_NAMES: &[&str] = &["common/units/names_divisions"];
 pub(crate) const MEDALS: &[&str] = &["common/unit_medals"];
 pub(crate) const TECHNOLOGIES: &[&str] = &["common/technologies", "common/technology_tags", "interface"];
+pub(crate) const RESEARCH_FOLDERS: &[&str] = &["common/technology_tags"];
 pub(crate) const DOCTRINES: &[&str] = &["common/doctrines"];
 pub(crate) const SPECIAL_PROJECTS: &[&str] = &["common/special_projects"];
 pub(crate) const ABILITIES: &[&str] = &["common/abilities"];
@@ -1969,8 +1971,8 @@ impl Recorded {
 
     fn withheld_path(&self, path: &str) -> Result<(), String> {
         let Ok(layers) = Holder::layers(&*self.content) else { return Ok(()) };
-        match layers.unproven_reach().path(path.replace('\\', "/").as_bytes()) {
-            Some(why) => Err(format!("{path} is withheld: {why}")),
+        match layers.unproven_answer(path.replace('\\', "/").as_bytes()) {
+            Some((_, why)) => Err(format!("{path} is withheld: {why}")),
             None => Ok(()),
         }
     }
@@ -2310,7 +2312,7 @@ mod source {
         }
 
         fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
-            self.withheld_key(super::FOCUSES, token)?;
+            self.withheld_key(if continuous { super::CONTINUOUS_FOCUSES } else { super::FOCUSES }, token)?;
             self.decoded().focus_details(&*self.content, token, continuous, tag)
         }
 
@@ -2355,7 +2357,7 @@ mod source {
         }
 
         fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
-            self.withheld_whole(super::TECHNOLOGIES)?;
+            self.withheld_whole(super::RESEARCH_FOLDERS)?;
             self.decoded().research_folders(&*self.content)
         }
 

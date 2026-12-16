@@ -624,12 +624,16 @@ fn differing_mounts<'a>(
     }
     allocation::reserve(&mut differing.order, expected.len())?;
     let mut mods_below: Vec<&MountLayer> = allocation::vec(expected.len())?;
+    let mut above_a_mod = false;
     for &at in matched.iter().rev().flatten() {
         let Some(layer) = &layers[at] else { continue };
         differing.order.push(layer);
         match layer {
-            MountLayer::Mod(_) => mods_below.push(layer),
-            MountLayer::Dlc(_) if !mods_below.is_empty() => {
+            MountLayer::Mod(_) => {
+                above_a_mod = true;
+                mods_below.push(layer);
+            }
+            MountLayer::Dlc(_) if above_a_mod => {
                 let mut why = String::new();
                 add_reason(&mut why, format_args!("the game mounted it above mods, an order a recording keeps DLC below mods and cannot follow"))?;
                 allocation::reserve(&mut differing.unsettled, 1 + mods_below.len())?;
@@ -1319,6 +1323,32 @@ mod tests {
                 .unwrap_err()
                 .contains("not sampled")
         );
+    }
+
+    #[test]
+    fn every_dlc_the_game_mounted_above_a_mod_stays_unproven() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_b/b.dlc"]);
+        let observed = ["F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "C:/mods/base", "F:/game"];
+        roster.pass.mount_outcome = Outcome::Rows { len: observed.len() };
+        roster.pass.mounts = observed.iter().map(|path| text(path.as_bytes())).collect();
+        roster.pass.mods.resize_with(1, Default::default);
+        roster.pass.observation.mods = Outcome::Rows { len: 1 };
+        roster.pass.mods[0].descriptor = text(b"mod/base.mod");
+        roster.pass.mods[0].reported_active = true;
+        let mut value = identity(&["dlc_a", "dlc_b"]);
+        value.mods = vec![Mod { id: "base.mod".into(), display_name: "base.mod".into(), declared_version: String::new(), hash: [0; 32] }];
+        let expected = ["C:/mods/base", "F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "F:/game"].map(str::to_owned);
+        let layers = [
+            Some(MountLayer::Mod("base.mod".into())),
+            Some(MountLayer::Dlc("dlc_b".into())),
+            Some(MountLayer::Dlc("dlc_a".into())),
+            None,
+        ];
+        roster.verify(&mut value, &expected, &layers, &["base.mod".to_owned()], &[]).unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert_eq!(loaded.unproven.dlc, ["dlc_a", "dlc_b"], "each DLC above the mod crosses it: {reason}");
+        assert_eq!(loaded.unproven.mods, ["base.mod"]);
     }
 
     #[test]

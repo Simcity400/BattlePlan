@@ -498,7 +498,11 @@ fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_na
         ("common/decisions/base.txt", b"base_category = { base_decision = { } }"),
     ]);
     vanilla.role = LayerRole::Vanilla;
-    let mut utility = folder_of("utility", &root.join("utility"), &[("common/ideas/utility.txt", b"ideas = { country = { utility_idea = { } } }")]);
+    let mut utility = folder_of("utility", &root.join("utility"), &[
+        ("common/ideas/utility.txt", b"ideas = { country = { utility_idea = { } } }"),
+        ("common/continuous_focus/utility.txt", b"continuous_focus_palette = { focus = { id = utility_focus } }"),
+        ("interface/utility.gfx", b"spriteTypes = { spriteType = { name = \"GFX_utility\" } }"),
+    ]);
     utility.role = LayerRole::Mod;
     let mut identity = Identity {
         game_version: "synthetic".into(),
@@ -531,5 +535,9 @@ fn a_catalogue_entry_a_mod_the_game_did_not_prove_could_define_is_withheld_by_na
     assert!(untouched.as_ref().err().is_none_or(|why| !why.contains("Utility")), "a catalogue the mod does not touch stays: {untouched:?}");
     let base = facts.definitions.idea("base_idea");
     assert!(base.as_ref().err().is_none_or(|why| !why.contains("Utility")), "an entry the mod cannot define stays: {base:?}");
+    let refused = facts.definitions.focus_details("utility_focus", true, None).unwrap_err();
+    assert!(refused.contains("Utility"), "a continuous focus the mod defines is withheld from its own catalogue: {refused}");
+    let folders = facts.definitions.research_folders();
+    assert!(folders.as_ref().err().is_none_or(|why| !why.contains("Utility")), "interface sprites never withhold research folders: {folders:?}");
     let _ = std::fs::remove_dir_all(&root);
 }

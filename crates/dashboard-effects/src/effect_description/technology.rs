@@ -485,6 +485,7 @@ impl Renderer<'_, '_, '_> {
         let handle = (self.scoped_value(operand, scopes)? / 100_000) as u32;
         let rows = self.complete::<tables::TechnologyDefinitions>(TECHNOLOGY)?;
         let Some(row) = find(rows, |row| row.technology_handle == handle)? else { return Ok(None) };
+        self.withheld("technologies", &row.id)?;
         let template = catalog.template(row.database_index, &row.id)?.ok_or_else(|| {
             format!("technology {}: recorded template {} is absent from the content", String::from_utf8_lossy(&row.id), row.database_index)
         })?;

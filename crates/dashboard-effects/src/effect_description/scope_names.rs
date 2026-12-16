@@ -122,6 +122,7 @@ impl Renderer<'_, '_, '_> {
             self.context.text.recorded_language(),
             || {
                 let cached = self.context.text.content().effects()?;
+                self.withheld_whole("division name groups")?;
                 self.context
                     .content
                     .division_names

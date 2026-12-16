@@ -1092,6 +1092,7 @@ struct GameOrder {
     priority: Vec<usize>,
     absent: Vec<bool>,
     whole: Vec<bool>,
+    unproven: Vec<bool>,
 }
 
 fn game_order(planned: &[Planned<'_>], loaded: &replay_identity::Loaded) -> GameOrder {
@@ -1126,7 +1127,8 @@ fn game_order(planned: &[Planned<'_>], loaded: &replay_identity::Loaded) -> Game
     for (expected, &position) in expected.zip(&priority) {
         whole[position] |= expected != position;
     }
-    GameOrder { priority, absent, whole }
+    let unproven = planned.iter().map(|plan| band(plan).is_some_and(|dlc| loaded.unproven(dlc, &plan.layer.id))).collect();
+    GameOrder { priority, absent, whole, unproven }
 }
 
 fn visible_files(planned: &[Planned<'_>], order: &GameOrder, excluded: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
@@ -1166,6 +1168,9 @@ fn visible_files(planned: &[Planned<'_>], order: &GameOrder, excluded: impl Fn(u
                 }
             }
             kept.push(file_index);
+        }
+        if order.unproven[position] {
+            continue;
         }
         if is_archive {
             for (path, _) in &plan.files {
@@ -1624,7 +1629,7 @@ fn write_holding(
     }
     let unequipped = prefix(&head, &files, &chunks, &executable, &Err("they are being gathered".to_owned()), 1)?;
     let staged = Staged { prefix: unequipped, chunks: Arc::clone(&spool.file), length: spool.length };
-    let equipment = match gather_equipment(staged, identity, gather_equipment_section) {
+    let equipment = match gather_equipment(staged, identity, &source.loaded, gather_equipment_section) {
         Ok(gathered) => {
             if cancelled() {
                 return Err(stopped());
@@ -1711,9 +1716,19 @@ fn prefix(
 }
 
 fn gather_equipment(
-    staged: Staged, identity: &Identity,
+    staged: Staged, identity: &Identity, loaded: &replay_identity::Loaded,
     gather: impl FnOnce(&ResolvedLayers) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
+    let mut identity = identity.clone();
+    if *loaded != replay_identity::Loaded::default() {
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "the game loaded its content as its mounts show".to_owned(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: loaded.clone(),
+        };
+    }
+    let identity = &identity;
     let length = staged.prefix.len() as u64 + staged.length;
     let pack = Pack::open(Arc::new(staged), 0, length).map_err(|error| format!("the pack being written cannot be read back: {error}"))?;
     let tables = pack.tables().map_err(|why| format!("the equipment database needs the executable's tables: {why}"))?;
@@ -2572,6 +2587,8 @@ mod tests {
         let split = as_loaded(replay_identity::Loaded { unproven: mods(&["overhaul"]), ..Default::default() });
         let refused = split.layers.read("common/shared.txt").unwrap_err().to_string();
         assert!(refused.contains("did not prove"), "a mod no mount evidence settles withholds what it could override: {refused}");
+        let utility = split.layers.layers.iter().find(|layer| layer.id == "utility").unwrap();
+        assert!(utility.listed_keys().any(|path| path == b"common/shared.txt"), "the pack keeps what an unproven layer would hide, so playback can tell what it could touch");
         let _ = std::fs::remove_dir_all(&root);
     }
 

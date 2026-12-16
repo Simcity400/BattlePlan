@@ -4159,3 +4159,42 @@ fn a_local_copy_of_a_workshop_mod_leaves_the_workshop_item_its_id_names() {
     assert!(refused.contains("2777392649") && refused.contains("multiple installed descriptors"), "{refused}");
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_resolution_needs_nothing_from_layers_the_game_did_not_load() {
+    let root = std::env::temp_dir().join(format!("hoi4_absent_layers_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("game/hoi4.exe", "synthetic executable");
+    write("game/common/file.txt", "vanilla");
+    write("game/dlc/extra/extra.dlc", r#"name="Extra" path="dlc/extra""#);
+    write("game/dlc/extra/common/file.txt", "DLC");
+    write("user/settings.txt", "language=l_english");
+    write("user/mod/a.mod", r#"name="Added" path="layers/a""#);
+    write("user/layers/a/common/file.txt", "mod");
+    write("user/dlc_load.json", r#"{"enabled_mods":["mod/a.mod"],"disabled_dlcs":[]}"#);
+    let (game_dir, user_dir, cache_dir) = (root.join("game"), root.join("user"), root.join("cache"));
+    let mut identity = gather(&GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: cache_dir.clone(), dlc_order: None })
+        .unwrap()
+        .identity("build".into(), Sha256::digest(b"synthetic executable").into(), 20, "test".into(), [0; 32])
+        .unwrap();
+    assert_eq!((identity.dlc.len(), identity.mods.len()), (1, 1));
+    identity.verification = replay_identity::Verification::Partial {
+        reason: "the game loaded neither the DLC nor the mod".into(),
+        launcher: identity.roster(),
+        memory: identity.roster(),
+        loaded: replay_identity::Loaded { absent: identity.roster(), ..Default::default() },
+    };
+    identity.validate().unwrap();
+    fs::remove_dir_all(root.join("game/dlc/extra")).unwrap();
+    write("user/layers/a/common/file.txt", "mod, updated since");
+    let resolved = resolve(&identity, &ResolveOptions { game_dir, user_dir, cache_dir }).unwrap();
+    assert_eq!(resolved.layers.read("common/file.txt").unwrap(), b"vanilla", "the game's own value, without what it left out");
+    assert!(resolved.changed.is_empty(), "a layer the game did not load cannot have changed for the recording: {:?}", resolved.changed);
+    resolved.exact().unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}

@@ -1,6 +1,6 @@
 use std::io;
 
-use replay_data::identity::{Identity, Loaded, Verification, same_mod_id};
+use replay_data::identity::{Identity, Verification, WITHHELD_LAYER_HASH, same_mod_id};
 
 pub const WITHHELD: &str = "The game content this recording was made with could not be verified, so names and definitions read from it are withheld";
 
@@ -38,12 +38,11 @@ pub fn partly_withheld<'a>(recording: &'a Identity, sessions: impl IntoIterator<
     let mut names = Vec::new();
     let mut reasons = Vec::new();
     for identity in std::iter::once(recording).chain(sessions) {
-        let Verification::Partial { reason, loaded: Loaded { unproven, .. }, .. } = &identity.verification else { continue };
-        let dlc = unproven.dlc.iter().map(|id| format!("DLC {id}"));
-        let mods = unproven.mods.iter().map(|id| {
-            let name = identity.mods.iter().find(|layer| same_mod_id(&layer.id, id)).map_or(id.as_str(), |layer| layer.display_name.as_str());
-            format!("mod {name}")
-        });
+        let Verification::Partial { reason, loaded, .. } = &identity.verification else { continue };
+        let dlc = loaded.unproven.dlc.iter().map(|id| format!("DLC {id}"));
+        let unproven = loaded.unproven.mods.iter().filter_map(|id| identity.mods.iter().find(|layer| same_mod_id(&layer.id, id)));
+        let unread = identity.mods.iter().filter(|layer| layer.hash == WITHHELD_LAYER_HASH && !loaded.absent(false, &layer.id));
+        let mods = unproven.chain(unread).map(|layer| format!("mod {}", layer.display_name));
         for name in dlc.chain(mods) {
             if !names.contains(&name) {
                 names.push(name);
@@ -66,7 +65,7 @@ pub fn partly_withheld<'a>(recording: &'a Identity, sessions: impl IntoIterator<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use replay_data::identity::Roster;
+    use replay_data::identity::{Loaded, Roster};
 
     #[test]
     fn a_partly_verified_session_withholds_only_its_named_layers() {
@@ -107,6 +106,40 @@ mod tests {
         assert_eq!((loaded.unproven.mods.clone(), loaded.absent.mods.is_empty()), (vec![first.mods[0].id.clone()], true), "a mod only some sessions loaded is withheld across the recording");
         assert!(reason.contains(&format!("sessions of this recording loaded mod {} differently", first.mods[0].id)), "{reason}");
         split.validate().unwrap();
+        let mut reordered = first.clone();
+        let ids: Vec<String> = first.mods.iter().map(|layer| layer.id.clone()).collect();
+        reordered.verification = Verification::Partial {
+            reason: "the game left a mod out and mounted the rest in its own order".into(),
+            launcher: reordered.roster(),
+            memory: reordered.roster(),
+            loaded: Loaded {
+                absent: Roster { dlc: Vec::new(), mods: vec![ids[0].clone()] },
+                order: Roster { dlc: Vec::new(), mods: ids[1..].iter().rev().cloned().collect() },
+                ..Loaded::default()
+            },
+        };
+        reordered.validate().unwrap();
+        let resumed = reordered.with_sessions_loaded([&reordered, &first]);
+        resumed.validate().expect("a mod a later session loaded rejoins the game's order, so the recording still opens");
+        assert!(resumed.verification.unproven().is_some_and(|roster| roster.mods.contains(&ids[0])));
+        let mut unread = first.clone();
+        unread.mods[1].hash = WITHHELD_LAYER_HASH;
+        unread.verification = Verification::Partial {
+            reason: format!("mod {} is recorded without its game facts: its folder links outside itself", unread.mods[1].display_name),
+            launcher: unread.roster(),
+            memory: unread.roster(),
+            loaded: Loaded::default(),
+        };
+        let notice = partly_withheld(&unread, [&unread]).unwrap();
+        assert!(notice.starts_with(&format!("Names and definitions from mod {} are withheld", unread.mods[1].display_name)), "a mounted mod recorded without its facts is named as withheld: {notice}");
+        unread.verification = Verification::Partial {
+            reason: "the game did not load a mod".into(),
+            launcher: unread.roster(),
+            memory: unread.roster(),
+            loaded: Loaded { absent: Roster { dlc: Vec::new(), mods: vec![unread.mods[1].id.clone()] }, ..Loaded::default() },
+        };
+        let notice = partly_withheld(&unread, [&unread]).unwrap();
+        assert!(notice.contains("nothing is withheld"), "a mod the game left out withholds nothing: {notice}");
         second.verification = Verification::Unchecked;
         assert!(unverified(&first, [&first, &second]).is_some());
     }

@@ -55,7 +55,7 @@ impl GameFacts {
                     return Ok("kept as the session packed them".to_owned());
                 }
                 let withheld = withheld?;
-                let loaded = loaded_by_the_game(&verdict, &stopping, &ending);
+                let loaded = loaded_by_the_game(&verdict, &identity, &stopping, &ending);
                 pack(&layers, withheld, loaded, &identity, &cache, &file, &stopping)
             })
             .ok();
@@ -179,11 +179,13 @@ fn facts_cache_path(
     cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
 }
 
-fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBool) -> replay_data::identity::Loaded {
+fn loaded_by_the_game(session: &Path, identity: &Identity, cancelled: &AtomicBool, ending: &AtomicBool) -> replay_data::identity::Loaded {
     loop {
         match super::content_loaded(session) {
             Some(loaded) => return loaded.unwrap_or_default(),
-            None if cancelled.load(Ordering::Acquire) || ending.load(Ordering::Acquire) => return Default::default(),
+            None if cancelled.load(Ordering::Acquire) || ending.load(Ordering::Acquire) => {
+                return replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() };
+            }
             None => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
     }
@@ -212,7 +214,7 @@ fn pack(
         Ok(kept)
     };
     let publish = || std::fs::rename(&staged, file);
-    let as_expected = loaded.absent == Default::default() && loaded.order == Default::default();
+    let as_expected = loaded == replay_data::identity::Loaded::default();
     if withheld.is_empty()
         && as_expected
         && let Ok(true) = stage(&mut |out| {
@@ -304,10 +306,39 @@ mod tests {
         let identity = content.identity("build".into(), [1; 32], 20, "test".into(), [2; 32]).unwrap();
         let session = options.cache_dir.join(name);
         fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("content.json"), serde_json::json!({ "verification": { "state": "verified" } }).to_string()).unwrap();
         let report = GameFacts::start(&content, &identity, &session, &options.cache_dir).finish().unwrap();
         let bytes = fs::read(session.join(replay::campaign::SESSION_FACTS_FILE)).unwrap();
         let pack = replay::campaign::session_facts_for(&bytes, &identity).unwrap().to_vec();
         (pack, report)
+    }
+
+    #[test]
+    fn recorder_oracle_session_facts_without_the_collectors_verdict_serve_any_verdict() {
+        use content_reader_layers::content::{ResolveOptions, facts::Pack, playback};
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-session-no-verdict");
+        let options = mod_stack(&root);
+        fs::write(options.user_dir.join("changed/common/ideas/base.txt"), "ideas = { changed = {} }").unwrap();
+        let content = gather(&options).unwrap();
+        let mut identity = content.identity("build".into(), [1; 32], 20, "test".into(), [2; 32]).unwrap();
+        let session = root.join("unheard");
+        fs::create_dir_all(&session).unwrap();
+        let report = GameFacts::start(&content, &identity, &session, &options.cache_dir).finish().unwrap();
+        assert!(!report.starts_with("reused packed facts"), "{report}");
+        let bytes = fs::read(session.join(replay::campaign::SESSION_FACTS_FILE)).unwrap();
+        let bytes = replay::campaign::session_facts_for(&bytes, &identity).unwrap().to_vec();
+        let length = bytes.len() as u64;
+        let pack = Arc::new(Pack::open(Arc::new(bytes), 0, length).unwrap());
+        identity.verification = replay_data::identity::Verification::Partial {
+            reason: "the game did not load the mod".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_data::identity::Loaded { absent: identity.roster(), ..Default::default() },
+        };
+        let resolve = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: options.cache_dir };
+        let played = playback(&identity, Ok(pack), &resolve).unwrap();
+        assert_eq!(played.layers.read("common/ideas/base.txt").unwrap(), b"ideas = { base = {} }", "a pack written before any verdict keeps the files the mod overrides");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

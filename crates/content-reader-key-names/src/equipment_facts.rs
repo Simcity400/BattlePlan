@@ -314,16 +314,32 @@ mod tests {
         };
         let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
         let cache = root.join("cache");
-        let bytes = write(&source, &identity, Ok(executable), &cache, &|| false, gather).unwrap().0;
+        let bytes = write(&source, &identity, Ok(executable.clone()), &cache, &|| false, gather).unwrap().0;
         let pack = Arc::new(opened(bytes));
         assert!(sub_unit_needs(&pack, &layers).is_ok(), "a proven stack gives its needs");
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+        let absent = replay_identity::Loaded { absent: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: absent.clone() };
+        let left_out = Arc::new(opened(write(&source, &identity, Ok(executable), &cache, &|| false, gather).unwrap().0));
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "mod utility was not loaded by the game".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: absent,
+        };
+        let played = playback(&identity, Ok(Arc::clone(&left_out)), &options).unwrap();
+        let needs = sub_unit_needs(&left_out, &played.layers).unwrap();
+        assert_eq!(
+            needs.get("infantry").unwrap(),
+            [("infantry_equipment".to_owned(), 10_000_000), ("support_equipment".to_owned(), 50_000)],
+            "a mod the game left out never shapes the packed needs"
+        );
         identity.verification = replay_identity::Verification::Partial {
             reason: "mod utility was mounted out of its expected priority order".into(),
             launcher: identity.roster(),
             memory: identity.roster(),
             loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
         };
-        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
         let played = playback(&identity, Ok(Arc::clone(&pack)), &options).unwrap();
         let refused = sub_unit_needs(&pack, &played.layers).unwrap_err();
         assert!(refused.contains("Utility") && refused.contains("withheld"), "{refused}");

@@ -1441,6 +1441,9 @@ impl SpriteSet {
     }
 
     pub fn lookup(&self, name: &str) -> Result<&SpriteType, String> {
+        if let Some(why) = self.refusal(name) {
+            return Err(why);
+        }
         match self.sprites.get(name) {
             Some(Ok(sprite)) => Ok(sprite),
             Some(Err(why)) => Err(format!("sprite {name} is unavailable: {why}")),
@@ -1478,6 +1481,14 @@ impl SpriteSet {
             .map(|reason| format!("sprite {name} is refused: {reason}"))
     }
 
+    pub fn following(mut self, layers: &ResolvedLayers) -> Self {
+        let reach = layers.unproven_reach();
+        if !reach.is_empty() {
+            self.withhold(&reach.catalogue(SPRITE_FOLDERS));
+        }
+        self
+    }
+
     pub fn withhold(&mut self, catalogue: &content_reader_layers::content::reach::Catalogue) {
         if catalogue.is_clear() {
             return;
@@ -1512,15 +1523,7 @@ pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set", 1, &[], |layers| {
         Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?))
     })?;
-    Ok(withheld((*cached).clone(), layers))
-}
-
-fn withheld(mut set: SpriteSet, layers: &ResolvedLayers) -> SpriteSet {
-    let reach = layers.unproven_reach();
-    if !reach.is_empty() {
-        set.withhold(&reach.catalogue(SPRITE_FOLDERS));
-    }
-    set
+    Ok((*cached).clone().following(layers))
 }
 
 pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
@@ -1730,7 +1733,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             refused: Vec::new(),
         })
     })?;
-    Ok(withheld((*cached).clone(), layers))
+    Ok((*cached).clone().following(layers))
 }
 
 #[cfg(test)]
@@ -1971,7 +1974,9 @@ mod withheld_tests {
         let sprites = super::read(&played.layers).unwrap();
         let refused = sprites.refusal("GFX_shared").expect("a sprite the mod could override is withheld, never the base sprite");
         assert!(refused.contains("Utility"), "{refused}");
+        assert!(sprites.lookup("GFX_shared").is_err_and(|why| why.contains("Utility")), "a lookup never hands out the base sprite the mod could override");
         assert_eq!(sprites.refusal("GFX_base"), None, "a sprite the mod cannot define stays");
+        assert!(sprites.lookup("GFX_base").is_ok());
         let recording = layers
             .as_loaded(&replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() })
             .unwrap();
@@ -1979,6 +1984,19 @@ mod withheld_tests {
             ArtFileSource::Unmounted { reason, .. } => assert!(reason.contains("withheld") && reason.contains("utility could change it"), "{reason}"),
             other => panic!("art the mod could replace is shown: {other:?}"),
         }
+        let mut overhaul = folder_of("overhaul", &root.join("overhaul"), &[("gfx/interface/base.dds", b"overhaul art")]);
+        overhaul.role = LayerRole::Mod;
+        let mut proven = folder_of("proven", &root.join("proven"), &[("gfx/interface/proven.dds", b"proven art")]);
+        proven.role = LayerRole::Mod;
+        let both = content_reader_layers::ResolvedLayers::from_test_layers(vec![layers.layers[0].clone(), layers.layers[1].clone(), overhaul, proven])
+            .unwrap()
+            .as_loaded(&replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into(), "overhaul".into()] }, ..Default::default() })
+            .unwrap();
+        match both.art_file_source(b"gfx/interface/base.dds").unwrap() {
+            ArtFileSource::Unmounted { reason, .. } => assert!(reason.contains("overhaul could change it"), "{reason}"),
+            other => panic!("one unproven layer never vouches for another's art: {other:?}"),
+        }
+        assert!(matches!(both.art_file_source(b"gfx/interface/proven.dds").unwrap(), ArtFileSource::Mounted { .. }));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

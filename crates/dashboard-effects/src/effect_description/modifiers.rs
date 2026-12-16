@@ -209,6 +209,11 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             .ideas
             .ok_or_else(|| self.content_gap("ideas"))?;
         self.withheld("ideas", &idea.token)?;
+        if let Some(look) = &look {
+            for tag in [look.name_tag, look.cosmetic_tag].into_iter().chain(look.original_or_own_tag.ok()) {
+                self.withheld("name lists", tag)?;
+            }
+        }
         match idea_names::idea_name(
             ideas,
             names,

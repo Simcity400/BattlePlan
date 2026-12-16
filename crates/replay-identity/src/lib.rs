@@ -117,6 +117,19 @@ impl Loaded {
                     unproven.push(id);
                 }
             }
+            let absent = if dlc { &self.absent.dlc } else { &self.absent.mods };
+            let order = if dlc { &mut self.order.dlc } else { &mut self.order.mods };
+            if order.is_empty() {
+                continue;
+            }
+            for (at, id) in ids.iter().enumerate() {
+                let held = |list: &[String], id: &str| list.iter().any(|held| if dlc { held == id } else { same_mod_id(held, id) });
+                if held(absent, id) || held(order, id) {
+                    continue;
+                }
+                let after = ids[..at].iter().rev().find_map(|before| order.iter().position(|held| if dlc { held == before } else { same_mod_id(held, before) }));
+                order.insert(after.map_or(0, |after| after + 1), id.clone());
+            }
         }
     }
 }

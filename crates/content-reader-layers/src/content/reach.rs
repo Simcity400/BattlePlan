@@ -15,6 +15,8 @@ struct Reached {
 pub struct Reach {
     files: Vec<Reached>,
     replaced: Vec<(LayerPath, usize)>,
+    hidden: Vec<(LayerPath, usize)>,
+    carried: BTreeMap<LayerPath, usize>,
     reasons: BTreeMap<usize, String>,
 }
 
@@ -106,6 +108,10 @@ fn lua_keys(bytes: &[u8], keys: &mut BTreeSet<String>) {
     }
 }
 
+fn script(path: &[u8]) -> bool {
+    SCRIPT.iter().any(|suffix| path.ends_with(suffix.as_bytes()))
+}
+
 impl Reach {
     fn build(layers: &ResolvedLayers) -> Self {
         let mut reach = Reach::default();
@@ -114,11 +120,20 @@ impl Reach {
             let name = layer.display_name().unwrap_or(&layer.id).to_owned();
             reach.reasons.insert(index, format!("{name} could change it, and {why}"));
             for replaced in &layer.replace_paths {
-                reach.replaced.push((replaced.to_ascii_lowercase(), index));
+                let root = replaced.to_ascii_lowercase();
+                for lower in &layers.layers[..index] {
+                    for path in lower.listed_keys() {
+                        let path = path.to_ascii_lowercase();
+                        if script(&path) && replaced_by(&path, &root) {
+                            reach.hidden.push((path, index));
+                        }
+                    }
+                }
+                reach.replaced.push((root, index));
             }
             for path in layer.listed_keys().map(<[u8]>::to_vec).collect::<Vec<_>>() {
                 let lower = path.to_ascii_lowercase();
-                let keys = if SCRIPT.iter().any(|suffix| lower.ends_with(suffix.as_bytes())) && layer.unproven_fact(&path).is_some() {
+                let keys = if script(&lower) && layer.unproven_fact(&path).is_some() {
                     layers
                         .read_unproven(index, &path)
                         .map_err(|error| format!("{} cannot be read: {error}", display(&path)))
@@ -126,6 +141,7 @@ impl Reach {
                 } else {
                     Ok(BTreeSet::new())
                 };
+                reach.carried.insert(lower.clone(), index);
                 reach.files.push(Reached { path: lower, layer: index, keys });
             }
         }
@@ -136,32 +152,15 @@ impl Reach {
         self.reasons.is_empty()
     }
 
-    pub fn path_layer(&self, path: &[u8]) -> Option<(usize, &str)> {
+    pub fn answer(&self, path: &[u8]) -> Option<(usize, &str)> {
         if self.is_empty() {
             return None;
         }
         let lower = path.to_ascii_lowercase();
-        let layer = self
-            .files
-            .iter()
-            .find(|file| file.path == lower)
-            .map(|file| file.layer)
-            .or_else(|| self.replaced.iter().find(|(root, _)| replaced_by(&lower, root)).map(|(_, layer)| *layer))?;
+        let carried = self.carried.get(&lower).copied();
+        let replaced = self.replaced.iter().filter(|(root, _)| replaced_by(&lower, root)).map(|(_, layer)| *layer).max();
+        let layer = carried.max(replaced)?;
         Some((layer, self.reasons.get(&layer)?.as_str()))
-    }
-
-    pub fn path(&self, path: &[u8]) -> Option<&str> {
-        if self.is_empty() {
-            return None;
-        }
-        let lower = path.to_ascii_lowercase();
-        let layer = self
-            .files
-            .iter()
-            .find(|file| file.path == lower)
-            .map(|file| file.layer)
-            .or_else(|| self.replaced.iter().find(|(root, _)| replaced_by(&lower, root)).map(|(_, layer)| *layer))?;
-        self.reasons.get(&layer).map(String::as_str)
     }
 
     pub fn catalogue(&self, folders: &[&str]) -> Catalogue {
@@ -170,12 +169,8 @@ impl Reach {
             return catalogue;
         }
         let under = |path: &[u8]| folders.iter().any(|folder| below(path, folder.trim_end_matches('/').as_bytes()));
-        let covers = |root: &[u8]| folders.iter().any(|folder| {
-            let folder = folder.trim_end_matches('/').as_bytes();
-            below(folder, root) || below(root, folder)
-        });
-        if let Some((_, layer)) = self.replaced.iter().find(|(root, _)| covers(root)) {
-            catalogue.whole = Some(format!("the whole catalogue is withheld: {}", self.reasons[layer]));
+        if let Some((path, layer)) = self.hidden.iter().find(|(path, _)| under(path)) {
+            catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces the folder holding {}, and {}", display(path), self.reasons[layer]));
             return catalogue;
         }
         for file in self.files.iter().filter(|file| under(&file.path)) {
@@ -214,5 +209,35 @@ mod tests {
         let mut defines = BTreeSet::new();
         lua_keys(b"NDefines.NMilitary.MAX_ARMY_EXPERIENCE = 600\nif a == b then end", &mut defines);
         assert!(defines.contains("max_army_experience") && !defines.contains("a"), "{defines:?}");
+    }
+
+    #[test]
+    fn a_replaced_folder_withholds_a_catalogue_only_where_it_hides_definitions() {
+        use super::super::{LayerRole, fixtures::folder_of};
+        let root = std::env::temp_dir().join(format!("hoi4_reach_replaced_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let unproven = replay_identity::Loaded {
+            unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] },
+            ..Default::default()
+        };
+        let stack = |replaced: &str| {
+            let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+                ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_base\" } }"),
+                ("gfx/loadingscreens/load_1.dds", b"art"),
+            ]);
+            vanilla.role = LayerRole::Vanilla;
+            let mut utility = folder_of("utility", &root.join(replaced.replace('/', "_")), &[("gfx/loadingscreens/load_2.dds", b"art")]);
+            utility.role = LayerRole::Mod;
+            utility.replace_paths = vec![replaced.as_bytes().to_vec()];
+            ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap().as_loaded(&unproven).unwrap()
+        };
+        let sprites = ["interface", "gfx"];
+        let screens = stack("gfx/loadingscreens");
+        assert!(screens.unproven_reach().catalogue(&sprites).is_clear(), "replacing loading screens hides no sprite definition");
+        assert!(screens.unproven_reach().answer(b"gfx/loadingscreens/load_1.dds").is_some(), "the art it replaces is still withheld");
+        let interface = stack("interface");
+        let whole = interface.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
+        assert!(whole.contains("interface/base.gfx") && whole.contains("utility could change it"), "{whole}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
