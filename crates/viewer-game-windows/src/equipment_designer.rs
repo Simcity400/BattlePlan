@@ -1443,7 +1443,8 @@ fn made(
                 let Some(level) = *level else { continue };
                 let lower = key.to_ascii_lowercase();
                 let recorded = data.editing.recorded_levels.get(&lower).copied();
-                let down = (level > 0).then(|| data.editing.edit.leveled(&lower, level - 1, recorded).view());
+                let floor = if matches!(kind, DesignerKind::Upgrade(_)) { recorded.unwrap_or(0) } else { 0 };
+                let down = (level > floor).then(|| data.editing.edit.leveled(&lower, level - 1, recorded).view());
                 let up = match level.checked_add(1).ok_or_else(|| "The upgrade is at its highest level".to_owned()).and_then(|next| edit::reachable(equipment_db.upgrade_design(key), next, researched).map(|()| next)) {
                     Ok(next) => Ok(data.editing.edit.leveled(&lower, next, recorded).view()),
                     Err(why) => Err(why),

@@ -222,7 +222,7 @@ pub fn can_raise(design: Option<&content_reader_key_names::equipment::UpgradeDes
     Ok(true)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpgradeSave {
     Rename,
     Save,
