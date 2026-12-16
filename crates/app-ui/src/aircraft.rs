@@ -4,23 +4,26 @@ use app_state::map::{AircraftState, AircraftStatus, Camera, MapEvent, MapSurface
 use egui::{Id, Pos2, Rect, Vec2, WidgetInfo, WidgetType};
 use taffy::prelude::*;
 use native_air::aircraft_catalogue::{
-    AircraftEntry, AircraftKind, CatalogueIndex, CataloguePage, CatalogueQuery, OriginFilter, UNKNOWN_ORIGIN_TEXT, model_label,
+    AircraftEntry, AircraftKind, CatalogueIndex, CataloguePage, CatalogueQuery, Origin, OriginFilter, UNKNOWN_ORIGIN_TEXT, model_label,
 };
 use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, MenuItem, Size};
+use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::menu::{Menu, build};
 use crate::icons::Icon;
 
 pub const AIRCRAFT: &str = "Aircraft";
 pub const FREE_CAMERA_LABEL: &str = "Free Camera";
-pub const FREE_CAMERA: &str = "Flying as a free camera. Choose an aircraft to pilot it.";
-pub const CHOOSE_AIRCRAFT: &str = "Choose the Aircraft to Fly";
+pub const FREE_CAMERA: &str = "Choose an aircraft";
+pub const CHOOSE_AIRCRAFT: &str = "Choose an aircraft";
 pub const SEARCH_PLACEHOLDER: &str = "Search Aircraft, Equipment Or Country";
 pub const SEARCH_LABEL: &str = "Search aircraft";
 pub const ORIGINS_LABEL: &str = "Where the aircraft come from";
 pub const ALL_ORIGINS: &str = "All";
+pub const VANILLA: &str = "Vanilla";
+pub const MODDED: &str = "Modded";
+pub const INCLUDE_ALL_INSTALLED_MODS: &str = "Include all installed mods";
 pub const READING_AIRCRAFT: &str = crate::missing::BUSY;
 pub const NO_MATCH: &str = "No aircraft match the search.";
 pub const NO_ORIGIN_MATCH: &str = "No aircraft come from here.";
@@ -176,19 +179,12 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
     let was_open = ctx.data(|data| data.get_temp::<bool>(was_open_id())).unwrap_or(false);
     let mut query = view.query.to_owned();
     let meta = view.catalogue.and_then(|index| index.page(&CatalogueQuery { query: view.query.to_owned(), first: 0, count: 1, origin: view.origin.cloned() }).ok());
-    if let (Some(chosen_origin), Some(page)) = (view.origin, &meta)
-        && !page.origins.iter().any(|entry| entry.origin.matches(chosen_origin))
-    {
-        acts.push(Act::Aircraft(Action::Origin(None)));
-    }
     let c = kit.c;
     let config = kit_ui::PopoverConfig::new(popover_id(), kit_ui::AnchorRect::of(anchor), AIRCRAFT_LIST).align(kit_ui::PopoverAlign::End).width(c.aircraft_popover_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(ctx.data(|data| data.get_temp::<Id>(opener_id())).unwrap_or_else(trigger_id)));
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let c = m.kit.c;
         header_bar(m, camera, acts);
-        if let Some(page) = &meta
-            && !page.origins.is_empty()
-        {
+        if let Some(page) = &meta {
             origin_tabs(m, page, view.origin, acts);
         }
         m.boxed(Style { padding: build::pad(c.picker_search_inset, c.picker_search_inset), ..build::row(0.0) }, |m| {
@@ -200,7 +196,20 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
         if query != view.query {
             acts.push(Act::Aircraft(Action::Query(query)));
         }
-        status_strip(m, camera, view);
+        if view.origin == Some(&OriginFilter::Modded) {
+            let flip = m.setting_row(INCLUDE_ALL_INSTALLED_MODS, build::Height::Row, |m| {
+                m.switch(Id::new("include all installed aircraft mods"), view.include_installed, INCLUDE_ALL_INSTALLED_MODS, crate::components::Availability::Open)
+            });
+            if let Some(include) = flip.to {
+                acts.push(Act::Aircraft(Action::IncludeInstalled(include)));
+            }
+            if view.include_installed && view.loading {
+                m.note("Reading installed mods…");
+            }
+        }
+        if camera.aircraft.is_some() {
+            status_strip(m, camera, view);
+        }
         if let Some(why) = view.failed {
             failure_banner(m, COULD_NOT_LOAD, Some(why), true, acts);
         } else if let (Some(index), Some(page)) = (view.catalogue, &meta) {
@@ -233,12 +242,10 @@ fn header_bar(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
 }
 
 fn origin_tabs(m: &mut Menu<'_>, page: &CataloguePage, selected: Option<&OriginFilter>, acts: &mut Vec<Act>) {
-    let mut filters: Vec<Option<OriginFilter>> = vec![None];
-    let mut labels: Vec<String> = vec![format!("{ALL_ORIGINS} ({})", page.found)];
-    for entry in &page.origins {
-        filters.push(Some(entry.origin.filter()));
-        labels.push(format!("{} ({})", entry.origin.tab_label(), entry.count));
-    }
+    let vanilla = page.origins.iter().filter(|entry| matches!(entry.origin, Origin::Game { .. })).map(|entry| entry.count).sum::<u32>();
+    let modded = page.origins.iter().filter(|entry| matches!(entry.origin, Origin::Mod { .. })).map(|entry| entry.count).sum::<u32>();
+    let filters = [None, Some(OriginFilter::Game), Some(OriginFilter::Modded)];
+    let labels = [format!("{ALL_ORIGINS} ({})", page.found), format!("{VANILLA} ({vanilla})"), format!("{MODDED} ({modded})")];
     let at = filters.iter().position(|filter| filter.as_ref() == selected);
     let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
     let picked = m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(0.0) }, |m| m.segments(origins_id(), &crate::menu::build::Segments::new(ORIGINS_LABEL, &shown, at).wrap()));
@@ -277,8 +284,21 @@ fn failure_banner(m: &mut Menu<'_>, message: &str, detail: Option<&str>, retry: 
 
 fn free_camera_row(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
     let free = camera.aircraft.is_none();
-    if m.item_as(Id::new("aircraft free camera row"), &MenuItem::new(FREE_CAMERA_LABEL).icon(Icon::Eye).checked(free)).clicked() && !free {
+    let c = m.kit.c;
+    let state = build::RowState { selected: free, ..Default::default() };
+    let style = Style { size: taffy::Size { width: auto(), height: length(m.kit.menu.row_height) }, padding: build::pad(c.row_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Sm)) };
+    let (response, ()) = m.menu_row(Id::new("aircraft free camera row"), &state, style, |m, _| {
+        m.icon(Icon::Eye, m.kit.menu.icon, c.overlay_ink, false);
+        m.label(FREE_CAMERA_LABEL, c.heading_font, c.overlay_ink, false);
+        if free {
+            m.icon(Icon::Check, m.kit.menu.icon, c.overlay_ink, false);
+        }
+    });
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, free, FREE_CAMERA_LABEL));
+    if response.clicked() && !free {
         acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(None)))));
+        kit_ui::popover_close(&m.ctx(), popover_id(), false);
+        acts.push(Act::Aircraft(Action::Close));
     }
 }
 
@@ -324,8 +344,13 @@ fn catalogue_list(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, index: &Ca
     let visible_tags = slice.as_ref().map(|page| distinct_tags(&page.entries)).unwrap_or_default();
     m.list(list, total_rows, row_height, c.picker_height, |m, virtual_row| match entry_index(virtual_row) {
         None => {
-            let label = format!("{CANT_BE_FLOWN} · {}", meta.refused_count());
-            m.boxed(Style { size: taffy::Size { width: auto(), height: length(row_height) }, padding: build::pad(c.row_pad_x, 0.0), align_items: AlignItems::FLEX_END, ..build::row(0.0) }, |m| m.group(&label));
+            let heading = if meta.refusals.len() == 1 && meta.refusals[0].kind == native_air::aircraft_catalogue::RefusalKind::OutsideReplay {
+                "Installed outside this replay"
+            } else {
+                CANT_BE_FLOWN
+            };
+            let label = format!("{heading} · {}", meta.refused_count());
+            m.boxed(Style { size: taffy::Size { width: auto(), height: length(row_height) }, padding: build::pad(c.row_pad_x, 0.0), align_items: AlignItems::CENTER, ..build::row(0.0) }, |m| m.group(&label));
         }
         Some(at) => {
             if let Some(page) = &slice
@@ -346,7 +371,11 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     let c = m.kit.c;
     let refused = entry.refusal.as_ref();
     let flyable = refused.is_none();
-    let picked = camera.aircraft.as_deref() == Some(entry.name.as_str());
+    let installed = match &entry.origin {
+        Some(Origin::Mod { id, .. }) if id.starts_with("visual:") => Some(id.as_str()),
+        _ => None,
+    };
+    let picked = (installed.is_none() || flyable) && camera.aircraft.as_deref() == Some(entry.name.as_str());
     let (origin_text, origin_tip) = match &entry.origin {
         Some(origin) => origin.source_text(),
         None => (UNKNOWN_ORIGIN_TEXT, None),
@@ -357,16 +386,22 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     };
     let title = if entry.kind == AircraftKind::Mesh { format!("{} · {NO_ANIMATION}", entry.label) } else { entry.label.clone() };
     let also = entry.also_titles();
-    let detail = if also.is_empty() { origin_text.to_owned() } else { format!("{origin_text} · Also {}", also.join(", ")) };
+    let detail = entry.origin.as_ref().map(|_| origin_text);
     let style = Style { size: taffy::Size { width: auto(), height: length(c.aircraft_row_height) }, padding: build::pad(c.row_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Sm)) };
     let state = crate::menu::build::RowState { selected: picked, availability: crate::components::Availability::held_if(!flyable, ""), ..Default::default() };
-    let (response, ()) = m.menu_row(row_id(&entry.name), &state, style, |m, _| {
+    let (response, ()) = m.menu_row(installed.map_or_else(|| row_id(&entry.name), |id| Id::new(("installed aircraft", id, &entry.name))), &state, style, |m, _| {
         m.boxed(Style { size: build::sq(c.aircraft_tile_width, c.aircraft_tile_height), align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..Default::default() }, |m| match entry.country.as_deref() {
             Some(tag) => {
                 let art = countries.iter().find(|country| country.tag == tag).map(|country| country.art.as_ref());
                 let art = match art {
                     Some(handle) => crate::components::picker::flag_art(handle, tag),
-                    None => widget_core::art::Art::missing(tag, view.flags.get(tag).and_then(|held| held.as_ref().err()).map_or(crate::header::NO_FLAG, String::as_str)),
+                    None if view.flags.get(tag).is_some_and(Result::is_ok) => {
+                        crate::components::picker::flag_art(Some(&app_base::aircraft_state::fallback_flag_handle(tag)), tag)
+                    }
+                    None => {
+                        m.icon(Icon::Plane, m.kit.menu.icon, c.overlay_quiet_ink, !flyable);
+                        return;
+                    }
                 };
                 m.flag(art, c.aircraft_flag_width, c.aircraft_flag_height);
             }
@@ -374,9 +409,12 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
         });
         m.boxed(build::grow(build::column(0.0)), |m| {
             m.label(&title, c.button_font, if flyable { c.row_ink } else { c.overlay_quiet_ink }, false);
-            m.label(&detail, TypeRole::Label, c.overlay_quiet_ink, false);
-            if let Some(refusal) = refused {
+            if let Some(refusal) = refused.filter(|refusal| {
+                refusal.kind != native_air::aircraft_catalogue::RefusalKind::OutsideReplay
+            }) {
                 m.label(refusal.kind.picker_text(), TypeRole::Label, c.overlay_quiet_ink, false);
+            } else if let Some(detail) = detail {
+                m.label(detail, TypeRole::Label, c.overlay_quiet_ink, false);
             }
         });
         if picked {
@@ -392,8 +430,15 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     if picked && flyable {
         tips.push(CLICK_TO_EJECT.to_owned());
     }
+    if let Some(refusal) = refused.filter(|refusal| {
+        refusal.kind == native_air::aircraft_catalogue::RefusalKind::OutsideReplay
+    }) {
+        tips.push(refusal.kind.picker_text().to_owned());
+    }
     if let Some(origin_tip) = origin_tip {
         tips.push(origin_tip);
+    } else if entry.origin.is_none() {
+        tips.push(native_air::aircraft_catalogue::UNKNOWN_ORIGIN_TOOLTIP.to_owned());
     }
     if !also.is_empty() {
         tips.push(format!("Also {}", also.join(", ")));
@@ -402,6 +447,8 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     if flyable && response.clicked() {
         let next = if picked { None } else { Some(entry.name.clone()) };
         acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(next)))));
+        kit_ui::popover_close(&m.ctx(), popover_id(), false);
+        acts.push(Act::Aircraft(Action::Close));
     }
 }
 

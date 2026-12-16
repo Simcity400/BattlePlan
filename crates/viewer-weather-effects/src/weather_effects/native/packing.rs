@@ -1,4 +1,6 @@
-use super::{InstanceRing, PacketUpload, gpu};
+#[cfg(test)]
+use super::InstanceRing;
+use super::{PacketUpload, gpu};
 use wgpu;
 use std::{ops::Range, sync::Arc};
 
@@ -123,7 +125,9 @@ pub(super) struct Uploads {
     quads: Vec<Quad>,
     actors: Vec<Actor>,
     bytes: Vec<u8>,
+    #[cfg(test)]
     start: u64,
+    #[cfg(test)]
     end: u64,
 }
 
@@ -132,16 +136,89 @@ impl Uploads {
         self.actors.clear();
         self.quads.clear();
         self.bytes.clear();
-        self.start = 0;
-        self.end = 0;
+        #[cfg(test)]
+        {
+            self.start = 0;
+            self.end = 0;
+        }
     }
 
+    #[cfg(test)]
     pub(super) fn begin(&mut self, start: u64, end: u64) {
         self.actors.clear();
         self.start = start;
         self.end = end;
     }
 
+    pub(super) fn packet_direct<'a>(
+        &'a mut self,
+        arena: &gpu::Arena,
+        plan: &Arc<Plan>,
+        quad: &[u8],
+        instances: &[viewer_scene_base::particle_shader::Instance],
+    ) -> Attempt<'a> {
+        if quad.len() != 4 * 8 {
+            return Attempt::Unproved;
+        }
+        let q = if let Some(at) = self.quads.iter().position(|entry| {
+            Arc::ptr_eq(&entry.plan, plan) || entry.plan.native[0] == plan.native[0]
+        }) {
+            at
+        } else {
+            if plan.quad.pack(quad, 4, &mut self.bytes).is_none() {
+                return Attempt::Handled(None);
+            }
+            let Ok(vertices) = arena.vertices(&self.bytes) else {
+                return Attempt::Handled(None);
+            };
+            self.quads.push(Quad {
+                plan: Arc::clone(plan),
+                vertices,
+                #[cfg(test)]
+                bytes: self.bytes.clone(),
+            });
+            self.quads.len() - 1
+        };
+        let raw: &[u8] = bytemuck::cast_slice(instances);
+        if plan
+            .instances
+            .pack(raw, instances.len(), &mut self.bytes)
+            .is_none()
+        {
+            return Attempt::Handled(None);
+        }
+        let Ok(vertices) = arena.vertices(&self.bytes) else {
+            return Attempt::Handled(None);
+        };
+        let quad_entry = &self.quads[q];
+        self.actors.clear();
+        self.actors.push(Actor {
+            plan: Arc::clone(plan),
+            vertices: [quad_entry.vertices.clone(), vertices],
+            #[cfg(test)]
+            bytes: [quad_entry.bytes.clone(), self.bytes.clone()],
+        });
+        let entry = &self.actors[0];
+        let stride = entry.plan.layouts[1].stride;
+        let Some(byte_length) = (instances.len() as u64).checked_mul(stride) else {
+            return Attempt::Handled(None);
+        };
+        Attempt::Handled(Some(PacketUpload {
+            layouts: &entry.plan.layouts,
+            vertices: [
+                entry.vertices[0].clone(),
+                gpu::Slice {
+                    buffer: entry.vertices[1].buffer.clone(),
+                    offset: entry.vertices[1].offset,
+                    size: byte_length.max(4),
+                },
+            ],
+            #[cfg(test)]
+            bytes: [entry.bytes[0].clone(), entry.bytes[1].clone()],
+        }))
+    }
+
+    #[cfg(test)]
     pub(super) fn packet<'a>(
         &'a mut self,
         arena: &gpu::Arena,

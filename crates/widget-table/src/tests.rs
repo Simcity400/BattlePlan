@@ -538,6 +538,11 @@ fn two_panes_sit_side_by_side_only_with_their_headings_whole_and_otherwise_stack
             }
         }
         assert!(beside && stacked, "at {scale}x the panes both stack and sit side by side somewhere between 200 and 700");
+        let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+        let wide = draw(&kit, &model, None, &TableState::default(), body(1600.0 * scale, 800.0 * scale)).layout;
+        let open = draw(&kit, &model, None, &opened, body(1600.0 * scale, 800.0 * scale)).layout;
+        assert!(!wide.stacked && open.stacked, "at {scale}x an expanded table stacks its panes even where they fit side by side, so its sides grow down a tall plate rather than holding it to their combined width");
+        assert!(open.natural.width.is_some_and(|w| w * 1.5 < wide.natural.width.unwrap_or(0.0)), "and its natural width is one pane's: {:?} against {:?}", open.natural.width, wide.natural.width);
     }
 }
 
@@ -1598,6 +1603,8 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
         assert!(col.width + 0.5 >= want, "a table in a page makes room for a heading's name and country whole: {} < {want}", col.width);
     }
     assert!(d.layout.fit.content < 0.8 * 1600.0, "and keeps the rest after its columns: {}", d.layout.fit.content);
+    let wanted: f32 = designs.iter().map(|c| crate::fit::subject_want(&m, c.index(), &cx)).sum();
+    assert!(d.layout.natural.width.is_some_and(|w| w + 0.5 >= wanted), "its natural width holds every heading whole, so a plate that lays it at that width cuts none: {:?} < {wanted}", d.layout.natural.width);
 
 }
 
@@ -1946,6 +1953,19 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
     let some = fills("some", training.index());
     assert!((filled(&some).width() / track(&some).width() - 0.17).abs() < 0.02, "a progress value is in points, as it prints: 17 fills 17% of the track, never the whole of it");
     assert_eq!(track(&full), Rect::new(track(&most).x0, track(&full).y0, track(&most).x1, track(&full).y1), "every row's track has one length");
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    let open = draw(&kit, &m, None, &opened, body(1600.0, 600.0));
+    let p = open.layout.placed(&RowKey::from("full")).unwrap();
+    let open_track = p.outs.iter().find(|o| o.column == training.index()).unwrap().marks.iter().find_map(|m| match m {
+        Mark::Fill { rect, colour, is_bar: false, .. } if *colour == ground => Some(rect.to),
+        _ => None,
+    }).expect("an expanded track ground");
+    let open_tracks: Vec<Rect> = ["full", "most", "some"].iter().map(|key| open.layout.placed(&RowKey::from(*key)).unwrap().outs.iter().find(|o| o.column == training.index()).unwrap().marks.iter().find_map(|m| match m {
+        Mark::Fill { rect, colour, is_bar: false, .. } if *colour == ground => Some(rect.to),
+        _ => None,
+    }).unwrap()).collect();
+    assert!(open_tracks.iter().all(|r| (r.width() - open_tracks[0].width()).abs() < 0.5), "expanded, every row's track keeps one length whatever its figure prints: {open_tracks:?}");
+    assert!(open_track.width() > 2.0 * track(&full).width() && (open_track.height() - st.track_open_height).abs() < 0.5, "expanded, a progress track takes its column's room at the open thickness, not the tile's short hairline: {open_track:?} against {:?}", track(&full));
     let rule = |key: &str| {
         let p = d.layout.placed(&RowKey::from(key)).unwrap();
         p.outs.iter().find(|o| o.column == net.index()).unwrap().marks.iter().find_map(|m| match m {
@@ -2051,6 +2071,14 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     t.row("a1").label(name, "Older Infantry").value(width, known(18)).parent("a");
     let m = t.build().unwrap().into_model();
     let rows = |d: &Drawn| d.layout.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("b").label(name, "Advisors").value(spent, known(5)).branch();
+    t.row("b1").text(name, TextValue::NotRecorded(reason("The recording holds no name for this item."))).value(spent, known(5)).parent("b");
+    let blank = t.build().unwrap().into_model();
+    let open = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    assert_eq!(rows(&draw(&kit, &blank, None, &open, body(1600.0, 900.0))), 1, "expanded, a group whose only child would draw nothing, its name unrecorded and its figure its parent's, stays shut rather than opening onto an empty band");
     let state = TableState::default();
     let tile = draw(&kit, &m, None, &state, body(400.0, 200.0));
     assert_eq!(rows(&tile), 1, "a tile keeps the group as the view left it");
@@ -2170,6 +2198,11 @@ fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_onc
     assert!(said.contains("\u{b7} Host United Kingdom"), "the foot says the value once: {said}");
     assert!(said.contains("\u{b7} Air Crews 0"), "a column of zeros is said once too, never dropped silently: {said}");
     assert!(said.contains("\u{b7} State Completed") && !drawn.contains(&state.index()), "a column the view keeps folds too when every row holds one value: {said}");
+    let expanded = TableState { choices: std::sync::Arc::new(crate::choices::Choices { opened: true, ..crate::choices::Choices::default() }), ..TableState::default() };
+    let wide: Vec<usize> = draw(&kit, &m, None, &expanded, body(1200.0, 400.0)).layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(wide.contains(&host.index()) && wide.contains(&crews.index()), "expanded, with the room to hold them, a run of one value shows as the columns it is: {wide:?}");
+    let said = crate::layout::foot(&m, &expanded).scope.map(|s| s.text()).unwrap_or_default();
+    assert!(!said.contains("Host United Kingdom"), "and the foot no longer repeats it: {said}");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Government").id();
     let host = t.text("host", "Host").id();
@@ -2665,6 +2698,17 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
     assert!(!crate::menu_of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
     assert_eq!(first.placed("n", 0).order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"], "a column dragged to the top stays below the columns that are always shown");
+    let mut t = TableBuilder::new(1);
+    let deal = t.text("deal", "Deal").id();
+    let sides = t.flags("sides", "Sides").id();
+    t.row("d0").label(deal, "Peace").flags(sides, vec![Who::named("Germany").art(Art::new("flag:GER", "GER")), Who::named("Poland").art(Art::new("flag:POL", "POL"))]);
+    let pair = t.build().unwrap().into_model();
+    let named = |state: &TableState| {
+        let d = draw(&kit, &pair, None, state, body(1200.0, 300.0));
+        marks_of(d.layout.placed(&RowKey::from("d0")).unwrap(), sides.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>()
+    };
+    let opened = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    assert!(named(&opened).iter().any(|s| s.contains("Germany")), "expanded with room, flags of several countries are named beside them: {:?} (a tile draws {:?})", named(&opened), named(&TableState::default()));
 }
 
 #[test]
@@ -5673,6 +5717,17 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
         let hit = panel.pick(event.bounds.centre()).map(|hit| hit.target);
         assert_eq!(hit, Some(widget_core::Target::Body(TableTarget::Row(RowKey::from("war")))), "{look:?}: the accessible row targets the event below the year heading");
     }
+    let mut t = TableBuilder::log(hour, None);
+    t.feed(widget_models::table::Feed::Day);
+    let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+    let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+    let targets = t.flags(widget_models::table::feed::TARGETS, "Countries").id();
+    let kind = t.text(widget_models::table::feed::KIND, "Kind").id();
+    t.row("peace").hour(hour).who(title, Who::named("Peace: Tannu Tuva And 12 Countries")).who(actor, failed("TAN")).flags(targets, (0..12).map(|k| failed(&format!("C{k:02}"))).collect()).label(kind, "War Declared");
+    let m = t.build().unwrap().into_model();
+    let arts = |w: f32| draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout.placed.iter().flat_map(|p| &p.marks).filter(|(_, mk)| matches!(mk, crate::layout::Mark::Art { .. })).count();
+    assert_eq!(arts(1800.0), 13, "a wide feed draws every country a peace names while the row has the room, rather than folding them to +N");
+    assert!(arts(560.0) < 13, "a narrower one folds the rest into +N");
 }
 
 
@@ -5717,6 +5772,47 @@ fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_a
         let last = col(playing.index());
         assert!(last.x + last.width < w - 100.0, "at {w} px the spare room sits after the figures, not between them and the name: the group ends at {}", last.x + last.width);
     }
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Name").id();
+    let factories = t.figure("factories", "Factories", Format::Integer).bars().id();
+    t.sort(factories, Direction::Descending);
+    t.row("a").label(name, "Vessin").value(factories, known(912));
+    t.row("b").label(name, "Korrland").value(factories, known(300));
+    let barred = t.build().unwrap().into_model();
+    let expanded = TableState { choices: std::sync::Arc::new(Choices { opened: true, ..Choices::default() }), ..TableState::default() };
+    let l = draw(&kit, &barred, None, &expanded, body(1400.0, 300.0)).layout;
+    let col = |c: usize| l.fit.cols.iter().find(|x| x.column == c).unwrap();
+    let bar = col(factories.index());
+    assert!(bar.x + bar.width > 1400.0 - 2.0 && bar.reach.is_infinite(), "expanded, the spare room goes to the bar column, whose bar may take all of it, so the bars read big beside their names: ends at {}", bar.x + bar.width);
+    let row = l.placed(&RowKey::from("a")).unwrap();
+    let marks = marks_of(row, factories.index());
+    let (bar, figure) = (marks.iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from) } else { None }).expect("a bar"), marks.iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).expect("a figure"));
+    let name = col(name.index());
+    assert!(bar.x0 < name.x + name.width + kit.styles.table.cell_pad_x + kit.styles.table.cell_pad_x && figure >= bar.x1 && figure - bar.x1 < 3.0 * kit.styles.table.bar_gap, "the bar starts by the name and its figure sits just past its tip, never over it: bar {bar:?}, figure at {figure}");
+    let mut t = TableBuilder::new(2);
+    let later_name = t.text("name", "Name").id();
+    let later_factories = t.figure("factories", "Factories", Format::Integer).bars().id();
+    t.sort(later_factories, Direction::Descending);
+    t.row("a").label(later_name, "Vessin").value(later_factories, known(912));
+    t.row("b").label(later_name, "Korrland").value(later_factories, known(600));
+    let later = t.build().unwrap().into_model();
+    let moving = draw(&kit, &barred, Some(&later), &expanded, body(1400.0, 300.0)).layout;
+    let marks = marks_of(moving.placed(&RowKey::from("b")).unwrap(), factories.index());
+    let tip = marks.iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.to.x1 - rect.from.x1) } else { None }).expect("a bar");
+    let slid = marks.iter().find_map(|m| if let Mark::Sliding { origin, .. } = m { Some(origin.to.x - origin.from.x) } else { None });
+    assert!(tip > 1.0 && slid.is_some_and(|s| (s - tip).abs() <= 1.0), "a figure at its bar's tip eases with the tip, never left behind as the bar grows under it: tip moves {tip}, figure {slid:?}");
+    let mut t = TableBuilder::new(1);
+    let stat = t.text("stat", "Stat").id();
+    let base = t.figure("base", "Baseline", Format::Integer).bars().unsortable().id();
+    let other = t.figure("other", "Other", Format::Integer).bars().unsortable().id();
+    t.bars(widget_models::table::BarsMode::All);
+    t.row("training").label(stat, "Training Time").figure(base, Figure::of(known(90)).bar(Value::known(Fixed::new(5, 1).unwrap()))).figure(other, Figure::of(known(180)).bar(Value::known(Fixed::from(1))).toned_note("+90", Tone::Negative));
+    let compared = t.build().unwrap().into_model();
+    let laid = draw(&kit, &compared, None, &expanded, body(1400.0, 300.0)).layout;
+    let length = |c: usize| marks_of(laid.placed(&RowKey::from("training")).unwrap(), c).iter().find_map(|m| if let Mark::Fill { rect, is_bar: true, .. } = m { Some(rect.from.width()) } else { None }).expect("a bar");
+    let (half, whole) = (length(base.index()), length(other.index()));
+    assert!((whole - 2.0 * half).abs() <= 2.0, "compared columns share one bar scale, so 180 draws twice as long as 90 although only one carries a delta: {half} and {whole}");
+    assert!(l.natural.stretches && l.natural.width.is_some(), "and the table takes the plate's whole width while still saying how wide its words are, so it never grows them past it");
 }
 
 #[test]

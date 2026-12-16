@@ -333,7 +333,7 @@ pub struct Windows {
     held_results: HashMap<u32, Vec<u64>>,
     diverged_results: Option<Cow<'static, str>>,
     items: HashMap<ItemKey, Item>,
-    stamp: u64,
+    pub(crate) stamp: Option<u64>,
     grids: HashMap<(IconSlot, String), Held_>,
     items_withheld: Withheld<ItemKey>,
     grown: HashMap<IconSlot, Cow<'static, str>>,
@@ -617,7 +617,7 @@ pub fn present(
         update_laps.lap("dc_nu_setup");
         return Ok(());
     }
-    windows.stamp = resources_stamp(inputs, plan.countries.as_deref());
+    windows.stamp = Some(resources_stamp(inputs, plan.countries.as_deref()));
     viewer_runtime::redraws::note(
         if windows.settled { "naval.settled" } else { "naval.active" },
         1,
@@ -946,10 +946,12 @@ pub fn present(
                 drawn: None,
                 drawn_boxes: Vec::new(),
             });
-        let layout = match counter
-            .instance
-            .layout_with_regions(navy, &resources, layout_pointer, true)
-        {
+        let layout = match match layout_pointer {
+            Some(pointer) => counter
+                .instance
+                .layout_with_regions(navy, &resources, Some(pointer), true),
+            None => layout_stamped(&counter.instance, navy, &resources, true, windows.stamp),
+        } {
             Ok(Some(layout)) => layout,
             Ok(None) => continue,
             Err(refusals) => {
@@ -2215,14 +2217,28 @@ fn update_item(
     Ok(())
 }
 
+fn layout_stamped(
+    instance: &Instance,
+    window: &native::Element,
+    resources: &dyn native_gui::Resources,
+    regions: bool,
+    stamp: Option<u64>,
+) -> Result<Option<Layout>, Vec<native_gui::Refusal>> {
+    match stamp {
+        Some(stamp) => instance.layout_kept(window, resources, regions, stamp),
+        None => instance.layout_with_regions(window, resources, None, regions),
+    }
+}
+
 fn read_grids(
     instance: &Instance,
     window: &native::Element,
     name: &str,
     resources: &dyn native_gui::Resources,
+    stamp: Option<u64>,
 ) -> (Option<Layout>, Option<String>) {
     let _profile = viewer_runtime::profiling::span("dc_nu_grid_layout");
-    match instance.layout(window, resources, None) {
+    match layout_stamped(instance, window, resources, false, stamp) {
         Ok(laid) => (laid, None),
         Err(refusals) => (
             None,
@@ -2283,7 +2299,7 @@ fn fill_grids_in(
     report: &mut CounterReport,
 ) -> Result<(), String> {
     let (native, viewport) = windows.built.clone().ok_or("the windows are not built")?;
-    let (laid, unread) = read_grids(instance, window, NAVAL_COMBAT_WINDOW, resources);
+    let (laid, unread) = read_grids(instance, window, NAVAL_COMBAT_WINDOW, resources, windows.stamp);
     windows.grids.retain(|(owner, _), _| *owner != icon);
     let mut cursors = [0usize; 2];
     let mut convoys = 0usize;
@@ -2942,7 +2958,7 @@ fn draw_results(
                 .or_default() += 1;
             continue;
         }
-        let layout = match instance.layout(window, resources, None) {
+        let layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
             Ok(Some(layout)) => layout,
             Ok(None) => continue,
             Err(refusals) => {
@@ -3057,7 +3073,7 @@ fn fill_ports(
     let icon = IconSlot::Base(slot);
     let held = instance.take_held();
     reach_items(windows, icon, &held)?;
-    let (laid, unread) = read_grids(instance, window, NAVAL_BASE_WINDOW, resources);
+    let (laid, unread) = read_grids(instance, window, NAVAL_BASE_WINDOW, resources, windows.stamp);
     let holder = laid
         .as_ref()
         .and_then(|laid| laid.holders.iter().find(|holder| holder.path == grid.path));
@@ -3131,7 +3147,8 @@ fn held_items(
             *gaps.entry(why.to_owned().into()).or_default() += 1;
             continue;
         }
-        match item.instance.layout_kept(
+        match layout_stamped(
+            &item.instance,
             template,
             resources,
             item.port_tooltip.is_some() || item.naval_convoy.is_some(),
@@ -3174,7 +3191,7 @@ fn combat_parts(
         }
         return None;
     }
-    let layout = match instance.layout(window, resources, None) {
+    let layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
         Ok(Some(layout)) => layout,
         Ok(None) => return None,
         Err(refusals) => {
@@ -3466,7 +3483,7 @@ fn port_parts(
     let drawn = match drawn.filter(|layout| layout.diagnostics.is_empty()) {
         Some(drawn) => drawn,
         None => {
-            layout = match instance.layout(window, resources, None) {
+            layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
                 Ok(Some(layout)) => layout,
                 Ok(None) => return None,
                 Err(refusals) => {
@@ -3505,7 +3522,7 @@ fn port_parts(
     }
 }
 
-fn resources_stamp(inputs: &CounterInputs<'_>, countries: Option<&Countries>) -> u64 {
+pub(crate) fn resources_stamp(inputs: &CounterInputs<'_>, countries: Option<&Countries>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     (
@@ -3560,7 +3577,7 @@ fn draw_ports(
             NAVAL_BASE_WINDOW,
             resources,
             &mut report.icon_gui_notes,
-            windows.stamp,
+            windows.stamp.unwrap_or(0),
         );
         if let Some(drawn) = &drawn {
             let key = layer(

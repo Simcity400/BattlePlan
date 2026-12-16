@@ -651,6 +651,9 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let d = draw_with(&kit, &cx, &m, None, &CardState::default(), Rect::new(0.0, 0.0, 640.0, 400.0));
     let kinds: Vec<RowKind> = d.layout.visible.iter().map(|p| p.kind).collect();
     assert_eq!(kinds, [RowKind::Item, RowKind::Item, RowKind::Section, RowKind::Item]);
+    let track = |d: &Drawn| placed(&d.layout, "current:armament").marks.iter().find_map(|mk| if let crate::Mark::Meter(row) = mk { row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { Some(rect.height()) } else { None }) } else { None });
+    let open = draw_with(&kit, &cx, &m, None, &CardState { every: true, ..CardState::default() }, Rect::new(0.0, 0.0, 640.0, 400.0));
+    assert_eq!((track(&d), track(&open)), (Some(kit.styles.meter.track_height), Some(kit.styles.meter.track_open_height)), "an item's own meter draws at the open thickness when expanded, as a meter row does");
     assert_eq!(placed(&d.layout, "__undated").spoken.spoken, "Date not recorded, 1");
     assert_eq!(shown_as(&m, &d.layout, "done:0", "date"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "done:1", "date"), Some(Shown::Missing), "an undated completion is hatched, never given a date");
@@ -692,6 +695,14 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let between = draw(&kit, &idle, 340.0, running.layout.extent - 1.0);
     assert_eq!(placed(&running.layout, "completed").slot.top, placed(&between.layout, "completed").slot.top, "choosing a focus never moves the completion history");
     assert_eq!(shown_as(&idle, &between.layout, "current", "sub"), Some(Shown::Exact));
+    let every = CardState { every: true, ..CardState::default() };
+    let open = draw_with(&kit, &kit.cx(), &active, None, &every, Rect::new(0.0, 0.0, 340.0, 400.0));
+    let open_idle = draw_with(&kit, &kit.cx(), &idle, None, &every, Rect::new(0.0, 0.0, 340.0, 400.0));
+    let track = |d: &Drawn| placed(&d.layout, "current").marks.iter().find_map(|mk| if let crate::Mark::Meter(row) = mk { row.marks.iter().find_map(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { Some(rect.height()) } else { None }) } else { None });
+    assert_eq!((track(&running), track(&open)), (Some(kit.styles.meter.track_height), Some(kit.styles.meter.track_open_height)), "a running focus's progress opens with the card");
+    let lead = placed(&open.layout, "current").slot;
+    assert!(placed(&open.layout, "current").marks.iter().all(|mk| if let crate::Mark::Meter(row) = mk { row.marks.iter().all(|m| if let crate::meter::row::Mark::Track { rect, .. } = m { rect.y1 <= lead.height + 0.5 } else { true }) } else { true }), "inside the lead row's reserved band");
+    assert_eq!(placed(&open.layout, "completed").slot.top, placed(&open_idle.layout, "completed").slot.top, "and expanded, choosing a focus still never moves the completion history");
 }
 
 #[test]
@@ -2081,11 +2092,19 @@ fn a_wide_card_list_lays_its_sections_in_two_columns() {
         b.item(&format!("rule:{k}"), text(&format!("Rule {k}"))).figure_led("Since", text("1 Jan 1936"));
     }
     b.section("upgrades", text("Upgrades")).tally(text("4"));
+    let members = "United Kingdom, Free France, Luxembourg, Belgium, Netherlands, Polish Republic, Norway, Australia, American Brazil, Canada, New Zealand, South Africa, Union of India";
     for k in 0..4 {
-        b.item(&format!("upgrade:{k}"), text(&format!("Upgrade {k}"))).sub(text("Manpower Contribution"));
+        b.item(&format!("upgrade:{k}"), text(&format!("Upgrade {k}"))).sub(text(if k == 0 { members } else { "Manpower Contribution" }));
     }
     let m = b.build().unwrap().into_model();
     let wide = draw(&kit, &m, 1600.0, 500.0);
+    let wider = draw(&kit, &m, 2400.0, 500.0);
+    let natural = |d: &Drawn| Card::natural(&m, &d.layout, &CardState::default()).and_then(|n| n.width);
+    assert!(natural(&wide).is_some_and(|w| w < 1600.0) && natural(&wide) == natural(&wider), "two columns ask for their own room, not the body they were given, so an expanded card can grow: {:?} {:?}", natural(&wide), natural(&wider));
+    let open = draw_with(&kit, &kit.cx(), &m, None, &CardState { every: true, ..CardState::default() }, Rect::new(0.0, 0.0, 1600.0, 500.0));
+    let said = |d: &Drawn| placed(&d.layout, "upgrade:0").marks.iter().filter_map(|mk| if let crate::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).collect::<Vec<_>>().join(" ");
+    assert!(!said(&wide).contains("Union of India") && said(&open).contains("Union of India"), "an expanded row wraps a long detail line under its title instead of cutting it: {}", said(&open));
+    assert!(placed(&open.layout, "upgrade:0").slot.height > placed(&wide.layout, "upgrade:0").slot.height && placed(&open.layout, "upgrade:1").slot.height == placed(&wide.layout, "upgrade:1").slot.height, "and only that row gains the height");
     let (rules, upgrades) = (placed(&wide.layout, "rules").slot, placed(&wide.layout, "upgrades").slot);
     assert_eq!(rules.top, upgrades.top, "the second section starts its own column at the top");
     assert!(upgrades.x0 > rules.x1, "beside the first: {rules:?} {upgrades:?}");

@@ -763,6 +763,7 @@ impl Harness {
             .laid(
                 &windows,
                 res,
+                None,
                 &|_| entries.to_vec(),
                 &res.defined(),
                 &mut self.report,
@@ -1650,7 +1651,12 @@ fn slot_history_survives_unknown_census_and_unplaced_regions_becoming_drawable()
                 .slot_of(&4)
                 .expect("region 4 admitted");
             assert_eq!(
-                view.laid(&windows, &res, &|_| one.clone(), &res.defined(), &mut report)
+                view.laid(&windows, &res, Some(1), &|_| one.clone(), &res.defined(), &mut report)
+                    .len(),
+                1
+            );
+            assert_eq!(
+                view.laid(&windows, &res, Some(1), &|_| one.clone(), &res.defined(), &mut report)
                     .len(),
                 1
             );
@@ -1669,7 +1675,7 @@ fn slot_history_survives_unknown_census_and_unplaced_regions_becoming_drawable()
                 "unknown census must not erase or advance retained slot"
             );
             assert!(
-                view.laid(&windows, &res, &|_| Vec::new(), &res.defined(), &mut report)
+                view.laid(&windows, &res, None, &|_| Vec::new(), &res.defined(), &mut report)
                     .is_empty(),
                 "unknown census must not draw stale mission icons"
             );
@@ -1691,7 +1697,12 @@ fn slot_history_survives_unknown_census_and_unplaced_regions_becoming_drawable()
                 "decided frame after unknown census keeps the same slot"
             );
             assert_eq!(
-                view.laid(&windows, &res, &|_| one.clone(), &res.defined(), &mut report)
+                view.laid(&windows, &res, Some(1), &|_| one.clone(), &res.defined(), &mut report)
+                    .len(),
+                1
+            );
+            assert_eq!(
+                view.laid(&windows, &res, Some(1), &|_| one.clone(), &res.defined(), &mut report)
                     .len(),
                 1
             );
@@ -1735,7 +1746,7 @@ fn slot_history_survives_unknown_census_and_unplaced_regions_becoming_drawable()
             assert_eq!(view2.diverged, None);
             assert!(
                 view2
-                    .laid(&windows, &res, &|_| one.clone(), &res.defined(), &mut report)
+                    .laid(&windows, &res, None, &|_| one.clone(), &res.defined(), &mut report)
                     .is_empty(),
                 "unplaced regions cannot draw geometry"
             );
@@ -1769,7 +1780,7 @@ fn slot_history_survives_unknown_census_and_unplaced_regions_becoming_drawable()
             assert_eq!(view2.diverged, None);
             assert_eq!(
                 view2
-                    .laid(&windows, &res, &|_| one.clone(), &res.defined(), &mut report)
+                    .laid(&windows, &res, None, &|_| one.clone(), &res.defined(), &mut report)
                     .len(),
                 1
             );

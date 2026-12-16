@@ -150,7 +150,7 @@ Window dump: --window-dump opens a window, renders through the windowed path at 
              infantry standing at world (x, z) facing heading degrees clockwise from north, at
              scale (default 1); --walk-view first|third sets the camera (default third),
              --walk-keys <keys> holds keys through every frame (w, a, s, d, space, shift, ctrl,
-             plus, minus) and --walk-flying starts in flight; each frame moves it by --animation-step
+             q, e) and --walk-flying starts in flight; each frame moves it by --animation-step
              --animation-time <seconds> --animation-step <seconds> --window-frames <1..1000>
              sample a deterministic sequence; default is one frame at time zero
              --fly <x,y,z,yaw,pitch[,roll]>, the flying mode with its aircraft at world (x, y, z)
@@ -2838,7 +2838,7 @@ mod tests {
         };
         let options = dump(&[
             "--walk-keys",
-            "w,Shift,plus",
+            "w,Shift,q,e",
             "--walk",
             "3000,1200,90,2.5",
             "--walk-view",
@@ -2852,14 +2852,14 @@ mod tests {
         assert_eq!(start.scale, 2.5);
         assert_eq!(start.view, controls::walker::View::First);
         assert!(start.flying && start.modifiers.shift && !start.modifiers.ctrl);
-        assert_eq!(start.held, [eframe::egui::Key::W, eframe::egui::Key::Plus]);
+        assert_eq!(start.held, [eframe::egui::Key::W, eframe::egui::Key::Q, eframe::egui::Key::E]);
         let plain_walk = dump(&["--walk", "1,2,0"]).unwrap().walk.unwrap();
         assert_eq!(plain_walk.scale, 1.0);
         assert_eq!(plain_walk.view, controls::walker::View::Third);
         for refused in [
             &["--walk", "1,2"][..],
             &["--walk", "1,2,0,0"],
-            &["--walk", "1,2,0", "--walk-keys", "q"],
+            &["--walk", "1,2,0", "--walk-keys", "x"],
             &["--walk", "1,2,0", "--walk-view", "side"],
             &["--walk-keys", "w"],
             &["--walk-flying"],

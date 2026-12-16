@@ -30,7 +30,22 @@ const MISSING: &str = "Faction goals were not recorded";
 const NO_NAME: &str = "The recording holds no name for this goal.";
 
 fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String> {
-    Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(no_faction()), |member| Followed::Row(member.faction)))
+    Ok(match of_country(members, country)? {
+        Some(member) => Followed::Row(member.faction),
+        None => largest(members).map_or_else(|| Followed::Absent(no_faction()), Followed::Row),
+    })
+}
+
+fn largest(members: &State) -> Option<String> {
+    let t = &members.table;
+    let column = t.column(FACTION.key)?;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for at in 0..t.len() {
+        if let Cell::Text(TextValue::Known(faction)) = t.cell(at, column) {
+            *counts.entry(faction.as_str()).or_default() += 1;
+        }
+    }
+    counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(faction, _)| faction.to_owned())
 }
 
 fn no_goals(hour: i32, said: &str, _: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {

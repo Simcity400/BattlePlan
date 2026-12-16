@@ -548,6 +548,6 @@ mod tests {
         assert!(m61.rows.position(&RowKey::from("__rules-unread")).is_some(), "unread rules shows named list row");
         assert!(m61.rows.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).is_some(), "upgrades still show when rules are unread");
 
-        assert_eq!(build(15, "U02").unwrap_err(), views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "a country in no faction is said as a fact, not as missing data, with the faction chooser");
+        assert!(build(15, "U02").is_ok(), "a country in no faction shows the largest faction rather than asking for one");
     }
 }

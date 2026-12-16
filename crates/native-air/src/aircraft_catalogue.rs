@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use content_reader_equipment_graphics::equipment_graphics::{self, aircraft};
-use content_reader_key_names::{equipment, terrain};
+use content_reader_key_names::{country_tags, equipment, terrain};
 use content_reader_layers::{LayerRole, ResolvedLayers};
 use content_reader_localisation::localisation::{self, Localisation};
 use content_reader_mesh::mesh::{self, MeshProducts as _};
@@ -277,6 +278,58 @@ pub struct PresentedCatalogue {
     index: CatalogueIndex,
 }
 
+pub fn installed_entries(
+    recording: &RecordingIndex,
+    input: &PresentationInput<'_>,
+    installed_origin_id: &str,
+    cancel: &AtomicBool,
+) -> std::io::Result<Vec<AircraftEntry>> {
+    let check_cancelled = || {
+        if cancel.load(Ordering::Acquire) {
+            Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+        } else {
+            Ok(())
+        }
+    };
+    check_cancelled()?;
+    let layers = input.layers.presentation();
+    if !layers.layers.iter().any(|layer| {
+        layer.id == installed_origin_id && layer.visual_mod_name().is_some()
+    }) {
+        return Ok(Vec::new());
+    }
+
+    let equipment = equipment::Database::for_aircraft_catalogue(layers)?;
+    let default_map = terrain::read_default_map(layers)?;
+    let mut warnings = Vec::new();
+    let names = equipment_graphics::Names::read(layers, &default_map, &mut warnings)?;
+    let pools = equipment_graphics::Content::load(layers, &names)?;
+    check_cancelled()?;
+    let roster = layers.descriptor_roster()?;
+    let localisation = localisation::read(layers, input.language).ok();
+    check_cancelled()?;
+
+    let index = build_index(
+        input.version(&recording.recording_revision),
+        &roster,
+        layers,
+        None,
+        &equipment,
+        &pools,
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        localisation.as_ref(),
+        &warnings,
+    );
+    check_cancelled()?;
+    Ok(index
+        .entries()
+        .filter(|entry| matches!(&entry.origin, Some(Origin::Mod { id, .. }) if id == installed_origin_id))
+        .cloned()
+        .collect())
+}
+
 impl PresentedCatalogue {
     pub fn build(recording: &RecordingIndex, input: &PresentationInput<'_>) -> Self {
         let version = input.version(&recording.recording_revision);
@@ -505,6 +558,7 @@ fn build_index(
     };
     let title = |key: &str| localise_title(localisation, key);
     let shown_suppliers = Suppliers::new(shown_layers, mods);
+    let known_tags = known_country_tags(shown_layers);
     let below = recorded_fallback.map(|(layers, roster)| {
         (roster, roster.descriptor_job(), Suppliers::new(layers, mods))
     });
@@ -552,32 +606,27 @@ fn build_index(
                 Some((_, job, suppliers)) => (job.view(), suppliers),
                 None => (shown_job.view(), &shown_suppliers),
             };
-            let files: Vec<&[u8]> = match descriptors.inherit(&entry.name) {
-                Some(entity) => entity
-                    .sources
-                    .first()
-                    .copied()
-                    .map(|path| path.as_bytes())
-                    .into_iter()
-                    .chain(
-                        entity
-                            .mesh
-                            .and_then(|mesh| descriptors.meshes.get(mesh))
-                            .map(|mesh| mesh.file.as_bytes()),
+            let origin = match descriptors.inherit(&entry.name) {
+                Some(entity) => {
+                    let declaration = entity.sources.first().map(|path| path.as_bytes());
+                    let mesh = entity
+                        .mesh
+                        .and_then(|mesh| descriptors.meshes.get(mesh))
+                        .map(|mesh| mesh.file.as_bytes());
+                    suppliers.origin_with_inheritance(
+                        declaration.into_iter().chain(mesh),
+                        entity.sources.iter().skip(1).map(|path| path.as_bytes()),
                     )
-                    .collect(),
-                None => descriptors
-                    .meshes
-                    .get(&entry.name)
-                    .map(|mesh| mesh.file.as_bytes())
-                    .into_iter()
-                    .collect(),
+                }
+                None => suppliers.origin(
+                    descriptors.meshes.get(&entry.name).map(|mesh| mesh.file.as_bytes()),
+                ),
             };
 
             let references: Vec<Reference> =
                 entry.references.into_iter().map(map_reference).collect();
             let label = primary_label(&entry.name, &titles);
-            let country = country_tag(&references);
+            let country = registered_country(&known_tags, &references, &entry.name);
             let variants = variants_by_model
                 .get(&entry.name)
                 .cloned()
@@ -598,8 +647,6 @@ fn build_index(
                     kind: map_refusal_kind(refusal.kind),
                     reason: refusal.reason,
                 });
-            let origin = suppliers.origin(&files);
-
             AircraftEntry {
                 name: entry.name,
                 kind,
@@ -617,6 +664,50 @@ fn build_index(
     let mut warnings = base_warnings.to_vec();
     warnings.extend(listing.diagnostics);
     CatalogueIndex::new(version, entries, shown_suppliers.origins, warnings)
+}
+
+fn normalized_tag(value: &str) -> Option<String> {
+    (value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then(|| value.to_ascii_uppercase())
+}
+
+fn known_country_tags(layers: &ResolvedLayers) -> BTreeSet<String> {
+    country_tags::country_tag_index(layers)
+        .unwrap_or_default()
+        .files
+        .keys()
+        .filter_map(|tag| normalized_tag(tag))
+        .collect()
+}
+
+fn registered_country(
+    known_tags: &BTreeSet<String>,
+    references: &[Reference],
+    name: &str,
+) -> Option<String> {
+    let known = |candidate: &str| normalized_tag(candidate).filter(|tag| known_tags.contains(tag));
+    references
+        .iter()
+        .find_map(|reference| match reference {
+            Reference::Ladder {
+                prefix: Some(prefix),
+                ..
+            } => known(prefix),
+            _ => None,
+        })
+        .or_else(|| {
+            references.iter().find_map(|reference| match reference {
+                Reference::Pool { bucket, .. } => known(bucket),
+                _ => None,
+            })
+        })
+        .or_else(|| {
+            let (prefix, model) = name.split_once('_')?;
+            if model.is_empty() {
+                return None;
+            }
+            known(prefix)
+        })
 }
 
 fn localise_title(localisation: Option<&Localisation>, key: &str) -> Option<String> {
@@ -668,11 +759,19 @@ impl<'a> Suppliers<'a> {
         Self { layers, origins }
     }
 
-    fn origin(&self, files: &[&[u8]]) -> Option<Origin> {
+    fn origin<'b>(&self, files: impl IntoIterator<Item = &'b [u8]>) -> Option<Origin> {
         let found = files
-            .iter()
+            .into_iter()
             .filter_map(|file| self.origins.get(self.layers.layer_index(file)?));
         pick_origin(found)
+    }
+
+    fn origin_with_inheritance<'b>(
+        &self,
+        direct: impl IntoIterator<Item = &'b [u8]>,
+        inherited: impl IntoIterator<Item = &'b [u8]>,
+    ) -> Option<Origin> {
+        self.origin(direct).or_else(|| self.origin(inherited))
     }
 }
 
@@ -753,6 +852,7 @@ mod tests {
     }
 
     const SYNTHETIC_BASE: &[(&str, &str)] = &[
+        ("common/country_tags/zz_countries.txt", "ZZA=countries/zed.txt"),
         (
             "map/default.map",
             "definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt",
@@ -800,6 +900,182 @@ mod tests {
             "\u{feff}l_french:\n ZZA_zz_scout_frame_1:0 \"Faucon Zed\"\n zz_scout_frame_1:0 \"Eclaireur I\"\n zz_scout_frame:0 \"Eclaireur\"\n",
         ),
     ];
+
+    #[test]
+    fn mod_country_uses_registered_metadata_before_a_delimited_model_name() {
+        content_reader_script::test_game::enter();
+        let root = TempRoot::new("mod_country");
+        let game = root.write_folder("game", SYNTHETIC_BASE);
+        let addon = root.write_folder(
+            "addon",
+            &[
+                ("common/country_tags/addon.txt", "M9D=countries/addon.txt"),
+                ("gfx/flags/M9D.tga", "mod-flag-fixture"),
+            ],
+        );
+        let plain = ResolvedLayers::from_folders(&[(&game, &[][..])]).unwrap();
+        let mut modded =
+            ResolvedLayers::from_folders(&[(&game, &[][..]), (&addon, &[][..])]).unwrap();
+        modded.layers[0].role = LayerRole::Vanilla;
+        let tags = known_country_tags(&modded);
+        assert!(modded.layer_index(b"gfx/flags/M9D.tga").is_some());
+        assert_eq!(registered_country(&known_country_tags(&plain), &[], "m9d_scout"), None);
+        assert_eq!(registered_country(&tags, &[], "m9d_scout").as_deref(), Some("M9D"));
+        for model in ["UNK_scout", "prefix_M9D_scout", "M9Dscout", "M9D_"] {
+            assert_eq!(registered_country(&tags, &[], model), None, "{model}");
+        }
+        let ladder = |prefix: &str| Reference::Ladder {
+            prefix: Some(prefix.into()),
+            key: "scout".into(),
+        };
+        let pool = Reference::Pool {
+            bucket: "m9d".into(),
+            equipment: "scout".into(),
+            file: "pool.txt".into(),
+        };
+        assert_eq!(
+            registered_country(&tags, &[ladder("UNK"), pool.clone()], "ZZA_scout").as_deref(),
+            Some("M9D")
+        );
+        assert_eq!(
+            registered_country(&tags, &[pool, ladder("zza")], "M9D_scout").as_deref(),
+            Some("ZZA")
+        );
+
+        let designs = RecordedDesigns::from_pairs(
+            "rev-mod-country",
+            [("zz_scout_frame_1".into(), "M9D_unregistered_entity".into())],
+            BTreeMap::new(),
+            "english",
+        );
+        let recording = RecordingIndex::build(designs, &modded, None);
+        let catalogue = recording.recorded_catalogue();
+        let entry = catalogue.entry_by_name("M9D_unregistered_entity").unwrap();
+        assert_eq!(entry.country.as_deref(), Some("M9D"));
+        assert_eq!(entry.origin, None);
+    }
+
+    #[test]
+    fn only_unresolved_direct_sources_fall_back_to_an_inherited_supplier() {
+        let root = TempRoot::new("inherited_supplier");
+        let game = root.write_folder("game", &[("gfx/entities/game.asset", "")]);
+        let addon = root.write_folder("addon", &[("gfx/entities/addon.asset", "")]);
+        let mut modded =
+            ResolvedLayers::from_folders(&[(&game, &[][..]), (&addon, &[][..])]).unwrap();
+        modded.layers[0].role = LayerRole::Vanilla;
+        let mod_names = BTreeMap::from([("test1".into(), "Addon".into())]);
+        let suppliers = Suppliers::new(&modded, &mod_names);
+        let game = b"gfx/entities/game.asset".as_slice();
+        let addon = b"gfx/entities/addon.asset".as_slice();
+        let missing = b"gfx/entities/missing.asset".as_slice();
+        assert_eq!(
+            suppliers.origin_with_inheritance([game], [addon]),
+            Some(Origin::Game { dlc: None })
+        );
+        assert_eq!(
+            suppliers.origin_with_inheritance([missing], [addon]),
+            Some(Origin::Mod {
+                id: "test1".into(),
+                name: "Addon".into(),
+            })
+        );
+        assert_eq!(suppliers.origin_with_inheritance([missing], [missing]), None);
+    }
+
+    #[test]
+    fn installed_catalogue_reads_scoped_graphics_pools_without_replay_designs() {
+        content_reader_script::test_game::enter();
+        let root = TempRoot::new("installed_aircraft");
+        let game_dir = root.write_folder("game", SYNTHETIC_BASE);
+        let user_dir = root.0.join("user");
+        let cache_dir = root.0.join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        root.write_visual_mod(
+            &user_dir,
+            "StandaloneWings",
+            &[
+                (
+                    "gfx/entities/aa_standalone.asset",
+                    r#"entity = { name = "standalone_hawk_entity" pdxmesh = "zz_scout_mesh" }"#,
+                ),
+                (
+                    "gfx/interface/equipmentdesigner/graphic_db/00_aa_standalone.txt",
+                    "ZZM = { standalone_frame = { pool = { models = { standalone_hawk_entity } } } }",
+                ),
+                (
+                    "common/units/equipment/aa_standalone.txt",
+                    "equipments = { standalone_frame = { is_archetype = yes type = fighter } standalone_frame_1 = { archetype = standalone_frame } }",
+                ),
+                ("common/country_tags/aa_standalone.txt", "ZZM=countries/standalone.txt"),
+                ("common/ideas/cannot_read.txt", "ideas = {}"),
+                (
+                    "localisation/english/aa_standalone_l_english.yml",
+                    "\u{feff}l_english:\n standalone_frame:0 \"Standalone Hawk\"\n",
+                ),
+            ],
+        );
+        let mut layers = ResolvedLayers::from_folders(&[(&game_dir, &[][..])]).unwrap();
+        layers.layers[0].role = LayerRole::Vanilla;
+        let recording = RecordingIndex::build(
+            RecordedDesigns::from_pairs(
+                "rev-standalone",
+                [("zz_scout_frame_1".into(), "zz_recorded_only".into())],
+                BTreeMap::new(),
+                "english",
+            ),
+            &layers,
+            None,
+        );
+        let cancel = AtomicBool::new(false);
+        let choice = Choice {
+            id: "mod/StandaloneWings.mod".into(),
+            name: "StandaloneWings".into(),
+        };
+        let (scoped, plan) = visual::mount_aircraft_catalogue(
+            &layers,
+            &ResolveOptions { game_dir, user_dir, cache_dir },
+            &choice,
+            &[],
+            &cancel,
+        )
+        .unwrap();
+        let shown = scoped.presentation();
+        assert!(shown.layer_index(b"common/units/equipment/aa_standalone.txt").is_some(), "equipment file not mounted");
+        assert!(known_country_tags(shown).contains("ZZM"), "country tag not registered");
+        let db = equipment::Database::for_aircraft_catalogue(shown).unwrap();
+        assert!(db.named("standalone_frame_1").is_some(), "equipment not parsed");
+        let map = terrain::read_default_map(shown).unwrap();
+        let names = equipment_graphics::Names::read(shown, &map, &mut Vec::new()).unwrap();
+        let pools = equipment_graphics::Content::load(shown, &names).unwrap();
+        assert!(pools.models().any(|model| model.model == "standalone_hawk_entity"), "pool not parsed");
+        assert!(shown.descriptor_roster().unwrap().has_entity("standalone_hawk_entity"), "entity not registered");
+        let input = PresentationInput::recorded(&scoped, None, "english");
+        let entries = installed_entries(
+            &recording,
+            &input,
+            "visual:mod/StandaloneWings.mod",
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1, "mount warnings: {:?}; layers: {:?}", plan.warnings, scoped.presentation().layers.iter().map(|layer| &layer.id).collect::<Vec<_>>());
+        assert_eq!(entries[0].name, "standalone_hawk_entity");
+        assert_eq!(entries[0].country.as_deref(), Some("ZZM"));
+        assert_eq!(entries[0].label, "Standalone Hawk");
+        assert!(entries[0].is_flyable());
+        assert!(!layers.shows_visual_mods());
+        assert!(
+            scoped
+                .presentation()
+                .read_path(b"common/ideas/cannot_read.txt")
+                .is_err()
+        );
+        assert!(installed_entries(&recording, &input, "unrelated", &cancel).unwrap().is_empty());
+        cancel.store(true, Ordering::Release);
+        assert_eq!(
+            installed_entries(&recording, &input, "unrelated", &cancel).unwrap_err().kind(),
+            std::io::ErrorKind::Interrupted
+        );
+    }
 
     fn page(
         catalogue: &PresentedCatalogue,

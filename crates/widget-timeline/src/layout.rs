@@ -44,6 +44,8 @@ pub struct TimelineState {
     pub zoom: Option<Zoom>,
     pub flipped: Vec<RowKey>,
     pub legend_open: bool,
+    pub expanded: bool,
+    pub shut: Vec<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +258,7 @@ impl Decor {
 #[derive(Clone, Debug)]
 pub struct TimelineLayout {
     pub body: Rect,
+    pub every: bool,
     pub geo: Geometry,
     pub hour: i32,
     pub origin: i32,
@@ -762,7 +765,7 @@ pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint]
     out
 }
 
-fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'_>) -> (Vec<Line>, Vec<u32>, f32, bool, u32) {
+fn lines(model: &TimelineModel, state: &TimelineState, (compact, every): (bool, bool), cx: &Ctx<'_>) -> (Vec<Line>, Vec<u32>, f32, bool, u32) {
     let st = &cx.styles.timeline;
     let t = &model.lanes;
     let n = t.len();
@@ -781,7 +784,7 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
             hidden[i] = hidden[p] || !open[p];
             depth[i] = depth[p].saturating_add(1);
         }
-        let is_open = opens_of(row).map(|o| (o == Opens::Open) != state.flipped.contains(&row.key));
+        let is_open = opens_of(row).map(|o| if every { !state.shut.contains(&row.key) } else { (o == Opens::Open) != state.flipped.contains(&row.key) });
         open[i] = is_open.unwrap_or(false);
         if hidden[i] {
             continue;
@@ -800,6 +803,12 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
         y += height;
     }
     (out, vis, y, any_outcome, places)
+}
+
+fn inlined(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.timeline;
+    let inline = |line: &Line| geo.inline && !geo.compact && kind_of(&model.lanes.rows()[line.index]) == Some(Kind::Group) && model.lanes.cell(line.index, L::Sub.at()).text().is_some();
+    lines.iter().map(|line| if inline(line) { st.lane_height_compact } else { line.height }).sum()
 }
 
 fn inline_groups(model: &TimelineModel, lines: &mut [Line], cx: &Ctx<'_>) -> f32 {
@@ -832,7 +841,6 @@ struct Prior<'a> {
 fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
-    let (mut lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
     let series = series_of(model, cx.tokens);
     let alike = alike_of(model, &series, cx);
     let entries = legend_entries(model, &series, &alike, cx);
@@ -843,11 +851,22 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
         None => Index::build(model),
     };
-    let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
-    let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+    let laid = |every: bool| {
+        let (lines, vis, extent, any_outcome, places) = self::lines(model, state, (compact, every), cx);
+        let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
+        let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+        (lines, vis, extent, places, geo)
+    };
+    let opened = state.expanded.then(|| laid(true)).filter(|(lines, _, _, _, geo)| inlined(model, lines, geo, cx) <= geo.viewport);
+    let every = opened.is_some();
+    let (mut lines, vis, extent, places, geo) = opened.unwrap_or_else(|| laid(false));
     let extent = if geo.inline && !geo.compact { inline_groups(model, &mut lines, cx) } else { extent };
     let frame = &cx.styles.frame;
-    let natural = widget_core::natural::Natural::tall(geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
+    let tall = geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1);
+    let label = geo.label.1 - geo.label.0;
+    let outcome = geo.outcome.map_or(0.0, |(x0, x1)| x1 - x0 + cx.styles.timeline.outcome_gap);
+    let lane = label.max(frame.named_time_plot_least);
+    let natural = widget_core::natural::Natural::size((label + cx.styles.timeline.plot_gap + lane + outcome).ceil(), tall).stretching(true);
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
         let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, frame.row_tighten);
@@ -904,7 +923,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
     let legend_stops = legend.as_ref().map(|(r, e, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, None, geo.placed, cx), |id| TimelineTarget::Legend(RowKey(id)))).unwrap_or_default();
-    TimelineLayout { legend_stops, body, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, sliding, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
+    TimelineLayout { legend_stops, body, every, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, sliding, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
 }
 
 struct Context<'a, 'c> {
@@ -1502,26 +1521,71 @@ fn run_point(c: &Context<'_, '_>, line: &Line, lane: &RowKey, it: &Item<'_>) -> 
 fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
     let st = &c.cx.styles.timeline;
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
-    let (near, spacing) = (half + half, half + half + st.mark_stroke);
+    let spacing = half + half + st.mark_stroke;
     let per = crate::window::hours_px(c.window, c.geo.plot) as f32;
     let xs: Vec<f32> = points.iter().map(|p| p.at * per).collect();
-    let mut i = 0;
-    while i < xs.len() {
-        let j = i + xs[i..].partition_point(|&x| x - xs[i] < near);
-        let n = j - i;
-        if n > 1 {
-            let mean = xs[i..j].iter().sum::<f32>() / n as f32;
-            let left = mean - f32::midpoint(0.0, spacing * (n - 1) as f32);
-            for (k, p) in points[i..j].iter_mut().enumerate() {
-                let to = left + spacing * k as f32 - xs[i + k];
-                for mark in &mut p.marks {
-                    if let Mark::Diamond { centre, .. } = mark {
-                        centre.x = to;
-                    }
+    let mut groups: Vec<(usize, usize, f32)> = Vec::with_capacity(xs.len());
+    for (k, &x) in xs.iter().enumerate() {
+        let (mut start, mut sum) = (k, x);
+        while let Some(&(from, to, mean)) = groups.last() {
+            let n = (to - from) as f32;
+            let width = |count: usize| spacing * (count - 1) as f32;
+            let centre = sum / (k + 1 - start) as f32;
+            let right = mean + f32::midpoint(0.0, width(to - from));
+            let left = centre - f32::midpoint(0.0, width(k + 1 - start));
+            if left - right >= spacing {
+                break;
+            }
+            groups.pop();
+            sum += mean * n;
+            start = from;
+        }
+        groups.push((start, k + 1, sum / (k + 1 - start) as f32));
+    }
+    let mut at: Vec<f32> = xs.clone();
+    for (from, to, mean) in groups {
+        let left = mean - f32::midpoint(0.0, spacing * (to - from - 1) as f32);
+        for (k, x) in at[from..to].iter_mut().enumerate() {
+            *x = left + spacing * k as f32;
+        }
+    }
+    let (base, width) = ((i64::from(c.window.start) - i64::from(c.origin)) as f32 * per, c.geo.plot.1 - c.geo.plot.0);
+    let (low, high) = (base + half, base + width - half);
+    let seen = xs.partition_point(|&x| x < base)..xs.partition_point(|&x| x <= base + width);
+    let (start, end) = (seen.start, seen.end);
+    let shown = &mut at[seen];
+    let gaps = shown.len().saturating_sub(1) as f32;
+    let step = if gaps > 0.0 { spacing.min(((width - half - half) / gaps).max(0.0)) } else { spacing };
+    if let (Some(&first), Some(&last)) = (shown.first(), shown.last())
+        && width >= half + half
+        && (first < low || last > high || step < spacing)
+    {
+        let mut floor = low;
+        for x in shown.iter_mut() {
+            *x = x.max(floor);
+            floor = *x + step;
+        }
+        let mut ceiling = high;
+        for x in shown.iter_mut().rev() {
+            *x = x.min(ceiling);
+            ceiling = *x - step;
+        }
+    }
+    for k in end.max(1)..at.len() {
+        at[k] = at[k].max(at[k - 1] + spacing);
+    }
+    for k in (0..start.min(at.len().saturating_sub(1))).rev() {
+        at[k] = at[k].min(at[k + 1] - spacing);
+    }
+    for (k, p) in points.iter_mut().enumerate() {
+        let to = at[k] - xs[k];
+        if to != 0.0 {
+            for mark in &mut p.marks {
+                if let Mark::Diamond { centre, .. } = mark {
+                    centre.x = to;
                 }
             }
         }
-        i = j.max(i + 1);
     }
 }
 

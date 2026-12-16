@@ -4295,9 +4295,10 @@ impl Shell {
                     let failed_scope = job.scope;
                     let cancel = job.cancel;
                     let cached_recording = job.cached_recording;
+                    let include_installed = job.include_installed;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| crate::details::aircraft::load_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel));
+                            let outcome = guard.check(&cache_dir).and_then(|()| app_base::aircraft_state::load_picker_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, include_installed, &cancel));
                             Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
                         },
                         move |why| Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope: failed_scope, outcome: Err(why) }),
@@ -4318,7 +4319,7 @@ impl Shell {
         for tag in self.aircraft.visible_country_tags() {
             let handle = header
                 .and_then(|header| header.list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone()))
-                .unwrap_or_else(|| dataset::art::flag([tag.as_str()], tag.as_str()).handle);
+                .unwrap_or_else(|| app_base::aircraft_state::fallback_flag_handle(&tag));
             if let Some(shown) = self.chrome_texture(&handle, size) {
                 flags.insert(tag, shown);
             }
@@ -4340,7 +4341,7 @@ impl Shell {
         let map_ppp = self.window_ppp;
         self.map.interface_scale(self.app.settings().value().map.map_scale.map(|scale| f32::from(scale) / 100.0));
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0, corner: 0.0, text: 1.0 });
+        let frame = self.map.frame_at(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0, corner: 0.0, text: 1.0 }, self.time);
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
@@ -4477,7 +4478,7 @@ impl Shell {
             }
             _ => 0.0,
         };
-        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner, text: 1.0 });
+        let frame = self.map.frame_at(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner, text: 1.0 }, self.time);
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -4864,6 +4865,7 @@ impl Shell {
             rects.insert(expansion.placement, layout);
             if let Some((_, band)) = &companion {
                 rects.insert(crate::dashboard::COMPANION, *band);
+                self.dashboard.share_grow(expansion.placement, crate::dashboard::COMPANION);
             }
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
@@ -4997,6 +4999,7 @@ impl Shell {
             }
             if let Some(presentation) = presentations.get_mut(&crate::dashboard::COMPANION) {
                 presentation.pane = true;
+                presentation.icon = None;
                 presentation.expand = None;
                 presentation.expand_key = None;
                 presentation.views = None;

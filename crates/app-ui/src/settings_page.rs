@@ -176,6 +176,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.count_for", section: Section::Widgets, title: "Expeditionary Forces Count For", keywords: "owner host roster fleets count army air navy widgets" },
     SettingEntry { id: "widgets.country_names", section: Section::Widgets, title: "Country Names", keywords: "flags names countries labels widgets" },
     SettingEntry { id: "widgets.country_colours", section: Section::Widgets, title: crate::settings_widgets::COUNTRY_COLOURS, keywords: "colors countries lines charts bars campaign widgets" },
+    SettingEntry { id: "widgets.expanded_align", section: Section::Widgets, title: crate::settings_widgets::EXPANDED_WIDGETS, keywords: "expand expanded full screen centre center left align alignment layout widgets" },
     SettingEntry { id: "widgets.recorded_colours", section: Section::Widgets, title: crate::settings_widgets::RECORDED_COLOURS, keywords: "country colors raw adjusted readable lightness game map widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
@@ -1219,6 +1220,7 @@ mod tests {
         let counted: Vec<(&str, Section)> = matching_settings("count").iter().map(|entry| (entry.title, entry.section)).collect();
         assert!(counted.contains(&("Countries Shown", Section::Widgets)) && counted.contains(&("Expeditionary Forces Count For", Section::Widgets)), "{counted:?}");
         assert!(matching_settings("triangles").iter().any(|entry| entry.id == "widgets.rank_changes"));
+        assert!(matching_settings("center expanded").iter().any(|entry| entry.id == "widgets.expanded_align" && entry.section == Section::Widgets));
         for key in app_state::widget_defaults::Key::ALL {
             let id = crate::settings_widgets::search_id(key);
             assert!(ENTRIES.iter().any(|entry| entry.id == id && entry.title == key.label() && entry.section == Section::Widgets), "{id} is searchable under its own label");

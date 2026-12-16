@@ -44,6 +44,13 @@ pub enum CountryColours {
     Raw,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpandedAlign {
+    #[default]
+    TopCentre,
+    TopLeft,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub scheme: Scheme,
@@ -55,6 +62,8 @@ pub struct Appearance {
     pub frame_rate: FrameRate,
     #[serde(default)]
     pub country_colours: CountryColours,
+    #[serde(default)]
+    pub expanded_align: ExpandedAlign,
 }
 
 fn smooth_numbers() -> bool {
@@ -643,6 +652,7 @@ impl Default for Settings {
                 smooth_numbers: smooth_numbers(),
                 frame_rate: FrameRate::Sixty,
                 country_colours: CountryColours::default(),
+                expanded_align: ExpandedAlign::default(),
             },
             typography: Typography::default(),
             sidebar_icons: BTreeMap::new(),

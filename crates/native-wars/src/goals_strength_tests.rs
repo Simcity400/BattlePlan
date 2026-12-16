@@ -57,8 +57,8 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     let state_col = model.column("state").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(state_col).unwrap(), widget_data::Direction::Ascending)), "goals in progress first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
-    let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap_err();
-    assert_eq!(alone, views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION), "no faction is a known absence, with the faction chooser beside it");
+    let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).map(|model| model.len());
+    assert_eq!(alone, program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).map(|model| model.len()), "a country in no faction shows the largest faction's goals rather than asking for one");
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 
@@ -157,4 +157,6 @@ fn the_faction_strength_lines_are_named_by_their_factions() {
     let name = |key: u64| model.name(&RowKey::from(key.to_string().as_str())).cloned();
     assert!(matches!(name(EMBER), Some(TextValue::Known(ref text)) if text.as_str() == "Ember Pact"), "a line is named by its faction: {:?}", name(EMBER));
     assert!(matches!(name(GREY), Some(TextValue::Known(ref text)) if text.as_str() == format!("Grey Accord {}", crate::faction_tests::BOUND_TOKEN)), "a faction named through its template is named by it: {:?}", name(GREY));
+    let paint = |key: u64| model.paint(&RowKey::from(key.to_string().as_str()));
+    assert_eq!([paint(EMBER), paint(GREY)], [EMBER, GREY].map(widget_data::series::faction_paint), "a line takes its faction's one colour, the one its race draws");
 }

@@ -263,7 +263,7 @@ impl CellCx<'_, '_> {
 
     fn track(&mut self, left: f32, width: f32, from: f32, to: f32, colour: Color) {
         let st = &self.cx.styles.table;
-        let h = st.track_height;
+        let h = if self.col.reach.is_infinite() { st.track_open_height } else { st.track_height };
         let y = (self.mid() - f32::midpoint(h, 0.0)).round();
         let radius = f32::midpoint(h, 0.0);
         self.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(left, y, width, h)), colour: self.ink(st.track_ground), radius, is_bar: false });
@@ -346,6 +346,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let v = f.value.text();
     let mut right_edge = right;
     let mut tail = String::new();
+    let mut deferred: Option<(ShapedText, Color)> = None;
+    let mut slide = 0.0f32;
     let worded = v.look == Look::NotApplicable && f.of.as_ref().is_some_and(|of| {
         let role = cc.figure_font();
         let width = |s: &str| cc.cx.text.width(s, &cc.cx.ty(role));
@@ -375,7 +377,11 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             tone => cc.tone(tone),
         };
         let t = cc.shape(&format!(" {}", note.text().drawn), st.note_font, None);
-        if t.width + st.bar_gap < room {
+        if cc.col.reach.is_infinite() && cc.col.bars {
+            deferred = Some((t, ink));
+            cc.shown(Field::Note, Shown::Exact);
+            tail = format!(" {}{tail}", note.text().drawn);
+        } else if t.width + st.bar_gap < room {
             right_edge -= t.width;
             cc.text_at(right_edge, t, ink);
             cc.shown(Field::Note, Shown::Exact);
@@ -454,7 +460,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let progress = crate::fit::progress(cc.model, cc.column);
     if progress && let Some(fill) = progress_fill(f.bar, f.value.value()) {
         let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
-        let tw = st.track_width.min(right_edge - left - figure - st.bar_gap);
+        let room = right_edge - left - figure - st.bar_gap;
+        let tw = if cc.col.reach.is_infinite() { (right_edge - left - cc.col.slot.max(figure) - st.bar_gap).floor() } else { st.track_width.min(room) };
         if tw >= st.track_min_width {
             let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
             let later = cc.later_progress(fill);
@@ -474,16 +481,32 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
-            None | Some(Tone::Accent | Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
+            Some(Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
             Some(tone) => cc.fill_tone(tone),
+            None => cc.fill_tone(Tone::Accent),
         };
-        let end = (right_edge - cc.col.slot - st.bar_gap).floor();
-        let span = (end - left).clamp(0.0, st.behind_bar_max_width);
-        if span >= st.track_min_width {
-            let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
+        let end = if cc.col.reach.is_infinite() { (right - cc.col.notes - cc.col.slot - st.bar_gap).floor() } else { (right_edge - cc.col.slot - st.bar_gap).floor() };
+        let span = (end - left).clamp(0.0, cc.col.reach).min(cc.col.span);
+        let length = |f: f32| if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 };
+        if span >= st.track_min_width && cc.col.reach.is_finite() {
+            let r = |f: f32| Rect::new(end - length(f), y, end, y + h);
             cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+        } else if span >= st.track_min_width {
+            let r = |f: f32| Rect::new(left, y, left + length(f), y + h);
+            cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+            if !v.look.is_missing() && f.of.is_none() {
+                let shown = crate::fit::drawn(cc.model, (cc.row, cc.column), v, f.value.value(), &cc.col.form);
+                let figure = cc.cx.text.width(&shown, &cc.cx.ty(cc.figure_font()));
+                right_edge = (left + length(n) + st.bar_gap + figure).ceil().min(right);
+                slide = ((left + length(later) + st.bar_gap + figure).ceil().min(right) - right_edge).round();
+            }
         }
     }
+    if let Some((t, _)) = deferred.as_ref().filter(|_| right_edge == right) {
+        right_edge -= t.width;
+    }
+    let note_at = if right_edge == right { right } else { right_edge };
+    let drawn_from = cc.marks.len();
     let value = if v.look.is_missing() {
         cc.missing(Field::Value, v, cc.col.end, left, right_edge);
         v.drawn.clone()
@@ -494,6 +517,17 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         cc.value_in(Field::Value, v, f.value.value(), right_edge, room, role, ink);
         cc.drawn_value.take().unwrap_or_else(|| v.drawn.clone())
     };
+    if let Some((t, ink)) = deferred {
+        cc.text_at(note_at, t, ink);
+    }
+    if slide != 0.0 {
+        for mark in &mut cc.marks[drawn_from..] {
+            if let Mark::Text { origin, text, ink } = mark {
+                let moved = Mark::Sliding { origin: Tween::new(*origin, Point::new(origin.x + slide, origin.y)), text: std::mem::take(text), ink: *ink };
+                *mark = moved;
+            }
+        }
+    }
     format!("{head}{value}{tail}")
 }
 
@@ -741,6 +775,27 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let name = i.text().drawn.clone();
         cc.left_text(x, &name, st.name_font, ink, (right - x).max(0.0));
         drawn.push(i.text().exact.clone());
+    } else if cc.col.names && l.items.len() > 1 && cc.col.reach.is_infinite() && crate::fit::named_flags_width(l.items.iter().map(|i| i.text().drawn.as_str()), cc.model.look(cc.column).led, cc.cx) <= right - left {
+        let led = cc.model.look(cc.column).led;
+        for (k, (i, a)) in l.items.iter().zip(&l.arts).enumerate() {
+            if k > 0 {
+                x += st.cell_pad_x;
+            }
+            if led && k == 1 {
+                let arrow = cc.shape(ARROW, st.note_font, None);
+                let ink = cc.ink(st.tertiary_ink);
+                x += cc.text_at(x, arrow, ink) + st.flags_gap;
+            }
+            let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
+            x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(k as u32), &facts.art) + st.flag_gap;
+            cc.shown(i.field, i.shown());
+            let ink = cc.primary();
+            let name = i.text().drawn.clone();
+            let w = cc.cx.text.width(&name, &cc.cx.ty(st.name_font));
+            cc.left_text(x, &name, st.name_font, ink, w.ceil());
+            x += w;
+            drawn.push(i.text().exact.clone());
+        }
     } else if l.items.len() == 1 && l.arts[0].is_none() {
         let i = &l.items[0];
         if let Some(t) = cc.fits(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0)) {

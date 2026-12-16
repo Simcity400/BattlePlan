@@ -47,6 +47,7 @@ pub struct Columns {
     pub joined: bool,
     pub names: FlagSet,
     pub chip_names: FlagSet,
+    pub open: bool,
 }
 
 const JOIN: &str = " \u{b7} ";
@@ -159,7 +160,7 @@ impl Columns {
             crate::meter::model::Height::Regular if sub => st.sub_row_height,
             crate::meter::model::Height::Regular => st.row_height,
         };
-        Columns { media, pair, owner, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named }
+        Columns { media, pair, owner, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named, open: false }
     }
 }
 
@@ -371,9 +372,10 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let text_x1 = figure_x1;
     let track_x0 = x + columns.name + st.name_gap;
     let track_x1 = (figure_x0 - st.figure_gap).max(track_x0);
-    let ty = (mid - f32::midpoint(st.track_height, 0.0)).round();
-    let track = Rect::new(track_x0, ty, track_x1, ty + st.track_height);
-    let radius = st.track_radius.min(f32::midpoint(st.track_height, 0.0));
+    let thick = if columns.open { st.track_open_height } else { st.track_height };
+    let ty = (mid - f32::midpoint(thick, 0.0)).round();
+    let track = Rect::new(track_x0, ty, track_x1, ty + thick);
+    let radius = st.track_radius.min(f32::midpoint(thick, 0.0));
     let width = track.width();
     let along = |f: f64| track_x0 + width * f as f32;
 
@@ -413,7 +415,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
                 let shown = fill_shown(&facts.fill);
                 let moving = next.filter(|n| fill_shown(&n.fill) == shown);
                 let then = moving.and_then(|n| fraction(&n.fill)).unwrap_or(now);
-                let bar = |f: f64| Rect::new(track_x0, ty, along(f), ty + st.track_height);
+                let bar = |f: f64| Rect::new(track_x0, ty, along(f), ty + thick);
                 let fill = Tween::new(bar(now), bar(then));
                 pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(st.track) });
                 pen.marks.push(Mark::Fill { rect: fill, radius, ink: cx.ink(st.fill) });
@@ -440,7 +442,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         }
         if spec.ends {
             for at in [track_x0, track_x1] {
-                pen.rule(Tween::from(at.round()), (ty - st.end_overhang, ty + st.track_height + st.end_overhang), st.threshold_tick_width, cx.ink(st.end_rule));
+                pen.rule(Tween::from(at.round()), (ty - st.end_overhang, ty + thick + st.end_overhang), st.threshold_tick_width, cx.ink(st.end_rule));
             }
         }
     }

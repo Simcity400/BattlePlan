@@ -252,7 +252,7 @@ pub fn route(event: &egui::Event, over: impl Fn(egui::Pos2) -> Surface, last: Op
         egui::Event::Paste(text) => Routed::Router(InputEvent::Paste(text.clone())),
         egui::Event::Ime(egui::ImeEvent::Commit(text)) => Routed::Router(InputEvent::Compose(text.clone())),
         egui::Event::WindowFocused(false) => Routed::Router(InputEvent::FocusLost),
-        egui::Event::WindowFocused(true) | egui::Event::PointerGone => Routed::Everyone,
+        egui::Event::WindowFocused(true) | egui::Event::PointerGone | egui::Event::ModifiersChanged(_) => Routed::Everyone,
         _ => Routed::Chrome,
     }
 }
@@ -283,6 +283,14 @@ mod tests {
     }
 
     use super::turn_end;
+
+    #[test]
+    fn modifier_only_changes_reach_the_map_even_if_chrome_has_focus() {
+        for mods in [egui::Modifiers::SHIFT, egui::Modifiers::NONE] {
+            let event = egui::Event::ModifiersChanged(mods);
+            assert!(matches!(super::route(&event, |_| super::Surface::Chrome, None), super::Routed::Everyone));
+        }
+    }
 
     #[test]
     fn the_context_menu_key_opens_a_menu_as_shift_f10_does() {

@@ -21,16 +21,32 @@ struct Env {
     art_load: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scaled {
+    space: f32,
+    ty: f32,
+}
+
+impl Scaled {
+    fn is_one(self) -> bool {
+        self.space == 1.0 && self.ty == 1.0
+    }
+
+    fn drawable(self) -> bool {
+        [self.space, self.ty].iter().all(|z| z.is_finite() && *z > 0.0)
+    }
+}
+
 struct Zoomed {
     revision: u64,
-    zoom: f32,
+    zoom: Scaled,
     base_scale: f32,
     tokens: scene_style::Tokens,
     styles: scene_style::FamilyStyles,
 }
 
 impl Zoomed {
-    fn matches(&self, cx: &Ctx<'_>, zoom: f32) -> bool {
+    fn matches(&self, cx: &Ctx<'_>, zoom: Scaled) -> bool {
         let scene_style::Tokens { mode, typography, appearance, colour, marks, series, sequential, diverging, .. } = &self.tokens;
         let scene_style::Tokens {
             mode: other_mode,
@@ -79,7 +95,7 @@ impl ZoomCache {
         }
     }
 
-    fn lookup(&mut self, cx: &Ctx<'_>, zoom: f32) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
+    fn lookup(&mut self, cx: &Ctx<'_>, zoom: Scaled) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
         let dropped = self.sync_revision(cx.revision);
         let mut found = None;
         self.live.retain(|weak| {
@@ -125,8 +141,8 @@ impl ZoomCache {
     }
 }
 
-fn shared_zoomed(cx: &Ctx<'_>, zoom: f32) -> Option<Arc<Zoomed>> {
-    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
+fn shared_zoomed(cx: &Ctx<'_>, zoom: Scaled) -> Option<Arc<Zoomed>> {
+    if zoom.is_one() || !zoom.drawable() {
         return None;
     }
     let (found, dropped) = {
@@ -160,21 +176,21 @@ pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, (zoom, names): (f32, bool), cx: &Ctx<'a>) -> Ctx<'a> {
+fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, (zoom, names): (Scaled, bool), cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed.filter(|z| z.zoom == zoom && z.revision == cx.revision) {
         Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, text: cx.text.restyled(&z.tokens), names, ..*cx },
         None => cx.naming(names),
     }
 }
 
-fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
-    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
+fn zoomed_pair(cx: &Ctx<'_>, zoom: Scaled) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
+    if zoom.is_one() || !zoom.drawable() {
         return None;
     }
     let base = cx.tokens.scale.factor();
-    let scale = scene_style::Scale::new(base * zoom).ok()?;
+    let scale = scene_style::Scale::new(base * zoom.space).ok()?;
     let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
-    let mut tokens = scene_style::Tokens::resolve(&theme, scale).typed(cx.tokens.typography);
+    let mut tokens = scene_style::Tokens::resolve(&theme, scene_style::Scale::new(base * zoom.ty).ok()?).typed(cx.tokens.typography);
     tokens.colour = cx.tokens.colour;
     tokens.marks = cx.tokens.marks;
     tokens.series = cx.tokens.series.clone();
@@ -187,6 +203,10 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     styles.frame.body_pad_bottom = cx.styles.frame.body_pad_bottom;
     styles.frame.tile_width = cx.styles.frame.tile_width;
     styles.frame.tile_height = cx.styles.frame.tile_height;
+    let texts = scene_style::FamilyStyles::at(scene_style::Scale::new(base * zoom.ty).ok()?);
+    (styles.table.subject_art_w, styles.table.subject_art_h) = (texts.table.subject_art_w, texts.table.subject_art_h);
+    styles.details = texts.details;
+    (styles.frame.plot_least, styles.frame.named_plot_least, styles.frame.time_plot_least, styles.frame.named_time_plot_least) = (texts.frame.plot_least, texts.frame.named_plot_least, texts.frame.time_plot_least, texts.frame.named_time_plot_least);
     Some((tokens, styles))
 }
 
@@ -202,7 +222,7 @@ pub struct Measure<F: Family> {
     footers: bool,
     size: (f32, f32),
     state: F::State,
-    zoom: f32,
+    zoom: Scaled,
     zoomed: Option<Arc<Zoomed>>,
     natural: Option<crate::natural::Natural>,
 }
@@ -210,7 +230,7 @@ pub struct Measure<F: Family> {
 impl<F: Family> Measure<F> {
     pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
         let zoomed = match &self.zoomed {
-            _ if self.zoom == 1.0 => None,
+            _ if self.zoom.is_one() => None,
             Some(held) if held.matches(cx, self.zoom) => Some(Arc::clone(held)),
             _ => shared_zoomed(cx, self.zoom),
         };
@@ -250,7 +270,7 @@ struct Origin<F: Family> {
     state: F::State,
     body: Rect,
     inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
-    zoom: f32,
+    zoom: Scaled,
 }
 
 struct Press<T> {
@@ -297,6 +317,12 @@ pub struct Panel<F: Family> {
     resized: bool,
     zoom: f32,
     grow: f32,
+    grow_type: f32,
+    base: Option<crate::natural::Natural>,
+    followed: Option<f32>,
+    measured: Option<crate::natural::Natural>,
+    regrown: bool,
+    rebased: bool,
     grow_held: Option<(Rect, f32)>,
     relaying: u32,
     names: bool,
@@ -374,6 +400,12 @@ impl<F: Family> Panel<F> {
             resized: false,
             zoom: 1.0,
             grow: 1.0,
+            grow_type: 1.0,
+            base: None,
+            followed: None,
+            measured: None,
+            regrown: false,
+            rebased: false,
             grow_held: None,
             relaying: 0,
             names: true,
@@ -496,6 +528,7 @@ impl<F: Family> Panel<F> {
         let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
         if self.zoom != zoom {
             self.natural = self.natural.map(|n| n.at(zoom / self.zoom));
+            self.base = self.base.map(|n| n.at(zoom / self.zoom));
             self.zoom = zoom;
             self.relaid();
             self.dirty = true;
@@ -522,10 +555,10 @@ impl<F: Family> Panel<F> {
 
     pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
         let whole = self.whole.filter(|_| !self.loading())?;
-        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| natural.at(1.0 / self.grow));
+        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| self.base.unwrap_or_else(|| natural.at(1.0 / self.grow)));
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
         let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
-        let details = room.details.filter(|details| details.holds(lines));
+        let details = room.details.filter(|details| details.holds(lines)).map(|details| details.reading(lines));
         Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
     }
 
@@ -550,19 +583,10 @@ impl<F: Family> Panel<F> {
         self.plate.is_some() || self.frame.pane
     }
 
-    fn centred(&self, body: Rect, foot: f32, cx: &Ctx<'_>) -> Rect {
-        let frame = &cx.styles.frame;
-        let Some(height) = self.natural.filter(|natural| self.plate.is_some() && !self.frame.pane && self.reserve().is_none() && !natural.grows).and_then(|natural| natural.height) else { return body };
-        let spare = body.height() - height - foot;
-        if height + foot >= body.height() * frame.grow_short_ratio || spare <= 0.0 {
-            return body;
-        }
-        let lift = (spare * frame.grow_lift_ratio).floor();
-        Rect::new(body.x0, body.y0 + lift, body.x1, body.y1 + lift)
-    }
-
     fn held_body(&self, body: Rect) -> Rect {
-        self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
+        let natural = self.natural.filter(|_| self.expanded());
+        let natural = if self.frame.pane { natural.map(|n| crate::natural::Natural { aspect: n.aspect.map(|a| a.max(1.0)), ..n }) } else { natural };
+        natural.map_or(body, |natural| natural.held(body))
     }
 
     fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
@@ -631,35 +655,54 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    fn scale(&self) -> f32 {
-        self.zoom * self.grow
+    fn scale(&self) -> Scaled {
+        Scaled { space: self.zoom * self.grow, ty: self.zoom * self.grow_type }
     }
 
     fn ensure_zoom(&mut self, cx: &Ctx<'_>) {
         let scale = self.scale();
-        if scale == 1.0 {
+        if scale.is_one() {
             self.zoomed = None;
         } else if !self.zoomed.as_ref().is_some_and(|z| z.matches(cx, scale)) {
             self.zoomed = shared_zoomed(cx, scale);
         }
     }
 
+    pub fn grown(&self) -> f32 {
+        self.grow
+    }
+
+    pub fn follow_grow(&mut self, grow: Option<f32>) {
+        if self.followed != grow {
+            self.followed = grow;
+            self.dirty = true;
+        }
+    }
+
     fn regrow(&mut self, content: Rect, cx: &Ctx<'_>) -> bool {
-        let grow = match self.natural.filter(|_| self.expanded()) {
+        let followed = self.followed.filter(|_| self.expanded());
+        let grow = match self.natural.filter(|_| self.expanded() && followed.is_none()) {
+            None if followed.is_some() => followed.unwrap_or(1.0),
             None if !self.expanded() => {
                 self.grow_held = None;
                 1.0
             }
             None => return false,
             Some(natural) => {
-                let base = natural.at(1.0 / self.grow);
-                let wanted = crate::natural::Grow::of(&cx.styles.frame).by(base, (content.width(), content.height()));
-                let tall = |h: f32| !natural.grows && h > content.height() + 1.0 && base.height.is_some_and(|b| b <= content.height());
+                let measured = natural.at(1.0 / self.grow);
+                let tall = |h: f32| !natural.grows && !natural.scrolls && h > content.height() + 1.0 && measured.height.is_some_and(|b| b <= content.height());
                 let over = natural.width.is_some_and(|w| w > content.width() + 1.0) || natural.height.is_some_and(tall);
+                let base = if over { measured } else { self.base.unwrap_or(measured) };
+                let grow = crate::natural::Grow::of(&cx.styles.frame);
+                let wanted = grow.by(base, (content.width(), content.height()));
+                let wanted = if self.plate.and_then(crate::natural::Plate::reserve).is_some() { wanted.min(grow.shared.max(1.0)) } else { wanted };
                 let step = cx.styles.frame.grow_step_ratio;
                 let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
-                if wanted < self.grow && over {
-                    self.grow_held = Some((content, wanted));
+                let rebased = std::mem::take(&mut self.rebased) && wanted + step + f32::midpoint(step, 0.0) < self.grow;
+                if wanted < self.grow && (over || rebased) {
+                    if over {
+                        self.grow_held = Some((content, wanted));
+                    }
                     wanted
                 } else if wanted > self.grow + step + f32::midpoint(step, 0.0) && held.is_none_or(|most| wanted <= most) {
                     wanted
@@ -672,7 +715,9 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.natural = self.natural.map(|n| n.at(grow / self.grow));
+        self.regrown = true;
         self.grow = grow;
+        self.grow_type = grow.min(cx.styles.frame.grow_type_ratio.max(1.0));
         self.relaid();
         true
     }
@@ -931,7 +976,7 @@ impl<F: Family> Panel<F> {
         if self.regrow(split, cx) {
             self.ensure_zoom(cx);
         }
-        let body = self.centred(self.held_body(split), foot_h, cx);
+        let body = self.held_body(split);
         self.whole = Some(whole);
         self.band = band;
         let laid = self.fitted(shows, body, cx);
@@ -1074,7 +1119,7 @@ impl<F: Family> Panel<F> {
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);
-        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.centred(self.held_body(split), foot_h, cx) != body || self.regrow(split, cx)) {
+        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(split) != body || self.regrow(split, cx)) {
             self.dirty = true;
             self.relaying += 1;
             let rebuilt = self.rebuild(cx, fades);
@@ -1090,6 +1135,13 @@ impl<F: Family> Panel<F> {
         self.ensure_zoom(cx);
         let laid = self.lay(shows, body, cx, origin.as_mut());
         self.natural = self.natural_of(laid.as_ref());
+        let was = std::mem::replace(&mut self.measured, self.natural);
+        if self.grow == 1.0 {
+            self.base = self.natural;
+        } else if !std::mem::take(&mut self.regrown) && was.is_some() && was != self.natural {
+            self.base = self.natural.map(|n| n.at(1.0 / self.grow));
+            self.rebased = true;
+        }
         if let Some(origin) = origin {
             self.retire(origin.inputs);
         }

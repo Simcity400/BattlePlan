@@ -767,6 +767,20 @@ impl Database {
         }
     }
 
+    pub fn for_aircraft_catalogue(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+        use content_reader_script::key_names::Point;
+        let names = layers.key_names()?;
+        let database = layers.product("aircraft catalogue equipment", 1, &[], |layers| {
+            Self::load_with_names(layers, &names.at(Point::BeforeBuildings))
+        })?;
+        match &database.lost {
+            Some(lost) => Err(content_reader_parser::fields::invalid(format!(
+                "the equipment database cannot be followed past {lost}"
+            ))),
+            None => Ok(database),
+        }
+    }
+
     pub fn load_complete(layers: &ResolvedLayers) -> io::Result<Self> {
         Self::shared_complete(layers).map(|database| database.as_ref().clone())
     }

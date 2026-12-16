@@ -880,6 +880,8 @@ mod tests {
         static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
         static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
         static BODY: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)) };
+        static SPACE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+        static SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     struct Sized;
@@ -895,6 +897,7 @@ mod tests {
             LAID.with(|laid| laid.set(laid.get() + 1));
             BODY.with(|laid| laid.set(body));
             TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
+            SPACE.with(|space| space.set(cx.styles.bars.row_height));
             cx.tokens.scale.factor()
         }
 
@@ -903,7 +906,7 @@ mod tests {
         fn natural(_: &(), scale: &f32, rows: &u32) -> Option<crate::natural::Natural> {
             let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
             let wrapped = WRAP.with(std::cell::Cell::get).filter(|(above, _)| *scale > *above).map_or(0.0, |(_, line)| line);
-            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
+            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale).scrolling(SCROLLS.with(std::cell::Cell::get)))
         }
 
         fn rows_in(_: &(), _: &f32, room: Rect) -> Option<u32> {
@@ -967,7 +970,19 @@ mod tests {
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         let body = expanded.body_rect().expect("a laid body");
-        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
+        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "by default the column sits centred across the plate under its header: {body:?}");
+        let left = Tokens::resolve(&Theme::built_in(Mode::Dark).clone().with_centred(false), Scale::ONE);
+        let left_cx = Ctx::new(&left, &styles, &text, 90_006);
+        let mut aligned: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        aligned.set_body(Body::Picture);
+        aligned.set_state(5);
+        aligned.set_model(crate::model::Valid::new(()).unwrap(), None);
+        aligned.set_plate(Some(plate));
+        for _ in 0..3 {
+            aligned.rebuild(&left_cx, scene_marks::Fades::NONE);
+        }
+        let at_left = aligned.body_rect().expect("a laid body");
+        assert!((at_left.x0 - tile.x0).abs() < 1.0 && at_left.width() <= width, "set to Top Left, the column starts at the plate's left edge instead: {at_left:?} {tile:?}");
         assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
         assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
         expanded.set_state(0);
@@ -977,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_short_content_moves_to_the_middle_without_losing_height_and_a_grow_lowered_for_overflow_holds() {
+    fn expanded_short_content_keeps_to_the_top_of_its_plate_and_a_grow_lowered_for_overflow_holds() {
         use crate::natural::Plate;
         bare_frame();
         let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
@@ -995,7 +1010,7 @@ mod tests {
         };
         let whole = expanded(2).body_rect().expect("a laid frame");
         let laid = BODY.with(std::cell::Cell::get);
-        assert!(laid.y0 > whole.y0 && (laid.height() - whole.height()).abs() < 1.0, "two rows sit lower on the plate, laid in a body as tall as the plate's, so what reads the body's height decides as it did at the top: {laid:?} in {whole:?}");
+        assert!((laid.y0 - whole.y0).abs() < 1.0 && (laid.height() - whole.height()).abs() < 1.0, "two rows keep to the top of the plate under its header, laid in a body as tall as the plate's, never lifted into its middle: {laid:?} in {whole:?}");
         let rows = (whole.height() / 20.0).floor() as u32 + 1;
         WRAP.with(|wrap| wrap.set(Some((1.2, -25.0))));
         let mut flipping = expanded(rows);
@@ -1004,6 +1019,54 @@ mod tests {
         WRAP.with(|wrap| wrap.set(None));
         assert_eq!(held, 1.0, "rows that overflow at their own size but fit once grown and rewrapped settle at their own size instead of flipping without end");
         assert_eq!(*flipping.layout().expect("laid"), held, "and stay there");
+    }
+
+    #[test]
+    fn an_expanded_list_that_lengthens_during_playback_lowers_its_growth_to_what_its_new_rows_need() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_017);
+        SCROLLS.with(|scrolls| scrolls.set(true));
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(2);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.set_plate(Some(Plate::Whole));
+        for _ in 0..3 {
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        let short = panel.grown();
+        panel.set_state(30);
+        for _ in 0..3 {
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        SCROLLS.with(|scrolls| scrolls.set(false));
+        assert!(short > styles.frame.grow_list_ratio && panel.grown() < short, "a list that grew while short gives up that growth once its rows lengthen, as it would expanded fresh at the later hour: {short} then {}", panel.grown());
+    }
+
+    #[test]
+    fn expanded_short_content_grows_its_rows_and_marks_past_the_cap_its_text_stops_at() {
+        use crate::natural::Plate;
+        bare_frame();
+        let (tokens, styles) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE));
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_013);
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(2);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.set_plate(Some(Plate::Whole));
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let (most, ty) = (styles.frame.grow_most_ratio, styles.frame.grow_type_ratio);
+        assert!(most > ty, "the case needs the space cap past the type cap");
+        let body = cx.ty(scene_style::TypeRole::Body).size;
+        let drawn = TYPE.with(std::cell::Cell::get).0;
+        assert!((drawn - body * ty).abs() < 0.5, "text grows to its own cap and no further: {drawn} of {body} at {ty}");
+        let space = SPACE.with(std::cell::Cell::get);
+        assert!(space > styles.bars.row_height * ty + 0.5, "while the rows, gaps and marks grow on toward the plate: {space} of {}", styles.bars.row_height);
     }
 
     struct Charted;
@@ -1043,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_lent_as_a_pane_keeps_its_aspect_down_a_tall_window_while_a_tile_keeps_its_height() {
+    fn a_chart_lent_as_a_pane_fills_it_up_to_a_square_down_a_tall_window_while_a_tile_keeps_its_height() {
         bare_frame();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
@@ -1058,7 +1121,7 @@ mod tests {
             *panel.layout().expect("a laid body")
         };
         let pane = laid(true);
-        assert!((pane.height() - 800.0).abs() < 1.0, "a companion chart under a tall expanded widget stops at half its width, not 2,400 points down: {pane:?}");
+        assert!((pane.height() - 1600.0).abs() < 1.0, "a companion chart fills its pane as far as a square, so a pane beside a list holds no band under its chart, yet under a tall window it stops at its width, not 2,400 points down: {pane:?}");
         assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
     }
 

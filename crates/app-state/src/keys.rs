@@ -519,7 +519,7 @@ impl Action {
             Action::FlyTurnRight => "Turn Right",
             Action::FlyClimb => "Climb",
             Action::FlyDive => "Dive",
-            Action::FlyFreeLook => "Free Look (Hold)",
+            Action::FlyFreeLook => "Center Camera",
             Action::FlyView => "Chase Or Nose View",
         }
     }
@@ -565,10 +565,12 @@ impl Action {
         const D: [Chord; 1] = [c('d')];
         const A_LEFT: [Chord; 2] = [c('a'), Chord::key(Key::Left)];
         const D_RIGHT: [Chord; 2] = [c('d'), Chord::key(Key::Right)];
-        const UP: [Chord; 1] = [Chord::key(Key::Up)];
-        const DOWN: [Chord; 1] = [Chord::key(Key::Down)];
-        const GROW: [Chord; 1] = [c('+')];
-        const SHRINK: [Chord; 1] = [c('-')];
+        const Q: [Chord; 1] = [c('q')];
+        const E: [Chord; 1] = [c('e')];
+        const W_UP: [Chord; 2] = [c('w'), Chord::key(Key::Up)];
+        const S_DOWN: [Chord; 2] = [c('s'), Chord::key(Key::Down)];
+        const GROW: [Chord; 1] = [c('q')];
+        const SHRINK: [Chord; 1] = [c('e')];
         const ZERO: [Chord; 1] = [c('0')];
         const V: [Chord; 1] = [c('v')];
         const C: [Chord; 1] = [c('c')];
@@ -602,14 +604,16 @@ impl Action {
             Action::Radar => Source::Game(GameKey::Button("button_radar")),
             Action::Slot(n) => Source::Game(GameKey::Slot(n)),
             Action::CameraNext => Source::Ours(&F12),
-            Action::WalkForward | Action::FlyThrottleUp => Source::Ours(&W),
-            Action::WalkBack | Action::FlyThrottleDown => Source::Ours(&S),
+            Action::WalkForward => Source::Ours(&W),
+            Action::WalkBack => Source::Ours(&S),
+            Action::FlyThrottleUp => Source::Ours(&E),
+            Action::FlyThrottleDown => Source::Ours(&Q),
             Action::WalkLeft => Source::Ours(&A),
             Action::WalkRight => Source::Ours(&D),
             Action::FlyTurnLeft => Source::Ours(&A_LEFT),
             Action::FlyTurnRight => Source::Ours(&D_RIGHT),
-            Action::FlyClimb => Source::Ours(&UP),
-            Action::FlyDive => Source::Ours(&DOWN),
+            Action::FlyClimb => Source::Ours(&W_UP),
+            Action::FlyDive => Source::Ours(&S_DOWN),
             Action::WalkGrow => Source::Ours(&GROW),
             Action::WalkShrink => Source::Ours(&SHRINK),
             Action::WalkResetSize => Source::Ours(&ZERO),

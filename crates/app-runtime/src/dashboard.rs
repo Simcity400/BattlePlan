@@ -1639,6 +1639,13 @@ impl Dashboard {
         }
     }
 
+    pub fn share_grow(&mut self, from: PlacementId, to: PlacementId) {
+        let grow = self.widgets.iter().position(|widget| widget.placement == from).and_then(|at| self.hosted(at)).map(|hosted| hosted.grown());
+        if let Some(hosted) = self.hosted_of_mut(to) {
+            hosted.follow_grow(grow);
+        }
+    }
+
     pub fn says_nothing(&self, placement: PlacementId) -> bool {
         self.widgets.iter().position(|widget| widget.placement == placement).and_then(|at| self.hosted(at)).is_some_and(|hosted| hosted.says_nothing())
     }

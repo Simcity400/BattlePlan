@@ -1066,6 +1066,14 @@ where
         self.panel.set_plate(plate);
     }
 
+    fn grown(&self) -> f32 {
+        self.panel.grown()
+    }
+
+    fn follow_grow(&mut self, grow: Option<f32>) {
+        self.panel.follow_grow(grow);
+    }
+
     fn says_nothing(&self) -> bool {
         self.panel.says_nothing()
     }

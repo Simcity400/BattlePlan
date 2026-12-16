@@ -83,6 +83,7 @@ pub struct Diagnostics {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hud {
+    pub marker: Option<egui::Pos2>,
     pub pill: Option<Pill>,
     pub card: Option<Card>,
 }
