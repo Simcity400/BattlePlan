@@ -155,7 +155,7 @@ fn write_atomic_with(staged: &std::path::Path, path: &std::path::Path, write: im
 
 #[derive(Clone)]
 pub struct PngSender {
-    tx: std::sync::mpsc::Sender<(std::path::PathBuf, Shot)>,
+    tx: std::sync::mpsc::SyncSender<(std::path::PathBuf, Shot)>,
     queued: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
 }
 
@@ -188,13 +188,14 @@ impl PngWriter {
         use std::collections::{BTreeMap, BTreeSet};
         use std::path::PathBuf;
         use std::sync::{Arc, Mutex, PoisonError, mpsc};
-        let (tx, rx) = mpsc::channel::<(PathBuf, Shot)>();
+        let threads = threads.max(1);
+        let (tx, rx) = mpsc::sync_channel::<(PathBuf, Shot)>(threads);
         let rx: Arc<Mutex<mpsc::Receiver<(PathBuf, Shot)>>> = Arc::new(Mutex::new(rx));
         let queued: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let completed: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
         let errors: Arc<Mutex<BTreeMap<PathBuf, String>>> = Arc::default();
-        let mut workers = Vec::with_capacity(threads.max(1));
-        for at in 0..threads.max(1) {
+        let mut workers = Vec::with_capacity(threads);
+        for at in 0..threads {
             let (rx, completed, errors) = (Arc::clone(&rx), Arc::clone(&completed), Arc::clone(&errors));
             if let Ok(handle) = std::thread::Builder::new().name(format!("battleplan png {at}")).spawn(move || {
                 let mut bytes = Vec::with_capacity(1 << 20);
@@ -300,14 +301,12 @@ mod tests {
         roundtrip.truncate(info.buffer_size());
         assert_eq!(roundtrip, bgra.rgba);
 
-        // Reconciliation: a queued path that never finishes (e.g. worker crash before completion) is reported as an error.
         let writer = super::PngWriter::new(1);
         let missing = dir.join("nested").join("never-finished.png");
         writer.queued.lock().unwrap().push(missing.clone());
         let errors = writer.finish();
         assert!(errors.contains_key(&missing), "uncompleted queued path must be reported: {errors:?}");
 
-        // Atomic replacement of an existing regular PNG succeeds cleanly and leaves no temp sibling.
         let mut replacement = Vec::new();
         rgba.png_fast_into(&mut replacement).unwrap();
         super::write_atomic(&out, &replacement).unwrap();
@@ -315,7 +314,6 @@ mod tests {
         let siblings: Vec<_> = std::fs::read_dir(dir.join("nested")).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
         assert!(!siblings.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "no temp files left behind after replacement: {siblings:?}");
 
-        // Pre-existing temporary sibling: exclusive creation fails without deleting or altering either file.
         let existing_tmp = dir.join("nested").join("preexisting.tmp");
         std::fs::write(&existing_tmp, b"keep-temp").unwrap();
         let err = super::write_atomic_with(&existing_tmp, &out, |w| {
@@ -327,7 +325,6 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), replacement, "existing regular PNG must remain intact");
         let _ = std::fs::remove_file(&existing_tmp);
 
-        // Locked stage on Windows: replacing rename fails without deleting the existing regular PNG.
         #[cfg(windows)]
         {
             use std::io::Write;
@@ -337,7 +334,6 @@ mod tests {
             let err = super::write_atomic_with(&locked_tmp, &out, |w| {
                 w.write_all(&encoded)?;
                 w.flush()?;
-                // Hold the stage without FILE_SHARE_DELETE (0x1 | 0x2 = READ | WRITE) so replacing rename fails.
                 lock_handle = Some(std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&locked_tmp)?);
                 Ok(())
             });

@@ -367,6 +367,14 @@ fn hash_cell(h1: &mut u64, h2: &mut u64, cell: &Cell) {
             hash_mix(h1, h2, 8);
             hash_mix(h1, h2, *n as u64);
         }
+        Cell::List(items) => {
+            hash_mix(h1, h2, 9);
+            hash_mix(h1, h2, items.len() as u64);
+            for item in items.iter() {
+                let s = format!("{item:?}");
+                hash_bytes_128(h1, h2, s.as_bytes());
+            }
+        }
     }
 }
 
@@ -448,10 +456,11 @@ impl EquipmentDesigns {
             .clone()
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
         self.variant_owner.clear();
         self.row_sigs.clear();
@@ -627,12 +636,12 @@ impl EquipmentDesigns {
             (false, _, _) => {
                 self.module_keys.clear();
                 self.upgrade_keys.clear();
-                self.customised_err = Some(modules.refusal());
+                self.customised_err = Some(modules.refusal().to_string());
             }
             (_, false, _) => {
                 self.module_keys.clear();
                 self.upgrade_keys.clear();
-                self.customised_err = Some(upgrades.refusal());
+                self.customised_err = Some(upgrades.refusal().to_string());
             }
             _ => unreachable!(),
         }

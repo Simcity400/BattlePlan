@@ -166,6 +166,7 @@ pub fn frame() -> DecodedFrame {
             (COMMANDO, "commando"),
             (NUKE, "nuke"),
             (DAM, "dam"),
+            (engine_executable::fixed_tokens::FixedToken::Unselected.id(), "undefined"),
         ]
         .into_iter()
         .map(|(token, name)| LexicalTokenRow {

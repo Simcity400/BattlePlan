@@ -2,7 +2,7 @@ use dataset::Names;
 use dataset::fold::{self, Holders, In};
 use dataset::rows::reason;
 use replay_data::rows::TableId;
-use widget_data::{Art, Fixed, Text, TextValue, Value};
+use widget_data::{Art, Fixed, Reason, Text, TextValue, Value};
 
 pub const NAME_FIELDS: [&str; 2] = ["name", "name_key"];
 pub const ICON_FIELDS: [&str; 3] = ["priority_unit", "priority_unit_name", "custom_icon"];
@@ -42,33 +42,37 @@ pub fn tag(holders: &Holders, slot: u32) -> Option<&str> {
 
 pub fn literal(lexical: &In<'_>, column: usize, token: u32) -> Result<String, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal());
+        return Err(lexical.refusal().to_string());
     }
-    let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)).map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
+    spelled(lexical.find(u128::from(token)).and_then(|slot| lexical.text(column, slot)))
+}
+
+pub fn spelled(literal: Option<&[u8]>) -> Result<String, String> {
+    let literal = literal.map(|bytes| bytes.split(|&b| b == 0).next().unwrap_or_default()).filter(|bytes| !bytes.is_empty());
     let literal = literal.ok_or_else(|| "A name this template uses was not recorded".to_owned())?;
     std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "A name this template uses could not be read from the recording".to_owned())
 }
 
-pub fn share(part: Option<i64>, whole: Option<i64>, why: &str) -> Value {
+pub fn share(part: Option<i64>, whole: Option<i64>, why: Reason) -> Value {
     match (part, whole) {
         (Some(part), Some(whole)) if whole > 0 => {
             let part = i128::from(part.clamp(0, whole));
-            Fixed::new(part * 10_000_000 / i128::from(whole), 5).map_or_else(|_| Value::NotRecorded(reason(why)), Value::known)
+            Fixed::new(part * 10_000_000 / i128::from(whole), 5).map_or_else(|_| Value::NotRecorded(why), Value::known)
         }
-        _ => Value::NotRecorded(reason(why)),
+        _ => Value::NotRecorded(why),
     }
 }
 
-pub fn items(raw: Option<i64>, why: &str) -> Value {
-    raw.map_or_else(|| Value::NotRecorded(reason(why)), |raw| Value::known(Fixed::integer(i128::from(raw / 100_000))))
+pub fn items(raw: Option<i64>, why: Reason) -> Value {
+    raw.map_or_else(|| Value::NotRecorded(why), |raw| Value::known(Fixed::integer(i128::from(raw / 100_000))))
 }
 
-pub fn items_short(raw: Option<i64>, why: &str) -> Value {
-    raw.map_or_else(|| Value::NotRecorded(reason(why)), |raw| Value::known(Fixed::integer(i128::from(raw).div_euclid(100_000) + i128::from(raw.rem_euclid(100_000) != 0))))
+pub fn items_short(raw: Option<i64>, why: Reason) -> Value {
+    raw.map_or_else(|| Value::NotRecorded(why), |raw| Value::known(Fixed::integer(i128::from(raw).div_euclid(100_000) + i128::from(raw.rem_euclid(100_000) != 0))))
 }
 
-pub fn count(value: Option<i64>, why: &str) -> Value {
-    value.map_or_else(|| Value::NotRecorded(reason(why)), |n| Value::known(Fixed::integer(i128::from(n))))
+pub fn count(value: Option<i64>, why: Reason) -> Value {
+    value.map_or_else(|| Value::NotRecorded(why), |n| Value::known(Fixed::integer(i128::from(n))))
 }
 
 pub fn partial(value: Value, why: Option<&str>) -> Value {

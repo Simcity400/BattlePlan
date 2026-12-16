@@ -1,6 +1,6 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::{ART, NAME};
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
@@ -37,7 +37,7 @@ const READS: &[Read] = &[
     HOLDERS,
 ];
 
-const OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
+const OPTIONS: &[OptionSpec] = &[views::log::SEARCH, views::common::COUNTRY, DIVISION_OPTION, SHOW_OPTION];
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(SHOW_OPTION.name) {
@@ -102,8 +102,7 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
     let mut parts: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut push_figure = |val: &Value, singular: &str, plural: &str, label: &str| match val.measured().and_then(|v| i64::try_from(v.trunc()).ok()) {
-        Some(1) => parts.push(format!("1 {singular}")),
-        Some(n) => parts.push(format!("{} {plural}", widget_data::format::format_shown(widget_data::Fixed::integer(i128::from(n)), &Format::Integer).unwrap_or_else(|_| n.to_string()))),
+        Some(n) => parts.push(format!("{} {}", widget_data::format::grouped_signed(n), widget_data::format::plural(n, singular, plural))),
         None => {
             let why = val.reason().map_or("not recorded", |r| r.as_str());
             missing.push(format!("{label}: {why}"));
@@ -199,7 +198,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
 
     t.row("__summary")
         .total()
-        .date(date, Value::NotApplicable(reason("Division summary")))
+        .date(date, Value::NotApplicable(label("Division summary")))
         .who(entry, summary_who)
         .flags(country, summary_flags)
         .text(place, TextValue::NotApplicable(reason(SUMMARY_PLACE)))
@@ -250,7 +249,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     t.counted(page.total, "Service Record Entry", "Service Record Entries");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        t.empty("No Service Record Entries", None);
+        t.empty("No Service Record Entries");
     }
     t.build().map_err(views::not_built)
 }
@@ -265,7 +264,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: DIVISION_OPTION.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]

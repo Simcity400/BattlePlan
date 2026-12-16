@@ -54,6 +54,7 @@ fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
         Mark::Band(rect) => widget_core::paint::band(out, at, *rect, cx.styles.timeline.hover_band, cx),
         Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).grained().radius(*radius)),
+        Mark::Outline { rect, radius, ink } => out.b.rect(at, *rect, &widget_core::paint::outline_in(cx, *ink, *radius)),
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
         Mark::Stripes { rect, radius } => out.b.hatch(at, *rect, &widget_core::paint::stripes(cx, *radius)),
         Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
@@ -93,7 +94,7 @@ fn data(l: &TimelineLayout, s: Span) -> (f32, f32) {
 
 pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
     if l.empty.is_some() {
-        let said = Nothing { said: Some(model.spec.0.empty.as_str()), why: model.spec.0.why.as_deref(), pick: None, ranked: false };
+        let said = Nothing { said: Some(model.spec.0.empty.as_ref().map_or("", widget_core::Text::as_str)), pick: None, ranked: false };
         nothing("timeline", model.hour, &said, l.body, cx, out);
         return;
     }

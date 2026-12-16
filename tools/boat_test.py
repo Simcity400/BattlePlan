@@ -143,7 +143,7 @@ class Pool(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)
             group = bt.pool_name(state, bt.SNAPSHOT)
-            (state / "lane.vm").write_text("stopped")
+            (state / "lane-default.vm").write_text("stopped")
             machines = [dict(id=key, name=group, state=value, type=size) for key, value, size in [
                 ("stopped", "stopped", "default"), ("held", "ready", "default"),
                 ("release", "ready", "large"), ("spare", "idle", "default"),
@@ -152,7 +152,7 @@ class Pool(unittest.TestCase):
             with bt.hold_lock(state / "held.lock"), mock.patch.object(bt, "boat", side_effect=[
                 (None, [{"sandboxes": machines}]), (None, []),
             ]) as command:
-                vm, lock = bt.select_vm(state, "lane", "default", set())
+                vm, lock = bt.select_vm(state, "lane", "default", set(), 10)
                 with lock:
                     self.assertEqual(vm, "spare")
                 self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "extend"])
@@ -165,39 +165,67 @@ class Pool(unittest.TestCase):
             over = bt.Failure('Boat resume failed (1): {"code":"resume_failed","error":"This sandbox uses 77.2 GB of disk","event":"error","status":409}')
             limits = (None, [dict(canStart=True, nextStartDollars=0, planIncluded=dict(vmHoursRemaining=1), starts={})])
             with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, over, limits, (None, [])]) as command:
-                vm, lock = bt.select_vm(state, "lane", "default", set())
+                vm, lock = bt.select_vm(state, "lane", "default", set(), 10)
                 with lock:
                     self.assertEqual(vm, "sound")
                 self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "limits", "resume", "limits", "resume"])
             other = bt.Failure("Boat resume failed (1): the service is down")
             with mock.patch.object(bt, "boat", side_effect=[(None, [{"sandboxes": machines}]), limits, other]):
                 with self.assertRaises(bt.Failure):
-                    bt.select_vm(state, "lane", "default", set())
+                    bt.select_vm(state, "lane", "default", set(), 10)
 
-    def test_builds_queue_for_one_large_sandbox_and_take_another_only_when_it_cannot_serve_them(self):
+    def test_a_build_returns_to_its_own_large_sandbox_takes_a_free_one_when_busy_and_waits_at_the_limit(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)
             group = bt.pool_name(state, bt.SNAPSHOT)
-            (state / "lane.vm").write_text("first")
-            (state / "large.vm").write_text("second")
-            listing = (None, [{"sandboxes": [dict(id=key, name=group, state=value, type="large") for key, value in [
-                ("first", "ready"), ("second", "ready"), ("third", "stopped"),
+            (state / "lane-large.vm").write_text("second")
+            listing = (None, [{"sandboxes": [dict(id=key, name=group, state=value, type=size) for key, value, size in [
+                ("first", "ready", "large"), ("second", "ready", "large"), ("third", "stopped", "large"),
+                ("light", "ready", "default"),
             ]]}])
+            limits = (None, [dict(canStart=True, nextStartDollars=0, planIncluded=dict(vmHoursRemaining=1), starts={})])
             with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
-                vm, lock = bt.select_vm(state, "lane", "large", set())
+                vm, lock = bt.select_vm(state, "lane", "large", set(), 5)
                 with lock:
                     self.assertEqual(vm, "second")
-            with bt.hold_lock(state / "second.lock"), mock.patch.object(bt, "boat", return_value=listing) as command, \
-                    mock.patch.object(bt.time, "sleep", side_effect=[None, StopIteration]), mock.patch.object(bt, "say") as said:
-                with self.assertRaises(StopIteration):
-                    bt.select_vm(state, "other lane", "large", set())
-                self.assertEqual({call.args[0] for call in command.call_args_list}, {"list"})
-                said.assert_called_once_with("Waiting for large sandbox second: another build is using it")
-            with mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
-                vm, lock = bt.select_vm(state, "lane", "large", {"second"})
+            with bt.hold_lock(state / "second.lock"), mock.patch.object(bt, "boat", side_effect=[listing, (None, [])]):
+                vm, lock = bt.select_vm(state, "lane", "large", set(), 5)
                 with lock:
                     self.assertEqual(vm, "first")
-            self.assertEqual((state / "large.vm").read_text(), "first")
+            self.assertEqual((state / "lane-large.vm").read_text(), "first")
+            with bt.hold_lock(state / "first.lock"), bt.hold_lock(state / "second.lock"):
+                with mock.patch.object(bt, "boat", return_value=listing) as command, \
+                        mock.patch.object(bt.time, "sleep", side_effect=[None, StopIteration]), mock.patch.object(bt, "say") as said:
+                    with self.assertRaises(StopIteration):
+                        bt.select_vm(state, "other lane", "large", set(), 2)
+                    self.assertEqual({call.args[0] for call in command.call_args_list}, {"list"})
+                    said.assert_called_once_with("Waiting for a large sandbox: all 2 are busy")
+                with mock.patch.object(bt, "boat", side_effect=[listing, limits, (None, [])]) as command:
+                    vm, lock = bt.select_vm(state, "other lane", "large", set(), 3)
+                    with lock:
+                        self.assertEqual(vm, "third")
+                    self.assertEqual([call.args[0] for call in command.call_args_list], ["list", "limits", "resume"])
+
+
+    def test_a_new_pool_deletes_the_stopped_sandboxes_of_the_pool_it_replaced(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            group = bt.pool_name(state, bt.SNAPSHOT)
+            (state / "pools.json").write_text('["old"]')
+            listed = [dict(id="gone", name="old", state="stopped"), dict(id="busy", name="old", state="running"),
+                      dict(id="other", name="someone-else", state="stopped"), dict(id="mine", name=group, state="stopped")]
+            with mock.patch.object(bt, "boat", return_value=(None, [])) as command:
+                bt.retire_old_pools(state, group, listed)
+                self.assertEqual([call.args for call in command.call_args_list], [("delete", "gone", "--yes")])
+            self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group, "old"])
+            with bt.hold_lock(state / "gone.lock"), mock.patch.object(bt, "boat") as command:
+                bt.retire_old_pools(state, group, listed)
+                command.assert_not_called()
+            self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group, "old"])
+            with mock.patch.object(bt, "boat") as command:
+                bt.retire_old_pools(state, group, [listed[2], listed[3]])
+                command.assert_not_called()
+            self.assertEqual(bt.json.loads((state / "pools.json").read_text()), [group])
 
 
 class Room(unittest.TestCase):
@@ -275,14 +303,14 @@ class Room(unittest.TestCase):
     def test_builds_take_a_large_machine_and_checks_and_tests_a_default_one(self):
         sizes = []
 
-        def select(state, lane, size, passed):
+        def select(state, lane, size, passed, limit):
             sizes.append(size)
             raise bt.Failure("no machine in this test")
 
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(bt.os.environ, {"BOAT_STATE_DIR": folder}), \
                 mock.patch.multiple(bt, select_vm=mock.Mock(side_effect=select), source_manifest=mock.Mock(return_value={}),
-                                    protected_folders=mock.Mock(return_value=[])):
+                                    protected_folders=mock.Mock(return_value=[]), sandbox_limit=mock.Mock(return_value=1)):
             for argv, size in [
                 (["build", "--release", "-p", "app-shell", "--bin", "battleplan"], "large"),
                 (["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"], "large"),
@@ -299,7 +327,7 @@ class Room(unittest.TestCase):
         acquired = base64.b64encode(zlib.compress(b"{}")).decode()
         chosen = []
 
-        def select(state, lane, size, passed):
+        def select(state, lane, size, passed, limit):
             chosen.append(set(passed))
             return f"vm{len(passed)}", contextlib.nullcontext()
 
@@ -308,6 +336,7 @@ class Room(unittest.TestCase):
                 mock.patch.multiple(bt, select_vm=mock.Mock(side_effect=select), wait_ready=mock.DEFAULT,
                                     install_runner=mock.DEFAULT, Lease=mock.DEFAULT, send_source=mock.DEFAULT,
                                     source_manifest=mock.Mock(return_value={}), protected_folders=mock.Mock(return_value=[]),
+                                    sandbox_limit=mock.Mock(return_value=1),
                                     quick=mock.Mock(return_value=(0, acquired)), say=mock.DEFAULT,
                                     remote=mock.Mock(side_effect=[(room.NO_ROOM, "a"), (0, "b")])):
             self.assertEqual(bt.run(["clippy", "-p", "dataset"]), 0)

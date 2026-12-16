@@ -454,6 +454,10 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
+    pub fn readings_from(&self) -> Hour {
+        self.line.line.readings_from(self.index)
+    }
+
     pub fn frontier(&self) -> Option<Hour> {
         Some(self.line.frontier().through)
     }
@@ -1027,7 +1031,7 @@ impl<'r> Ctx<'r> {
                 } {
                     end += 1;
                 }
-                s.lanes.push((key, lanes.take(key), start..end));
+                s.lanes.push((key, lanes.take_for(key, self.follow), start..end));
                 start = end;
             }
         }
@@ -1315,7 +1319,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
                     ColumnRef::new(value, keys, run, filter, read)
                 }
             };
-            let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.stretch.first);
+            let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.readings_from());
             Ok(Answer::Column(ColumnAt { at: *at, standing, sampled, frontier: placed.frontier(), values }))
         }
         (Ask::Alive { at, table, scope, .. }, Planned::Alive { placed, standing, alive, owner }) => {
@@ -1385,12 +1389,8 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
 fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Result<Births, Refusal> {
     let resolved = ctx.line(line)?;
     let mut stretches = Vec::new();
-    for stretch in resolved.line.stretches.iter() {
-        let first = stretch.first.max(*hours.start());
-        let last = stretch.last.min(*hours.end());
-        if first > last {
-            continue;
-        }
+    for (index, stretch) in resolved.line.stretches.iter().enumerate() {
+        let Some((first, last)) = resolved.line.read_within(index, *hours.start(), *hours.end()) else { continue };
         let (_, info) = ctx.table(stretch.run, table)?;
         if !info.log {
             return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));

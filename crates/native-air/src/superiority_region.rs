@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use game_model::air_superiority::{SuperiorityState, sides_lead_and_total, superiority_state, view_lead_and_total};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
@@ -103,7 +103,7 @@ fn readout(state: TextValue, beside: &Beside<'_>, region: u32) -> Readout {
 }
 
 fn no_activity() -> TextValue {
-    TextValue::NotApplicable(reason("No air activity"))
+    TextValue::NotApplicable(label("No air activity"))
 }
 
 pub const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
@@ -126,8 +126,8 @@ const ENEMIES: &str = "Enemies";
 pub const SUPERIORITY_HEAD: &str = "Superiority";
 pub const EVERY_THEATRE: &str = "Every Theatre";
 
-fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> String {
-    let counted = if regions == 1 { "1 Region".to_owned() } else { format!("{regions} Regions") };
+fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> [widget_data::frame::Phrase; 2] {
+    let counted = widget_data::format::counted(regions, "Region", "Regions");
     let within = match views::choices::any(options, beside, &THEATRES_OPTION) {
         Ok(picks) if !picks.every => {
             let name = picks.state.table.column("name");
@@ -139,7 +139,7 @@ fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> String {
         }
         _ => EVERY_THEATRE.to_owned(),
     };
-    format!("{counted} \u{b7} {within}")
+    [widget_data::frame::Phrase::said(counted), widget_data::frame::Phrase::said(within)]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -268,7 +268,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
                     Some(SuperiorityState::Friendly) => known_text(&viewer.label),
                     Some(SuperiorityState::Enemy) => known_text(ENEMIES),
                     Some(st) => known_text(st.label()),
-                    None => TextValue::NotApplicable(reason("No air activity")),
+                    None => TextValue::NotApplicable(label("No air activity")),
                 };
                 (true, lead, total_raw, Value::known(total_fixed), friendly, enemy, label)
             }
@@ -310,11 +310,10 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
 
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
-    let none = format!("No region has seen air combat involving {} at this date", viewer.label);
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
-    b.unit("Air Score").empty_because(NO_AIR_REGIONS, &none);
-    b.readout_header(SUPERIORITY_HEAD).noted().foot(&scope(options, beside, entries.len()));
+    b.unit("Air Score").empty(NO_AIR_REGIONS);
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
     } else if entries.iter().any(|entry| !entry.known) {
@@ -524,7 +523,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
                     known_text(SuperiorityState::Contested.label())
                 }
             }
-            _ => TextValue::NotApplicable(reason("No air activity")),
+            _ => TextValue::NotApplicable(label("No air activity")),
         };
         entries.push(SideRegion {
             region,
@@ -566,8 +565,8 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
-    b.unit("Air Score").empty_because(NO_AIR_REGIONS, "No region has seen air combat between these sides at this date");
-    b.readout_header(SUPERIORITY_HEAD).noted().foot(&scope(options, beside, entries.len()));
+    b.unit("Air Score").empty(NO_AIR_REGIONS);
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(gone) = &kept.gone {
         b.warn(gone);
     }

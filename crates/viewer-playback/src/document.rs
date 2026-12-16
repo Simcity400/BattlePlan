@@ -2392,6 +2392,12 @@ impl Document {
             layers.release_parsers(&["source bytes", "resolved bytes", "palette bitmap decoding"]);
             content_reader_layers::stop::check()?;
             let mut dag = content_reader_layers::parallel::dag::Dag::default();
+            dag.add(&[], || {
+                let _stage = viewer_runtime::load_record::stage("assets.terrain_sight");
+                let _startup = crate::perf_log::StartupSpan::new("terrain_sight");
+                assets.terrain_sight();
+                Ok(())
+            });
             let political_gpu = viewer_map_modes::political_gpu::Cache::default();
             let h_intel_cells = {
                 let map = &*map;

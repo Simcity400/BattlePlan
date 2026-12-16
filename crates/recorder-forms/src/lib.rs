@@ -97,6 +97,13 @@ fn seed_of(registration: Registration) -> Seed {
     }
 }
 
+pub const CHAIN_ATTRIBUTES: u32 = 1 << 16;
+
+pub fn version_of_dataset(registration: Registration) -> u32 {
+    let version = registration.descriptor().version;
+    if registration.chain() { version + CHAIN_ATTRIBUTES } else { version }
+}
+
 pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
     match registration.streams().filter(|_| !registration.chain()) {
         Some(Kind::Log) => FormKind::Log,
@@ -252,7 +259,8 @@ impl Recorded {
 
 pub(crate) struct AtLoad {
     fold: Folding,
-    parent: branch_links::Counters,
+    parent: recording::links::Counters,
+    hour: Hour,
 }
 
 pub struct RecordedForms {
@@ -382,7 +390,7 @@ impl RecordedForms {
         let seed = seed_of(registration);
         let kind = kind_of(decl, registration);
         let descriptor = registration.descriptor();
-        let version = descriptor.version;
+        let version = version_of_dataset(registration);
         if decl.shape == Shape::Counts {
             let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run, version);
             dataset.tables = vec![(tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false)];
@@ -409,7 +417,10 @@ impl RecordedForms {
                         tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare), (ColumnKind::Bytes, Class::Rare)]))
                     };
                     let attrs_form = decl_form(tables, format!("{name}{TABLE}"), FormKind::Points, carry, seed, version);
-                    let attrs = tables.declare(state_spec(TableId::Form(attrs_form), &[(ColumnKind::Bytes, Class::Rare); 4]));
+                    let attrs = tables.declare(state_spec(
+                        TableId::Form(attrs_form),
+                        &[(ColumnKind::Bytes, Class::Rare), (ColumnKind::Bytes, Class::Rare), (ColumnKind::Bytes, Class::Rare), (ColumnKind::Bytes, Class::Rare), (ColumnKind::Number, Class::Rare)],
+                    ));
                     let mut held = vec![(cells, false), (attrs, false)];
                     if registration.streams().is_some() {
                         let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed, version);
@@ -464,12 +475,12 @@ impl RecordedForms {
         }
     }
 
-    pub(crate) fn prepare_at_load(dataset: &Recorded, (file, parent): (&RecordingFile, &Replayer), first: Hour, read: Hour, facts: &Facts) -> Option<AtLoad> {
-        let through = parent.dir().through;
-        if through != first || read == first || !dataset.fold.takes_up_load_hour() {
+    pub(crate) fn prepare_at_load(dataset: &Recorded, (file, parent): (&RecordingFile, &Replayer), rereading: &recording::links::Rereading, facts: &Facts) -> Option<AtLoad> {
+        let (through, first) = (rereading.parent_through, rereading.first);
+        if !rereading.possible() || !dataset.fold.takes_up_load_hour() {
             return None;
         }
-        let counters = branch_links::run_counters(file, parent.dir(), first)?;
+        let counters = recording::links::run_counters(file, parent.dir(), first)?;
         let (handed, hour) = carry::parent_records_at(file, parent.dir(), &dataset.name, dataset.fold.reach(), first).ok()?;
         let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
         match handed {
@@ -480,29 +491,33 @@ impl RecordedForms {
             }
         }
         fold.joined(dataset::fold::Seam { last: through, first, handed: hour });
-        Some(AtLoad { fold, parent: counters })
+        Some(AtLoad { fold, parent: counters, hour })
     }
 
-    pub(crate) fn take_up_at_load(dataset: &mut Recorded, seen: Option<branch_links::Counters>) {
+    pub(crate) fn take_up_at_load(dataset: &mut Recorded, seen: Option<recording::links::Counters>) {
         if let Some(at) = dataset.at_load.take()
-            && seen.is_some_and(|seen| branch_links::follows(&at.parent, &seen))
+            && seen.is_some_and(|seen| recording::links::follows(&at.parent, &seen))
         {
             dataset.fold = at.fold;
+            if let Writer::Log(log) = &mut dataset.writer {
+                log.handed_through(at.hour);
+            }
         }
     }
 
     fn first_hour(&mut self, hour: &HourIn<'_>) {
         if hour.first {
-            let seen = branch_links::store_counters(hour.store);
+            let seen = recording::links::store_counters(hour.store);
             for dataset in &mut self.datasets {
                 Self::take_up_at_load(dataset, seen);
             }
         }
     }
 
-    fn join_parent(dataset: &mut Recorded, (file, parent): (&RecordingFile, &Replayer), first: Hour, read: Hour, facts: &Facts) {
+    fn join_parent(dataset: &mut Recorded, (file, parent): (&RecordingFile, &Replayer), rereading: &recording::links::Rereading, read: Hour, facts: &Facts) {
+        let first = rereading.first;
         dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first, handed: read });
-        dataset.at_load = Self::prepare_at_load(dataset, (file, parent), first, read, facts);
+        dataset.at_load = Self::prepare_at_load(dataset, (file, parent), rereading, facts);
         for hour in carry::gaps(read, first) {
             dataset.fold.gap(hour);
         }
@@ -511,7 +526,7 @@ impl RecordedForms {
     fn inherit_log(dataset: &mut Recorded, tables: &mut FormTables<'_>, file: &RecordingFile, reader: &recording::Reader, join: &Join, read: Hour) -> Result<(), String> {
         let form = carry::parent_form(reader, &dataset.name)?;
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
+        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, version_of_dataset(dataset.registration));
         let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
         let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
         dataset.tables.push((table, true));
@@ -544,7 +559,7 @@ impl RecordedForms {
     ) {
         let gaps = carry::gaps(read, first);
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed, dataset.registration.descriptor().version);
+        let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed, version_of_dataset(dataset.registration));
         let table = tables.declare(state_spec(TableId::Form(gone), &[(ColumnKind::Number, Class::Rare)]));
         dataset.tables.push((table, false));
         let inherited = streams::Inherited { lines: lines.0, dark: lines.1, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
@@ -567,7 +582,7 @@ impl RecordedForms {
             return;
         }
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
+        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, version_of_dataset(dataset.registration));
         let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
         let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
         dataset.tables.push((table, true));
@@ -1007,7 +1022,7 @@ impl Forms for RecordedForms {
                     for &idx in &carried_indices {
                         if let Some(Ok(read)) = outcomes[idx] {
                             let dataset = &mut self.datasets[idx];
-                            Self::join_parent(dataset, (file, &parent), begin.start.first, read, facts);
+                            Self::join_parent(dataset, (file, &parent), &recording::links::Rereading::of(parent.dir(), begin.start, join.hour), read, facts);
                             if let Some(series_name) = Self::series_name(dataset) {
                                 series_asks.push((idx, series_name, read));
                             } else if let Err(why) = Self::inherit_non_series(dataset, tables, (file, &parent), join, read, begin.start.first) {

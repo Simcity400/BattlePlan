@@ -272,7 +272,7 @@ impl Table<Cell> {
             total = total
                 .saturating_add(row.key.as_str().len())
                 .saturating_add(row.cells.len().saturating_mul(size_of::<Cell>()))
-                .saturating_add(2 * size_of::<usize>());
+                .saturating_add(size_of::<[usize; 2]>());
             for cell in row.cells.iter() {
                 total = total.saturating_add(cell.heap_bytes());
             }

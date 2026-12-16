@@ -1,5 +1,5 @@
 use crate::{
-    fault::{Fault, Fix, Notice, Tone},
+    fault::{Fault, Fix, Notice, Problem, Tone},
     flags::FlagImage,
     panel::Prompt,
     recordings::{Saved, Status as Row, Unreadable, Unsaved},
@@ -39,7 +39,6 @@ pub const NO_RECORDINGS_YET: &str = "No Recordings Yet";
 pub const FALLING_BEHIND: &str = "Falling Behind";
 pub const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
 pub const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
-pub const UNRECOGNISED_BUILD_REASON: &str = "Recording goes on. A BattlePlan update may verify this build.";
 
 pub fn saved_in(folder: &str) -> String {
     format!("Recordings are saved in {}.", folder_name(folder))
@@ -67,11 +66,11 @@ pub fn size(bytes: u64) -> String {
 }
 
 pub fn hours_text(hours: u64) -> String {
-    if hours == 1 { "1 Hour".to_owned() } else { format!("{hours} Hours") }
+    widget_core::format::counted(hours, "Hour", "Hours")
 }
 
 fn loads_text(loads: usize) -> String {
-    if loads == 1 { "1 Load".to_owned() } else { format!("{loads} Loads") }
+    widget_core::format::counted(loads, "Load", "Loads")
 }
 
 pub fn date_text(hour: Option<i32>) -> Option<String> {
@@ -84,7 +83,8 @@ pub fn game_clock_text(hour: Option<i32>) -> Option<String> {
 
 pub fn span_text(first: Option<i32>, last: Option<i32>) -> Option<String> {
     match (first.and_then(game_date), last.and_then(game_date)) {
-        (Some(start), Some(end)) => Some(format!("{} \u{2013} {} {}", start.year, short_month(end.month), end.year)),
+        (Some(start), Some(end)) if start.year == end.year && start.month == end.month => Some(format!("{} {}", short_month(start.month), start.year)),
+        (Some(start), Some(end)) => Some(format!("{} {} \u{2013} {} {}", short_month(start.month), start.year, short_month(end.month), end.year)),
         _ => date_text(last),
     }
 }
@@ -102,7 +102,7 @@ pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
 }
 
 pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
-    let notice = Notice::failed(HOURS_NOT_RECORDED).quantity(hours_text(dropped)).details(details);
+    let notice = Notice::failed(HOURS_NOT_RECORDED).problem(Problem::HoursNotRecorded).quantity(hours_text(dropped)).details(details);
     if stalled >= dropped {
         notice.reason("The recorder fell behind.")
     } else if stalled > 0 {
@@ -113,7 +113,7 @@ pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
 }
 
 pub fn stopped_early(details: &str) -> Notice {
-    Notice::failed(STOPPED_EARLY).reason("Recovering the captured part.").details(details).fix(Fix::ShowFiles)
+    Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).reason("Recovering the captured part.").details(details).fix(Fix::ShowFiles)
 }
 
 fn disk_full(error: &str) -> bool {
@@ -132,12 +132,12 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         Notice::failed(FOLDER_UNWRITABLE).fix(Fix::ChooseFolder)
     } else {
         match trouble {
-            Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason("This game build isn\u{2019}t recognised. A BattlePlan update may add it.").fix(Fix::OpenSettings),
+            Trouble::UnknownBuild => Notice::failed(NOTHING_RECORDED).reason(UNRECOGNISED_BUILD).fix(Fix::CheckForUpdates),
             Trouble::AnotherRecorder => Notice::failed(ANOTHER_RECORDER).reason("Close the other recorder to record here."),
-            Trouble::Unfinished => Notice::failed(NOT_SAVED).reason("The captured data was kept.").fix(Fix::ShowFiles),
-            Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::OpenBattlePlan),
-            Trouble::Stopped => Notice::failed(STOPPED_EARLY).fix(Fix::ShowFiles),
-            Trouble::NotStarted => Notice::failed(NOT_CONNECTED).fix(Fix::Again),
+            Trouble::Unfinished => Notice::failed(NOT_SAVED).fix(Fix::ShowFiles),
+            Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::BrowseUser),
+            Trouble::Stopped => Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).fix(Fix::ShowFiles),
+            Trouble::NotStarted => Notice::failed(NOT_CONNECTED).problem(Problem::NotConnected).fix(Fix::Again),
         }
     };
     notice.details(error)
@@ -281,7 +281,7 @@ pub fn discard_label(answering: Option<Answering>) -> &'static str {
 
 pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>) -> Option<Card> {
     let name = snapshot.name.clone().filter(|name| !name.is_empty())?;
-    let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.title == STOPPED_EARLY);
+    let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::StoppedEarly));
     let (dot, state, when, action) = match snapshot.phase {
         Phase::Waiting => return None,
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
@@ -289,7 +289,7 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
             Some(Answering::Saving) => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
             Some(Answering::Discarding) => (Dot::Spin, "Discarding", game_clock_text(snapshot.hour), None),
             Some(Answering::Cancelling) | None => {
-                let gaps = snapshot.problem.as_ref().is_some_and(|problem| problem.title == HOURS_NOT_RECORDED);
+                let gaps = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::HoursNotRecorded));
                 (Dot::Red, if gaps { RECORDING_WITH_GAPS } else { "Recording" }, game_clock_text(snapshot.hour), (!snapshot.stopping).then_some(CardAction::Stop))
             }
         },
@@ -580,29 +580,34 @@ pub struct Version {
     pub busy: bool,
     pub quantity: Option<String>,
     pub button: Option<&'static str>,
+    pub restarts: bool,
     pub enabled: bool,
     pub blocked: Option<String>,
 }
 
 pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
-    let Some(state) = state else { return Version { status: "Checking".into(), busy: true, quantity: None, button: None, enabled: false, blocked: None } };
+    let Some(state) = state else { return Version { status: "Checking".into(), busy: true, quantity: None, button: None, restarts: false, enabled: false, blocked: None } };
     if !state.enabled {
-        return Version { status: UPDATES_OFF.into(), busy: false, quantity: None, button: None, enabled: false, blocked: None };
+        return Version { status: UPDATES_OFF.into(), busy: false, quantity: None, button: None, restarts: false, enabled: false, blocked: None };
     }
     let enabled = !update_disabled(Some(state)) && !pending;
     match state.status {
-        Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), enabled: false, blocked: None },
-        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| format!("{}%", percent.floor())), button: Some("Download"), enabled: false, blocked: None },
+        Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), restarts: false, enabled: false, blocked: None },
+        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| widget_core::format::percent_text(percent.floor())), button: Some("Download"), restarts: false, enabled: false, blocked: None },
         _ => {}
     }
     if let Some(version) = &state.downloaded_version {
-        return Version { status: format!("{version} Ready"), busy: false, quantity: None, button: Some(restart_label(Some(state))), enabled, blocked: blocked_reason(Some(state)) };
+        return Version { status: format!("{version} Ready"), busy: false, quantity: None, button: Some(restart_label(Some(state))), restarts: true, enabled, blocked: blocked_reason(Some(state)) };
     }
     if let Some(version) = &state.available_version {
-        return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), enabled, blocked: None };
+        return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), restarts: false, enabled, blocked: None };
     }
-    let status = if state.status == Status::UpToDate { "Up To Date" } else { "Not Checked" };
-    Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), enabled, blocked: None }
+    let status = match state.status {
+        Status::NoStableRelease => "No Stable Release",
+        Status::UpToDate => "Up To Date",
+        _ => "Not Checked",
+    };
+    Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), restarts: false, enabled, blocked: None }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -627,7 +632,7 @@ pub fn update_pill(state: Option<&UpdateState>, pending: bool) -> Option<UpdateP
         Status::Checking => UpdatePill { enabled: false, ..pill(Glyph::Checking, "Checking For Updates".into()) },
         Status::Downloading => {
             let percent = state.download_percent.map_or(0, |percent| percent.floor().clamp(0.0, 100.0) as u8);
-            UpdatePill { enabled: false, ..pill(Glyph::Downloading(percent), format!("Downloading Update \u{b7} {percent}%")) }
+            UpdatePill { enabled: false, ..pill(Glyph::Downloading(percent), format!("Downloading Update \u{b7} {}", widget_core::format::percent_text(percent))) }
         }
         _ => match (&state.downloaded_version, &state.available_version) {
             (Some(version), _) => {
@@ -811,7 +816,8 @@ pub(crate) mod tests {
         assert_eq!((unknown.when, unknown.size), (None, None));
         assert_eq!(card(&Snapshot { stopping: true, ..recording() }, None, None).unwrap().action, None);
         assert_eq!(span_text(None, Some(hour(1943, 6, 12))).as_deref(), Some("12 Jun 1943"));
-        assert_eq!(span_text(Some(hour(1936, 1, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("1936 \u{2013} Jun 1943"));
+        assert_eq!(span_text(Some(hour(1936, 1, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("Jan 1936 \u{2013} Jun 1943"));
+        assert_eq!(span_text(Some(hour(1943, 6, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("Jun 1943"));
         assert_eq!(span_text(None, None), None);
         assert_eq!(date_text(Some(HOUR_EPOCH - 1)), None, "an hour before the calendar starts is no date");
         assert_eq!(omitted(Some(&OmittedLoads { loads: 1, hours: 0, reason: None })), None, "a load that lost no hours isn\u{2019}t a gap");
@@ -842,7 +848,8 @@ pub(crate) mod tests {
         assert_eq!(named(Trouble::NotStarted, "the collector did not attach"), (NOT_CONNECTED.to_owned(), Some(Fix::Again)));
         assert_eq!(named(Trouble::AnotherRecorder, "claimed").0, ANOTHER_RECORDER);
         assert_eq!(named(Trouble::UnknownBuild, "withheld").0, NOTHING_RECORDED);
-        assert_eq!(named(Trouble::Unfinished, "spool retained").0, NOT_SAVED);
+        assert_eq!(named(Trouble::Unfinished, "spool retained"), (NOT_SAVED.to_owned(), Some(Fix::ShowFiles)));
+        assert_eq!(named(Trouble::UserFolder, "missing").1, Some(Fix::BrowseUser));
         assert_eq!(named(Trouble::Stopped, "collector crashed").0, STOPPED_EARLY);
         for title in [STOPPED_EARLY, NOT_SAVED, HOURS_NOT_RECORDED, LOADS_NOT_RECORDED, FOLDER_UNWRITABLE, DISK_FULL, NOT_CONNECTED, ANOTHER_RECORDER, NOTHING_RECORDED, NAME_NOT_APPLIED, FOLDERS_UNREADABLE] {
             assert!(title_case(title), "{title}");
@@ -857,8 +864,8 @@ pub(crate) mod tests {
         let unread = omitted(Some(&OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Settings) })).unwrap();
         assert_eq!(unread.fix, Some(Fix::OpenSettings), "settings that couldn\u{2019}t be read send the user to Settings");
         let unknown = trouble(Trouble::UnknownBuild, "withheld");
-        assert_eq!(unknown.fix, Some(Fix::OpenSettings), "an unrecognised build points to the version and its updates");
-        assert!(unknown.reason.as_deref().is_some_and(|reason| reason.contains("update")), "{:?}", unknown.reason);
+        assert_eq!(unknown.fix, Some(Fix::CheckForUpdates));
+        assert_eq!(unknown.reason.as_deref(), Some(UNRECOGNISED_BUILD));
         assert!(FALLING_BEHIND_REASON.contains("written") && FALLING_BEHIND_REASON.contains("Slow the game"), "falling behind says what it means for the recording and what to do");
         assert!(title_case(RECORDING_WITH_GAPS) && title_case(LAST_SESSION) && title_case(NO_RECORDINGS_YET));
     }
@@ -928,6 +935,7 @@ pub(crate) mod tests {
             (row.status, row.quantity, row.button, row.enabled)
         };
         assert_eq!(shown(state(Status::UpToDate, None, None)), ("Up To Date".into(), None, Some("Check"), true));
+        assert_eq!(shown(state(Status::NoStableRelease, None, None)), ("No Stable Release".into(), None, Some("Check"), true));
         assert_eq!(shown(state(Status::Checking, None, None)), ("Checking".into(), None, Some("Check"), false));
         assert_eq!(shown(state(Status::Available, Some("0.1.418"), None)), ("0.1.418 Available".into(), None, Some("Download"), true));
         assert_eq!(shown(state(Status::Downloading, Some("0.1.418"), None)), ("Downloading".into(), Some("42%".into()), Some("Download"), false));

@@ -100,6 +100,39 @@ fn fill(ctx: &egui::Context, at: usize, sheet: Sheet) {
     });
 }
 
+pub(crate) fn hover_backdrop(ctx: &egui::Context, kit: &Kit, response: &egui::Response) {
+    let rect = response.rect;
+    let id = response.layer_id.id;
+    let mut laid = Laid::default();
+    laid.size = (rect.width(), rect.height());
+    laid.items.push(super::Placed { key: id, kind: super::Kind::Box, rect: scene_marks::Rect::new(0.0, 0.0, rect.width(), rect.height()), clip: None });
+    let slot = reserve(ctx);
+    fill(ctx, slot, Sheet {
+        id,
+        origin: (rect.min.x, rect.min.y),
+        laid: Arc::new(laid),
+        opacity: 1.0,
+        radius: Some(kit.c.tooltip_radius),
+        surface: scene_style::FloatingSurface::Hover,
+        elevation: Some(kit.c.tooltip_elevation),
+        scrim: None,
+        layer: response.layer_id,
+    });
+}
+
+pub(crate) fn clear_hover_backdrop(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|data| {
+        if let Some(mut shown) = data.get_temp::<Shown>(shown_id()) {
+            for slot in &mut shown.sheets {
+                if slot.as_ref().is_some_and(|sheet| sheet.id == id) {
+                    *slot = None;
+                }
+            }
+            data.insert_temp(shown_id(), shown);
+        }
+    });
+}
+
 pub fn sheets(ctx: &egui::Context) -> Vec<Sheet> {
     let pass = ctx.cumulative_pass_nr();
     let live: Vec<Sheet> = ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default();

@@ -185,7 +185,7 @@ impl Input {
         }
         let chord = Chord::of(key, mods)?;
         let app = self.keymap.action(&[Scope::App], chord).filter(|found| *found == Action::Diagnostics || !self.typing());
-        app.or_else(|| self.keymap.action(&[Scope::Playback], chord).filter(|_| self.speed_keys && !self.typing()))
+        app.or_else(|| self.keymap.action(&[Scope::Playback], chord).filter(|_| self.speed_keys && !self.typing() && self.grab.is_none()))
     }
 
     fn deliver(to: Surface, input: Delivery) -> Outcome<InputEffect> {

@@ -1020,7 +1020,6 @@ mod tests {
         assert_eq!(cache.get(rev1, &hot), Some(Ok("Germany".to_owned())), "hot entry survives rollover into previous generation");
         assert_eq!(cache.get(rev2, &hot), None, "revision change invalidates cached results");
 
-        // Byte cap skips oversized entries and clear() releases all tracked bytes.
         let huge = (300, OwnedScope::Country(3), "k".to_owned(), "x".repeat(RESULT_CACHE_HALF_BYTES + 1));
         cache.insert(rev2, huge.clone(), Ok("big".to_owned()));
         assert_eq!(cache.get(rev2, &huge), None, "oversized entry is skipped rather than retained");
@@ -1190,7 +1189,6 @@ mod tests {
             large.total_bytes()
         );
 
-        // Shared Arc<TableView> across two frames is counted once in FramePool::bytes().
         let mut shared_copy = HeldFrame::unread(rev, 3);
         shared_copy.frame.tables[Recorded::Countries.index()] = large.frame.tables[Recorded::Countries.index()].clone();
         shared_copy.loaded.push((Recorded::Countries, table_full_mask(Recorded::Countries)));
@@ -1203,7 +1201,6 @@ mod tests {
             "shared TableView Arc must be counted once across frames (single={large_bytes}, combined={combined})"
         );
 
-        // Aggregate cap evicts older frames when multiple individually admissible frames exceed cap.
         let f1 = make_frame(10, 60);
         let f2 = make_frame(20, 60);
         let f3 = make_frame(30, 60);
@@ -1215,14 +1212,12 @@ mod tests {
         assert_eq!(pool.frames[0].1, 30, "kept slot is retained");
         assert!(pool.bytes() <= cap);
 
-        // Single oversized frame is not retained.
         let huge = make_frame(40, 200);
         let small_cap = huge.total_bytes() / 2;
         pool = FramePool { frames: vec![wrap(huge)] };
         pool.enforce_cap_with(0, small_cap);
         assert!(pool.frames.is_empty(), "single oversized frame must not be retained");
 
-        // OccurrenceScope Unproven/names strings are charged and oversized occurrence results are skipped.
         let big_occ = dataset::Occurrence {
             scopes: vec![dataset::OccurrenceScope {
                 holds: dataset::Holds::Unproven(Arc::from("u".repeat(RESULT_CACHE_HALF_BYTES + 1))),
@@ -1326,14 +1321,12 @@ mod tests {
         held.seen_fields.push((rec, 1));
         assert_eq!(held.hour, 1);
 
-        // Inject a failure on advance(1 -> 2): frame must stay labelled at hour 1.
         src.fail_next.store(true, Ordering::Release);
         let err = held.advance(&reader, &line, 2);
         assert!(err.is_err(), "injected change query error must propagate");
         assert_eq!(held.hour, 1, "failed advance must NOT label old data with the new hour");
         assert_eq!(held.frame.hour, 1);
 
-        // Next call at hour 2 succeeds and advances cleanly.
         held.advance(&reader, &line, 2).expect("retry advance to hour 2 succeeds");
         assert_eq!(held.hour, 2);
         assert_eq!(held.frame.hour, 2);

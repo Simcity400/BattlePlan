@@ -114,7 +114,7 @@ impl Fold for StatPanels {
         if let Err(why) = self.fill() {
             self.shown.clear();
             self.shown.populate(Population::default());
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(why.into()));
         }
     }
 
@@ -122,7 +122,7 @@ impl Fold for StatPanels {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(why.into()));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

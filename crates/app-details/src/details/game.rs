@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use app_state::details::{Area, DetailId, Details, Fit, Window};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
 use viewer::game_windows::{
-    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, Panel, Service, View,
+    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
 use super::Spec;
@@ -28,6 +29,7 @@ pub type Read = fn(&Reading<'_>, &AtomicBool) -> Result<Facts, GameWindowError>;
 pub struct Reading<'a> {
     pub asked: &'a Asked,
     pub frames: Option<&'a Arc<Frames>>,
+    pub definitions: Option<&'a Arc<dataset::definitions::Definitions>>,
 }
 
 pub struct Kind {
@@ -46,7 +48,7 @@ pub const NO_EVENT: &str = "That row names no event the feed recorded.";
 pub const NO_TEMPLATE: &str = "That row names no division template.";
 
 pub const KINDS: &[Kind] = &[
-    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
+    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: designer_of_row, window: &games::equipment_designer::DESIGNER },
     Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
     Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", read: event_of_row, window: &games::event_window::EVENT },
     Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", read: template_of_row, window: &games::division_designer::DESIGNER },
@@ -56,7 +58,8 @@ fn template_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts,
     let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
     let row = native_land::template_view::TemplateShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_TEMPLATE))?;
     let shown = games::division_designer::Shown { template: row.template, hour: row.hour, stats: row.stats };
-    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown }, Vec::new()))
+    let definitions = games::division_designer::Defs(reading.definitions.cloned());
+    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown, definitions }, Vec::new()))
 }
 
 fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
@@ -73,6 +76,12 @@ fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, Ga
         seen: row.seen,
     };
     Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
+}
+
+fn designer_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
+    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
+    let read = games::facts::Defined { frames: games::facts::Reads(Arc::clone(frames)), definitions: games::division_designer::Defs(reading.definitions.cloned()) };
+    Ok(Facts::new(reading.asked.clone(), None, read, Vec::new()))
 }
 
 fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
@@ -136,6 +145,13 @@ pub fn control(region: &GameWindowRegion) -> Option<Control> {
     region.tooltip.as_ref().map(|_| Control::Note)
 }
 
+pub fn pressed_view(region: &GameWindowRegion, view: String, modifiers: Modifiers) -> String {
+    if modifiers == Modifiers::default() {
+        return view;
+    }
+    region.modified_views.iter().find(|(held, _)| *held == modifiers).map_or(view, |(_, modified)| modified.clone())
+}
+
 pub fn actionable(region: &GameWindowRegion) -> bool {
     !region.disabled
         && match control(region) {
@@ -184,9 +200,52 @@ pub fn covers(region: &GameWindowRegion, at: [f32; 2]) -> bool {
     decode_base64(&mask.bits_base64).get(index >> 3).is_some_and(|byte| byte >> (index & 7) & 1 == 1)
 }
 
+fn wanted_preview(regions: &[GameWindowRegion], pointed: Option<usize>, committing: bool) -> Option<String> {
+    if committing {
+        return None;
+    }
+    pointed.and_then(|at| regions.get(at)).and_then(|region| region.preview.clone())
+}
+
+fn hovered(regions: &[GameWindowRegion], at: Option<[f32; 2]>) -> Option<usize> {
+    at.and_then(|at| region_at(regions, at, false)).filter(|index| regions.get(*index).is_some_and(|region| region.tooltip.is_some() || region.preview.is_some()))
+}
+
 pub fn region_at(regions: &[GameWindowRegion], at: [f32; 2], wheel: bool) -> Option<usize> {
     let lists = wheel.then(|| regions.iter().rposition(|region| region.scroll.as_ref().is_some_and(|scroll| scroll.control == GameWindowScrollControl::List) && covers(region, at))).flatten();
     lists.or_else(|| regions.iter().rposition(|region| !region.passthrough && covers(region, at)))
+}
+
+#[derive(Default)]
+pub struct TipClock {
+    hover: HoverState,
+    shown: Option<usize>,
+    point: Option<[f32; 2]>,
+}
+
+impl TipClock {
+    pub fn step(&mut self, hovered: Option<(usize, &str, [f32; 4], [f32; 2])>, now: Instant, timing: [f32; 3]) -> Option<usize> {
+        let hit = hovered.map(|(_, text, rect, _)| (text, None, None, rect));
+        let point = hovered.map(|(.., point)| point);
+        if point.is_some() {
+            self.point = point;
+        }
+        let visible = self.hover.shown(hit, point, now, timing).is_some();
+        self.shown = match hovered {
+            _ if !visible => None,
+            Some((at, ..)) => Some(at),
+            None => self.shown,
+        };
+        self.shown
+    }
+
+    pub fn point(&self) -> Option<[f32; 2]> {
+        self.point
+    }
+
+    pub fn due(&self, now: Instant, timing: [f32; 3]) -> Option<Duration> {
+        self.hover.next_change(now, timing)
+    }
 }
 
 pub fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
@@ -216,6 +275,7 @@ pub struct Job {
     pub epoch: u64,
     pub cancel: Arc<AtomicBool>,
     pub frames: Option<Arc<Frames>>,
+    pub refused: Option<String>,
 }
 
 pub struct Reply {
@@ -227,7 +287,7 @@ pub struct Reply {
 }
 
 pub enum Step {
-    Compose(Job),
+    Compose(Box<Job>),
     Close(DetailId),
     Move { id: DetailId, dx: f32, dy: f32 },
     Resize { id: DetailId, rect: Area },
@@ -239,6 +299,17 @@ pub struct Shown {
     pub hour: i32,
     pub scale: f32,
     panel: Option<Panel>,
+    tip_panel: Option<TipPanel>,
+    pub tip: Option<(usize, Result<Arc<Tip>, String>)>,
+    pub named: bool,
+}
+
+struct Asking {
+    epoch: u64,
+    hour: i32,
+    scale: f32,
+    cancel: Arc<AtomicBool>,
+    naming: bool,
 }
 
 struct Thumb {
@@ -252,14 +323,22 @@ pub struct Held {
     target_hour: i32,
     view: View,
     epoch: u64,
-    asked: Option<(u64, i32, f32, Arc<AtomicBool>)>,
+    asked: Option<Asking>,
     answered: Option<(u64, i32)>,
     pub shown: Option<Shown>,
     note: Option<String>,
+    refused: Option<String>,
+    unnamed: bool,
     pub failed: Option<String>,
     pub focus: Option<Hit>,
     pub keys: bool,
     pub hover: Option<usize>,
+    pointer: Option<[f32; 2]>,
+    clock: TipClock,
+    timed: Option<usize>,
+    screen: Option<Rect>,
+    preview: Option<String>,
+    committing: bool,
     thumb: Option<Thumb>,
     widget: Option<WidgetId>,
     front: Option<WidgetId>,
@@ -278,20 +357,28 @@ pub enum Press {
 }
 
 impl Held {
-    fn new(subject: String, hour: i32) -> Self {
+    fn new(subject: String, hour: i32, unlocked_only: bool) -> Self {
         Self {
             subject,
             target_hour: hour,
-            view: View::default(),
+            view: View { unlocked_only, ..View::default() },
             epoch: 0,
             asked: None,
             answered: None,
             shown: None,
             note: Some(READING.to_owned()),
+            refused: None,
+            unnamed: false,
             failed: None,
             focus: None,
             keys: false,
             hover: None,
+            pointer: None,
+            clock: TipClock::default(),
+            timed: None,
+            screen: None,
+            preview: None,
+            committing: false,
             thumb: None,
             widget: None,
             front: None,
@@ -332,13 +419,28 @@ impl Held {
         self.failed.as_deref().or(self.note.as_deref())
     }
 
+    pub fn named(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.named) && self.failed.is_none()
+    }
+
+    pub fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    pub fn unnamed(&self) -> Option<&str> {
+        if self.failed.is_some() {
+            return self.failed.as_deref();
+        }
+        (self.shown.is_none() && self.unnamed).then(|| self.refused.as_deref()).flatten()
+    }
+
     fn changed(&mut self) {
         self.epoch += 1;
         self.drawn = None;
     }
 
     pub fn own_close(&self) -> bool {
-        !self.regions().iter().any(|region| region.close)
+        self.unnamed().is_some()
     }
 
     pub fn drags(&self, hit: Hit) -> bool {
@@ -383,11 +485,29 @@ impl Held {
             return false;
         }
         self.view.sub_view = Some(view.to_owned());
+        self.preview = None;
+        self.committing = true;
         self.changed();
         true
     }
 
-    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>) -> Press {
+    fn asked_view(&self) -> Option<String> {
+        self.preview.clone().or_else(|| self.view.sub_view.clone())
+    }
+
+    fn follow_preview(&mut self) {
+        let focused = match self.focus {
+            Some(Hit::Region(at)) if self.keys => Some(at),
+            _ => None,
+        };
+        let wanted = wanted_preview(self.regions(), self.hover.or(focused), self.committing);
+        if wanted != self.preview {
+            self.preview = wanted;
+            self.changed();
+        }
+    }
+
+    pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>, modifiers: Modifiers) -> Press {
         match hit {
             Hit::Close => Press::Close,
             Hit::Region(index) => {
@@ -398,6 +518,7 @@ impl Held {
                 match control(&region) {
                     Some(Control::Close) => Press::Close,
                     Some(Control::View(view)) => {
+                        let view = pressed_view(&region, view, modifiers);
                         if self.show_view(&view) { Press::Changed } else { Press::Nothing }
                     }
                     Some(Control::Scroll(scroll)) => {
@@ -454,10 +575,91 @@ impl Held {
     }
 
     pub fn hover_at(&mut self, at: Option<[f32; 2]>) -> bool {
-        let next = at.and_then(|at| region_at(self.regions(), at, false)).filter(|index| self.regions().get(*index).is_some_and(|region| region.tooltip.is_some()));
+        self.pointer = at;
+        let next = hovered(self.regions(), at);
         let changed = next != self.hover;
         self.hover = next;
+        self.follow_preview();
         changed
+    }
+
+    fn timing(&self) -> [f32; 3] {
+        self.shown.as_ref().and_then(|shown| shown.composition.tooltip_defines.as_ref().ok()).map_or([0.0; 3], |defines| defines.timing)
+    }
+
+    pub fn step_tip(&mut self, now: Instant) {
+        let timing = self.timing();
+        let hovered = self.hover.and_then(|at| {
+            let region = self.regions().get(at)?;
+            Some((at, tooltip_line(region)?, region.rect))
+        });
+        let pointed = hovered.as_ref().zip(self.pointer).map(|((at, line, rect), point)| (*at, line.as_str(), *rect, point));
+        self.timed = self.clock.step(pointed, now, timing);
+    }
+
+    pub fn tip_due(&self, now: Instant) -> Option<Duration> {
+        self.shown.as_ref()?;
+        self.clock.due(now, self.timing())
+    }
+
+    fn tip_region(&self) -> Option<usize> {
+        let pointing = self.hover.and_then(|at| self.regions().get(at)).is_some_and(|region| tooltip_line(region).is_some());
+        if pointing || self.timed.is_some() {
+            return self.timed;
+        }
+        match self.focus {
+            Some(Hit::Region(at)) if self.keys => Some(at),
+            _ => None,
+        }
+    }
+
+    fn screen_in_window(&self, own: [u32; 2]) -> ([f32; 2], [f32; 2]) {
+        match (self.screen, self.origin()) {
+            (Some(screen), Some(([x, y], scale))) => {
+                let at = [self.rect.x0.round() + x as f32, self.rect.y0.round() + y as f32];
+                ([(screen.x0 - at[0]) / scale, (screen.y0 - at[1]) / scale], [screen.width() / scale, screen.height() / scale])
+            }
+            _ => ([0.0; 2], own.map(|side| side as f32)),
+        }
+    }
+
+    fn bake_tip(&mut self) {
+        let at = self.tip_region();
+        let Some(shown) = self.shown.as_mut() else { return };
+        if shown.tip.as_ref().map(|(held, _)| *held) == at {
+            return;
+        }
+        shown.tip = at.and_then(|at| {
+            let line = shown.composition.regions.get(at).and_then(tooltip_line)?;
+            Some((at, shown.composition.tooltip.as_ref().map_err(Clone::clone).and_then(|art| art.bake(&line)).map(Arc::new)))
+        });
+        if let Some(panel) = shown.tip_panel.as_mut() {
+            panel.failed = None;
+        }
+    }
+
+    pub fn tip(&self) -> Option<(usize, &Arc<Tip>, [f32; 2])> {
+        let shown = self.shown.as_ref()?;
+        let (at, Ok(tip)) = shown.tip.as_ref()? else { return None };
+        if shown.tip_panel.as_ref().is_some_and(|panel| panel.failed.is_some()) {
+            return None;
+        }
+        let region = shown.composition.regions.get(*at)?;
+        let pointer = (self.timed == Some(*at)).then(|| self.clock.point()).flatten();
+        let margins = shown.composition.tooltip_defines.as_ref().map_or([0; 4], |defines| defines.offsets);
+        let ([sx, sy], screen) = self.screen_in_window(shown.composition.logical_size);
+        let [x, y, w, h] = region.rect;
+        let [px, py] = tip.placed(screen, pointer.map(|[px, py]| [px - sx, py - sy]), [x - sx, y - sy, w, h], margins);
+        Some((*at, tip, [px + sx, py + sy]))
+    }
+
+    pub fn tip_refused(&self) -> Option<(usize, String)> {
+        let shown = self.shown.as_ref()?;
+        let (at, tip) = shown.tip.as_ref()?;
+        match tip {
+            Err(why) => Some((*at, why.clone())),
+            Ok(_) => shown.tip_panel.as_ref().and_then(|panel| panel.failed.clone()).map(|why| (*at, why)),
+        }
     }
 
     pub fn key(&mut self, key: egui::Key) -> bool {
@@ -500,19 +702,25 @@ impl Held {
             (Some(at), false) => (at + 1 < order.len()).then_some(at + 1),
             (Some(at), true) => at.checked_sub(1),
         };
-        self.focus = next.map(|at| order[at]);
+        self.focus = next.and_then(|at| order.get(at).copied());
         self.drawn = None;
+        self.follow_preview();
         self.focus.is_some()
     }
 
-    fn wanted(&self, scale: f32) -> Option<(u64, i32, f32)> {
+    fn wanted(&self, scale: f32) -> Option<(u64, i32, f32, Option<String>)> {
         if self.asked.is_some() {
             return None;
         }
         let now = (self.epoch, self.target_hour);
         let drawn = self.shown.as_ref().is_some_and(|shown| (shown.epoch, shown.hour) == now && (shown.scale - scale).abs() < f32::EPSILON);
-        let refused = self.shown.is_none() && self.answered == Some(now);
-        (!drawn && !refused).then_some((self.epoch, self.target_hour, scale))
+        if drawn {
+            return None;
+        }
+        if self.answered == Some(now) && self.shown.as_ref().is_none_or(|shown| shown.named) {
+            return self.refused.clone().filter(|_| !self.unnamed).map(|why| (self.epoch, self.target_hour, scale, Some(why)));
+        }
+        Some((self.epoch, self.target_hour, scale, None))
     }
 
     fn body(&self) -> Option<Rect> {
@@ -539,6 +747,16 @@ impl Held {
     pub fn local(&self, px: [f32; 2]) -> Option<[f32; 2]> {
         let ([x, y], scale) = self.origin()?;
         Some([(px[0] - x as f32) / scale, (px[1] - y as f32) / scale])
+    }
+}
+
+impl Held {
+    fn show(&mut self, composition: Arc<Composition>, epoch: u64, hour: i32, scale: f32, named: bool) {
+        let (panel, tip_panel) = self.shown.take().map_or((None, None), |shown| (shown.panel, shown.tip_panel));
+        self.hover = hovered(&composition.regions, self.pointer);
+        self.timed = self.hover.filter(|_| self.timed.is_some());
+        self.shown = Some(Shown { composition, epoch, hour, scale, panel, tip_panel, tip: None, named });
+        self.follow_preview();
     }
 }
 
@@ -581,6 +799,7 @@ pub struct Games {
     viewport: Option<Rect>,
     service: Option<Arc<Service>>,
     art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
+    unlocked_only: bool,
 }
 
 impl Default for Games {
@@ -608,11 +827,12 @@ pub struct Pane<'a> {
     pub clip: PixelClip,
     pub body: Option<(Pass<'a>, PixelClip)>,
     pub front: Option<(WidgetId, PixelClip)>,
+    pub top: Option<(TipPass<'a>, PixelClip)>,
 }
 
 impl Games {
     pub fn with_kinds(kinds: &'static [Kind]) -> Self {
-        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)) }
+        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)), unlocked_only: true }
     }
 
     pub fn kind(&self, endpoint: &str) -> Option<&'static Kind> {
@@ -621,6 +841,17 @@ impl Games {
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    pub fn limit_designers(&mut self, unlocked_only: bool) {
+        if self.unlocked_only == unlocked_only {
+            return;
+        }
+        self.unlocked_only = unlocked_only;
+        for held in self.held.values_mut() {
+            held.view.unlocked_only = unlocked_only;
+            held.changed();
+        }
     }
 
     pub fn release_unused(&mut self) {
@@ -656,8 +887,8 @@ impl Games {
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
             if let Some(held) = self.held.remove(&id) {
-                if let Some((_, _, _, cancel)) = &held.asked {
-                    cancel.store(true, Ordering::SeqCst);
+                if let Some(asking) = &held.asked {
+                    asking.cancel.store(true, Ordering::SeqCst);
                 }
                 for widget in [held.widget, held.front].into_iter().flatten() {
                     let _ = renderer.remove_widget(widget);
@@ -672,7 +903,8 @@ impl Games {
         let Some((recording, revision, branch)) = shown else { return steps };
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
-            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
+            let unlocked_only = self.unlocked_only;
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour, unlocked_only));
             if window.endpoint != EVENT && held.target_hour != window.hour {
                 held.target_hour = window.hour;
                 held.drawn = None;
@@ -686,10 +918,10 @@ impl Games {
                 steps.push(Step::Resize { id: window.id, rect });
             }
             let scale = held.shown.as_ref().zip(held.body()).map_or(ppp, |(shown, body)| fit(shown.composition.logical_size, body, ppp));
-            let Some((epoch, hour, scale)) = held.wanted(scale) else { continue };
+            let Some((epoch, hour, scale, refused)) = held.wanted(scale) else { continue };
             let cancel = Arc::new(AtomicBool::new(false));
-            held.asked = Some((epoch, hour, scale, Arc::clone(&cancel)));
-            steps.push(Step::Compose(Job {
+            held.asked = Some(Asking { epoch, hour, scale, cancel: Arc::clone(&cancel), naming: refused.is_some() });
+            steps.push(Step::Compose(Box::new(Job {
                 id: window.id,
                 endpoint: kind.spec.endpoint,
                 asked: Asked {
@@ -700,29 +932,43 @@ impl Games {
                     branch,
                     hour,
                 },
-                view: View { scale, ..held.view.clone() },
+                view: View { scale, sub_view: held.asked_view(), ..held.view.clone() },
                 epoch,
                 cancel,
                 frames: held.frames.clone(),
-            }));
+                refused,
+            })));
         }
         steps
     }
 
     pub fn composed(&mut self, reply: Reply) -> bool {
         let Some(held) = self.held.get_mut(&reply.id) else { return false };
-        let Some((epoch, hour, scale, cancel)) = &held.asked else { return false };
-        if (*epoch, *hour) != (reply.epoch, reply.hour) || (*scale - reply.scale).abs() >= f32::EPSILON {
+        let Some(asking) = &held.asked else { return false };
+        if (asking.epoch, asking.hour) != (reply.epoch, reply.hour) || (asking.scale - reply.scale).abs() >= f32::EPSILON {
             return false;
         }
-        let cancelled = cancel.load(Ordering::SeqCst);
+        let (cancelled, naming) = (asking.cancel.load(Ordering::SeqCst), asking.naming);
         held.asked = None;
         if cancelled || reply.epoch != held.epoch || matches!(reply.result, Err(GameWindowError::Cancelled)) {
             return true;
         }
+        held.committing = false;
         held.drawn = None;
         held.failed = None;
+        if naming {
+            match reply.result {
+                Ok(composition) => held.show(composition, reply.epoch, reply.hour, reply.scale, true),
+                Err(_) => {
+                    held.shown = None;
+                    held.unnamed = true;
+                }
+            }
+            return true;
+        }
         held.answered = Some((reply.epoch, reply.hour));
+        held.refused = None;
+        held.unnamed = false;
         match reply.result {
             Ok(composition) => {
                 let before = held.shown.as_ref().map_or(&[][..], |shown| shown.composition.warnings.as_slice());
@@ -730,10 +976,8 @@ impl Games {
                 for (data, why) in &composition.withheld {
                     crate::missing::met(data, why, composition.read_hour.or(Some(reply.hour)));
                 }
-                let panel = held.shown.take().and_then(|shown| shown.panel);
                 held.note = None;
-                held.hover = None;
-                held.shown = Some(Shown { composition, epoch: reply.epoch, hour: reply.hour, scale: reply.scale, panel });
+                held.show(composition, reply.epoch, reply.hour, reply.scale, false);
             }
             Err(GameWindowError::Waiting(_)) => {
                 held.shown = None;
@@ -742,11 +986,13 @@ impl Games {
             Err(GameWindowError::Refused(why)) => {
                 crate::missing::met("Game Window", &why, Some(reply.hour));
                 held.shown = None;
-                held.note = Some(crate::missing::NOT_RECORDED.to_owned());
+                held.note = Some(crate::missing::BLANK_VALUE.to_owned());
+                held.refused = Some(why);
             }
             Err(why) => {
                 held.shown = None;
                 held.note = Some(why.to_string());
+                held.refused = Some(why.to_string());
             }
         }
         true
@@ -766,11 +1012,30 @@ impl Games {
                 held.failed = Some(why.to_string());
                 shown.panel = None;
             }
+            let tipped = match shown.tip_panel.as_mut() {
+                Some(panel) if Arc::ptr_eq(panel.composition(), &shown.composition) => Ok(()),
+                Some(panel) => panel.replace(device, queue, Arc::clone(&shown.composition)),
+                None if shown.composition.tooltip.is_ok() => TipPanel::new(device, queue, format, Arc::clone(&shown.composition)).map(|panel| {
+                    shown.tip_panel = Some(panel);
+                }),
+                None => Ok(()),
+            };
+            if let Err(why) = tipped {
+                shown.tip_panel = None;
+                if let Some((_, tip)) = shown.tip.as_mut() {
+                    *tip = Err(why.to_string());
+                }
+            }
         }
     }
 
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.asked.is_some())
+    }
+
+    pub fn due(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.held.values().filter_map(|held| held.tip_due(now)).min()
     }
 
     #[expect(clippy::too_many_arguments, reason = "one pass over every game window: its state, size, style and the shared renderer")]
@@ -801,6 +1066,9 @@ impl Games {
                 held.rect = rect;
                 held.drawn = None;
             }
+            held.screen = Some(viewport);
+            held.step_tip(Instant::now());
+            held.bake_tip();
             let stamp = stamp(window, held, rect, revision, ppp);
             if held.drawn == Some(stamp) {
                 continue;
@@ -820,6 +1088,9 @@ impl Games {
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Hit)> {
         details.windows().iter().enumerate().rev().find_map(|(index, window)| {
             let held = self.held.get(&window.id)?;
+            if held.shown.is_none() && held.unnamed().is_none() {
+                return None;
+            }
             let r = self.viewport.map_or(Some(held.rect), |view| meet(held.rect, view))?;
             if !(px[0] >= r.x0 && px[0] < r.x1 && px[1] >= r.y0 && px[1] < r.y1) {
                 return None;
@@ -856,15 +1127,28 @@ impl Games {
             let body_px = held.body().map(|body| Rect::new(body.x0 + held.rect.x0, body.y0 + held.rect.y0, body.x1 + held.rect.x0, body.y1 + held.rect.y0));
             let body_clip = body_px.and_then(|body| viewport.map_or(Some(body), |view| meet(body, view))).and_then(|body| clip_of(body, size));
             let front = held.front.zip(body_clip);
+            let screen_clip = viewport.map_or(Some(held.rect), Some).and_then(|screen| clip_of(screen, size));
             let origin = held.origin().map(|([x, y], scale)| ([x + held.rect.x0.round() as i32, y + held.rect.y0.round() as i32], scale));
-            let body = match (body_clip, origin, held.failed.is_none()) {
+            let tipped = held.tip().map(|(_, tip, at)| (Arc::clone(tip), at));
+            let (body, top) = match (body_clip, origin, held.failed.is_none()) {
                 (Some(body_clip), Some((origin, scale)), true) => {
+                    let tip_clip = screen_clip.unwrap_or(body_clip);
                     let Held { shown, failed, .. } = held;
-                    shown.as_mut().and_then(|shown| shown.panel.as_mut()).map(|panel| (Pass { panel, origin, scale, failed }, body_clip))
+                    match shown.as_mut() {
+                        Some(Shown { panel, tip_panel, .. }) => {
+                            let body = panel.as_mut().map(|panel| (Pass { panel, origin, scale, failed }, body_clip));
+                            let top = tipped.zip(tip_panel.as_mut()).map(|((tip, [x, y]), panel)| {
+                                let at = [origin[0] + (x * scale).round() as i32, origin[1] + (y * scale).round() as i32];
+                                (TipPass { panel, tip, origin: at, scale }, tip_clip)
+                            });
+                            (body, top)
+                        }
+                        None => (None, None),
+                    }
                 }
-                _ => None,
+                _ => (None, None),
             };
-            out.push(Pane { id, widget, clip, body, front });
+            out.push(Pane { id, widget, clip, body, front, top });
         }
         out
     }
@@ -894,6 +1178,11 @@ impl Games {
                 census.gpu_bytes += pool * 64 + order * 4;
                 census.cpu_bytes += pool * 64 + order * 4 + scene.record_count() as u64 * 64;
             }
+            if let Some(panel) = held.shown.as_ref().and_then(|shown| shown.tip_panel.as_ref()) {
+                let bytes = panel.bytes();
+                census.gpu_bytes += bytes.gpu;
+                census.cpu_bytes += bytes.cpu;
+            }
             if let Some(panel) = held.shown.as_ref().and_then(|shown| shown.panel.as_ref()) {
                 let bytes = panel.bytes();
                 census.gpu_bytes += bytes.gpu;
@@ -918,6 +1207,7 @@ impl Games {
             held.front_scene = Scene::new();
             if let Some(shown) = held.shown.as_mut() {
                 shown.panel = None;
+                shown.tip_panel = None;
             }
         }
         self.service = None;
@@ -961,6 +1251,35 @@ impl app_base::draw_pass::PreparedPass for Pass<'_> {
     }
 }
 
+pub struct TipPass<'a> {
+    pub panel: &'a mut TipPanel,
+    pub tip: Arc<Tip>,
+    pub origin: [i32; 2],
+    pub scale: f32,
+}
+
+impl app_base::draw_pass::PreparedPass for TipPass<'_> {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target_size: [u32; 2], _layout: &app_base::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+        match self.panel.prepare(device, queue, &self.tip, self.scale) {
+            Ok(made) => made,
+            Err(why) => {
+                self.panel.failed = Some(why.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    fn render(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, target_size: [u32; 2], clip: Option<PixelClip>) {
+        if self.panel.failed.is_some() {
+            return;
+        }
+        let clip = clip.unwrap_or(PixelClip { x: 0, y: 0, width: target_size[0], height: target_size[1] });
+        if let Err(why) = self.panel.render(encoder, target, self.origin, [clip.x, clip.y, clip.width, clip.height], target_size) {
+            self.panel.failed = Some(why.to_string());
+        }
+    }
+}
+
 fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -970,7 +1289,10 @@ fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u
     held.hour().hash(&mut hasher);
     held.focus.map(key).map(|key| key.0).hash(&mut hasher);
     held.hover.hash(&mut hasher);
+    held.tip().map(|(at, _, [x, y])| (at, x.to_bits(), y.to_bits())).hash(&mut hasher);
+    held.tip_refused().hash(&mut hasher);
     held.note().hash(&mut hasher);
+    held.unnamed().hash(&mut hasher);
     held.shown.as_ref().map(|shown| (Arc::as_ptr(&shown.composition) as usize, shown.scale.to_bits())).hash(&mut hasher);
     hasher.finish()
 }
@@ -990,15 +1312,19 @@ pub fn hour_text(hour: i32) -> String {
 pub fn tooltip_line(region: &GameWindowRegion) -> Option<String> {
     let tip = region.tooltip.as_ref()?;
     let parts: Vec<&str> = [Some(tip.title.as_str()), tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().filter(|part| !part.trim().is_empty()).collect();
-    (!parts.is_empty()).then(|| parts.join(" — "))
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+pub fn spoken_tooltip(region: &GameWindowRegion) -> Option<String> {
+    tooltip_line(region).map(|line| games::strip_markup(&line))
 }
 
 pub fn region_name(region: &GameWindowRegion, title: &str) -> String {
     match control(region) {
         Some(Control::Close) => format!("Close {title}"),
         Some(Control::Scroll(_)) if region.tooltip.is_none() => LIST.to_owned(),
-        Some(Control::View(view)) if region.tooltip.is_none() => view,
-        _ => region.tooltip.as_ref().map_or_else(|| region.path.clone(), |tip| tip.title.clone()),
+        Some(Control::View(view)) if region.tooltip.is_none() => region.label.clone().unwrap_or(view),
+        _ => region.tooltip.as_ref().map_or_else(|| region.path.clone(), |tip| games::strip_markup(&tip.title)),
     }
 }
 
@@ -1013,7 +1339,7 @@ pub fn region_value(region: &GameWindowRegion) -> Option<String> {
         parts.push(format!("{} of {}", scroll.position.round(), scroll.range.round()));
     }
     if let Some(tip) = &region.tooltip {
-        parts.extend([tip.body.clone(), tip.detail.clone()].into_iter().flatten().filter(|part| !part.trim().is_empty()));
+        parts.extend([tip.body.as_deref(), tip.detail.as_deref()].into_iter().flatten().map(games::strip_markup).filter(|part| !part.is_empty()));
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -1059,6 +1385,7 @@ pub struct Inputs {
     pub cache: PathBuf,
     pub service: Arc<Service>,
     pub art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
+    pub definitions: Option<Arc<dataset::definitions::Definitions>>,
 }
 
 fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> {
@@ -1090,7 +1417,11 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref() };
+    if let Some(why) = &job.refused {
+        let facts = Facts::new(job.asked.clone(), None, games::refusal::Refused { title: kind.title.to_owned(), why: why.clone() }, Vec::new());
+        return games::Window::compose(&games::refusal::REFUSAL, &inputs.service, &art, &facts, &job.view, &job.cancel).map(Arc::new);
+    }
+    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref(), definitions: inputs.definitions.as_ref() };
     let facts = (kind.read)(&reading, &job.cancel)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
@@ -1107,7 +1438,7 @@ mod tests {
     use viewer::game_windows::{GameWindowTooltip, RegionAlphaMask};
 
     fn region(path: &str, rect: [f32; 4]) -> GameWindowRegion {
-        GameWindowRegion { path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: None, alpha_mask: None, scroll: None }
+        GameWindowRegion { label: None, path: path.to_owned(), rect, clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, modified_views: Vec::new(), tooltip: None, alpha_mask: None, scroll: None }
     }
 
     fn list(path: &str, control: GameWindowScrollControl, position: f32) -> GameWindowScroll {
@@ -1135,6 +1466,19 @@ mod tests {
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
         assert_eq!(region_name(&close, "Equipment Designer"), "Close Equipment Designer");
+        let mut stat = region("root.stat", [0.0, 0.0, 10.0, 10.0]);
+        stat.tooltip = Some(GameWindowTooltip { title: "\u{11}YSoft Attack\u{11}!".to_owned(), body: Some("Damage\n\nLight Tank: \u{11}G+2.0\u{11}!\u{13}increase_texticon ".to_owned()), detail: None, missing: Vec::new() });
+        assert_eq!(tooltip_line(&stat).as_deref(), Some("\u{11}YSoft Attack\u{11}!\nDamage\n\nLight Tank: \u{11}G+2.0\u{11}!\u{13}increase_texticon "), "the drawn tooltip keeps the game's colours and icons");
+        assert_eq!((region_name(&stat, "Equipment Designer"), region_value(&stat).as_deref()), ("Soft Attack".to_owned(), Some("Damage\n\nLight Tank: +2.0")), "its spoken name and value are plain");
+        assert_eq!(spoken_tooltip(&stat).as_deref(), Some("Soft Attack\nDamage\n\nLight Tank: +2.0"));
+        let mut slot = region("root.slot", [0.0, 0.0, 10.0, 10.0]);
+        slot.view = Some("open".to_owned());
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::SHIFT), "open", "a region with no Shift+Click action acts as a click");
+        slot.modified_views = vec![(Modifiers::SHIFT, "removed".to_owned()), (Modifiers::CTRL, "regiment removed".to_owned())];
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::default()), "open");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::SHIFT), "removed", "Shift+Click takes the region's own Shift+Click view, as the game's designer slot removes on Shift+Click");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::CTRL), "regiment removed", "Ctrl+Click takes the region's own Ctrl+Click view");
+        assert_eq!(pressed_view(&slot, "open".to_owned(), Modifiers::CTRL_SHIFT), "open", "a held set of keys the region names no action for acts as a click, never as one of its keys alone");
     }
 
     #[test]
@@ -1149,6 +1493,15 @@ mod tests {
         assert_eq!(region_at(&regions, [15.0, 15.0], false), Some(0), "a click reaches the row, not the list it sits in");
         assert_eq!(region_at(&regions, [15.0, 15.0], true), Some(1), "a wheel scrolls the list under the pointer");
         assert_eq!(region_at(&regions, [150.0, 5.0], true), None, "a list beside another is never scrolled by it");
+        assert_eq!(hovered(&regions, Some([15.0, 15.0])), Some(0), "a region with hover text is hovered");
+        assert_eq!(hovered(&regions, Some([205.0, 5.0])), None, "one with neither hover text nor a preview is not");
+        let mut entry = region("root.entry", [300.0, 0.0, 10.0, 10.0]);
+        entry.view = Some("fitted".to_owned());
+        entry.preview = Some("previewed".to_owned());
+        let entries = [entry];
+        assert_eq!(hovered(&entries, Some([305.0, 5.0])), Some(0), "a picker entry that previews its choice is hovered though it has no hover text");
+        assert_eq!(wanted_preview(&entries, Some(0), false).as_deref(), Some("previewed"), "a hovered entry asks for its preview");
+        assert_eq!(wanted_preview(&entries, Some(0), true), None, "after a click, the picture still on screen belongs to the view before it, so its entries preview nothing until the new view arrives");
     }
 
     #[test]
@@ -1222,7 +1575,7 @@ mod tests {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
-        let reading = Reading { asked: &asked, frames: None };
+        let reading = Reading { asked: &asked, frames: None, definitions: None };
         for endpoint in [DESIGNER, ORGANISATION, DIVISION] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
@@ -1240,10 +1593,10 @@ mod tests {
             seen: Vec::new(),
         };
         let asked_row = Asked { kind: EVENT.to_owned(), subject: row.subject(), ..asked.clone() };
-        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
+        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None, definitions: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
         let shown = facts.get::<games::event_window::Shown>().expect("the event window's facts");
         assert_eq!((shown.offered, &shown.title, &shown.description, &shown.picture, &shown.options), (row.offered, &row.title, &row.description, &row.picture, &row.options), "the row's content, missing parts and chosen option arrive unchanged");
-        assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
+        assert!(Held::new("design:7".to_owned(), 10, false).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
         assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
         assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
         assert_eq!(native_land::template_view::SUBJECT, games::division_designer::SUBJECT, "a template row names the division designer's subject");
@@ -1256,12 +1609,34 @@ mod tests {
         assert!(ENDPOINTS.iter().all(|endpoint| crate::details::withheld_from_rows(false).contains(endpoint)), "an older-format recording offers no game window from a row");
     }
 
+    fn asking(epoch: u64, naming: bool) -> Asking {
+        Asking { epoch, hour: 10, scale: 1.0, cancel: Arc::new(AtomicBool::new(false)), naming }
+    }
+
+    #[test]
+    fn a_hovered_tooltip_waits_the_games_show_delay_which_moving_between_regions_never_restarts() {
+        let timing = [0.5, 1.0, 0.1];
+        let start = dashboard_base::stamps::start();
+        let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        let (funds, cost) = ([0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 10.0, 10.0]);
+        let mut clock = TipClock::default();
+        assert_eq!(clock.step(Some((3, "Funds", funds, [5.0, 5.0])), at(0.0), timing), None, "nothing shows before TOOLTIP_SHOW_DELAY");
+        assert!(clock.due(at(0.0), timing).is_some_and(|due| due <= Duration::from_secs_f32(0.51)), "the host is woken when the delay ends");
+        assert_eq!(clock.step(Some((4, "Cost", cost, [25.0, 5.0])), at(0.3), timing), None, "a region reached during the delay waits for it too");
+        assert_eq!(clock.step(Some((4, "Cost", cost, [25.0, 5.0])), at(0.6), timing), Some(4), "moving to another region keeps the delay that started on the first");
+        assert_eq!(clock.step(Some((3, "Funds", funds, [5.0, 5.0])), at(0.7), timing), Some(3), "a shown tooltip changes to the next region at once");
+        assert_eq!(clock.point(), Some([5.0, 5.0]));
+        assert_eq!(clock.step(None, at(0.75), timing), Some(3), "it stays for TOOLTIP_HIDE_DELAY after the pointer leaves");
+        assert_eq!(clock.step(None, at(0.9), timing), None);
+        assert_eq!(clock.step(Some((3, "Funds", funds, [5.0, 5.0])), at(1.0), timing), None, "coming back waits the delay again");
+    }
+
     #[test]
     fn a_reply_for_a_replaced_view_is_rejected_and_the_newest_is_asked_for() {
         let id = DetailId(1);
-        let mut held = Held::new("design:1".to_owned(), 10);
-        assert_eq!(held.wanted(1.0), Some((0, 10, 1.0)));
-        held.asked = Some((0, 10, 1.0, Arc::new(AtomicBool::new(false))));
+        let mut held = Held::new("design:1".to_owned(), 10, false);
+        assert_eq!(held.wanted(1.0), Some((0, 10, 1.0, None)));
+        held.asked = Some(asking(0, false));
         assert_eq!(held.wanted(1.0), None, "one compose in flight per window");
         let mut games = Games::with_kinds(KINDS);
         games.held.insert(id, held);
@@ -1269,23 +1644,35 @@ mod tests {
         let unheld = Arc::new(unheld::Unheld::default());
         let _entered = unheld.enter();
         assert!(games.composed(reply(0, "Hour 10 is not recorded on this branch")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a refused window says its data is missing");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::BLANK_VALUE), "a refused window shows a dash");
         assert_eq!(
             unheld.groups(),
             [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game Window".into(), Some(10))] }],
             "the refusal is named to the recording's details"
         );
-        assert_eq!(games.get(id).unwrap().wanted(1.0), None, "a refused hour is not asked again");
+        let refused = "Hour 10 is not recorded on this branch".to_owned();
+        assert_eq!(games.get(id).unwrap().wanted(1.0), Some((0, 10, 1.0, Some(refused.clone()))), "a refused hour asks only for the game's popup naming the refusal");
+        assert_eq!(games.get(id).unwrap().unnamed(), None, "until the popup answers, nothing is drawn");
+        games.get_mut(id).unwrap().asked = Some(asking(0, true));
+        assert!(games.composed(reply(0, "The interface declares no default_info_popup_window")));
+        assert_eq!(games.get(id).unwrap().wanted(1.0), None, "a refused hour is not asked again, nor its popup");
+        assert_eq!(games.get(id).unwrap().unnamed(), Some(refused.as_str()), "a refusal the game's art cannot name is still named, in text");
+        assert!(games.get(id).unwrap().own_close(), "and only that window keeps a close of its own");
         assert!(!games.composed(reply(0, "again")), "a second reply for the same job is not taken");
         let held = games.get_mut(id).unwrap();
         assert!(held.show_view("policy"));
-        assert_eq!(held.wanted(1.0), Some((1, 10, 1.0)));
-        held.asked = Some((1, 10, 1.0, Arc::new(AtomicBool::new(false))));
+        assert_eq!(held.wanted(1.0), Some((1, 10, 1.0, None)));
+        held.asked = Some(asking(1, false));
         assert!(held.show_view("traits"));
         assert!(games.composed(reply(1, "a reply for the policy tab")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a reply for a replaced tab is rejected");
-        assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::BLANK_VALUE), "a reply for a replaced tab is rejected");
+        assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0, None)), "and the newest view is asked for");
         assert_eq!(unheld.len(), 1, "a rejected reply names nothing: {:?}", unheld.groups());
+        let held = games.get_mut(id).unwrap();
+        held.preview = Some("previewed".to_owned());
+        assert_eq!(held.asked_view().as_deref(), Some("previewed"), "while a picker entry is hovered its preview is asked for");
+        assert!(held.show_view("fitted"));
+        assert_eq!(held.asked_view().as_deref(), Some("fitted"), "a click asks for the view it leads to and ends the preview");
     }
 
     #[test]

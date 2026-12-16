@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use app_agent::envelope::{self, Reasons, State as CellState};
 use app_agent::{Failure, Reply, Request, Warning};
 use app_state::app::{AppEvent, Location, MapPage, Section};
 use serde_json::{Map, Value, json};
@@ -23,7 +22,7 @@ pub trait Frames {
     fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
         self.shot()?.crop(clip[0], clip[1], clip[2], clip[3])
     }
-    fn popout_shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String>;
     fn set_drawing(&mut self, _on: bool) {}
     fn draw_once(&mut self) -> Result<(), String> {
         self.turn(0.0, Vec::new(), Vec::new())
@@ -674,7 +673,8 @@ impl Operator<'_> {
 
     fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
         self.turn(0.0, Vec::new(), Vec::new())?;
-        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot() }.map_err(|why| if why == crate::headless::NO_POPOUT_TO_SHOOT { Failure::usage("popout.none", why) } else { Failure::failed("gpu.lost", why) })?;
+        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(Some) }.map_err(|why| Failure::failed("gpu.lost", why))?;
+        let shot = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
         let ppp = self.frames.view().pixels_per_point;
         let shot = match region {
             Some(region) => crop(&shot, region, ppp)?,
@@ -745,6 +745,7 @@ impl Operator<'_> {
             views::OptionKind::Country => OptionValue::Country(Some(text.to_uppercase())),
             views::OptionKind::Countries => OptionValue::Countries(text.split(',').map(|tag| tag.trim().to_uppercase()).filter(|tag| !tag.is_empty()).collect()),
             views::OptionKind::Row(_) => OptionValue::Row(if none { None } else { Some(text.to_owned()) }),
+            views::OptionKind::Text { max } => OptionValue::Text(if none { String::new() } else { Some(text.to_owned()).filter(|text| text.chars().count() <= usize::from(*max))? }),
             views::OptionKind::Rows(_) | views::OptionKind::Keys | views::OptionKind::Shown { .. } => return None,
         })
     }
@@ -758,6 +759,7 @@ impl Operator<'_> {
             views::OptionKind::Country => json!(["TAG", "none"]),
             views::OptionKind::Countries => json!(["TAG,TAG,…"]),
             views::OptionKind::Row(_) => json!(["a row key", "none"]),
+            views::OptionKind::Text { max } => json!([format!("text of up to {max} characters"), "none"]),
             views::OptionKind::Rows(_) | views::OptionKind::Keys | views::OptionKind::Shown { .. } => json!(["set through the widget's menu"]),
         }
     }
@@ -792,24 +794,9 @@ impl Operator<'_> {
 
     fn tooltip(&self) -> Value {
         let shell = self.frames.view();
-        let mut reasons = Reasons::default();
-        let tips = shell.dashboard.tooltips();
-        let Some((_, tip)) = tips.first() else { return Value::Null };
-        let rows: Vec<Value> = tip
-            .rows
-            .iter()
-            .map(|row| {
-                let value = match &row.value {
-                    widget_core::tooltip::TipValue::Figure(text) | widget_core::tooltip::TipValue::Text(text) => json!(text),
-                    widget_core::tooltip::TipValue::Partial { figure, reason } => envelope::cell(CellState::Partial, Some(json!(figure)), reasons.index(reason.as_str())),
-                    widget_core::tooltip::TipValue::NotRecorded(reason) => envelope::cell(CellState::NotRecorded, None, reasons.index(reason.as_str())),
-                    widget_core::tooltip::TipValue::NotApplicable(reason) => envelope::cell(CellState::NotApplicable, None, reasons.index(reason.as_str())),
-                    widget_core::tooltip::TipValue::Pending(reason) => envelope::cell(CellState::Pending, None, reasons.index(reason.as_str())),
-                };
-                json!({ "label": row.label, "value": value })
-            })
-            .collect();
-        json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows, "reasons": reasons.into_json() })
+        let Some((tip, lines)) = shell.hover_lines() else { return Value::Null };
+        let rows: Vec<Value> = lines.into_iter().map(|(label, value)| json!({ "label": label, "value": value })).collect();
+        json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows })
     }
 
     pub(super) fn opened_role(&mut self, path: &PathBuf, deadline: Instant) -> Result<app_state::session::Role, Failure> {
@@ -821,7 +808,7 @@ impl Operator<'_> {
             let campaigns = app.campaigns();
             let slot = campaigns.slot(role).filter(|slot| slot.path() == Some(path)).ok_or_else(interrupted)?;
             match slot.state() {
-                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why)),
+                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why, data::Unopened::of_file(path))),
                 Campaign::Open { .. } if campaigns.shown_role() == Some(role) && app.sample().is_some() => return Ok(role),
                 Campaign::Opening { .. } => {}
                 _ => return Err(interrupted()),

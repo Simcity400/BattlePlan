@@ -1180,7 +1180,7 @@ impl Layer for Rails {
     }
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.uploaded() {
+        if self.uploaded() || gpu.scene.awaits(viewer_world::scene::parts::Part::Railways) {
             return Ok(());
         }
         let budget = (!gpu.whole && !viewer_runtime::publication_check::on())

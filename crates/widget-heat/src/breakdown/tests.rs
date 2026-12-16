@@ -100,8 +100,8 @@ fn row(k: &str) -> Piece {
 }
 
 fn path_said(p: &Panel<Breakdown>) -> Option<String> {
-    let foot = p.body_rect().map_or(0.0, |b| b.centre().y);
-    p.semantics().into_iter().filter(|n| n.bounds.y0 > foot).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
+    let below_header = p.body_rect().map_or(0.0, |b| b.y0);
+    p.semantics().into_iter().filter(|n| n.bounds.y0 >= below_header).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn parts_rank_largest_first_at_every_level_and_rest_of_the_world_is_always_last(
 fn a_level_holding_one_part_opens_by_itself_and_names_it() {
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
     b.whole(known(30));
-    b.part("unassigned", plain("Not Assigned To A War"), known(30)).note("The recording holds the war only for the player's own wars.");
+    b.part("unassigned", plain("Not Assigned To A War"), known(30));
     b.child("unassigned", "sov", plain("Soviet Union"), known(20));
     b.child("unassigned", "usa", plain("United States"), known(10));
     let l = level_of(&b.build().unwrap(), &[], &[]);
@@ -542,7 +542,7 @@ fn a_part_list_names_its_flags_whole_or_shows_them_all_alone() {
 }
 
 #[test]
-fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
+fn the_foot_holds_the_total_and_a_lower_bound_is_its_figure_and_a_plus() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
     b.title("Equipment Losses").unit("IC").whole(Value::partial(Fixed::integer(1_882_135), reason("3,286 lost units have no recorded production cost; the total counts only priced units."), Bound::AtLeast));
@@ -551,22 +551,21 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("naval", plain("Naval"), known(147_649));
     let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let said: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
-    assert_eq!(said, ["Total \u{2265} 1,882,135 IC \u{b7} Part Not Recorded"], "the bound is spoken exactly, with the plain words beside it");
+    assert_eq!(said, ["Total 1,882,135+ IC"], "the bound is its figure and a plus, with no words about what is missing");
     let cx = kit.cx();
     let at = p.semantics().into_iter().find(|n| n.name == "Total").map(|n| n.bounds.centre()).expect("the foot names its total");
     let _ = p.pointer_move(&cx, at);
     p.rebuild(&cx, Fades::NONE);
-    let tip = p.tooltip().expect("the frame's total explains its lower bound on hover");
-    assert!(tip.note.as_deref().is_some_and(|n| n.contains("no recorded production cost")), "{tip:?}");
+    let tip = p.tooltip().expect("the frame's total has a hover");
+    assert!(tip.rows.iter().all(|r| !r.label.contains("production cost")), "{tip:?}");
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Spent", Format::Integer);
     let spent = |n: i64| Value::partial(Fixed::integer(i128::from(n)), reason("Power spend payments are not available at this hour"), Bound::AtLeast);
     b.title("Political Power Spending").unit("PP").whole(spent(1_300));
     b.part("costs", plain("Daily Costs"), spent(1_000));
     b.part("laws", plain("Laws"), spent(300));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
-    let warn = crate::breakdown::layout::Ink::of(&cx).warn;
-    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Partial { colour, .. } if *colour == warn)).count());
-    assert_eq!(dots, 0, "a lower bound's row draws its figure bare: the foot says Part Not Recorded once (ADR 1422)");
+    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Fill { .. })).count());
+    assert_eq!(dots, 2, "a lower bound's row draws only its part's swatch, no mark beside its figure");
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
     b.title("Casualties").unit("Casualties").whole(known(1_390_517));
@@ -593,25 +592,67 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     assert!(rows.contains(&("Units Lost".to_owned(), widget_core::TipValue::Figure("14,616".into()))), "{rows:?}");
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.8 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text("Not Recorded".into())));
-    assert!(tip.lines().len() <= tip.rows.len(), "no reason sentence is added under the figure: {:?}", tip.lines());
-    assert!(tip.shown_note().is_none_or(|n| !n.contains("no production cost")), "and not again in the note");
+    assert!(!tip.lines().iter().any(|r| r.label == "Average Production Cost"), "an average with no cost leaves its row out");
+    assert!(tip.lines().len() <= tip.rows.len(), "no reason sentence is added under the figure");
 }
 
 #[test]
 fn a_part_whose_split_is_not_recorded_says_so_on_its_card_rather_than_repeating_its_figure() {
     let kit = Kit::new();
     let why = "This recording holds no split of these factories by line";
-    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
-    b.unit("Factory-Days").whole(known(203_302));
-    b.part("build", plain("Construction"), known(122_412));
-    b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
-    b.part("trade", plain("Trade Imports"), known(80_890));
+    let make = |detail: bool| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.unit("Factory-Days").whole(known(203_302));
+        b.part("build", plain("Construction"), known(122_412));
+        b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
+        b.part("trade", plain("Trade Imports"), known(80_890));
+        if detail {
+            b.detail(Some("build"), Detail::Pair(Pair { left: "New".into(), right: "Repairs".into(), taken: known(100_000), dealt: known(22_412) }));
+        }
+        b.build().unwrap()
+    };
+    for (detail, size) in [(false, (640.0, 320.0)), (false, (1600.0, 900.0)), (true, (640.0, 320.0)), (true, (1600.0, 900.0))] {
+        let p = panel(&kit, make(detail), size);
+        let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
+        let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
+        assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded)), "{size:?}, detail {detail}: the card says the part's breakdown is not recorded, with why: {said:?}");
+        assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "{size:?}, detail {detail}: and repeats no figure its row shows: {:?}", tip.lines());
+        let build = p.layout().unwrap().level.parts.iter().find(|s| s.row.is_some_and(|i| p.model().unwrap().rows.rows()[i].key.as_str() == "build")).cloned().expect("Construction");
+        assert!(!build.open && build.own.is_empty(), "{size:?}, detail {detail}: a part whose one part is its whole opens on nothing that would repeat its amount and share: {:?}", build.own.iter().map(|o| &o.name).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_card_leaves_out_the_share_its_row_draws_and_keeps_a_share_over_another_whole() {
+    let kit = Kit::new();
+    let p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    let l = p.layout().unwrap();
+    let heavy = child_key("land", "heavy");
+    let drawn: Vec<String> = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row(&heavy)).expect("a small level lists its parts' parts").marks.iter().filter_map(|m| match m {
+        crate::breakdown::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).collect();
+    assert!(drawn.iter().any(|t| t == "30%"), "the row draws its share of the whole: {drawn:?}");
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row(&heavy)).unwrap();
+    let said: Vec<(String, String)> = tip.lines().iter().map(|r| (r.label.clone(), r.value.printed().0)).collect();
+    assert!(!said.iter().any(|(label, _)| label == crate::breakdown::facts::SHARE_OF_TOTAL), "the card does not repeat the share of the whole its row draws: {said:?}");
+    assert!(said.contains(&("Share Of Land".to_owned(), "60%".to_owned())), "and keeps its share of its parent, which no row draws: {said:?}");
+
+    let mut b = BreakdownBuilder::new(10, Form::Parts, "Lost", Format::Integer);
+    b.title("Equipment Losses").unit("Units").whole(known(1000));
+    b.part("all", plain("All Branches"), known(1000));
+    b.child("all", "armor", plain("Armored"), known(800));
+    b.child(&child_key("all", "armor"), "heavy", plain("Heavy"), known(600));
+    b.child(&child_key("all", "armor"), "light", plain("Light"), known(200));
+    b.child("all", "infantry", plain("Infantry"), known(200));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
-    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
-    let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
-    assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "the card says the part's breakdown is not recorded, with why: {said:?}");
-    assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "and repeats no figure its row shows: {:?}", tip.lines());
+    let l = p.layout().unwrap();
+    assert!(!l.level.skipped.is_empty(), "a lone top part is skipped, so the level's whole is that part");
+    let light = child_key(&child_key("all", "armor"), "light");
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row(&light)).unwrap();
+    let said: Vec<(String, String)> = tip.lines().iter().map(|r| (r.label.clone(), r.value.printed().0)).collect();
+    assert!(!said.iter().any(|(label, _)| label == crate::breakdown::facts::SHARE_OF_TOTAL), "a level whose whole is the total draws the share of the total: {said:?}");
+    assert!(said.contains(&("Share Of Armored".to_owned(), "25%".to_owned())), "{said:?}");
 }
 
 #[test]
@@ -814,8 +855,8 @@ fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
     click(&mut p, &kit, &row("land"));
     click(&mut p, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
     let crumbs = |p: &Panel<Breakdown>| -> Vec<(String, scene_marks::Point)> {
-        let foot = p.body_rect().unwrap().centre().y;
-        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 > foot).map(|n| (n.name, n.bounds.centre())).collect()
+        let below_header = p.body_rect().unwrap().y0;
+        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 >= below_header).map(|n| (n.name, n.bounds.centre())).collect()
     };
     let names: Vec<String> = crumbs(&p).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["Back To Military Factory Spending", "Back To Land"], "the widget title and Land are crumbs; the level shown is not");
@@ -842,7 +883,7 @@ fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_
     click(&mut source, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
     let (root, title) = source.drilled_root().expect("a drilled widget can become its own widget");
     assert_eq!(title, "Heavy Tank Spending");
-    assert_eq!(root.last().map(String::as_str), Some("n:Heavy Tank"), "the part's name rides along for an honest message; the keys are ids");
+    assert_eq!(root.iter().filter(|step| step.starts_with("n:")).map(String::as_str).collect::<Vec<_>>(), ["n:Land", "n:Heavy Tank"], "each level's name rides along, as the breadcrumb shows them, for the title and an honest message; the keys are ids");
     let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
     p.set_root(&root);
     p.rebuild(&cx, Fades::NONE);
@@ -953,7 +994,7 @@ fn a_level_never_shows_more_colours_than_the_ramp_holds_apart_nor_repeats_one() 
 }
 
 #[test]
-fn a_part_whose_name_is_not_recorded_says_so_and_why_never_a_dash() {
+fn a_part_whose_name_is_missing_is_a_dash_with_no_reason() {
     let kit = Kit::new();
     let why = "The war's name was not recorded at this hour";
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
@@ -963,14 +1004,11 @@ fn a_part_whose_name_is_not_recorded_says_so_and_why_never_a_dash() {
     let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     p.rebuild(&kit.cx(), Fades::NONE);
     let names: Vec<String> = p.semantics().into_iter().map(|n| n.name).collect();
-    assert!(names.iter().any(|n| n == "Not Recorded") && !names.iter().any(|n| n.contains('\u{2014}')), "{names:?}");
+    assert!(names.iter().any(|n| n == widget_core::missing::BLANK_VALUE) && !names.iter().any(|n| n.contains("Not Recorded")), "{names:?}");
     let l = p.layout().unwrap();
     let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row("w2")).expect("a hover");
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Not Recorded", Some(why)), "the hover gives the reason");
-    let tertiary = kit.cx().ink(kit.styles.breakdown.tertiary_ink);
-    let drawn = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w2")).unwrap();
-    let name = crate::breakdown::layout::key("name", &row("w2"));
-    assert!(drawn.marks.iter().any(|m| matches!(m, crate::breakdown::Mark::Text { key, ink, .. } if *key == name && *ink == tertiary)), "drawn in the Not Recorded ink");
+    assert_eq!(tip.title.as_str(), widget_core::missing::BLANK_VALUE);
+    assert!(tip.rows.iter().all(|r| !r.label.contains(why)), "the hover gives no reason");
     let winter = crate::breakdown::tooltip(p.model().unwrap(), l, &row("w1")).expect("a hover");
     let said = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w1")).and_then(|r| r.marks.iter().find_map(|m| match m {
         crate::breakdown::Mark::Said { value, .. } => Some(value.clone()),
@@ -1040,7 +1078,11 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
         let laid = |w: f32, h: f32| laid_from(&steep, w, h);
         let named = |l: &crate::breakdown::BreakdownLayout| l.level.parts.iter().filter(|s| matches!(s.piece, Piece::Row(_))).map(|s| s.name.clone()).collect::<Vec<_>>();
         let wide = laid_from(&even, 1180.0, 620.0);
-        assert_eq!(named(&wide).len(), colours, "{form:?}: expanded names as many parts as the ramp holds apart");
+        assert_eq!(named(&wide).len(), colours, "{form:?}: a wide tile names as many parts as the ramp holds apart");
+        let expanded = crate::breakdown::layout::layout(&even, None, &BreakdownState { every: true, ..BreakdownState::default() }, scene_marks::Rect::new(0.0, 0.0, 1180.0, 620.0), &cx);
+        assert!(named(&expanded).len() > colours, "{form:?}: expanded, parts past the ramp are named in the room rather than lumped into Other: {:?}", named(&expanded));
+        let greys: Vec<_> = expanded.level.parts.iter().filter(|s| s.colour == crate::breakdown::level::Colour::Other && matches!(s.piece, Piece::Row(_))).map(|s| s.shade).collect();
+        assert!(greys.iter().all(Option::is_some) && greys.windows(2).all(|w| w[0] != w[1]), "{form:?}: each part past the ramp takes its own step of grey: {greys:?}");
         for (w, h) in [(390.0, 220.0), (260.0, 150.0)] {
             let tile = laid(w, h);
             let shown = named(&tile);
@@ -1304,6 +1346,9 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
             scene_style::Srgb8::new(c.r(), c.g(), c.b())
         }).collect();
         assert!(shaded.len() >= 3, "{mode:?}: a part shows at least three of its own parts in its colour: {}", shaded.len());
+        let parent = crate::breakdown::layout::colour_of(l.parts.iter().find(|p| p.name == "Guns").unwrap(), &cx);
+        let parent = scene_style::Srgb8::new(parent.r(), parent.g(), parent.b());
+        assert!(scene_style::delta_e(shaded[0], parent, scene_style::Vision::Normal) >= 6.0 - 0.01, "{mode:?}: the first shade {} stands apart from its part's own {}, the entry above it", shaded[0].to_hex(), parent.to_hex());
         for (n, a) in shaded.iter().enumerate() {
             assert!(kit.tokens.marks.contrast(*a) >= scene_style::mark_floor() - 0.01, "{mode:?}: shade {n} {} clears the mark floor", a.to_hex());
             for b in &shaded[n + 1..] {
@@ -1461,7 +1506,7 @@ fn the_largest_part_leads_and_when_its_open_parts_fill_the_room_the_other_parts_
     let cx = kit.cx();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
     b.title("Military Factory Spending").unit("IC").whole(known(1_000));
-    b.part("inf", plain("Infantry & Artillery Equipment"), known(260));
+    b.part("inf", plain("Rifle & Light Cannon Supplies"), known(260));
     for (i, v) in [86, 75, 29, 25, 22, 16, 7].into_iter().enumerate() {
         b.child("inf", &format!("i{i}"), plain(&format!("Infantry Kind {i}")), known(v));
     }

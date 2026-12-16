@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
@@ -42,7 +43,6 @@ const PHASE_ACTIVE: u32 = 0x18;
 const PHASE_COMPLETED: u32 = 0xe8;
 const PHASE_PAUSED: u32 = 0x168;
 const PHASE_CANCELLED: u32 = 0x1e8;
-pub const COMPLETION_MARKER: u32 = 0x4c17;
 const PROGRAM_REFERENCE: u32 = 83;
 const CHARACTER_REFERENCE: u32 = 73;
 const SCIENTIST_PORTRAIT_ROLE: u32 = 4;
@@ -53,7 +53,7 @@ const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
 pub static PROJECTS: Descriptor = Descriptor {
     name: "research.projects",
-    version: 3,
+    version: 4,
     title: "Special projects",
     shape: Shape::Table,
     key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
@@ -465,7 +465,7 @@ const SCIENTIST_SCRIPT: u8 = 3;
 
 fn scientist_name(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<TextValue> {
     Some(match key.list() {
-        [NameKey::Code(NO_SCIENTIST_KEY)] => TextValue::NotApplicable(reason(NO_SCIENTIST)),
+        [NameKey::Code(NO_SCIENTIST_KEY)] => TextValue::NotApplicable(label(NO_SCIENTIST)),
         [NameKey::Code(SCIENTIST_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
         [NameKey::Code(SCIENTIST_SAVED), NameKey::Recorded(saved)] => match names.get(saved) {
             Ok(Some(localised)) => known_text(&localised),
@@ -546,6 +546,7 @@ pub struct Projects {
     completions: BTreeMap<(u32, u32, u32), CompletionEntry>,
     first_state: Kept<(u32, u32), ProjectPhase>,
     history_complete: bool,
+    marker: Result<u32, String>,
     emitted: HashMap<u32, Vec<RowId>>,
     watched_programs: HashMap<u32, BTreeSet<u32>>,
     slot_programs: HashMap<u32, Vec<u32>>,
@@ -583,6 +584,7 @@ impl Projects {
             completions: BTreeMap::new(),
             first_state: Kept::new(),
             history_complete: false,
+            marker: Err(NOT_OPENED.to_owned()),
             emitted: HashMap::new(),
             watched_programs: HashMap::new(),
             slot_programs: HashMap::new(),
@@ -643,7 +645,8 @@ impl Projects {
     fn read_completion(&self, table: &In<'_>, slot: u32) -> Option<CompletionEntry> {
         let reward = table.number(self.history_cols[0], slot).and_then(|v| u32::try_from(v).ok())?;
         let option = table.number(self.history_cols[1], slot).and_then(|v| u32::try_from(v).ok())?;
-        if reward != COMPLETION_MARKER || option != COMPLETION_MARKER {
+        let marker = self.marker.clone().ok()?;
+        if reward != marker || option != marker {
             return None;
         }
         let date = table.number(self.history_cols[2], slot).and_then(|v| i32::try_from(v).ok())?;
@@ -773,6 +776,9 @@ impl Projects {
         } else {
             COMPLETION_DATE_MISSING
         };
+        if let Err(why) = &self.marker {
+            return Cell::Value(Value::NotRecorded(reason(why)));
+        }
         if !self.history_complete {
             return Cell::Value(Value::NotRecorded(reason(missing_why)));
         }
@@ -909,14 +915,14 @@ impl Fold for Projects {
         let refusal = holders
             .holding()
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!slices.complete()).then(|| slices.refused("Special projects are")))
             .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -1022,7 +1028,13 @@ impl Fold for Projects {
             }
         }
 
-        if !history.complete() {
+        let marker = self.lexicon.fixed(&tokens, FixedToken::Unselected);
+        if marker != self.marker {
+            self.marker = marker;
+            self.history_complete = false;
+            rebuild_all = true;
+        }
+        if !history.complete() || self.marker.is_err() {
             if self.history_complete || !self.completions.is_empty() {
                 self.completions.clear();
                 self.history_complete = false;
@@ -1189,7 +1201,7 @@ impl Fold for Projects {
         self.clear_cache();
         self.first_state.clear();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 
@@ -1578,7 +1590,7 @@ impl Fold for ProjectNames {
         self.lexicon.hour(&tokens);
         if !projects.complete() {
             let why = projects.refused("Special projects are");
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -1605,7 +1617,7 @@ impl Fold for ProjectNames {
         self.keyed.retain(|_| false);
         self.lexicon.forget();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 
@@ -1780,6 +1792,7 @@ pub(crate) mod tests {
                     LexicalTokenRow { token: 50, literal: b"zz_sp_prism".to_vec() },
                     LexicalTokenRow { token: 51, literal: b"zz_sp_turbine".to_vec() },
                     LexicalTokenRow { token: 52, literal: b"zz_sci_authored".to_vec() },
+                    LexicalTokenRow { token: FixedToken::Unselected.id(), literal: b"undefined".to_vec() },
                 ],
             );
             snapshot(
@@ -1881,8 +1894,8 @@ pub(crate) mod tests {
                     owner: 100,
                     project: 1,
                     ordinal: 0,
-                    prototype_reward_handle: COMPLETION_MARKER,
-                    option_handle: COMPLETION_MARKER,
+                    prototype_reward_handle: FixedToken::Unselected.id(),
+                    option_handle: FixedToken::Unselected.id(),
                     date: 20,
                     ..Default::default()
                 }]

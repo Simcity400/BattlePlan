@@ -34,8 +34,9 @@ use viewer_native_gui::gui_resources::hit_rectangle;
 use viewer_native_gui::gui_resources::noted_cause;
 use viewer_native_gui::gui_resources::refused_cause;
 use viewer_native_gui::gui_resources::viewport as gui_resources_viewport;
-use viewer_native_gui::icon_windows::Retry;
+#[cfg(test)]
 use viewer_native_gui::icon_windows::visible_layout_kept;
+use viewer_native_gui::icon_windows::{Painted, Retry, visible_layout_flagged};
 use viewer_native_gui::icon_windows::{POOL_EXHAUSTED, admission, frame, point, rectangle_admitted};
 use viewer_native_gui::sprites::hovered_layer;
 
@@ -104,7 +105,7 @@ pub fn update_naval(
     }
 }
 
-pub type PortItems = BTreeMap<u32, Result<Vec<viewer_counter_kit::gui_windows::Update>, Cow<'static, str>>>;
+pub type PortItems = BTreeMap<u32, Result<Arc<[viewer_counter_kit::gui_windows::Update]>, Cow<'static, str>>>;
 
 pub type CombatOwner = (u32, u64);
 
@@ -238,9 +239,7 @@ struct BaseWritten {
     glyph: Option<bases::NavalBaseIcon>,
     scale: u32,
     strategic: bool,
-    items: Result<Vec<viewer_counter_kit::gui_windows::Update>, Cow<'static, str>>,
-    art: u64,
-    countries: Option<Arc<Countries>>,
+    items: Result<Arc<[viewer_counter_kit::gui_windows::Update]>, Cow<'static, str>>,
     settled: bool,
     overflow: usize,
 }
@@ -259,7 +258,6 @@ fn base_due(written: Option<&BaseWritten>, quiet: bool, same: bool) -> BaseDue {
 }
 
 impl BaseWritten {
-    #[expect(clippy::too_many_arguments, reason = "every input a base icon's update reads")]
     fn same(
         &self,
         province: u32,
@@ -267,47 +265,12 @@ impl BaseWritten {
         scale: u32,
         strategic: bool,
         items: Result<&[viewer_counter_kit::gui_windows::Update], &Cow<'static, str>>,
-        art: u64,
-        countries: Option<&Arc<Countries>>,
     ) -> bool {
-        let countries = match (&self.countries, countries) {
-            (Some(held), Some(now)) => Arc::ptr_eq(held, now) || held.same_flags(now),
-            (None, None) => true,
-            _ => false,
-        };
         self.province == province
             && self.glyph.as_ref() == glyph
             && self.scale == scale
             && self.strategic == strategic
-            && self.items.as_ref().map(Vec::as_slice) == items
-            && self.art == art
-            && countries
-    }
-}
-
-fn adopt_countries<'a>(written: impl Iterator<Item = &'a mut BaseWritten>, now: Option<&Arc<Countries>>) {
-    let Some(now) = now else {
-        return;
-    };
-    let mut compared: Vec<(Arc<Countries>, bool)> = Vec::new();
-    for base in written {
-        let Some(held) = &base.countries else {
-            continue;
-        };
-        if Arc::ptr_eq(held, now) {
-            continue;
-        }
-        let same = match compared.iter().find(|(table, _)| Arc::ptr_eq(table, held)) {
-            Some(&(_, same)) => same,
-            None => {
-                let same = held.same_flags(now);
-                compared.push((Arc::clone(held), same));
-                same
-            }
-        };
-        if same {
-            base.countries = Some(Arc::clone(now));
-        }
+            && self.items.as_ref().map(Arc::as_ref) == items
     }
 }
 
@@ -324,6 +287,18 @@ struct Item {
 
 type Held_ = Vec<ItemKey>;
 
+#[derive(PartialEq)]
+struct PortItemStamp {
+    resources: u64,
+    composed: u64,
+    place: [i32; 2],
+    holder_origin: [u32; 2],
+    holder_scale: u32,
+    holder_clip: Option<[i32; 4]>,
+    holder_opacity: u32,
+    anchor: Option<viewer_gpu::icon_tracks::IconAnchor>,
+}
+
 #[derive(Default)]
 pub struct Windows {
     built: Option<(NativeWindows, [i32; 2])>,
@@ -333,7 +308,14 @@ pub struct Windows {
     held_results: HashMap<u32, Vec<u64>>,
     diverged_results: Option<Cow<'static, str>>,
     items: HashMap<ItemKey, Item>,
-    stamp: u64,
+    pub(crate) stamp: Option<u64>,
+    pub(crate) base_stamp: Option<u64>,
+    pub(crate) flag_stamp: Option<u64>,
+    base_painted: Painted<u32, (SlotId, u64, usize, Option<viewer_gpu::icon_tracks::IconAnchor>)>,
+    port_item_painted: Painted<ItemKey, PortItemStamp>,
+    sea_painted: Painted<u64, PortItemStamp>,
+    navy_prototype: Option<Instance>,
+    tiny_prototype: Option<Instance>,
     grids: HashMap<(IconSlot, String), Held_>,
     items_withheld: Withheld<ItemKey>,
     grown: HashMap<IconSlot, Cow<'static, str>>,
@@ -536,7 +518,7 @@ pub struct GridFill {
 
 pub struct BasePass {
     pub bases: Vec<(u32, [f32; 3])>,
-    pub ports: Result<Option<PortItems>, Cow<'static, str>>,
+    pub ports: Result<Option<Arc<PortItems>>, Cow<'static, str>>,
     pub glyphs: Vec<NavalBaseIcon>,
     pub size: [i32; 2],
     pub unanchored: usize,
@@ -617,7 +599,9 @@ pub fn present(
         update_laps.lap("dc_nu_setup");
         return Ok(());
     }
-    windows.stamp = resources_stamp(inputs, plan.countries.as_deref());
+    windows.base_stamp = Some(base_resources_stamp(inputs));
+    windows.flag_stamp = Some(flag_resources_stamp(inputs, plan.countries.as_deref()));
+    windows.stamp = Some(resources_stamp(inputs, plan.countries.as_deref()));
     viewer_runtime::redraws::note(
         if windows.settled { "naval.settled" } else { "naval.active" },
         1,
@@ -923,6 +907,8 @@ pub fn present(
     }
     drop(ports_profile);
     let _at_sea_profile = viewer_runtime::profiling::span("dc_naval_at_sea");
+    const NAVAL_SEA_ITEM_PART: u32 = 102;
+    let mut sea_painted = std::mem::take(&mut windows.sea_painted);
     for (flotilla, plate) in placed_at_sea {
         let Some(counter) = windows.counters.get(&flotilla.source) else {
             continue;
@@ -946,10 +932,21 @@ pub fn present(
                 drawn: None,
                 drawn_boxes: Vec::new(),
             });
-        let layout = match counter
-            .instance
-            .layout_with_regions(navy, &resources, layout_pointer, true)
-        {
+        let has_pointer = layout_pointer.is_some();
+        let layout = match match layout_pointer {
+            Some(pointer) => counter
+                .instance
+                .layout_with_regions(navy, &resources, Some(pointer), true)
+                .map(|layout| layout.map(Arc::new)),
+            None => layout_stamped_arc_flagged(
+                &counter.instance,
+                navy,
+                &resources,
+                true,
+                windows.base_stamp,
+                windows.flag_stamp,
+            ),
+        } {
             Ok(Some(layout)) => layout,
             Ok(None) => continue,
             Err(refusals) => {
@@ -964,12 +961,20 @@ pub fn present(
         );
         let local = counter.instance.position();
         let place = [0, 1].map(|axis| plate.column.grid[axis].wrapping_add(local[axis]));
+        let draw_layer = hovered_layer(
+            plate.column.priority,
+            plate.column.hovered,
+            plate.ordinal,
+            0,
+        );
         let composed =
             if let Some(view) = carrier_wings.get_mut(&CarrierKey::AtSea(flotilla.source)) {
+                view.set_resources_stamp(windows.base_stamp);
+                view.set_flag_stamp(windows.flag_stamp);
                 let drawn = viewer_native_gui::icon_windows::Drawn {
                     owner: 0,
                     origin: plate.column.screen,
-                    layout: layout.clone(),
+                    layout: Arc::clone(&layout),
                 };
                 view.compose_held(
                     0,
@@ -979,12 +984,7 @@ pub fn present(
                     inputs,
                     &resources,
                     frame,
-                    hovered_layer(
-                        plate.column.priority,
-                        plate.column.hovered,
-                        plate.ordinal,
-                        0,
-                    ),
+                    draw_layer,
                     Some((&plate.column.holder, place)),
                     IconFamily::Columns,
                     report,
@@ -999,19 +999,93 @@ pub fn present(
             } else {
                 air_grid::Composed::empty(layout.holders.len())
             };
-        let parts = draw_parts::place(&plate.column.holder, place, &layout, &composed.parts);
-        let drawn = viewer_counter_kit::gui_windows::draw_held(
-            &plate.column.holder,
-            parts,
-            plate.column.screen,
-            &resources,
-            counters,
-            (plate.column.priority, 0),
-        )?;
         let shown = inputs.display.naval_plate(flotilla.owner);
-        if !shown {
-            counters.quads.truncate(first);
-        }
+        let offset = draw_layer - layer(plate.column.priority, 0, 0);
+        counters.at_anchor(plate.column.anchor);
+        let mut painted_cached = false;
+        let res_stamp = if layout.read_flags {
+            windows.stamp
+        } else {
+            windows.base_stamp
+        };
+        let drawn = if shown
+            && !has_pointer
+            && let (Some(res_stamp), Some(composed_stamp)) = (res_stamp, composed.stamp)
+        {
+            painted_cached = true;
+            let item_stamp = PortItemStamp {
+                resources: res_stamp,
+                composed: composed_stamp,
+                place,
+                holder_origin: plate.column.holder.origin.map(f32::to_bits),
+                holder_scale: plate.column.holder.scale.to_bits(),
+                holder_clip: plate.column.holder.clip,
+                holder_opacity: plate.column.holder.opacity.to_bits(),
+                anchor: plate.column.anchor,
+            };
+            let window_key = viewer_native_gui::sprites::WindowKey::new(
+                viewer_native_gui::sprites::WindowPool::Base,
+                NAVAL_SEA_ITEM_PART,
+                flotilla.source,
+            );
+            let paint_result = sea_painted.paint(
+                window_key,
+                flotilla.source,
+                counter.instance.revision(),
+                plate.column.screen,
+                draw_layer,
+                item_stamp,
+                counters,
+                |batch| {
+                    let parts =
+                        draw_parts::place(&plate.column.holder, place, &layout, &composed.parts);
+                    let start = batch.quads.len();
+                    match viewer_counter_kit::gui_windows::draw_held(
+                        &plate.column.holder,
+                        parts,
+                        plate.column.screen,
+                        &resources,
+                        batch,
+                        (plate.column.priority, 0),
+                    ) {
+                        Ok(Ok(())) => {
+                            for quad in &mut batch.quads[start..] {
+                                quad.layer += offset;
+                                quad.anchor = plate.column.anchor;
+                            }
+                            Ok(())
+                        }
+                        Ok(Err(refusal)) => Err(Ok(refusal)),
+                        Err(err) => Err(Err(err)),
+                    }
+                },
+            );
+            match paint_result {
+                Ok(()) => Ok(()),
+                Err(Ok(refusal)) => Err(refusal),
+                Err(Err(err)) => {
+                    counters.at_anchor(None);
+                    sea_painted.finish();
+                    windows.sea_painted = sea_painted;
+                    windows.carrier_wings = carrier_wings;
+                    return Err(err);
+                }
+            }
+        } else {
+            let parts = draw_parts::place(&plate.column.holder, place, &layout, &composed.parts);
+            let drawn = viewer_counter_kit::gui_windows::draw_held(
+                &plate.column.holder,
+                parts,
+                plate.column.screen,
+                &resources,
+                counters,
+                (plate.column.priority, 0),
+            )?;
+            if !shown {
+                counters.quads.truncate(first);
+            }
+            drawn
+        };
         match drawn {
             Ok(()) => {
                 if shown && layout.pointed.is_some() {
@@ -1095,17 +1169,16 @@ pub fn present(
                 count_refused(&mut report.navy_counter_gaps, NAVY_WINDOW, &[refusal]);
             }
         }
-        let offset = hovered_layer(
-            plate.column.priority,
-            plate.column.hovered,
-            plate.ordinal,
-            0,
-        ) - layer(plate.column.priority, 0, 0);
-        for quad in &mut counters.quads[first..] {
-            quad.layer += offset;
-            quad.anchor = plate.column.anchor;
+        if !painted_cached {
+            for quad in &mut counters.quads[first..] {
+                quad.layer += offset;
+                quad.anchor = plate.column.anchor;
+            }
         }
     }
+    counters.at_anchor(None);
+    sea_painted.finish();
+    windows.sea_painted = sea_painted;
     for view in carrier_wings.values_mut() {
         let running = view.take_running();
         windows.active |= running;
@@ -1461,7 +1534,14 @@ fn counter_window(
     let counter = match windows.counters.entry(source) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => {
-            let instance = Instance::construct(navy, viewport, resources)?;
+            let instance = match windows.navy_prototype.as_ref() {
+                Some(held) => held.clone_fresh(),
+                None => {
+                    let built = Instance::construct(navy, viewport, resources)?;
+                    windows.navy_prototype = Some(built.clone());
+                    built
+                }
+            };
             entry.insert(Counter {
                 instance,
                 column: plate.column.identity,
@@ -2165,7 +2245,19 @@ fn update_item(
     let item = match windows.items.entry(key) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => {
-            let mut instance = Instance::construct(template, viewport, resources)?;
+            let proto = if tiny {
+                &mut windows.tiny_prototype
+            } else {
+                &mut windows.navy_prototype
+            };
+            let mut instance = match proto.as_ref() {
+                Some(held) => held.clone_fresh(),
+                None => {
+                    let built = Instance::construct(template, viewport, resources)?;
+                    *proto = Some(built.clone());
+                    built
+                }
+            };
             let setup = if tiny {
                 gui_windows::convoy_setup(template)
             } else {
@@ -2215,14 +2307,54 @@ fn update_item(
     Ok(())
 }
 
+fn layout_stamped_arc_flagged(
+    instance: &Instance,
+    window: &native::Element,
+    resources: &dyn native_gui::Resources,
+    regions: bool,
+    stamp: Option<u64>,
+    flag_stamp: Option<u64>,
+) -> Result<Option<Arc<Layout>>, Vec<native_gui::Refusal>> {
+    match stamp {
+        Some(stamp) => instance.layout_kept_arc_flagged(window, resources, regions, stamp, flag_stamp),
+        None => instance
+            .layout_with_regions(window, resources, None, regions)
+            .map(|layout| layout.map(Arc::new)),
+    }
+}
+
+fn layout_stamped_arc(
+    instance: &Instance,
+    window: &native::Element,
+    resources: &dyn native_gui::Resources,
+    regions: bool,
+    stamp: Option<u64>,
+) -> Result<Option<Arc<Layout>>, Vec<native_gui::Refusal>> {
+    layout_stamped_arc_flagged(instance, window, resources, regions, stamp, None)
+}
+
+fn layout_stamped(
+    instance: &Instance,
+    window: &native::Element,
+    resources: &dyn native_gui::Resources,
+    regions: bool,
+    stamp: Option<u64>,
+) -> Result<Option<Layout>, Vec<native_gui::Refusal>> {
+    match stamp {
+        Some(stamp) => instance.layout_kept(window, resources, regions, stamp),
+        None => instance.layout_with_regions(window, resources, None, regions),
+    }
+}
+
 fn read_grids(
     instance: &Instance,
     window: &native::Element,
     name: &str,
     resources: &dyn native_gui::Resources,
-) -> (Option<Layout>, Option<String>) {
+    stamp: Option<u64>,
+) -> (Option<Arc<Layout>>, Option<String>) {
     let _profile = viewer_runtime::profiling::span("dc_nu_grid_layout");
-    match instance.layout(window, resources, None) {
+    match layout_stamped_arc(instance, window, resources, false, stamp) {
         Ok(laid) => (laid, None),
         Err(refusals) => (
             None,
@@ -2283,7 +2415,7 @@ fn fill_grids_in(
     report: &mut CounterReport,
 ) -> Result<(), String> {
     let (native, viewport) = windows.built.clone().ok_or("the windows are not built")?;
-    let (laid, unread) = read_grids(instance, window, NAVAL_COMBAT_WINDOW, resources);
+    let (laid, unread) = read_grids(instance, window, NAVAL_COMBAT_WINDOW, resources, windows.stamp);
     windows.grids.retain(|(owner, _), _| *owner != icon);
     let mut cursors = [0usize; 2];
     let mut convoys = 0usize;
@@ -2331,7 +2463,7 @@ fn fill_grids_in(
             }
         }
     }
-    finalize(windows, icon, window, laid.as_ref(), viewport)
+    finalize(windows, icon, window, laid.as_deref(), viewport)
 }
 
 fn append(
@@ -2509,7 +2641,6 @@ fn base_frame(
         let flags = viewer_counter_kit::gui_windows::window_flags(inputs, plan.countries.as_deref());
         let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
         let maps_profile = viewer_runtime::profiling::span("dc_nu_base_maps");
-        adopt_countries(windows.base_written.values_mut(), plan.countries.as_ref());
         let glyphs: HashMap<_, _> = bases
             .glyphs
             .iter()
@@ -2535,11 +2666,12 @@ fn base_frame(
                     inputs.content.defines.naval_base_scale
                 }
             });
+            let empty_items: Arc<[viewer_counter_kit::gui_windows::Update]> = Arc::from([]);
             let items = match &bases.ports {
-                Ok(None) => Ok(&[][..]),
+                Ok(None) => Ok(Arc::clone(&empty_items)),
                 Ok(Some(ports)) => match ports.get(&province) {
-                    None => Ok(&[][..]),
-                    Some(Ok(items)) => Ok(items.as_slice()),
+                    None => Ok(Arc::clone(&empty_items)),
+                    Some(Ok(items)) => Ok(Arc::clone(items)),
                     Some(Err(why)) => Err(why),
                 },
                 Err(why) => Err(why),
@@ -2549,7 +2681,7 @@ fn base_frame(
                 &mut pool,
                 window,
                 slot,
-                BaseInputs { province, glyph, scale, strategic, items, art: inputs.art, countries: plan.countries.as_ref() },
+                BaseInputs { province, glyph, scale, strategic, items },
                 &resources,
                 report,
             );
@@ -2584,9 +2716,7 @@ struct BaseInputs<'a> {
     glyph: Option<&'a bases::NavalBaseIcon>,
     scale: f32,
     strategic: bool,
-    items: Result<&'a [viewer_counter_kit::gui_windows::Update], &'a Cow<'static, str>>,
-    art: u64,
-    countries: Option<&'a Arc<Countries>>,
+    items: Result<Arc<[viewer_counter_kit::gui_windows::Update]>, &'a Cow<'static, str>>,
 }
 
 fn update_or_withhold(
@@ -2621,11 +2751,15 @@ fn update_base(
     resources: &dyn native_gui::Resources,
     report: &mut CounterReport,
 ) -> Result<bool, String> {
-    let BaseInputs { province, glyph, scale, strategic, items, art, countries } = given;
+    let BaseInputs { province, glyph, scale, strategic, items } = given;
+    let items_slice = match &items {
+        Ok(items) => Ok(items.as_ref()),
+        Err(why) => Err(*why),
+    };
     let still = |instance: &Instance| !instance.written() && !instance.active();
     let held = windows.base_written.get(&slot);
     let in_grid = held.map_or(0, |written| {
-        written.items.as_ref().map_or(0, Vec::len).saturating_sub(written.overflow)
+        written.items.as_ref().map_or(0, |items| items.len()).saturating_sub(written.overflow)
     });
     let quiet = pool.instance(slot).is_some_and(still)
         && (0..in_grid).all(|index| {
@@ -2641,8 +2775,8 @@ fn update_base(
                     })
         });
     let same = quiet
-        && items.is_ok()
-        && held.is_some_and(|written| written.same(province, glyph, scale.to_bits(), strategic, items, art, countries));
+        && items_slice.is_ok()
+        && held.is_some_and(|written| written.same(province, glyph, scale.to_bits(), strategic, items_slice));
     let settled = match base_due(held, quiet, same) {
         BaseDue::Stands { overflow } => {
             viewer_runtime::redraws::note("naval.bases_kept", 1);
@@ -2672,7 +2806,7 @@ fn update_base(
     }
     drop(update_profile);
     let items_profile = viewer_runtime::profiling::span("dc_nu_base_items");
-    let overflow = base_items(windows, instance, window, slot, items, resources, report)?;
+    let overflow = base_items(windows, instance, window, slot, items_slice, resources, report)?;
     drop(items_profile);
     pool.rewrote(slot, Rewrote::Update);
     viewer_runtime::redraws::note("naval.bases_written", 1);
@@ -2686,9 +2820,7 @@ fn update_base(
             glyph: glyph.copied(),
             scale: scale.to_bits(),
             strategic,
-            items: items.map(<[viewer_counter_kit::gui_windows::Update]>::to_vec).map_err(Clone::clone),
-            art,
-            countries: countries.cloned(),
+            items: items.map_err(Clone::clone),
             settled,
             overflow,
         },
@@ -2942,7 +3074,7 @@ fn draw_results(
                 .or_default() += 1;
             continue;
         }
-        let layout = match instance.layout(window, resources, None) {
+        let layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
             Ok(Some(layout)) => layout,
             Ok(None) => continue,
             Err(refusals) => {
@@ -3057,7 +3189,7 @@ fn fill_ports(
     let icon = IconSlot::Base(slot);
     let held = instance.take_held();
     reach_items(windows, icon, &held)?;
-    let (laid, unread) = read_grids(instance, window, NAVAL_BASE_WINDOW, resources);
+    let (laid, unread) = read_grids(instance, window, NAVAL_BASE_WINDOW, resources, windows.stamp);
     let holder = laid
         .as_ref()
         .and_then(|laid| laid.holders.iter().find(|holder| holder.path == grid.path));
@@ -3080,15 +3212,16 @@ fn fill_ports(
             overflow += 1;
         }
     }
-    finalize(windows, icon, window, laid.as_ref(), viewport)?;
+    finalize(windows, icon, window, laid.as_deref(), viewport)?;
     Ok(overflow)
 }
 
 struct PlacedItem {
     key: ItemKey,
+    revision: u64,
     naval_convoy: Option<u64>,
     place: [i32; 2],
-    layout: Layout,
+    layout: Arc<Layout>,
     selectable: Option<(bool, Arc<[u64]>)>,
     owner: Option<u32>,
     port_tooltip: Option<viewer_native_gui::counter_hovers::task_force_port::Metadata>,
@@ -3131,17 +3264,20 @@ fn held_items(
             *gaps.entry(why.to_owned().into()).or_default() += 1;
             continue;
         }
-        match item.instance.layout_kept(
+        match layout_stamped_arc_flagged(
+            &item.instance,
             template,
             resources,
             item.port_tooltip.is_some() || item.naval_convoy.is_some(),
-            windows.stamp,
+            windows.base_stamp,
+            windows.flag_stamp,
         ) {
             Ok(Some(layout)) => {
                 count_noted(gaps, name, &layout.diagnostics);
                 let at = item.instance.position();
                 items.push(PlacedItem {
                     key: *key,
+                    revision: item.instance.revision(),
                     naval_convoy: item.naval_convoy,
                     place: [origin[0].wrapping_add(at[0]), origin[1].wrapping_add(at[1])],
                     layout,
@@ -3174,7 +3310,7 @@ fn combat_parts(
         }
         return None;
     }
-    let layout = match instance.layout(window, resources, None) {
+    let layout = match layout_stamped(instance, window, resources, false, windows.stamp) {
         Ok(Some(layout)) => layout,
         Ok(None) => return None,
         Err(refusals) => {
@@ -3353,6 +3489,7 @@ pub fn compose_mission_grids(
                     hovered: None,
                     target: None,
                     boxes: Vec::new(),
+                    read_flags: item.layout.read_flags,
                 };
                 for region_hit in &placed.regions {
                     let Some(element) = viewer_counter_kit::gui_windows::find_path(template, &region_hit.path) else {
@@ -3466,7 +3603,14 @@ fn port_parts(
     let drawn = match drawn.filter(|layout| layout.diagnostics.is_empty()) {
         Some(drawn) => drawn,
         None => {
-            layout = match instance.layout(window, resources, None) {
+            layout = match layout_stamped_arc_flagged(
+                instance,
+                window,
+                resources,
+                false,
+                windows.base_stamp,
+                windows.flag_stamp,
+            ) {
                 Ok(Some(layout)) => layout,
                 Ok(None) => return None,
                 Err(refusals) => {
@@ -3485,7 +3629,7 @@ fn port_parts(
                     return None;
                 }
             };
-            &layout
+            &*layout
         }
     };
     let holder = drawn
@@ -3505,17 +3649,52 @@ fn port_parts(
     }
 }
 
-fn resources_stamp(inputs: &CounterInputs<'_>, countries: Option<&Countries>) -> u64 {
+pub(crate) fn flag_art(inputs: &CounterInputs<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (
+        inputs.assets.flags.own_version(),
+        inputs.assets.large_flags.own_version(),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(crate) fn base_resources_stamp(inputs: &CounterInputs<'_>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     (
         std::ptr::from_ref(inputs.assets) as usize,
-        std::ptr::from_ref(inputs.windows) as usize,
+        inputs.windows.identity(),
         std::ptr::from_ref(inputs.localisation) as usize,
-        countries.map(|countries| std::ptr::from_ref(countries) as usize),
         inputs.viewport,
         inputs.ui_scale.to_bits(),
-        inputs.art,
+        inputs.assets.gui.window_art_version(),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(crate) fn flag_resources_stamp(
+    inputs: &CounterInputs<'_>,
+    countries: Option<&Countries>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (
+        countries.map(Countries::flags_fingerprint),
+        flag_art(inputs),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(crate) fn resources_stamp(inputs: &CounterInputs<'_>, countries: Option<&Countries>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (
+        base_resources_stamp(inputs),
+        flag_resources_stamp(inputs, countries),
     )
         .hash(&mut hasher);
     hasher.finish()
@@ -3525,7 +3704,7 @@ fn resources_stamp(inputs: &CounterInputs<'_>, countries: Option<&Countries>) ->
 fn draw_ports(
     inputs: &CounterInputs<'_>,
     plan: &Plan,
-    windows: &Windows,
+    windows: &mut Windows,
     carrier_wings: &mut CarrierViews,
     tick: Tick,
     window: &native::Element,
@@ -3534,9 +3713,17 @@ fn draw_ports(
     batch: &mut Batch,
     report: &mut CounterReport,
 ) -> io::Result<()> {
+    let mut base_painted = std::mem::take(&mut windows.base_painted);
+    let mut port_item_painted = std::mem::take(&mut windows.port_item_painted);
     let Some(pool) = &windows.bases else {
+        base_painted.finish();
+        port_item_painted.finish();
+        windows.base_painted = base_painted;
+        windows.port_item_painted = port_item_painted;
         return Ok(());
     };
+    const NAVAL_BASE_PART: u32 = 100;
+    const NAVAL_PORT_ITEM_PART: u32 = 101;
     let grid = window.find(native::Kind::Grid, "box_ships");
     let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
     let anchors: HashMap<u32, [f32; 3]> = plan
@@ -3554,13 +3741,15 @@ fn draw_ports(
         });
         glyphs.at_anchor(anchor);
         batch.at_anchor(anchor);
-        let drawn = visible_layout_kept(
+        let drawn = visible_layout_flagged(
             &base,
             window,
             NAVAL_BASE_WINDOW,
             resources,
             &mut report.icon_gui_notes,
-            windows.stamp,
+            false,
+            windows.base_stamp,
+            windows.flag_stamp,
         );
         if let Some(drawn) = &drawn {
             let key = layer(
@@ -3569,7 +3758,30 @@ fn draw_ports(
                 0,
             );
             glyphs.at_layer(key);
-            match native_gui::draw(&drawn.layout, drawn.origin, resources, glyphs) {
+            let draw_base = |glyphs: &mut Batch| native_gui::draw(&drawn.layout, drawn.origin, resources, glyphs);
+            let base_res_stamp = if drawn.layout.read_flags {
+                windows.stamp
+            } else {
+                windows.base_stamp
+            };
+            let painted_result = match base_res_stamp {
+                Some(res_stamp) => base_painted.paint(
+                    viewer_native_gui::sprites::WindowKey::new(
+                        viewer_native_gui::sprites::WindowPool::Base,
+                        NAVAL_BASE_PART,
+                        *base.owner,
+                    ),
+                    *base.owner,
+                    base.instance.revision(),
+                    drawn.origin,
+                    key,
+                    (base.slot, res_stamp, std::ptr::from_ref(window) as usize, anchor),
+                    glyphs,
+                    draw_base,
+                ),
+                None => draw_base(glyphs),
+            };
+            match painted_result {
                 Ok(()) => {
                     let first = report.base_hits.len();
                     super::base_windows::record_hit(
@@ -3595,7 +3807,7 @@ fn draw_ports(
             windows,
             &base,
             window,
-            drawn.as_ref().map(|drawn| &drawn.layout),
+            drawn.as_ref().map(|drawn| drawn.layout.as_ref()),
             grid,
             resources,
             viewport,
@@ -3606,6 +3818,7 @@ fn draw_ports(
         let origin = base.instance.position();
         for PlacedItem {
             key: item_key,
+            revision: item_revision,
             naval_convoy: _,
             place,
             layout,
@@ -3623,11 +3836,14 @@ fn draw_ports(
                 inputs.priority(PriorityIcon::NavalBase),
                 report.base_ordinal(),
             );
+            let draw_layer = layer(key.0, key.1, 0);
             let composed = if let Some(view) = carrier_wings.get_mut(&CarrierKey::Port(item_key)) {
+                view.set_resources_stamp(windows.base_stamp);
+                view.set_flag_stamp(windows.flag_stamp);
                 let drawn = viewer_native_gui::icon_windows::Drawn {
                     owner: 0,
                     origin,
-                    layout: layout.clone(),
+                    layout: Arc::clone(&layout),
                 };
                 view.compose_held(
                     0,
@@ -3637,7 +3853,7 @@ fn draw_ports(
                     inputs,
                     resources,
                     tick,
-                    layer(key.0, key.1, 0),
+                    draw_layer,
                     Some((&holder, place)),
                     IconFamily::Bases,
                     report,
@@ -3652,12 +3868,65 @@ fn draw_ports(
             } else {
                 air_grid::Composed::empty(layout.holders.len())
             };
-            let parts = draw_parts::place(&holder, place, &layout, &composed.parts);
-            let first = batch.quads.len();
-            let drawn = viewer_counter_kit::gui_windows::draw_held(&holder, parts, origin, resources, batch, key)?;
-            if !inputs.display.port_item(owner) {
-                batch.quads.truncate(first);
-            }
+            let visible = inputs.display.port_item(owner);
+            let item_res_stamp = if layout.read_flags {
+                windows.stamp
+            } else {
+                windows.base_stamp
+            };
+            let drawn = if visible
+                && let (Some(res_stamp), Some(composed_stamp)) = (item_res_stamp, composed.stamp)
+            {
+                let item_stamp = PortItemStamp {
+                    resources: res_stamp,
+                    composed: composed_stamp,
+                    place,
+                    holder_origin: holder.origin.map(f32::to_bits),
+                    holder_scale: holder.scale.to_bits(),
+                    holder_clip: holder.clip,
+                    holder_opacity: holder.opacity.to_bits(),
+                    anchor,
+                };
+                let window_key = viewer_native_gui::sprites::WindowKey::new(
+                    viewer_native_gui::sprites::WindowPool::Base,
+                    NAVAL_PORT_ITEM_PART,
+                    ((*base.owner as u64) << 32) | item_key.index as u64,
+                );
+                let paint_result = port_item_painted.paint(
+                    window_key,
+                    item_key,
+                    item_revision,
+                    origin,
+                    draw_layer,
+                    item_stamp,
+                    batch,
+                    |batch| {
+                        let parts = draw_parts::place(&holder, place, &layout, &composed.parts);
+                        match viewer_counter_kit::gui_windows::draw_held(
+                            &holder, parts, origin, resources, batch, key,
+                        ) {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(refusal)) => Err(Ok(refusal)),
+                            Err(err) => Err(Err(err)),
+                        }
+                    },
+                );
+                match paint_result {
+                    Ok(()) => Ok(()),
+                    Err(Ok(refusal)) => Err(refusal),
+                    Err(Err(err)) => return Err(err),
+                }
+            } else {
+                let parts = draw_parts::place(&holder, place, &layout, &composed.parts);
+                let first = batch.quads.len();
+                let drawn = viewer_counter_kit::gui_windows::draw_held(
+                    &holder, parts, origin, resources, batch, key,
+                )?;
+                if !visible {
+                    batch.quads.truncate(first);
+                }
+                drawn
+            };
             match drawn {
                 Ok(()) => {
                     composed.commit(report);
@@ -3720,6 +3989,10 @@ fn draw_ports(
             }
         }
     }
+    base_painted.finish();
+    port_item_painted.finish();
+    windows.base_painted = base_painted;
+    windows.port_item_painted = port_item_painted;
     glyphs.at_anchor(None);
     batch.at_anchor(None);
     Ok(())

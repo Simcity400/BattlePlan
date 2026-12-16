@@ -8,6 +8,7 @@ use crate::settings::Theme;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImageUse {
     Backdrop,
+    MainBackdrop,
     SidebarIcon(String),
     WidgetIcon(String),
 }
@@ -87,7 +88,9 @@ impl Kind for FilesEffect {
     }
 }
 
-pub const NO_THEME_OPEN: &str = "The theme you chose this image for is no longer being edited, so it wasn’t used.";
+pub fn label(from: &std::path::Path) -> String {
+    from.file_stem().map(|stem| stem.to_string_lossy().trim().to_owned()).filter(|stem| !stem.is_empty()).unwrap_or_else(|| "Image".to_owned())
+}
 pub const WAIT_FOR_FILE: &str = "Another file is still being read or written. Wait for it, or cancel it.";
 
 pub fn job_name(job: &Job) -> &'static str {
@@ -98,8 +101,12 @@ pub fn job_name(job: &Job) -> &'static str {
     }
 }
 
-pub fn not_chosen(image: &str) -> String {
-    format!("The image “{image}” was kept but not chosen, because another choice was made after asking for it. Choose “{image}” to use it.")
+pub fn not_chosen(label: &str, backdrop: bool) -> String {
+    if backdrop {
+        format!("“{label}” was added to your backdrop images but not used, because the backdrop changed or the theme closed while it was copied. Choose it under Backdrop to use it.")
+    } else {
+        format!("“{label}” wasn’t used, because the icon changed while it was copied. Choose it again to use it.")
+    }
 }
 
 pub fn not_opened(theme: &str) -> String {

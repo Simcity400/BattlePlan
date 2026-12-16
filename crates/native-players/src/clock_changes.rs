@@ -1,5 +1,5 @@
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::series::Labels;
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Valid};
@@ -10,7 +10,6 @@ use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, SPEED_UNRECORD
 
 pub const EMPTY: &str = "No Pause & Speed Changes In The Last Seven Days";
 pub const NO_PAUSES: &str = "No Pauses In The Last Seven Days";
-pub const SPEED_UNKEPT: &str = "Speed changes were not recorded then";
 const NOT_STORED: &str = "Not recorded";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
@@ -18,12 +17,12 @@ const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::s
 fn text(cell: &Cell) -> TextValue {
     match cell {
         Cell::Text(text) => text.clone(),
-        _ => TextValue::NotRecorded(reason(NOT_STORED)),
+        _ => TextValue::NotRecorded(label(NOT_STORED)),
     }
 }
 
 fn value(cell: &Cell) -> Value {
-    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_STORED)))
+    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(label(NOT_STORED)))
 }
 
 fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
@@ -40,7 +39,7 @@ fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
         None => Who::new(match held {
             Value::NotApplicable(why) => TextValue::NotApplicable(why),
             Value::NotRecorded(why) => TextValue::NotRecorded(why),
-            _ => TextValue::NotRecorded(reason(NOT_STORED)),
+            _ => TextValue::NotRecorded(label(NOT_STORED)),
         }),
     }
 }
@@ -76,12 +75,12 @@ pub fn clock_table(_: &Options, state: &State, population: &Population, beside: 
     t.noun("Change", "Changes");
     if table.is_empty() {
         match population.refused.as_ref().map(|why| why.as_str()) {
-            None => t.empty(EMPTY, None),
-            Some(why) if why.starts_with(SPEED_UNRECORDED) => t.empty(NO_PAUSES, Some(SPEED_UNKEPT)),
+            None => t.empty(EMPTY),
+            Some(why) if why.starts_with(SPEED_UNRECORDED) => t.empty(NO_PAUSES),
             Some(why) => {
                 let seen = Value::partial(widget_data::Fixed::ZERO, reason(why), widget_data::Bound::AtLeast);
                 let said = widget_data::body::nothing(EMPTY, [&seen]);
-                t.empty(said.label(), said.why())
+                t.empty(said.label())
             }
         };
     }

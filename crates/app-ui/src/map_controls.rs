@@ -126,7 +126,7 @@ pub const VIEWER_ROUTES: &[ViewerRoute] = &[
         in_code: Reach::Yes,
         pointer: Reach::Yes,
         keyboard_or_reader: Reach::Partial,
-        notes: "Shown in Fly and Walk; F12 cycles modes, Escape frees pointer and reveals controls, H toggles the card; painted directly on egui painter with no AccessKit nodes.",
+        notes: "Shown briefly when entering Fly or Walk; F12 cycles modes and Escape frees the pointer. The hint is painted directly and has no AccessKit nodes.",
     },
 ];
 

@@ -22,6 +22,10 @@ pub fn game_map_scale(user: &Path, game: Option<&Path>) -> (f32, Option<String>)
     viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
 }
 
+pub fn map_target_bytes(size: [u32; 2], full_resolution: bool, samples: u32) -> u64 {
+    viewer_world::scene::target_bytes(size, full_resolution, samples)
+}
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
@@ -619,7 +623,7 @@ impl Map {
         self.frame_at(view, time)
     }
 
-    fn frame_at(&mut self, view: View, time: f64) -> Output {
+    pub fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
         held.request_picture();
         let rect = view.area.points(view.pixels_per_point);

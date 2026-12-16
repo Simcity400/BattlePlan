@@ -1577,7 +1577,7 @@ impl SiteEntry {
         add_notes(&mut report.icon_gui_notes, &self.notes, 1);
         report.hidden_air_bases += usize::from(self.hidden);
         if let Some((grid_index, grid)) = self.grid {
-            offers.air_grids.insert((grid_index, province), grid);
+            Arc::make_mut(&mut offers.air_grids).insert((grid_index, province), grid);
         }
         if let Some((anchor, state)) = self.offer {
             offers.offer(inputs, ICON_FAMILIES[kind].0, province, province, anchor, state);
@@ -1679,7 +1679,7 @@ impl BaseLayout {
             }
             self.offers.remove_site(ICON_FAMILIES[kind].0, province);
             if let Some((grid_index, _)) = ICON_FAMILIES[kind].0.wing_grid() {
-                self.offers.air_grids.remove(&(grid_index, province));
+                Arc::make_mut(&mut self.offers.air_grids).remove(&(grid_index, province));
             }
             let Some((state, anchor)) = inputs.content.site_icon(kind, province) else { continue };
             let laid = context.lay_out(kind, province, state, anchor).add(inputs, kind, province, &mut self.offers, &mut self.report);

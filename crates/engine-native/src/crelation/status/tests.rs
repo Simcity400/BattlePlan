@@ -1,9 +1,11 @@
 use super::*;
 use engine_native_parts::{
+    cair_base_access_relation,
     cattache_relation,
     cdocking_rights_relation,
     cguarantee_relation,
     cmarket_access_rights_relation,
+    cmilitary_access_relation,
     coffer_military_access_relation,
 };
 use crate::cgame_state;
@@ -549,7 +551,7 @@ fn reverse_reuses_forward_first_zero_and_reads_only_the_previously_skipped_secon
         &mut bytes,
         RELATION[1],
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         0,
         1,
     );
@@ -597,7 +599,7 @@ fn shared_failed_party_is_not_retried_and_known_second_raw_match_survives() {
         &mut bytes,
         RELATION[1],
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         1,
         2,
     );
@@ -649,7 +651,7 @@ fn reverse_first_match_ignores_forward_second_failure_and_alias_matches_short_ci
             &mut bytes,
             RELATION[1],
             csubject_relation::VTABLE_RVA,
-            csubject_relation::TYPE_VALUE,
+            engine_sites::FixedToken::SubjectRelation.id(),
             first,
             3,
         );
@@ -702,7 +704,7 @@ fn forward_null_and_different_pointers_never_certify_reverse_absence_or_retry() 
         &mut bytes,
         RELATION[1],
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         0,
         1,
     );
@@ -749,7 +751,7 @@ fn same_pointer_retired_type_and_identity_faults_are_sticky_and_independent() {
         &mut bytes,
         RELATION[1],
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         0,
         1,
     );
@@ -1228,7 +1230,7 @@ fn links_come_from_owned_relations_without_walking_the_matrix() {
         &mut bytes,
         RELATION[0],
         cattache_relation::VTABLE_RVA,
-        cattache_relation::TYPE,
+        engine_sites::FixedToken::AttacheRelation.id(),
         1,
         3,
     );
@@ -1236,7 +1238,7 @@ fn links_come_from_owned_relations_without_walking_the_matrix() {
         &mut bytes,
         RELATION[1],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         1,
         2,
     );
@@ -1284,7 +1286,7 @@ fn a_pair_named_twice_is_one_row_and_the_walk_reuses_its_scratch() {
         &mut bytes,
         RELATION[0],
         cattache_relation::VTABLE_RVA,
-        cattache_relation::TYPE,
+        engine_sites::FixedToken::AttacheRelation.id(),
         3,
         1,
     );
@@ -1292,7 +1294,7 @@ fn a_pair_named_twice_is_one_row_and_the_walk_reuses_its_scratch() {
         &mut bytes,
         RELATION[1],
         cair_base_access_relation::VTABLE_RVA,
-        cair_base_access_relation::TYPE,
+        engine_sites::FixedToken::AirBaseAccessRelation.id(),
         1,
         3,
     );
@@ -1380,7 +1382,7 @@ fn transport_subject_fixture() -> Vec<u8> {
         &mut bytes,
         RELATION[0],
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         1,
         2,
     );
@@ -1486,7 +1488,7 @@ fn transport_subject_merge_keeps_original_link_faults_and_failed_suffix_is_not_r
         &mut bytes,
         RELATION[1],
         cmilitary_access_relation::VTABLE_RVA,
-        cmilitary_access_relation::TYPE,
+        engine_sites::FixedToken::MilitaryAccessRelation.id(),
         1,
         2,
     );
@@ -1561,7 +1563,7 @@ fn war_fixture() -> Vec<u8> {
         &mut bytes,
         RELATION[0],
         cmilitary_access_relation::VTABLE_RVA,
-        cmilitary_access_relation::TYPE,
+        engine_sites::FixedToken::MilitaryAccessRelation.id(),
         1,
         2,
     );
@@ -1671,7 +1673,7 @@ fn a_retired_war_relation_makes_its_owner_read_the_vector() {
         &mut bytes,
         RELATION[1],
         cwar_relation::VTABLE_RVA,
-        cwar_relation::TYPE,
+        engine_sites::FixedToken::WarRelation.id(),
         3,
         1,
     );
@@ -1707,7 +1709,7 @@ fn access_and_docking_slots_come_from_their_owned_relations() {
         &mut bytes,
         RELATION[0],
         cdocking_rights_relation::VTABLE_RVA,
-        cdocking_rights_relation::TYPE,
+        engine_sites::FixedToken::DockingRightsRelation.id(),
         1,
         3,
     );
@@ -1715,7 +1717,7 @@ fn access_and_docking_slots_come_from_their_owned_relations() {
         &mut bytes,
         RELATION[1],
         coffer_military_access_relation::VTABLE_RVA,
-        coffer_military_access_relation::TYPE,
+        engine_sites::FixedToken::OfferMilitaryAccessRelation.id(),
         1,
         3,
     );
@@ -1771,7 +1773,7 @@ fn only_nonzero_opinions_and_serializable_relations_become_rows() {
         &mut bytes,
         RELATION[0],
         cmarket_access_rights_relation::VTABLE_RVA,
-        cmarket_access_rights_relation::TYPE,
+        engine_sites::FixedToken::MarketAccessRightsRelation.id(),
         1,
         3,
     );
@@ -1787,7 +1789,7 @@ fn only_nonzero_opinions_and_serializable_relations_become_rows() {
         &mut bytes,
         RELATION[1],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         1,
         3,
     );
@@ -1834,7 +1836,7 @@ fn only_nonzero_opinions_and_serializable_relations_become_rows() {
         TupleRow {
             owner_country: 1,
             target_country: 3,
-            type_id: cmarket_access_rights_relation::TYPE,
+            type_id: engine_sites::FixedToken::MarketAccessRightsRelation.id(),
             ordinal: 0,
             first_country: 1,
             second_country: 3,
@@ -1845,7 +1847,7 @@ fn only_nonzero_opinions_and_serializable_relations_become_rows() {
         }
     );
     assert_eq!(tuples[1].ordinal, 1);
-    assert_eq!(tuples[1].type_id, cguarantee_relation::TYPE);
+    assert_eq!(tuples[1].type_id, engine_sites::FixedToken::GuaranteeRelation.id());
 }
 
 #[test]
@@ -1855,7 +1857,7 @@ fn war_and_subject_elements_are_skipped_but_still_consume_their_ordinal() {
         &mut bytes,
         RELATION[0],
         cwar_relation::VTABLE_RVA,
-        cwar_relation::TYPE,
+        engine_sites::FixedToken::WarRelation.id(),
         1,
         3,
     );
@@ -1863,7 +1865,7 @@ fn war_and_subject_elements_are_skipped_but_still_consume_their_ordinal() {
         &mut bytes,
         RELATION[1],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         1,
         3,
     );
@@ -1873,7 +1875,7 @@ fn war_and_subject_elements_are_skipped_but_still_consume_their_ordinal() {
         &mut bytes,
         subject,
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         1,
         3,
     );
@@ -1881,7 +1883,7 @@ fn war_and_subject_elements_are_skipped_but_still_consume_their_ordinal() {
         &mut bytes,
         market,
         cmarket_access_rights_relation::VTABLE_RVA,
-        cmarket_access_rights_relation::TYPE,
+        engine_sites::FixedToken::MarketAccessRightsRelation.id(),
         1,
         3,
     );
@@ -1911,8 +1913,8 @@ fn war_and_subject_elements_are_skipped_but_still_consume_their_ordinal() {
             .map(|row| (row.type_id, row.ordinal))
             .collect::<Vec<_>>(),
         vec![
-            (cguarantee_relation::TYPE, 1),
-            (cmarket_access_rights_relation::TYPE, 3),
+            (engine_sites::FixedToken::GuaranteeRelation.id(), 1),
+            (engine_sites::FixedToken::MarketAccessRightsRelation.id(), 3),
         ]
     );
     let mut broken = bytes.clone();
@@ -1940,7 +1942,7 @@ fn changed_headers_null_slots_and_bad_identities_are_named_failures() {
         &mut valid,
         RELATION[0],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         1,
         3,
     );
@@ -2059,7 +2061,7 @@ fn unclassified_and_contradictory_relation_identities_are_refused() {
         &mut valid,
         RELATION[0],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         1,
         3,
     );
@@ -2089,7 +2091,7 @@ fn unclassified_and_contradictory_relation_identities_are_refused() {
                     bytes,
                     RELATION[1],
                     cguarantee_relation::VTABLE_RVA,
-                    cguarantee_relation::TYPE,
+                    engine_sites::FixedToken::GuaranteeRelation.id(),
                     2,
                     3,
                 );
@@ -2383,7 +2385,7 @@ fn received_relations_and_null_endpoints_name_no_status() {
         &mut bytes,
         RELATION[0],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         2,
         1,
     );
@@ -2391,7 +2393,7 @@ fn received_relations_and_null_endpoints_name_no_status() {
         &mut bytes,
         RELATION[1],
         cguarantee_relation::VTABLE_RVA,
-        cguarantee_relation::TYPE,
+        engine_sites::FixedToken::GuaranteeRelation.id(),
         1,
         0,
     );
@@ -2546,20 +2548,20 @@ mod world {
     const STATUSES: usize = 0x100_0000_0000;
     const NEIGHBOURS: usize = 3;
     const CLASSES: [(Rva, u32); 6] = [
-        (cguarantee_relation::VTABLE_RVA, cguarantee_relation::TYPE),
+        (cguarantee_relation::VTABLE_RVA, engine_sites::FixedToken::GuaranteeRelation.id()),
         (
             cnon_aggression_pact_relation::VTABLE_RVA,
-            cnon_aggression_pact_relation::TYPE,
+            engine_sites::FixedToken::NonAggressionPactRelation.id(),
         ),
-        (cwar_relation::VTABLE_RVA, cwar_relation::TYPE),
+        (cwar_relation::VTABLE_RVA, engine_sites::FixedToken::WarRelation.id()),
         (
             cmarket_access_rights_relation::VTABLE_RVA,
-            cmarket_access_rights_relation::TYPE,
+            engine_sites::FixedToken::MarketAccessRightsRelation.id(),
         ),
-        (csubject_relation::VTABLE_RVA, csubject_relation::TYPE_VALUE),
+        (csubject_relation::VTABLE_RVA, engine_sites::FixedToken::SubjectRelation.id()),
         (
             cmilitary_access_relation::VTABLE_RVA,
-            cmilitary_access_relation::TYPE,
+            engine_sites::FixedToken::MilitaryAccessRelation.id(),
         ),
     ];
 
@@ -3170,8 +3172,8 @@ fn star(partners: usize) -> Sparse {
     for index in 0..partners {
         let other = partner(index);
         let classes = [
-            cmilitary_access_relation::TYPE,
-            cdocking_rights_relation::TYPE,
+            engine_sites::FixedToken::MilitaryAccessRelation.id(),
+            engine_sites::FixedToken::DockingRightsRelation.id(),
         ];
         for (class, type_id) in classes.into_iter().enumerate() {
             let object = relation(other, class);
@@ -3370,7 +3372,7 @@ fn forward_packet_subject_or_uses_raw_zero_and_positive_aliases_in_native_order(
             &mut bytes,
             RELATION[1],
             csubject_relation::VTABLE_RVA,
-            csubject_relation::TYPE_VALUE,
+            engine_sites::FixedToken::SubjectRelation.id(),
             first,
             second,
         );
@@ -3411,7 +3413,7 @@ fn forward_packet_partial_first_failure_retains_known_second_raw_match() {
         &mut bytes,
         RELATION[1],
         csubject_relation::VTABLE_RVA,
-        csubject_relation::TYPE_VALUE,
+        engine_sites::FixedToken::SubjectRelation.id(),
         2,
         6,
     );
@@ -3603,7 +3605,7 @@ fn signed_country_slots_above_u16_reach_links_tuples_and_co_belligerents() {
         &mut bytes,
         RELATION[0],
         cattache_relation::VTABLE_RVA,
-        cattache_relation::TYPE,
+        engine_sites::FixedToken::AttacheRelation.id(),
         1,
         HIGH_SLOT as u32,
     );

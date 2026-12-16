@@ -21,7 +21,7 @@ use scene_style::{FamilyStyles, Tokens};
 use widget_data::art::ArtAtlas;
 use widget_data::date::format_day;
 use widget_data::format::format_shown;
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, BLANK_VALUE};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
@@ -260,7 +260,7 @@ fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
     let asks: Vec<Ask> = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES].iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour), sort: None, rows: None }).collect();
     let mut answers = live.answer(&asks, &generation).into_iter().map(|answer| match answer {
         Ok(answer) => TableRead::Ready(answer.state),
-        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why), ..dataset::State::default() }))),
+        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why.into()), ..dataset::State::default() }))),
     });
     let mut next = || answers.next().unwrap_or_else(|| TableRead::Failed(NOT_ANSWERED.to_owned()));
     let tables = [next(), next(), next()];
@@ -963,9 +963,9 @@ pub fn text_shown(data: &str, tv: &TextValue) -> (String, bool) {
         }
         TextValue::NotRecorded(reason) => {
             crate::missing::met(data, reason.as_str(), None);
-            (DASH.to_owned(), true)
+            (BLANK_VALUE.to_owned(), true)
         }
-        TextValue::NotApplicable(_) => (DASH.to_owned(), true),
+        TextValue::NotApplicable(_) => (BLANK_VALUE.to_owned(), true),
         TextValue::Pending(_) => (BUSY.to_owned(), true),
     }
 }
@@ -998,7 +998,7 @@ pub fn service_start(start: &ServiceStartRead) -> (String, bool) {
         ServiceStartRead::Before(hour) => (format!("Before {}", format_day(*hour)), false),
         ServiceStartRead::Unknown(why) => {
             crate::missing::met(IN_SERVICE, why.as_str(), None);
-            (NOT_RECORDED.to_owned(), true)
+            (BLANK_VALUE.to_owned(), true)
         }
     }
 }
@@ -1012,7 +1012,7 @@ pub fn experience_figure(label: &str, exp: &ExperienceRead) -> (String, bool) {
             if let Some(why) = exp.raw.reason() {
                 crate::missing::met(label, why.as_str(), None);
             }
-            (NOT_RECORDED.to_owned(), true)
+            (BLANK_VALUE.to_owned(), true)
         }
     }
 }

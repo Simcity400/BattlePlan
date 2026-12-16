@@ -141,7 +141,7 @@ fn until(side: &mut MapSide, what: &str, mut done: impl FnMut(&MapSide, &viewer_
 }
 
 fn fills(side: &MapSide) -> &ModeFills {
-    side.parts().unwrap().1[0].any().downcast_ref::<ModeFills>().unwrap()
+    side.layer_parts().registered::<ModeFills>().expect("the side holds its mode fill while no reset is composing")
 }
 
 fn shown_mode(side: &MapSide) -> Option<MapMode> {
@@ -163,7 +163,6 @@ fn a_mode_fill_shows_its_own_modes_picture_from_its_first_product_and_nothing_at
     assert_eq!(super::lines(fills(&side)), vec!["map mode fill: loading, no picture of map mode strategic_air at the head yet".to_owned()], "loading, by name");
 
     gate.open();
-    let hour = side.applied().expect("the head has reached an hour");
     side.settle_all().unwrap();
     let built = fills(&side).product().unwrap();
     assert_eq!(built.product.as_ref().map(|fill| fill.mode.clone()).ok(), Some(air.map_mode.clone()), "built for the view's mode: {:?}", built.product.as_ref().err());
@@ -183,7 +182,7 @@ fn a_mode_fill_shows_its_own_modes_picture_from_its_first_product_and_nothing_at
     assert!(fills(&side).mode_ready());
 
     side.set_view(View::default()).unwrap();
-    side.frame(hour).unwrap();
+    until(&mut side, "the default mode taken in", |side, _| !side.composing());
     assert!(fills(&side).product().is_none(), "at the default mode it holds no picture");
     assert_eq!(fills(&side).held(), 0);
     assert_eq!(fills(&side).carried().entities, 0);

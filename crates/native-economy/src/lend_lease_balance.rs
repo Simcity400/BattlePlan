@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -19,10 +18,10 @@ pub const UNREAD: &str = "A lend-lease history's figure was not recorded at this
 
 pub static LEND_LEASE_BALANCE: Descriptor = Descriptor {
     name: "economy.lend-lease-balance",
-    version: 1,
+    version: 2,
     title: "Lend-lease received and sent by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every held slot with a lend-lease history or a place on a war roster at the hour",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every held slot at the hour",
     columns: &[
         NAME,
         PAINT,
@@ -36,17 +35,16 @@ pub static LEND_LEASE_BALANCE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag, CountryLinks or WarLendLeaseHistories is not complete; a country on a war roster without a history is a recorded zero, and while the rosters are not complete such countries are left out and the population says why; a history naming a country with no identity, or a slot no tag holds, is left out and counted",
+    missing: "The hour is refused, naming why, while who holds each tag, CountryLinks or WarLendLeaseHistories is not complete; a held country without a history is a recorded zero, as the totals are the sums of the war histories; a history naming a country with no identity, or a slot no tag holds, is left out and counted",
 };
 
 const HISTORY_FIELDS: [&str; 4] = ["industry_received", "industry_sent", "fuel_received", "fuel_sent"];
 
-const INPUTS: [Input; 5] = [
+const INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
     Input { table: TableId::WarLendLeaseHistories, columns: &HISTORY_FIELDS, keyed: false },
-    Input { table: TableId::WarOwnedRelations, columns: &["first_country", "second_country"], keyed: false },
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -60,7 +58,6 @@ pub static DATASET: Dataset = Dataset {
 
 const LINKS_AT: usize = 2;
 const HISTORIES_AT: usize = 3;
-const ROSTERS_AT: usize = 4;
 
 fn columns() -> Vec<Column> {
     LEND_LEASE_BALANCE
@@ -89,7 +86,6 @@ pub struct LendLeaseBalance {
     shown: Shown<u32>,
     link: usize,
     fields: [usize; 4],
-    rosters: [usize; 2],
     seen: u64,
     refused: Option<String>,
 }
@@ -106,20 +102,20 @@ impl LendLeaseBalance {
             shown: Shown::new(columns()),
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
             fields: HISTORY_FIELDS.map(|f| fold::column(TableId::WarLendLeaseHistories, f)),
-            rosters: ["first_country", "second_country"].map(|f| fold::column(TableId::WarOwnedRelations, f)),
             seen: u64::MAX,
             refused: None,
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.to_string());
     }
 }
 
@@ -127,10 +123,10 @@ impl Fold for LendLeaseBalance {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let holding = held.holding();
-        let (links, histories, rosters) = (at.input(LINKS_AT), at.input(HISTORIES_AT), at.input(ROSTERS_AT));
+        let (links, histories) = (at.input(LINKS_AT), at.input(HISTORIES_AT));
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Which country each lend-lease history names is")))
             .or_else(|| (!histories.complete()).then(|| histories.refused("Lend-lease histories are")));
         if let Some(why) = why {
@@ -139,7 +135,7 @@ impl Fold for LendLeaseBalance {
         }
         let holders_moved = holding.version() != self.seen || held.whole() || held.renamed();
         self.seen = holding.version();
-        let quiet = [&links, &histories, &rosters].iter().all(|input| input.quiet() && !input.whole && !input.moved);
+        let quiet = [&links, &histories].iter().all(|input| input.quiet() && !input.whole && !input.moved);
         if quiet && !holders_moved && self.refused.is_none() {
             return;
         }
@@ -158,20 +154,8 @@ impl Fold for LendLeaseBalance {
                 *sum = sum.zip(histories.number(field, row)).map(|(sum, value)| sum + i128::from(value));
             }
         }
-        let mut unresolved = 0_u32;
-        let rosters_known = rosters.complete();
-        if rosters_known {
-            for (row, key) in rosters.rows() {
-                let ends = [Some(i64::from((key >> 32) as u32)), rosters.number(self.rosters[0], row), rosters.number(self.rosters[1], row)];
-                for raw in ends {
-                    match raw.and_then(|raw| u32::try_from(raw).ok()).and_then(|raw| slot_of(&links, self.link, raw)) {
-                        Some(slot) => {
-                            sums.entry(slot).or_insert([Some(0); 4]);
-                        }
-                        None => unresolved += 1,
-                    }
-                }
-            }
+        for slot in holding.slots().filter(|&slot| holding.held(slot)) {
+            sums.entry(slot).or_insert([Some(0); 4]);
         }
         let mut unheld = 0_u32;
         let gone: Vec<u32> = self.shown.ids().filter(|slot| !sums.contains_key(slot) || held.country(*slot).is_none()).collect();
@@ -188,18 +172,14 @@ impl Fold for LendLeaseBalance {
             cells.extend(values.map(amount));
             self.shown.set(slot, country.key.clone(), cells);
         }
-        let refused = if !rosters_known {
-            Some(String::from("Wars are not recorded at this hour, so a country without a history is not known to have none"))
-        } else if orphans > 0 {
+        let refused = if orphans > 0 {
             Some(format!("{orphans} lend-lease histories name a country with no identity; they are left out"))
-        } else if unresolved > 0 {
-            Some(format!("{unresolved} war roster entries name a country with no identity; their totals are not known"))
         } else if unheld > 0 {
-            Some(format!("{unheld} countries with lend-lease or a roster place hold a slot no tag holds at this hour; they are left out"))
+            Some(format!("{unheld} countries with lend-lease hold a slot no tag holds at this hour; they are left out"))
         } else {
             None
         };
-        self.shown.populate(Population { refused: refused.map(|why| reason(&why)), unplaced: orphans + unresolved + unheld, breakdown: None });
+        self.shown.populate(Population { refused: refused.map(|why| reason(&why)), unplaced: orphans + unheld, breakdown: None });
     }
 
     fn gap(&mut self, why: &str) {

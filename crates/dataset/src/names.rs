@@ -364,13 +364,10 @@ impl Names {
         self.text_with(key, &[])
     }
 
-    pub fn grouping(&self, key: &str, own: &str, what: &str) -> Grouping {
+    pub fn grouping(&self, key: &str, own: Option<&str>) -> Grouping {
         let named = || TextValue::NotApplicable(Reason::new("The game names this").expect("a fixed reason"));
         match self.format(key, &[]) {
-            Ok(None) => Grouping {
-                name: Text::new(own).map_or_else(|_| missing(NO_KEY), TextValue::Known),
-                note: Text::new(format!("The game has no name for this {what}; its key is {key}")).map_or_else(|_| named(), TextValue::Known),
-            },
+            Ok(None) => Grouping { name: own.and_then(|own| Text::new(own).ok()).map_or_else(|| missing(NO_KEY), TextValue::Known), note: named() },
             _ => Grouping { name: self.text(key), note: named() },
         }
     }

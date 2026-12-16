@@ -268,8 +268,9 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: None,
-        country: Some(CountryChip { label: "Top 10".into(), art: Some(widget_core::Icon::Globe.art()), count: Some(10), shown: None }),
+        country: Some(CountryChip { label: "Top 10".into(), art: Some(widget_core::Icon::Globe.art()), count: Some(10), shown: None, pinned: false }),
         views: trade.then(|| ViewSwitch { label: format!("{title} view"), choices: vec!["Flows".into(), "Table".into(), "Matrix".into()], ids: Vec::new(), current: 0, icon }),
         time: Some(TimeChip::Live { playing }),
         editing: false,
@@ -280,7 +281,6 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
         short: None,
         counted: None,
         campaign: None,

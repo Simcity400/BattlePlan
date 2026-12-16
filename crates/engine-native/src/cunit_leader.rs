@@ -61,6 +61,20 @@ pub fn read_formation_reference(
         .ok_or("unit leader formation reference unreadable")
 }
 
+pub fn read_deployment_command_power(
+    memory: &impl Memory,
+    pointer: usize,
+    kind: u8,
+    category: i32,
+) -> Result<Option<i64>, &'static str> {
+    if kind != KIND_ARMY || category as u32 >= 2 {
+        return Ok(None);
+    }
+    read_native(memory, at(pointer, carmy_leader::DEPLOYMENT_COMMAND_POWER_COST)?)
+        .map(Some)
+        .ok_or("unit leader deployment command power unreadable")
+}
+
 pub const KIND_BASE: u8 = 0;
 pub const KIND_ARMY: u8 = 1;
 pub const KIND_NAVY: u8 = 2;

@@ -223,7 +223,17 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
         }
     })
     .join();
+    let untabled = std::thread::spawn({
+        let held = held(None);
+        move || {
+            let decoded = crate::definitions::Decoded::default();
+            [("unit category names", decoded.unit_category_mask(&held, "convoy").map(drop)), ("equipment stat names", decoded.equipment_stat(&held, 0).map(drop))]
+        }
+    })
+    .join();
     std::fs::remove_dir_all(&root).unwrap();
+    let untabled = untabled.expect("a recording with no executable tables refuses what they name, never a panic");
+    assert!(untabled.iter().all(|(names, read)| read.as_ref().is_err_and(|why| why.contains(names) && why.ends_with("it carries no executable tables"))), "the absent tables are named: {untabled:?}");
     let loaders = loaders.expect("every definition loader without the recording's registries refuses, never a panic");
     let unnamed: Vec<_> = loaders.iter().filter(|(_, read)| !read.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES))).collect();
     assert!(unnamed.is_empty(), "these loaders read without the recording's registries instead of refusing by name: {unnamed:?}");
@@ -424,4 +434,55 @@ fn the_game_speed_levels_are_read_from_the_recording_s_own_defines_and_refused_b
     std::fs::remove_dir_all(&bare).unwrap();
     assert_eq!(speeds, Ok(vec![2.0, 0.5, 0.2, 0.1, 0.0]), "the five seconds per game hour the recording carries");
     assert!(missing.as_ref().is_err_and(|why| why.contains("NDefines.NGame.GAME_SPEED_SECONDS")), "a recording without the define is refused by its name: {missing:?}");
+}
+
+#[test]
+fn both_sessions_keep_their_commands_in_the_hour_the_later_one_read_again_even_when_it_holds_only_that_hour() {
+    use recording::{Join as Joined, Run, Stretch};
+    let run = |id: u32, first, last| Run { id: RunId(id), first, last, live: false, loaded: None, parent: None, carried: true, candidates: Vec::new(), spool_branch: Some(u64::from(id) + 1) };
+    let runs = [run(0, 0, 10), run(1, 10, 10), run(2, 11, 20)];
+    let stretch = |id: u32, first, last| Stretch { run: RunId(id), first, last };
+    let line = Line {
+        id: dataset::live::LineId(7),
+        stretches: vec![stretch(0, 0, 10), stretch(1, 11, 10), stretch(2, 11, 20)].into(),
+        joins: vec![
+            Joined { hour: 10, parent: RunId(0), child: RunId(1), carried: true, rereads: true },
+            Joined { hour: 11, parent: RunId(1), child: RunId(2), carried: true, rereads: false },
+        ]
+        .into(),
+    };
+    let pieces = crate::commands::pieces(&line, &runs, &[]);
+    let held: Vec<_> = pieces.iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect();
+    assert_eq!(held, [(1, 0, 10), (2, 10, 10), (3, 11, 20)], "the session that held only the hour it read again keeps its packets, and its parent keeps that hour too");
+    assert_eq!(replay_capture_spool::commands::command_hours(&pieces), [(0, 10), (10, 10), (11, 20)], "both sessions' commands of the shared hour are read");
+}
+
+#[test]
+fn the_campaign_start_is_read_from_the_branchs_first_hour_and_never_guessed_without_one() {
+    use dataset::testing::snapshot;
+    use replay_data::rows::CampaignRow;
+
+    let written = |start: Option<Option<i32>>| {
+        let recording = dataset::testing::recording(1, |synthetic, _| {
+            if let Some(start) = start {
+                snapshot(synthetic, Table::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]);
+            }
+        });
+        let tables = recording_writer::recorded_tables(CaptureMode::Full).into_iter().filter(|table| table.store == Table::Campaign.index()).collect();
+        let settings = Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables };
+        let mut writer = HourWriter::create(Vec::new(), settings, Box::new(NoForms)).expect("a recording in memory");
+        writer.begin_run(RunId(0), 1, RunStart { first: 3, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None }, None).expect("a run");
+        let mut cursor = recording.cursor(0, &[]);
+        for hour in 3..6 {
+            cursor.at(hour, hour == 3);
+            writer.hour(cursor.store(), hour).expect("an hour");
+        }
+        writer.finish_run(&[]).expect("the run finishes");
+        let reader = Reader::open(Arc::new(writer.into_sink()) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED).expect("the reader opens");
+        let line = reader.line(0, &Choices::default()).expect("the line");
+        crate::campaign::start(&reader, &line, &dataset::definitions::Definitions::default())
+    };
+    assert_eq!(written(Some(Some(2))), Some(2), "the start date the game holds for the campaign, recorded with it");
+    assert_eq!(written(Some(None)), None, "a start the collector refused is not known, and with no defines nothing is guessed");
+    assert_eq!(written(None), None, "with no campaign row and no defines, nothing is guessed");
 }

@@ -5,7 +5,7 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_data::date::{format_date_time, format_day};
+use widget_data::date::{format_date_time, same_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
 use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
@@ -47,7 +47,7 @@ fn dated(hour: i64) -> TextValue {
 
 fn tips(cells: &[Cell], born: i32, when: i32) -> Vec<TipLine> {
     let mut lines = Vec::new();
-    if format_day(born) != format_day(when) {
+    if !same_day(born, when) {
         lines.push(TipLine::text(OBSERVED, dated(i64::from(born))));
     }
     if let Cell::Int(after) = cells[division_log::AFTER] {
@@ -144,8 +144,7 @@ pub fn division_log_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     t.counted(page.total, "Division Event", "Division Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, str::to_owned, crate::battles_log_view::EVERY_COUNTRY);
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }
@@ -158,7 +157,7 @@ pub static DEFAULT: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN, EVENTS],
+    options: &[views::log::SEARCH, CHOSEN, EVENTS],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: division_log_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: division_log_table, filter, sift: views::log::searched })),
 };

@@ -5,9 +5,10 @@ use widget_data::Direction;
 use widget_data::model::Valid;
 use widget_models::table::TableModel;
 
+use crate::parties::Party;
 use crate::inventory::INVENTORY;
 
-const READS: &[Read] = &[Read { dataset: &INVENTORY, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &INVENTORY, params: &[] }, views::series::LABELS];
 
 const LOOK: TableLook = TableLook {
     who: "Seller",
@@ -18,14 +19,12 @@ const LOOK: TableLook = TableLook {
     absent: "This listing was not recorded at this hour",
     missing: "The dataset holds no market inventory",
     empty: "No Equipment On The Market",
-    hints: &[],
     noun: Some(("Listing", "Listings")),
     words: &[],
-    why: None,
 };
 
 fn inventory_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    table(&LOOK, options, state, population, beside, hour)
+    table(&LOOK, options, &crate::parties::kept(state, options, beside, &[Party::Own]), population, beside, hour)
 }
 
 pub static INVENTORY_VIEW: View = View {
@@ -36,7 +35,7 @@ pub static INVENTORY_VIEW: View = View {
     label: "Inventory",
     family: Family::Table,
     reads: READS,
-    options: &[],
+    options: &[views::common::COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(inventory_table)),
 };

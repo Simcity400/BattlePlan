@@ -14,14 +14,14 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{BattleBank, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, battles_joined, hold_battles, person, person_of, portrait_key, portrait_of};
+use crate::leaders::{BattleBank, COMBAT_SIDES, LEADER_FIELDS, Leader, Person, Standing, read_leader, battle_columns, battle_counts, battles_joined, hold_battles, person, person_of, portrait_key, portrait_of, side_columns};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
 pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game: its role has no visible trigger, or an empty one, or it commands a formation; 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "The commander's skill level at this hour").label("Skill");
 pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Won");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
 pub const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
 
 pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
@@ -30,7 +30,7 @@ pub const COLUMNS: [ColumnSpec; 10] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL,
 
 pub static LEADER_CHOICES: Descriptor = Descriptor {
     name: "land.leader-choices",
-    version: 5,
+    version: 6,
     title: "Commander choices",
     shape: Shape::Table,
     key: "One row per army or navy commander observed up to this hour, keyed by its recorded 64-bit leader reference, carrying its latest name, portrait, country tag, serving state and ranking figures",
@@ -50,6 +50,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Characters, columns: &crate::leaders::CHARACTER_FIELDS, keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won", "lost"], keyed: true },
+        COMBAT_SIDES[0],
+        COMBAT_SIDES[1],
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -130,7 +132,7 @@ pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>
             best = Some((candidate, key));
         }
     }
-    Ok(best.map_or_else(|| Followed::Absent(NO_COMMANDER.to_owned()), |(_, key)| Followed::Row(key.to_owned())))
+    Ok(best.map_or_else(|| Followed::Absent(widget_data::body::Why::phrase(NO_COMMANDER)), |(_, key)| Followed::Row(key.to_owned())))
 }
 
 fn integer(n: i64) -> Value {
@@ -225,6 +227,7 @@ pub struct LeaderChoices {
     character: [usize; 2],
     portraits: usize,
     battles: [usize; 3],
+    sides: [usize; 2],
     bank: BattleBank,
     uncounted: Uncounted,
     refused: bool,
@@ -299,6 +302,7 @@ impl LeaderChoices {
             character: crate::leaders::character_columns(),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             battles: battle_columns(),
+            sides: side_columns(),
             bank: BattleBank::default(),
             uncounted: Uncounted::new(),
             refused: false,
@@ -439,10 +443,11 @@ impl LeaderChoices {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -453,7 +458,7 @@ impl Fold for LeaderChoices {
         let holding = held.holding();
         let (holders, leaders, characters, portraits, battles) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
         self.unread_look = !characters.complete() || !portraits.complete();
-        hold_battles(&mut self.bank, &battles, self.battles);
+        hold_battles(&mut self.bank, &battles, self.battles, (&at.input(6), &at.input(7), self.sides));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
             self.active.clear();
@@ -485,7 +490,7 @@ impl Fold for LeaderChoices {
         for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
             dirty.insert(key as u64);
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
+        let why = holding.refused().cloned().or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
                 self.refuse(&why);

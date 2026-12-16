@@ -30,6 +30,8 @@ pub struct Appearance {
     pub pattern: Pattern,
     pub chart_motion: ChartMotion,
     pub smooth_numbers: bool,
+    pub raw_recorded: bool,
+    pub centred: bool,
 }
 
 impl Appearance {
@@ -53,6 +55,8 @@ impl Appearance {
             pattern: style.pattern,
             chart_motion,
             smooth_numbers: true,
+            raw_recorded: false,
+            centred: true,
         }
     }
 

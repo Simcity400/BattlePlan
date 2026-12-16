@@ -29,6 +29,8 @@ pub const TRAIT_BONUS_VTABLE_RVA: Rva = Rva(0x0286_7878);
 pub const BONUS_STATS: usize = 0x40;
 pub const BONUS_TERRAIN: usize = 0x58;
 pub const BONUS_IDEA: usize = 0x78;
+pub const TRAIT_BONUS_NAME: usize = 0x80;
+pub const TRAIT_BONUS_SIZE: usize = TRAIT_BONUS_NAME + 32;
 pub const NAMED_BONUS_VTABLE_RVA: Rva = Rva(0x029e_cff8);
 pub const COUNTRY_NAMED_BONUSES: usize = 0x178;
 pub const NAMED_BONUS_STRIDE: usize = 200;
@@ -46,7 +48,7 @@ pub fn bonus_source_size(
     if table == site(base, SPECIFIC_BONUS_VTABLE_RVA)? as u64 {
         Ok(BONUS_IDEA)
     } else if table == site(base, TRAIT_BONUS_VTABLE_RVA)? as u64 {
-        Ok(BONUS_IDEA + 8)
+        Ok(TRAIT_BONUS_SIZE)
     } else {
         Err("variant bonus source identity mismatch")
     }
@@ -466,9 +468,18 @@ pub fn read_bonus_source(
         literal.copy_growing(memory, &mut bytes, 0, "variant design allocation failed")?;
         Some(bytes)
     };
+    let trait_name = if size > BONUS_IDEA {
+        let literal = Literal::from_header(word(memory, pointer, TRAIT_BONUS_NAME)?)?;
+        let mut bytes = Vec::new();
+        literal.copy_growing(memory, &mut bytes, 0, "variant design allocation failed")?;
+        Some(bytes)
+    } else {
+        None
+    };
     let mut source = VariantBonusSource {
         idea,
         idea_token,
+        trait_name,
         stats: entries(memory, pointer, BONUS_STATS, EntryKind::Stat)?,
         ..Default::default()
     };

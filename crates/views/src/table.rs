@@ -5,7 +5,7 @@ use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Fixed, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
-use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, contenders};
+use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Beside, Options, Population};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,17 +36,11 @@ pub struct TableLook {
     pub absent: &'static str,
     pub missing: &'static str,
     pub empty: &'static str,
-    pub hints: &'static [(&'static str, &'static str)],
     pub noun: Option<(&'static str, &'static str)>,
     pub words: &'static [(&'static str, &'static str)],
-    pub why: Option<&'static str>,
 }
 
 impl TableLook {
-    fn hint(&self, key: &str) -> Option<&'static str> {
-        self.hints.iter().find(|(column, _)| *column == key).map(|(_, hint)| *hint)
-    }
-
     fn word(&self, key: &str) -> Option<&'static str> {
         self.words.iter().find(|(column, _)| *column == key).map(|(_, word)| *word)
     }
@@ -86,8 +80,16 @@ pub mod kinds {
     pub const LEFT_FACTION: &str = "leftFaction";
     pub const BECAME_SUBJECT: &str = "becameSubject";
     pub const GUARANTEED: &str = "guaranteed";
+    pub const ACTIVE: &str = "active";
+    pub const AVAILABLE: &str = "available";
+    pub const COMPLETED: &str = "completed";
+    pub const FAILED: &str = "failed";
+    pub const CANCELLED: &str = "cancelled";
+    pub const TIMED_OUT: &str = "timedOut";
+    pub const REMOVED: &str = "removed";
 
     pub const SECTIONS: &[(&str, &[&str])] = &[
+        ("Status", &[ACTIVE, AVAILABLE, COMPLETED, FAILED, CANCELLED, TIMED_OUT, REMOVED]),
         ("Events", &[COUNTRY_EVENTS, WORLD_NEWS, AIR_ACE_EVENTS]),
         ("War And Peace", &[WAR_DECLARED, WAR_STARTED, JOINED_WAR, CAPITULATED, ANNEXED, CEASED_TO_EXIST, PEACE, PEACE_CONFERENCE, STATE_TRANSFERRED, RELEASED, CIVIL_WAR, NUCLEAR_STRIKE]),
         ("Diplomacy And Factions", &[JOINED_FACTION, LEFT_FACTION, BECAME_SUBJECT, GUARANTEED]),
@@ -122,10 +124,6 @@ impl Column {
 
 fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>>, bool), look: &TableLook, spec: &str) -> Col<K> {
     let column = if identity { column.keep() } else { column };
-    let column = match look.hint(spec) {
-        Some(hint) => column.hint(hint),
-        None => column,
-    };
     let column = match look.word(spec) {
         Some(word) => column.inapplicable(word),
         None => column,
@@ -197,8 +195,6 @@ pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> wid
     };
     widget_data::frame::Total { value, format, unit: Some(Arc::from(unit)), out: None }
 }
-
-const COUNTRY_NAME: &str = "{country}";
 
 pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     built(look, Adds::Plain, options, state, population, beside, hour)
@@ -396,7 +392,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 Column::Figure(at, id) | Column::Key(at, id) => r.value(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::OutOf { value, of, tips, id } => {
                     let read = |at: usize| t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
-                    let tips = tips.iter().map(|&at| TipLine::value(t.columns()[at].label.clone(), read(at), t.columns()[at].format.clone())).collect();
+                    let tips = tips.iter().map(|&at| TipLine::value(t.columns()[at].label.clone(), read(at), t.columns()[at].format.clone()).of_column(t.columns()[at].key.clone())).collect();
                     let value = read(*value);
                     let of = (!matches!(value, Value::NotApplicable(_))).then(|| read(*of));
                     r.figure(*id, Figure { of, tips, ..Figure::of(value) })
@@ -437,11 +433,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
         r.country(tag);
     }
     if rows.is_empty() && missing.is_empty() {
-        let why = look.why.filter(|_| withheld(population).is_none()).and_then(|why| match why.contains(COUNTRY_NAME) {
-            true => options.country(COUNTRY.name).and_then(|tag| crate::series::Labels::of(beside).tag_name(tag)).map(|name| why.replace(COUNTRY_NAME, &name)),
-            false => Some(why.to_owned()),
-        });
-        b.empty(look.empty, why.as_deref());
+        b.empty(look.empty);
     }
     if let Some((one, many)) = look.noun {
         b.noun(one, many);

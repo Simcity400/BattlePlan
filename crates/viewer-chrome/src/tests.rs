@@ -17,6 +17,7 @@ fn text_colour(shapes: &[egui::epaint::ClippedShape], wanted: &str) -> Option<Co
 
 fn warning_hud() -> Hud {
     Hud {
+        marker: None,
         pill: Some(Pill { text: "Third Person · Figure Not Drawn".into(), warning: true, alpha: 1.0 }),
         card: Some(Card {
             title: "Walk".into(),

@@ -130,8 +130,7 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
         && let Some(days) = bonus_days.measured()
     {
         let n = days.trunc();
-        let word = if n == 1 { "Day" } else { "Days" };
-        if let Ok(text) = Text::new(format!("{n} Bonus {word}")) {
+        if let Ok(text) = Text::new(format!("{n} Bonus {}", widget_data::format::plural(n, "Day", "Days"))) {
             return Some(TextValue::Known(text));
         }
     }
@@ -252,12 +251,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
-    let why = match chosen {
-        [] => Some("No country is working on another's cipher at this date".to_owned()),
-        tags => labels.names_of(tags).map(|names| format!("No cipher work involves {names} at this date")),
-    };
-    if let Some(why) = why {
-        b.empty_because(NO_CIPHER_WORK, &why);
+    if rows.is_empty() {
+        b.empty(NO_CIPHER_WORK);
     }
     b.max_label("Broken At").note_label("Progress").chip_label(BROKEN);
 

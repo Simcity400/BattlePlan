@@ -16,6 +16,7 @@ use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
 use crate::feed::{AIR_ACE_EVENT, BECAME_SUBJECT, CAPITULATED, FACTION_JOINED, FACTION_LEFT, FEED_LOG, NUCLEAR_STRIKE, PEACE, WAR_STARTED, column};
 
 pub const NO_EVENTS: &str = "No Matching Events";
+pub const NO_EVENTS_UNFILTERED: &str = "No Events";
 const NOT_A_READING: &str = "The log holds no reading here";
 const NO_COUNTRY: &str = "The recording names no country here";
 const NO_ACTOR: &str = "World news names no single country";
@@ -52,6 +53,7 @@ pub const KINDS: [(OptionSpec, &str); 19] = [
 ];
 
 const OPTIONS: &[OptionSpec] = &[
+    views::log::SEARCH,
     COUNTRIES,
     OptionSpec { label: "World News As", ..views::common::FOLLOW },
     KINDS[0].0,
@@ -723,8 +725,11 @@ fn words_of(text: &TextValue) -> Option<&str> {
 
 fn name(labels: &Labels, slot: u64, hour: i32) -> (String, Option<widget_data::Reason>) {
     let (named, _, _) = if labels.tenancy().is_some() { labels.who_at(slot, hour) } else { labels.who(slot) };
-    let shown = widget_models::table::name_of(&named);
-    (shown.drawn, shown.reason)
+    let why = match &named {
+        TextValue::Known(_) => None,
+        TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => Some(reason.clone()),
+    };
+    (widget_models::table::name_of(&named).drawn, why)
 }
 
 fn title(m: &Moment, labels: &Labels) -> TextValue {
@@ -740,7 +745,7 @@ fn title(m: &Moment, labels: &Labels) -> TextValue {
         }
         None => {
             missing.get_or_insert_with(|| reason(NO_COUNTRY));
-            widget_data::missing::DASH.to_owned()
+            widget_data::missing::BLANK_VALUE.to_owned()
         }
     };
     let a = named(m.side);
@@ -820,10 +825,9 @@ pub struct EventShown {
 }
 
 pub(crate) fn shown_text(text: &TextValue) -> Result<String, String> {
-    let printed = widget_models::table::name_of(text);
-    match text.text() {
-        Some(_) => Ok(printed.drawn),
-        None => Err(printed.reason.map_or(printed.drawn, |why| why.as_str().to_owned())),
+    match text {
+        TextValue::Known(_) | TextValue::Partial { .. } => Ok(widget_models::table::name_of(text).drawn),
+        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => Err(why.as_str().to_owned()),
     }
 }
 
@@ -973,8 +977,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let older = page.rows.iter().map(|row| row.position).min().unwrap_or(0);
     t.paged(page.ask.offset, older);
     if moments.is_empty() {
-        let why = views::log::none_among(options, COUNTRIES.name, beside, page, |names| format!("No event has fired for {names}"), "No event has fired");
-        t.empty(NO_EVENTS, why.as_deref());
+        t.empty_matching(NO_EVENTS, NO_EVENTS_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }
@@ -997,7 +1000,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_table, filter, sift: views::log::searched })),
 };
 
 pub static CARDS: View = View {
@@ -1010,7 +1013,7 @@ pub static CARDS: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -1051,7 +1054,7 @@ mod tests {
             row(12, 22, JOINED, "", Some(3), Some(2)),
             row(13, 24, AIR_ACE_EVENT, "Ace Promoted", Some(1), None),
         ];
-        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
+        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None, sift: Default::default() }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
         let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
         let grouped = moments(&page, |group| group.actor);
         let index: Vec<_> = page.rows.iter().enumerate().filter_map(|(i, row)| FeedEntry::of(i, &row.occurrence)).collect();

@@ -52,7 +52,7 @@ fn commanded(plan: &Plan, campaign: &mut Campaign) -> Arc<recording_facts::comma
     let packets = plan.packets();
     let records = Arc::new(recording_facts::commands::Records { sessions: packets.sessions, branches: Vec::new(), controls: Arc::from(packets.controls) });
     let (Some(&(_, first, _)), Some(&(_, _, last))) = (campaign.stretches.first(), campaign.stretches.last()) else { return records };
-    let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];
+    let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first, shares_first: false }];
     let index = recording_facts::commands::index(&records, &pieces, dataset::testing::COMMANDS_BRANCH, &recording_facts::commands::Scanned::default()).expect("the generated packets index");
     campaign.facts.commands = Arc::new(dataset_fixtures::commands::from_index(&campaign.recording, &campaign.stretches, &index));
     records
@@ -454,8 +454,9 @@ const CONTENT_ONLY: &str = "a list read only from the recording's content defini
 const EXECUTABLE_ONLY: &str = "a table read only from the recording's executable stat table, which the generated campaign does not record";
 const NEVER_LIT: &str = "a series the generated campaign leaves dark at every hour, so it is never charted either (NEVER_CHARTED)";
 
-const NEVER_FILLED: [Unfilled; 9] = [
+const NEVER_FILLED: [Unfilled; 10] = [
     Unfilled { dataset: "politics.idea-categories", reason: CONTENT_ONLY },
+    Unfilled { dataset: "production.building-types", reason: CONTENT_ONLY },
     Unfilled { dataset: "intelligence.agency-upgrade-definitions", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.folders", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.doctrine-folders", reason: CONTENT_ONLY },
@@ -490,7 +491,7 @@ fn chart_scopes() -> [Scope; 2] {
 }
 
 fn page_scope() -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None, feed_country: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None, sift: Default::default() }) }
 }
 
 #[test]
@@ -507,7 +508,7 @@ fn event_feed_pages_count_visible_events_and_preserve_their_popup_subjects_acros
     let dual = dual(&plan, 0, false);
     let (_, live) = dual.on_reader(None);
     let read = |hour, offset, limit, feed_kinds| {
-        let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow: false, feed_kinds, feed_country: None }) };
+        let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow: false, feed_kinds, sift: Default::default() }) };
         let answer = ask_window(&live, &instance, &scope, hour).unwrap();
         let page = views::log::page(&answer.slice, hour).unwrap();
         let table = (program.project)(&options, &page, &views::Beside::NONE, hour).unwrap();
@@ -534,8 +535,30 @@ fn event_feed_pages_count_visible_events_and_preserve_their_popup_subjects_acros
     }
 }
 
+fn searched_scope(needle: &str) -> Scope {
+    let sift = dataset::log_sift::Sift { search: dataset::log_sift::Search::new(needle), ..Default::default() };
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None, sift }) }
+}
+
+fn needle_of(page: &dataset::log_read::Page) -> Option<String> {
+    let newest = page.rows.first()?;
+    newest.occurrence.cells.iter().filter_map(|cell| cell.text().and_then(widget_data::TextValue::text)).flat_map(|text| text.as_str().split_whitespace().map(str::to_owned).collect::<Vec<_>>()).find(|word| word.chars().count() >= 4 && word.chars().all(char::is_alphabetic))
+}
+
+fn searched(answer: &WindowAnswer, hour: i32, needle: &str) -> Option<String> {
+    let page = match views::log::page(&answer.slice, hour) {
+        Ok(page) => page,
+        Err(why) => return Some(format!("a searched page does not read: {why}")),
+    };
+    let search = dataset::log_sift::Search::new(needle)?;
+    if page.total == 0 {
+        return Some(format!("searching for {needle:?}, a word its newest row shows, found nothing"));
+    }
+    page.rows.iter().find(|row| !search.finds(&row.occurrence.cells)).map(|row| format!("row {} born at {} does not show {needle:?}", row.occurrence.id, row.occurrence.born))
+}
+
 fn filtered_scope(filter: &dataset::log::Filter) -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false, feed_kinds: None, feed_country: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false, feed_kinds: None, sift: Default::default() }) }
 }
 
 fn filters_of(state: &LogState) -> Vec<dataset::log::Filter> {
@@ -816,7 +839,9 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_openin
                         batch.push(WindowAsk { instance: instance.clone(), at: new_live.at(hour), scope: filtered_scope(filter) });
                     }
                     let mut answers = new_live.windows(&batch, &Generation::new(1)).into_iter();
-                    let found = match answers.next().expect("page answer") {
+                    let first = answers.next().expect("page answer");
+                    let needle = first.as_ref().ok().filter(|_| hour == last).and_then(|answer| views::log::page(&answer.slice, hour).ok()).and_then(|page| needle_of(&page));
+                    let found = match first {
                         Ok(answer) => same_page(registration, &answer, state, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                         Err(refusal) => Some(format!("refused {refusal:?}")),
                     };
@@ -832,6 +857,15 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_openin
                         };
                         if let Some(what) = found {
                             out.push((format!("{name} filtered by {filter:?}"), hour, format!("session {run}: {what}")));
+                        }
+                    }
+                    if let Some(needle) = needle {
+                        let found = match ask_window(&new_live, instance, &searched_scope(&needle), hour) {
+                            Ok(answer) => searched(&answer, hour, &needle),
+                            Err(refusal) => Some(format!("refused {refusal:?}")),
+                        };
+                        if let Some(what) = found {
+                            out.push((format!("{name} searched for {needle:?}"), hour, format!("session {run}: {what}")));
                         }
                     }
                 }
@@ -1092,14 +1126,14 @@ fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Toda
         if let Some(want) = &gap {
             gap_hours += 1;
             for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
-                let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
+                let request = Request { source: 0, hour, generation: 1, stretch: 0, serial: 0, window: None };
                 match new_live.found(instance, &request) {
                     Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
                     other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
                 }
             }
             feed_gap_hours += 1;
-            let request = Request { source: 0, hour, generation: 1, serial: 0, window: Some(page_scope()) };
+            let request = Request { source: 0, hour, generation: 1, stretch: 0, serial: 0, window: Some(page_scope()) };
             match new_live.found(&feed, &request) {
                 Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
                 Some(Found::Reading { content: Content::Window(slice), .. }) if matches!(&slice.window.base, Base::Log(page) if matches!(page.light, Some(dataset::stream::Dark::Gap(_)))) => {}
@@ -1690,7 +1724,7 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
         .flat_map(|view| {
             view.beside().iter().filter_map(move |read| {
                 let scope = match read.dataset.shape {
-                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false, feed_kinds: None, feed_country: None }) },
+                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false, feed_kinds: None, sift: Default::default() }) },
                     dataset::Shape::History => Scope { trailing: None, px: 0, zoom: None, log: None },
                     dataset::Shape::Table | dataset::Shape::Series => return None,
                 };
@@ -1932,7 +1966,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
         fn digest(&self, hash: &mut Hasher) { hash.update(b"b1-stats"); }
     }
 
-    // Hours 0 and 1 are identical (quiet); hour 2 changes a stat value.
     let source = recording_runs(&[(0, 3)], |synthetic, _, hour| {
         snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
@@ -1977,7 +2010,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
     let reader = Reader::open_with(Arc::clone(&bytes), Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
     let line = reader.line(0, &Choices::default()).expect("line");
     let on = Arc::new(OnReader::new(reader, line, facts.clone()));
-    // Force BOTH design-stats (Followed) and production.losses (Formed) to be oversized!
     on.set_caps_for_test(1, 1, 1);
     let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
 
@@ -1993,7 +2025,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
             .state
     };
 
-    // Hour 0: builds all three, retains 0 bytes because all exceed the 1-byte cap, but records WeakFollowed & WeakForm.
     let ans0 = live.answer(
         &[
             Ask { instance: design_stats_inst.clone(), at: live.at(0), sort: None, rows: None },
@@ -2010,7 +2041,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
     assert_eq!(*stats0, *cold_read(&design_stats_inst, 0));
     assert_eq!(*losses0, *cold_read(&losses_inst, 0));
 
-    // Hour 1 (quiet): while stats0, losses0 & countries0 remain alive (displayed), none should rebuild!
     let before = on.counts();
     let ans1 = live.answer(
         &[
@@ -2030,7 +2060,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
     assert_eq!(*stats1, *cold_read(&design_stats_inst, 1));
     assert_eq!(*losses1, *cold_read(&losses_inst, 1));
 
-    // Hour 2 (dirty): stat changed -> DesignStats must detect via table_changes and rebuild to match fresh read!
     let ans2 = live.answer(
         &[Ask { instance: design_stats_inst.clone(), at: live.at(2), sort: None, rows: None }],
         &Generation::new(3),
@@ -2042,7 +2071,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
 
 #[test]
 fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
-    // Verify Table::memory_bytes charges the row-key index (built by push) and spare capacity.
     let mut indexed = widget_core::model::Table::new(vec![widget_core::model::Column::new("v", "V")]);
     for i in 0..200 {
         indexed.push(widget_core::model::RowKey::new(format!("row_{i}")), vec![Cell::Int(i)]).unwrap();
@@ -2052,7 +2080,6 @@ fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
     let without_index = indexed.memory_bytes();
     assert!(with_index > without_index + 4_000, "Table::memory_bytes must charge its row-key index ({with_index} vs {without_index})");
 
-    // Multi-dataset fixture exercising aggregate eviction over followed_cap, formed_cap, and formed_cache_cap.
     let plan = Plan::new(vec![RunPlan::new((0..4).map(|_| HourPlan::recorded(Vec::new())).collect())]);
     let dual = dual(&plan, 19, false);
     let (reader, line) = dual.reader(None);
@@ -2069,7 +2096,6 @@ fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
     let fi1 = form1.descriptor().instance(form1.descriptor().defaults());
     let fi2 = form2.descriptor().instance(form2.descriptor().defaults());
 
-    // Measure individual sizes first.
     let r1 = live.answer(&[Ask { instance: i1.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1));
     assert!(r1[0].is_ok());
     let b_f1 = live.memory().followed_bytes;
@@ -2090,7 +2116,6 @@ fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
     let b_form2 = live.memory().formed_bytes;
     live.release_inactive_caches();
 
-    // Set aggregate caps so each entry fits individually, but the pair exceeds the cap!
     let followed_cap = b_f1.max(b_f2) + 64;
     let formed_cap = b_form1.max(b_form2) + 64;
     assert!(b_f1 + b_f2 > followed_cap, "pair of followed entries must exceed aggregate cap");
@@ -2167,7 +2192,6 @@ fn unchanged_varying_form_re_evaluates_scripted_text_across_hours_with_and_witho
     let reg = catalogue::dataset("politics.active-ideas").expect("active-ideas");
     let inst = reg.descriptor().instance(reg.descriptor().defaults());
 
-    // Run both WITH FormCache (default cap) and WITHOUT FormCache (formed_cache_cap = 0).
     for cache_cap in [super::FORMED_CACHE_BYTES, 0] {
         let reader = Reader::open_with(Arc::clone(&bytes), Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
         let line = reader.line(0, &Choices::default()).expect("line");
@@ -2343,7 +2367,6 @@ fn production_lines_updates_scripted_organisation_name_across_year_like_designs(
     assert_eq!(l1.table.rows()[0].cells[l_mio], Cell::Text(TextValue::Known(widget_core::Text::new("Foundry 1937").unwrap())));
     assert_eq!(d1.table.rows()[0].cells[d_mio], Cell::Text(TextValue::Known(widget_core::Text::new("Foundry 1937").unwrap())));
 
-    // Compare against fresh cold reads at hour 1.
     let cold_reader = Reader::open_with(Arc::clone(&bytes), Limits::ASSIGNED, recording::Threads::Inline).expect("cold reader");
     let cold_line = cold_reader.line(0, &Choices::default()).expect("cold line");
     let cold_live = Live::on_reader(Arc::new(OnReader::new(cold_reader, cold_line, facts)), catalogue::dataset, catalogue::recorded_series);
@@ -2549,4 +2572,26 @@ fn seeking_stored_forms_reassembles_zero_on_quiet_hours_and_only_changed_rows_on
         sparse_resolved[0], sparse_resolved[1],
         "sparse seek form row work must stay invariant to total row count (32 vs 256 rows): {sparse_resolved:?}"
     );
+}
+
+#[test]
+fn a_change_probe_moves_on_only_the_weak_entry_it_probed_when_readers_swap_it_between_locks() {
+    let instance = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
+    let revision = dataset::live::Revision { number: 1, length: 1, root: [0; 16] };
+    let state = |n: usize| Arc::new(State::new(widget_core::model::Table::new((0..n).map(|at| widget_core::model::Column::new(format!("c{at}"), "C")).collect())));
+    let (probed, swapped) = (state(1), state(2));
+    let entry = |state: &Arc<State>, hour: i32| super::WeakFollowed { instance: instance.clone(), revision, run: RunId(0), hour, state: Arc::downgrade(state), standing: dataset::live::Standing::Complete, watched: Vec::new(), uses_identities: false, tick: 0 };
+    let mut kept = super::Kept::default();
+    kept.push_weak_followed(entry(&probed, 10));
+    kept.push_weak_followed(entry(&swapped, 20));
+    let held = super::WeakHeld { instance: &instance, state: &probed, revision, run: RunId(0), hour: 10 };
+    assert!(!kept.advance_weak_followed(&held, 15, 1), "a probe of the entry it took leaves alone the entry another reader put in its place");
+    assert_eq!((kept.weak_followed.len(), kept.weak_followed[0].hour), (1, 20), "the replacement keeps the hour its state was read at");
+    let replacement = super::WeakHeld { state: &swapped, hour: 20, ..held };
+    assert!(kept.advance_weak_followed(&replacement, 25, 2), "a probe of the entry still held moves it on");
+    assert_eq!(kept.weak_followed[0].hour, 25);
+    assert!(!kept.advance_weak_followed(&replacement, 30, 3), "an entry another reader already moved on is not moved again from the hour the probe began at");
+    assert!(!kept.advance_weak_followed(&super::WeakHeld { run: RunId(1), hour: 25, ..replacement }, 30, 4), "nor from another run");
+    assert!(!kept.advance_weak_followed(&super::WeakHeld { revision: dataset::live::Revision { number: 2, ..revision }, hour: 25, ..replacement }, 30, 5), "nor from another revision");
+    assert_eq!(kept.weak_followed[0].hour, 25);
 }

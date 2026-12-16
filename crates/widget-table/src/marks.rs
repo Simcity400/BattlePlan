@@ -15,8 +15,8 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let spec = model.spec();
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
-    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
-    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), why: Some(reason.to_string()), ..StateText::default() }))
+    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.clone(), detail: reason.to_string() } };
+    Some((body, StateText { title: Some(widget_core::missing::BLANK_VALUE.to_owned()), ..StateText::default() }))
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
@@ -34,7 +34,6 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
             }
         }
         Mark::Ring { rect, colour, width, radius } => out.b.rect(key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
-        Mark::Partial { rect, colour } => widget_core::paint::partial_cue(out, key, *rect, *colour, cx),
         Mark::Focus { rect } => focus_ring(out, key, *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
@@ -51,6 +50,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
         Mark::Sector { centre, radius, angles, colour } => out.b.sector(key, *centre, (0.0, *radius), *angles, 0.0, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
+        Mark::Sliding { origin, text, ink } => out.b.text(key, *origin, text, *ink),
         Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
     }
@@ -82,7 +82,6 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Band { .. } => "band",
         Mark::Fill { .. } => "fill",
         Mark::Ring { .. } => "ring",
-        Mark::Partial { .. } => "partial",
         Mark::Focus { .. } => "focus",
         Mark::Rule { .. } => "rule",
         Mark::Hatch { .. } => "hatch",
@@ -90,7 +89,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
         Mark::Sector { .. } => "sector",
-        Mark::Text { .. } => "text",
+        Mark::Text { .. } | Mark::Sliding { .. } => "text",
         Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
     }
@@ -103,7 +102,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             let unavailable = spec.empty.as_ref().is_some_and(|e| e.unavailable);
             let said = match l.panes.iter().find_map(|p| p.nothing.as_ref()) {
                 Some(topped) => Nothing::of(Some(topped), true),
-                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), why: spec.empty.as_ref().filter(|_| !unavailable).and_then(|e| e.why.as_deref()), pick: None, ranked: !unavailable && !model.is_empty() },
+                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), pick: None, ranked: !unavailable && !model.is_empty() },
             };
             nothing("table", model.hour, &said, l.body, cx, out);
             return;
@@ -242,7 +241,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         out.b.set_slot(slot);
         let before = model.spec().paged.map_or(0, |paged| paged.newer);
         let index = l.nav_of(p.line).map(|at| u32::try_from(before.saturating_add(at as u64)).unwrap_or(u32::MAX));
-        out.group(base.child(("nodes", index)), p.stamp, |out| nodes(model, l, p, index, base, out));
+        out.group(base.child(("nodes", index)), p.stamp, |out| nodes(l, p, index, base, out));
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
@@ -320,10 +319,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             };
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
-                said.extend(parts.iter().map(|part| match &part.missing {
-                    Some(_) => format!("{}, {}", part.label, widget_core::missing::NOT_RECORDED),
-                    None => part.label.to_string(),
-                }));
+                said.extend(parts.iter().map(|part| part.label.to_string()));
             }
             if !sort.is_empty() {
                 said.push(sort.to_owned());
@@ -568,7 +564,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
     }
 }
 
-fn nodes(model: &TableModel, l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
+fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
     let rect = p.row_band(&l.panes[p.pane]);
     let node_key = base.child("node");
     let mut node = Node::new(node_key, Role::Row, rect).name(p.name.clone());
@@ -604,9 +600,6 @@ fn nodes(model: &TableModel, l: &TableLayout, p: &Placed, index: Option<u32>, ba
         node = node.grid(Grid::Row { index, level: tree.then_some(p.level.max(1)), expanded: p.open });
     }
     let id = out.b.node_in(node, table_key());
-    if let Some((view, detail)) = p.view.zip(p.row.and_then(|row| model.rows.info(row).detail.as_ref())) {
-        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::opens_label(detail)));
-    }
     if let Some((rect, on)) = p.collect {
         out.node(Node::new(base.child("collect"), Role::Button, rect).parent(id).name(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }));
     }

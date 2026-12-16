@@ -106,6 +106,7 @@ fn cell_kind(kind: CellKind) -> &'static str {
         CellKind::Value => "value",
         CellKind::Paint => "paint",
         CellKind::Art => "art",
+        CellKind::List => "list",
     }
 }
 
@@ -173,7 +174,7 @@ fn names_for(descriptor: &Descriptor) -> &'static Descriptor {
 }
 
 fn request(hour: i32, generation: u64, window: Option<Scope>) -> Request {
-    Request { source: 0, hour, generation, serial: 0, window }
+    Request { source: 0, hour, generation, stretch: 0, serial: 0, window }
 }
 
 fn refusal(instance: &Instance, hour: i32, found: Found) -> Failure {
@@ -182,7 +183,7 @@ fn refusal(instance: &Instance, hour: i32, found: Found) -> Failure {
         Found::Nothing => Failure::failed("data.notRecorded", format!("{instance} was not recorded at hour {}.", dated(hour))),
         Found::Outside => Failure::usage("hour.outside", format!("Hour {} {OUTSIDE}", dated(hour))),
         Found::Gap(gap) => Failure::failed("data.notRecorded", gap.reason.to_string()),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Failure::failed(if why.contains("was written without") { "facts.notGiven" } else { "data.unreadable" }, why),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Failure::failed("data.unreadable", why),
         Found::NotUpToDate(reason) => Failure::failed("data.notUpToDate", reason),
     }
 }
@@ -211,10 +212,10 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     let names = names_for(instance.descriptor);
     let side = match store.ask(&names.instance(names.defaults()), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
-        Found::Nothing => Side::Without(Arc::from(format!("{} was not recorded at this hour.", names.name))),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(Arc::from(why)),
-        Found::Gap(gap) => Side::Without(gap.reason),
-        Found::Outside | Found::Reading { .. } => Side::Without(Arc::from(format!("{} gave no table at this hour.", names.name))),
+        Found::Nothing => Side::Without(format!("{} was not recorded at this hour.", names.name).into()),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(why.into()),
+        Found::Gap(gap) => Side::Without(gap.reason.into()),
+        Found::Outside | Found::Reading { .. } => Side::Without(format!("{} gave no table at this hour.", names.name).into()),
     };
     let named = views::series::label_every_row(&state, &Beside::new(&[views::Read { dataset: names, params: &[] }], &[side]));
     store.shown(instance, &named)?;
@@ -234,7 +235,7 @@ pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u
 
 pub fn log_page_shallow(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64, shallow: bool) -> Result<Page, Failure> {
     let offset = u32::try_from(offset).map_err(|_| Failure::failed("data.unreadable", format!("{instance} holds more occurrences after the hours asked than the store's log read can skip ({offset})")))?;
-    let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow, feed_kinds: None, feed_country: None }) };
+    let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow, feed_kinds: None, sift: Default::default() }) };
     match store.ask(instance, &request(hour, generation, Some(scope))) {
         Found::Reading { shows, content: Content::Window(slice), .. } if shows == hour => match &slice.window.base {
             Base::Log(page) => Ok(page.as_ref().clone()),
@@ -258,7 +259,7 @@ fn paint(paint: Paint) -> String {
     }
 }
 
-fn bound(bound: Bound) -> CellState {
+pub fn bound(bound: Bound) -> CellState {
     match bound {
         Bound::Partial => CellState::Partial,
         Bound::AtLeast => CellState::AtLeast,
@@ -280,6 +281,7 @@ pub fn cell(cell: &Cell, reasons: &mut Reasons) -> Value {
         Cell::Paint(p) => Value::String(paint(*p)),
         Cell::Key(key) => Value::String(key.as_str().to_owned()),
         Cell::Int(n) => json!(n),
+        Cell::List(items) => Value::Array(items.iter().map(|item| self::cell(&Cell::Text(item.clone()), reasons)).collect()),
     }
 }
 
@@ -294,7 +296,8 @@ fn quality(quality: Quality) -> &'static str {
 fn notes(state: &State, reasons: &mut Reasons) -> Map<String, Value> {
     let mut notes = Map::new();
     if let Some(missing) = &state.missing {
-        notes.insert("missing".into(), envelope::cell(CellState::NotRecorded, None, reasons.index(missing)));
+        let said = if missing.in_part() { envelope::cell(CellState::Partial, Some(Value::Null), reasons.index(missing)) } else { envelope::cell(CellState::NotRecorded, None, reasons.index(missing)) };
+        notes.insert("missing".into(), said);
     }
     let population = &state.population;
     if let Some(why) = &population.refused {
@@ -600,7 +603,21 @@ fn sort_key(cell: &Cell) -> (u8, SortValue<'_>) {
         Cell::Value(Number::NotRecorded(_)) | Cell::Text(TextValue::NotRecorded(_)) => (CellState::NotRecorded.rank(), SortValue::Empty),
         Cell::Value(Number::NotApplicable(_)) | Cell::Text(TextValue::NotApplicable(_)) => (CellState::NotApplicable.rank(), SortValue::Empty),
         Cell::Value(Number::Pending(_)) | Cell::Text(TextValue::Pending(_)) => (CellState::Pending.rank(), SortValue::Empty),
+        Cell::List(items) => match items.first() {
+            Some(first) => sort_key_of_text(first),
+            None => (u8::MAX, SortValue::Empty),
+        },
         Cell::Empty => (u8::MAX, SortValue::Empty),
+    }
+}
+
+fn sort_key_of_text(text: &TextValue) -> (u8, SortValue<'_>) {
+    match text {
+        TextValue::Known(text) => (0, SortValue::Text(text.as_str().into())),
+        TextValue::Partial { text, bound: b, .. } => (bound(*b).rank(), SortValue::Text(text.as_str().into())),
+        TextValue::NotRecorded(_) => (CellState::NotRecorded.rank(), SortValue::Empty),
+        TextValue::NotApplicable(_) => (CellState::NotApplicable.rank(), SortValue::Empty),
+        TextValue::Pending(_) => (CellState::Pending.rank(), SortValue::Empty),
     }
 }
 
@@ -725,7 +742,7 @@ fn log_bounds(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: P
     };
     let first = match probe(from - 1, 0, 1) {
         Ok(read) => read.total,
-        Err(refused) if refused.class == app_agent::Class::Usage || refused.message.contains(OUTSIDE) => 0,
+        Err(refused) if refused.class == app_agent::Class::Usage => 0,
         Err(refused) => return Err(Failure { message: format!("{instance} before hour {from}: {}", refused.message), ..refused }),
     };
     let head_page = probe(to, 0, 1)?;
@@ -748,7 +765,7 @@ fn log_count_json(count: u64, gaps: &[dataset::log::Run], reasons: &mut Reasons)
     if gaps.is_empty() {
         json!(count)
     } else if gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
-        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were read only in part, so occurrences born in them may be missing"))
+        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were only partly recorded, so occurrences born in them may be missing"))
     } else {
         envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were not recorded, so occurrences born in them are not known"))
     }
@@ -1031,8 +1048,16 @@ fn csv_cell_direct(found: &Cell) -> (String, String) {
         Cell::Paint(p) => (paint(*p), "recorded".into()),
         Cell::Key(key) => (key.as_str().to_owned(), "recorded".into()),
         Cell::Int(n) => (n.to_string(), "recorded".into()),
+        Cell::List(items) => csv_list(items.iter().map(|item| csv_cell_direct(&Cell::Text(item.clone()))).collect()),
     }
 }
+
+fn csv_list(read: Vec<(String, String)>) -> (String, String) {
+    let state = read.iter().map(|(_, state)| state.as_str()).find(|state| *state != "recorded").unwrap_or("recorded").to_owned();
+    (read.into_iter().map(|(value, _)| value).collect::<Vec<_>>().join(LISTED), state)
+}
+
+const LISTED: &str = "; ";
 
 fn csv_name_of(state: &State, row: usize) -> (String, String) {
     match state.table.column(dataset::NAME.key) {
@@ -1177,7 +1202,7 @@ pub fn stream_csv(
             let (shown, st) = if bounds.gaps.is_empty() {
                 (count.to_string(), "recorded".to_owned())
             } else if bounds.gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
-                (count.to_string(), "atLeast: Some hours asked were read only in part, so occurrences born in them may be missing".to_owned())
+                (count.to_string(), "atLeast: Some hours asked were only partly recorded, so occurrences born in them may be missing".to_owned())
             } else {
                 (count.to_string(), "atLeast: Some hours asked were not recorded, so occurrences born in them are not known".to_owned())
             };
@@ -1275,9 +1300,15 @@ fn csv_cell(value: &Value, reasons: &[Value]) -> (String, String) {
         Value::Null => (String::new(), "empty".into()),
         Value::String(text) => (text.clone(), "recorded".into()),
         Value::Number(n) => (n.to_string(), "recorded".into()),
+        Value::Array(items) => csv_list(items.iter().map(|item| csv_cell(item, reasons)).collect()),
         Value::Object(object) => {
             let state = envelope::state_of(value).map_or("recorded", CellState::name);
-            let shown = object.get("partial").or(object.get("atLeast")).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_else(|| state.to_owned());
+            let shown = object.get("partial").or(object.get("atLeast")).map(|v| match v {
+                Value::Null => String::new(),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+            let shown = shown.unwrap_or_else(|| state.to_owned());
             let why = object.get("reason").or(object.get(state)).map(reason).unwrap_or_default();
             (shown, format!("{state}: {why}"))
         }
@@ -1374,13 +1405,39 @@ pub fn joins(texts: &[String]) -> Result<BTreeMap<u64, u64>, Failure> {
     Ok(out)
 }
 
-pub fn open_failure(path: &std::path::Path, error: &str) -> Failure {
-    let code = if error.contains(recording_format::refused::DEVELOPMENT_BUILD) {
-        "recording.olderFormat"
-    } else if error.contains("newer") {
-        "recording.newerFormat"
-    } else {
-        "recording.unreadable"
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unopened {
+    DevelopmentBuild,
+    NewerFormat,
+    Unreadable,
+}
+
+impl Unopened {
+    pub fn of(error: &std::io::Error) -> Self {
+        Self::refused(error.get_ref().and_then(|inner| inner.downcast_ref::<recording_format::Refused>()))
+    }
+
+    pub fn of_file(path: &std::path::Path) -> Self {
+        use std::io::Read;
+        let mut header = Vec::with_capacity(recording_format::header::HEADER_BYTES);
+        let read = std::fs::File::open(path).and_then(|file| file.take(recording_format::header::HEADER_BYTES as u64).read_to_end(&mut header));
+        Self::refused(read.ok().and_then(|_| recording_format::header::check(&header).err()).as_ref())
+    }
+
+    fn refused(refused: Option<&recording_format::Refused>) -> Self {
+        match refused {
+            Some(recording_format::Refused::DevelopmentBuild) => Unopened::DevelopmentBuild,
+            Some(recording_format::Refused::NewerFormat { .. }) => Unopened::NewerFormat,
+            _ => Unopened::Unreadable,
+        }
+    }
+}
+
+pub fn open_failure(path: &std::path::Path, error: &str, unopened: Unopened) -> Failure {
+    let code = match unopened {
+        Unopened::DevelopmentBuild => "recording.olderFormat",
+        Unopened::NewerFormat => "recording.newerFormat",
+        Unopened::Unreadable => "recording.unreadable",
     };
     Failure::failed(code, format!("The recording {} {UNREADABLE}: {error}", path.display()))
 }

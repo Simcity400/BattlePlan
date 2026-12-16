@@ -21,6 +21,7 @@ pub fn compare(
     let mut check = Check::default();
     let mut state = replay_data::event_feed_rows::ScriptEventState::default();
     let mut windows = super::windows::Witness::default();
+    let mut join = None;
     let mut blocks: Vec<_> = replay
         .index
         .iter()
@@ -55,6 +56,7 @@ pub fn compare(
             state.observe(row)?;
             windows.observe(row);
             report_coverage(row, decoded.hour, frame.hour, report);
+            report_world_change(row, decoded.hour, *join.get_or_insert(decoded.hour), report);
                 Ok(true)
             },
             || Ok(()),
@@ -84,6 +86,27 @@ fn report_coverage(row: &EventFeedHistoryRow, hour: i32, save_hour: i32, report:
     );
     if hour == save_hour {
         report.incomplete("EventFeedHistory interval", subject);
+    }
+}
+
+const WORLD_CHANGE: [&[u8]; 5] = [
+    b"Event feed world observation unavailable",
+    b"Event feed unsampled prior-world events discarded",
+    b"Event feed prior world awaits output acceptance",
+    b"Event feed prior world has unsettled native ownership",
+    b"native world observation has not reached an hourly boundary",
+];
+
+fn report_world_change(row: &EventFeedHistoryRow, hour: i32, join: i32, report: &mut Report) {
+    if let Some(reason) = row.failure.as_deref()
+        && hour > join
+        && WORLD_CHANGE.contains(&reason)
+    {
+        report.difference(
+            format!("EventFeedHistory hour {hour}"),
+            String::from_utf8_lossy(reason).into_owned(),
+            format!("a world change refuses only the hour {join} its branch joins at"),
+        );
     }
 }
 
@@ -177,6 +200,26 @@ mod tests {
         row.coverage = EventFeedCoverage::Complete;
         report_coverage(&row, 12, 12, &mut report);
         assert_eq!(report.limitations.values().map(Vec::len).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn a_world_change_refusal_after_the_join_hour_differs() {
+        let row = |hour, coverage, failure: Option<&[u8]>| EventFeedHistoryRow {
+            generation: 8,
+            read_hour: hour,
+            coverage,
+            counts: Some(EventFeedCounts::default()),
+            failure: failure.map(<[u8]>::to_vec),
+            ..Default::default()
+        };
+        let world: &[u8] = b"Event feed world observation unavailable";
+        let mut report = Report::default();
+        report_world_change(&row(40, EventFeedCoverage::Unavailable, Some(world)), 40, 40, &mut report);
+        report_world_change(&row(41, EventFeedCoverage::Complete, None), 41, 40, &mut report);
+        report_world_change(&row(42, EventFeedCoverage::Unavailable, Some(b"Event feed accounting exhausted")), 42, 40, &mut report);
+        assert!(report.differences.is_empty());
+        report_world_change(&row(41, EventFeedCoverage::Unavailable, Some(world)), 41, 40, &mut report);
+        assert_eq!(report.differences.len(), 1);
     }
 
     #[test]

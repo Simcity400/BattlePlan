@@ -235,7 +235,7 @@ pub(crate) fn answer(
         let complete = matches!(made, TableView::Complete(_));
         let mut shared = SharedView::from(made);
         if complete {
-            let sampled = ctx.table(run, planned.table).ok().and_then(|(_, info)| crate::reads::last_read(ctx, run, info, at.hour, placed.stretch.first));
+            let sampled = ctx.table(run, planned.table).ok().and_then(|(_, info)| crate::reads::last_read(ctx, run, info, at.hour, placed.readings_from()));
             shared = shared.with_sampled_at(sampled);
         }
         views[planned.recorded.index()] = shared;

@@ -6,10 +6,12 @@ use views::series::{HOLDERS, Holding, Labels};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View, history};
 use widget_data::model::{Paint, Valid};
 use widget_data::value::Direction;
+use widget_data::date::format_day;
 use widget_data::{Art, Text, TextValue};
 use widget_models::timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
-use crate::subjects::{SUBJECTS, overlord, subject};
+use crate::autonomy_tiers::{self, AUTONOMY_TIERS};
+use crate::subjects::{self, SUBJECTS, overlord, subject};
 
 pub const ORDER: OptionSpec = OptionSpec {
     name: "order",
@@ -19,6 +21,11 @@ pub const ORDER: OptionSpec = OptionSpec {
 pub const ORDER_SUBJECTS: OptionSpec =
     OptionSpec { name: "subjects", label: "Subjects", kind: OptionKind::Choice { choices: &[("since", "Date Became Subject"), ("name", "Name")], default: "since" } };
 pub const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former Subjects", kind: OptionKind::Toggle { default: true } };
+pub const LEVEL_NAMES: OptionSpec = OptionSpec { name: "names", label: "Level Names In Bars", kind: OptionKind::Toggle { default: true } };
+
+pub const LEVEL: &str = "Level";
+pub const STATUS: &str = "Status";
+pub const LEVEL_UNNAMED: &str = "No name for this autonomy level at this hour";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -56,6 +63,56 @@ struct Subject {
     runs: Vec<Run>,
 }
 
+struct Levels<'a> {
+    table: Option<&'a widget_data::model::Table>,
+    why: Option<widget_data::missing::Missing>,
+}
+
+impl Levels<'_> {
+    fn of<'a>(beside: &Beside<'a>) -> Levels<'a> {
+        match beside.of(&AUTONOMY_TIERS) {
+            Some(Side::Read(state)) => Levels { table: Some(&state.table), why: state.missing.clone() },
+            Some(Side::Without(why)) => Levels { table: None, why: Some(why.clone()) },
+            None => Levels { table: None, why: None },
+        }
+    }
+
+    fn name(&self, part: u32) -> TextValue {
+        match part {
+            autonomy_tiers::NONE => return TextValue::NotApplicable(dataset::rows::reason(crate::autonomy::NO_AUTONOMY_ROW)),
+            autonomy_tiers::UNREAD => return TextValue::NotRecorded(dataset::rows::reason(crate::autonomy::NO_TIER)),
+            _ => {}
+        }
+        let found = self.table.and_then(|t| Some(t.cell(t.position(&autonomy_tiers::row_key(part))?, t.column(dataset::NAME.key)?).text()?.clone()));
+        found.unwrap_or_else(|| TextValue::NotRecorded(dataset::rows::reason(self.why.as_ref().map_or(LEVEL_UNNAMED, |why| why.as_str()))))
+    }
+
+    fn paint(&self, part: u32) -> Option<Paint> {
+        let t = self.table?;
+        t.cell(t.position(&autonomy_tiers::row_key(part))?, t.column(dataset::PAINT.key)?).paint()
+    }
+}
+
+fn status(levels: &Levels<'_>, runs: &[Run], hour: i32) -> TextValue {
+    let Some(last) = runs.iter().max_by_key(|run| (run.end.is_none(), run.end, run.start)) else { return TextValue::NotRecorded(dataset::rows::reason(UNREASONED)) };
+    let text = match last.end {
+        None => {
+            let since = subjects::since(last.id);
+            let since = (since > 0).then(|| format!("Since {}", format_day(since)));
+            let level = levels.name(subjects::level(last.id));
+            match (level.text(), since) {
+                (Some(level), Some(since)) => format!("{} \u{b7} {since}", level.as_str()),
+                (Some(level), None) => level.as_str().to_owned(),
+                (None, Some(since)) => since,
+                (None, None) => return level,
+            }
+        }
+        Some(end) if last.unseen => format!("Last Recorded {}", format_day(end.min(hour))),
+        Some(end) => format!("Ended {}", format_day(end)),
+    };
+    TextValue::Known(Text::new(text).expect("a dated status"))
+}
+
 struct Overlord {
     who: Who,
     first: i32,
@@ -64,15 +121,15 @@ struct Overlord {
     former: usize,
 }
 
-fn chosen(options: &Options, beside: &Beside<'_>, labels: &Labels) -> Result<Option<BTreeSet<usize>>, String> {
+fn chosen(options: &Options, beside: &Beside<'_>, labels: &Labels) -> Result<Option<BTreeSet<usize>>, widget_data::missing::Missing> {
     let selected = options.countries(COUNTRIES.name);
     if selected.is_empty() {
         return Ok(None);
     }
     match beside.of(HOLDERS.dataset) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+        None => return Err(NO_HOLDERS.into()),
+        Some(Side::Without(why)) => return Err(why.clone()),
+        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.clone().unwrap_or_else(|| UNREASONED.into())),
         Some(Side::Read(_)) => {}
     }
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
@@ -120,11 +177,11 @@ fn overlords(options: &Options, labels: &Labels, chosen: Option<&BTreeSet<usize>
 }
 
 fn count_text(count: usize, former: usize) -> TextValue {
-    let current = if former > 0 { "current " } else { "" };
-    let text = match count {
-        0 => format!("No {current}subjects"),
-        1 => format!("1 {current}subject"),
-        n => format!("{n} {current}subjects"),
+    let text = match (count, former > 0) {
+        (0, false) => "No subjects".to_owned(),
+        (0, true) => "No current subjects".to_owned(),
+        (n, false) => widget_data::format::counted(n, "subject", "subjects"),
+        (n, true) => widget_data::format::counted(n, "current subject", "current subjects"),
     };
     let text = if former > 0 { format!("{text} \u{b7} {former} former") } else { text };
     TextValue::Known(Text::new(text).expect("a fixed count"))
@@ -133,6 +190,8 @@ fn count_text(count: usize, former: usize) -> TextValue {
 pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, views::Blocked> {
     let (runs, gaps, hour) = history::runs(slice, hour).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
+    let levels = Levels::of(beside);
+    let named = options.toggle(LEVEL_NAMES.name);
     let chosen = chosen(options, beside, &labels).map_err(views::not_recorded)?;
     let mut b = TimelineBuilder::new(hour, slice.window.first);
     for g in gaps {
@@ -149,7 +208,8 @@ pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32
         }
         for held in lord.subjects {
             let lane = format!("{group}:{}", held.who.key);
-            let mut l = b.lane(&lane, held.who.name.clone()).within(&group);
+            let said = status(&levels, &held.runs, hour);
+            let mut l = b.lane(&lane, held.who.name.clone()).within(&group).sub(said.clone());
             if let Some(paint) = held.who.paint {
                 l = l.swatch(paint);
             }
@@ -160,11 +220,12 @@ pub fn timeline(options: &Options, beside: &Beside<'_>, slice: &Slice, hour: i32
                 let end = run.end.map(|e| e.max(run.start));
                 let id = format!("{}@{}#{}", run.key, run.start, run.id);
                 let r = if end == Some(run.start) { b.event(&lane, &id, run.start) } else { b.run(&lane, &id, run.start, end) };
-                let r = r
-                    .label(held.who.name.clone())
-                    .since(if run.held_before { Since::HeldBefore } else { Since::Seen })
-                    .until(if run.unseen { Until::Unseen } else { Until::Seen });
-                if let Some(paint) = held.who.paint {
+                let part = subjects::level(run.id);
+                let level = levels.name(part);
+                let r = r.since(if run.held_before { Since::HeldBefore } else { Since::Seen }).until(if run.unseen { Until::Unseen } else { Until::Seen });
+                let r = if named && level.text().is_some() { r.label(level) } else { r.fact(LEVEL, level) };
+                let r = r.fact(STATUS, said.clone());
+                if let Some(paint) = levels.paint(part) {
                     r.paint(paint);
                 }
             }
@@ -198,8 +259,8 @@ pub static DEFAULT: View = View {
     group: "Diplomacy",
     label: "Timeline",
     family: Family::Timeline,
-    reads: &[Read { dataset: &SUBJECTS, params: &[] }, HOLDERS],
-    options: &[COUNTRIES, ORDER, ORDER_SUBJECTS, FORMER],
+    reads: &[Read { dataset: &SUBJECTS, params: &[] }, HOLDERS, Read { dataset: &AUTONOMY_TIERS, params: &[] }],
+    options: &[COUNTRIES, ORDER, ORDER_SUBJECTS, FORMER, LEVEL_NAMES],
     choose: None,
     program: Program::Timeline(Stepping { project, step, trailing: |_| None }),
 };
@@ -211,7 +272,7 @@ mod tests {
     use dataset::State;
     use dataset::stream::Decoder;
     use dataset::testing::{holder, snapshot};
-    use replay_data::rows::{SubjectRow, TableId, TagNameRow};
+    use replay_data::rows::{AutonomyRow, SubjectRow, TableId, TagNameRow};
     use dataset::stream_out::HistoryOut;
     use views::{Beside, Gain, OptionValue, Side, Slice, Window};
     use widget_data::model::{Cell, Column, Paint, RowKey, Table};
@@ -224,11 +285,15 @@ mod tests {
         (overlord << 32) | subject
     }
 
+    fn fact<'a>(model: &'a TimelineModel, cells: &'a [Cell], label: &str) -> Option<&'a TextValue> {
+        let at = model.runs.columns().iter().position(|column| column.key.starts_with(widget_models::timeline::col::FACT) && &*column.label == label)?;
+        cells.get(at)?.text()
+    }
+
     #[test]
     fn subjects_view_groups_subjects_under_their_overlords_orders_filters_counts_and_keeps_missing_named() {
         assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!(DEFAULT.beside().len(), 1);
-        assert_eq!(DEFAULT.beside()[0].dataset.name, "world.holders");
+        assert_eq!(DEFAULT.beside().iter().map(|read| read.dataset.name).collect::<Vec<_>>(), ["world.holders", "diplomacy.autonomy-tiers"]);
 
         let mut out = HistoryOut::new();
         let mut decoder = Decoder::default();
@@ -268,7 +333,7 @@ mod tests {
         let n = |v: i64| Cell::Value(widget_data::Value::known(widget_data::Fixed::from(v)));
         table.push(RowKey::from("KQA#1@0"), vec![known("Zedland"), Cell::Paint(Paint::Series(1)), Cell::Art(Art::new("flag-chain/1/KQA", "KQA")), known("KQA"), n(1), n(0), Cell::Empty]).unwrap();
         table.push(RowKey::from("KQB#2@0"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag-chain/1/KQB", "KQB")), known("KQB"), n(2), n(0), Cell::Empty]).unwrap();
-        let sides = [Side::Read(Arc::new(State::new(table)))];
+        let sides = [Side::Read(Arc::new(State::new(table))), Side::Without("no levels".into())];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let options = DEFAULT.options(Vec::new()).unwrap();
 
@@ -298,17 +363,21 @@ mod tests {
 
         let r12 = model.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@1#1", pair(1, 2)))).expect("subject 2 run");
         let r19 = model.runs.row(&run_key("o:c:KQA:s:9", &format!("{}@4#4", pair(1, 9)))).expect("one-hour subject 9 run");
-        assert_eq!(r12.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Bexmark"));
-        assert_eq!(r12.cells[R::Paint.at()], Cell::Paint(Paint::Series(2)));
+        assert_eq!((&r12.cells[R::Label.at()], &r12.cells[R::Paint.at()]), (&Cell::Empty, &Cell::Empty), "a run whose level the game does not hold names no level in its bar and takes no level's colour");
+        assert!(matches!(fact(&model, &r12.cells, LEVEL), Some(TextValue::NotApplicable(why)) if why.as_str() == crate::autonomy::NO_AUTONOMY_ROW), "its hover says the game holds no level");
+        let ended = format!("Ended {}", widget_data::date::format_day(r12.cells[R::End.at()].int().and_then(|end| i32::try_from(end).ok()).unwrap()));
+        assert_eq!(fact(&model, &r12.cells, STATUS).and_then(TextValue::text).map(|t| t.as_str()), Some(ended.as_str()), "its hover gives the subject's status");
         assert_eq!(pick(widget_models::timeline::SHAPES, &r12.cells[R::Shape.at()]), Some(Shape::Bar));
         assert_eq!(pick(widget_models::timeline::SHAPES, &r19.cells[R::Shape.at()]), Some(Shape::Event), "one-hour subject relation draws as an event");
-        assert!(matches!(&r19.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")), "missing subject stays NotRecorded with reason");
+        let lane9 = model.lanes.position(&RowKey::from("o:c:KQA:s:9")).unwrap();
+        assert!(matches!(model.lanes.cell(lane9, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")), "missing subject stays NotRecorded with reason");
 
         let mut stepped = project(&options, &Slice { window: Arc::clone(&window), through: 4 }, &beside, 4).unwrap();
         step(&options, &Slice { window: Arc::clone(&window), through: 8 }, &beside, &mut stepped, &gains, 8).unwrap();
         assert_eq!(*stepped, *model, "stepping matches projection");
 
-        let mut campaign = crate::make_campaign!(dataset::Facts::default(), 6, vec![(0, 0, 5)], |s, h| {
+        let facts = dataset::Facts { names: crate::test_content::names(&[("syn_puppet", "Puppet"), ("syn_dominion", "Dominion")]), definitions: crate::test_content::tiers(&["syn_dominion", "syn_puppet"]), ..dataset::Facts::default() };
+        let mut campaign = crate::make_campaign!(facts, 6, vec![(0, 0, 5)], |s, h| {
             let tags = [TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }];
             snapshot(s, TableId::TagNames, &tags);
             snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 41), holder("KQB", 2, 2, 42), holder("KQC", 3, 3, 43)]);
@@ -317,6 +386,8 @@ mod tests {
                 rows.push(SubjectRow { start_hour: 2, ..dataset::testing::subject_row(41, 43) });
             }
             snapshot(s, TableId::Subjects, &rows);
+            let state = if h < 3 { b"syn_puppet".to_vec() } else { b"syn_dominion".to_vec() };
+            snapshot(s, TableId::Autonomy, &[AutonomyRow { subject: 42, state, ..AutonomyRow::default() }]);
         });
         campaign.facts.tenures = Arc::new(dataset::tenures::Tenures::read(&campaign.recording, &campaign.stretches));
         let instance = SUBJECTS.instance(SUBJECTS.defaults());
@@ -326,15 +397,32 @@ mod tests {
         let window = Window::new(views::Base::History { from: 0 }, 0, 5, gains);
         let countries = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
         let labels = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::holders::DATASET), &countries);
-        let sides = [Side::Read(Arc::new(labels[&5].clone()))];
+        let tiers = crate::test_support::capture_states(&campaign, &crate::autonomy_tiers::DATASET, &crate::autonomy_tiers::AUTONOMY_TIERS.instance(crate::autonomy_tiers::AUTONOMY_TIERS.defaults()));
+        let sides = [Side::Read(Arc::new(labels[&5].clone())), Side::Read(Arc::new(tiers[5].clone()))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
-        let model = project(&options, &Slice { window, through: 5 }, &beside, 5).unwrap();
+        let model = project(&options, &Slice { window: Arc::clone(&window), through: 5 }, &beside, 5).unwrap();
         let named = |cell: &Cell| cell.text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
         let lane = model.lanes.position(&RowKey::from("o:c:KQA")).expect("the overlord's group is the country holding its slot, not its country id");
         assert_eq!(named(model.lanes.cell(lane, L::Name.at())).as_deref(), Some("KQA"), "an overlord whose id differs from its slot is named");
-        let held = model.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@0#0", pair(1, 2)))).expect("the subject's run is keyed by holder slots");
-        let began = model.runs.row(&run_key("o:c:KQA:c:KQC", &format!("{}@2#2", pair(1, 3)))).expect("a subject listed later is keyed by holder slots");
-        assert_eq!(named(&held.cells[R::Label.at()]).as_deref(), Some("KQB"), "a subject whose id differs from its slot is named");
-        assert_eq!(named(&began.cells[R::Label.at()]).as_deref(), Some("KQC"));
+        let (puppet, dominion) = (crate::autonomy_tiers::tier_part(&campaign.facts.definitions, "syn_puppet"), crate::autonomy_tiers::tier_part(&campaign.facts.definitions, "syn_dominion"));
+        let none = crate::subjects::run_id(crate::autonomy_tiers::NONE, 2);
+        let first = model.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@0#{}", pair(1, 2), crate::subjects::run_id(puppet, 0)))).expect("the subject's run is keyed by holder slots and holds its level");
+        let second = model.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@3#{}", pair(1, 2), crate::subjects::run_id(dominion, 0)))).expect("the bar is split where the level changes");
+        let began = model.runs.row(&run_key("o:c:KQA:c:KQC", &format!("{}@2#{none}", pair(1, 3)))).expect("a subject listed later is keyed by holder slots");
+        assert_eq!((first.cells[R::End.at()].int(), second.cells[R::End.at()].int()), (Some(2), None), "the first level ends the hour before the second begins, and the second is open");
+        assert_eq!(pick(widget_models::timeline::SINCES, &second.cells[R::Since.at()]), Some(Since::Seen), "a level change is a seen start, never held before");
+        assert_eq!((puppet, dominion), (2, 1), "levels are numbered in the game's order of them");
+        assert_eq!((named(&first.cells[R::Label.at()]).as_deref(), named(&second.cells[R::Label.at()]).as_deref()), (Some("Puppet"), Some("Dominion")), "each bar names its level, one the subject no longer holds too");
+        assert_ne!(first.cells[R::Paint.at()], second.cells[R::Paint.at()], "each level has its own colour");
+        let lane = model.lanes.position(&RowKey::from("o:c:KQA:c:KQB")).unwrap();
+        assert_eq!(named(model.lanes.cell(lane, L::Sub.at())).as_deref(), Some("Dominion"), "the lane gives the current level, the game holding no start for the relation");
+        assert_eq!(fact(&model, &second.cells, STATUS).and_then(TextValue::text).map(|t| t.as_str()), Some("Dominion"), "and so does the hover");
+        let lane = model.lanes.position(&RowKey::from("o:c:KQA:c:KQC")).unwrap();
+        assert_eq!(named(model.lanes.cell(lane, L::Sub.at())).as_deref(), Some(format!("Since {}", widget_data::date::format_day(2)).as_str()), "a subject with no level gives its start");
+        assert_eq!(named(&began.cells[R::Label.at()]), None, "a subject with no level names none in its bar");
+        let plain = project(&with("names", OptionValue::Toggle(false)), &Slice { window, through: 5 }, &beside, 5).unwrap();
+        let second = plain.runs.row(&run_key("o:c:KQA:c:KQB", &format!("{}@3#{}", pair(1, 2), crate::subjects::run_id(dominion, 0)))).unwrap();
+        assert_eq!(second.cells[R::Label.at()], Cell::Empty, "level names can be left out of the bars");
+        assert_eq!(fact(&plain, &second.cells, LEVEL).and_then(TextValue::text).map(|t| t.as_str()), Some("Dominion"), "and then the hover names the level");
     }
 }

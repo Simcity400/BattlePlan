@@ -32,7 +32,7 @@ const LOOKED: usize = 7;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
-    version: 5,
+    version: 6,
     title: "Equipment types produced",
     shape: Shape::Table,
     key: "t#token: one row for every equipment type some country has a non-zero production total of in the branch (ProducedValues units or IC, refits counted)",
@@ -178,9 +178,10 @@ impl ProducedTypes {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 

@@ -92,6 +92,8 @@ pub const SINCE: &str = "Since The Stretch Began";
 pub const BETWEEN: &str = "Between reads";
 pub const PART: &str = "Part Not Recorded";
 pub const REASON: &str = "Air losses were read only in part at this hour";
+pub const OLD: &str = "Scores were only partly read";
+pub const NOW: &str = "Air losses were only partly recorded at this hour";
 pub static D: Descriptor = Descriptor { name: "air.losses", missing: "The dataset holds no row while the stretch is open" };
 #[cfg(test)]
 mod tests {
@@ -99,11 +101,27 @@ mod tests {
 }
 """
 
+WIDGET = """fn tip(m: &Model, anchor: Rect) -> Tooltip {
+    let why = "Bombing in hours the recording missed is not counted";
+    Tooltip::new("Damage", None, Vec::new(), anchor).note(Some(why.to_owned()))
+}
+fn foot(b: &mut Builder) {
+    b.empty_because("No Bombing", "Nothing was read");
+    let key = "Part Not Recorded";
+    let fine = "No Bombing Damage";
+    panic!("the table was not recorded");
+}
+#[cfg(test)]
+mod tests {
+    const SAID: &str = "Counted Since 14 Aug 1939";
+}
+"""
+
 
 class Vocabulary(unittest.TestCase):
     def test_the_recording_s_own_words_are_refused_in_user_text_and_its_documentation_and_tests_are_not(self):
         found = [(line, word) for line, word, _ in uc.vocabulary_refusals(VOCABULARY)]
-        self.assertEqual(found, [(1, "read in part"), (2, "stretch"), (3, "between reads")])
+        self.assertEqual(found, [(1, "read in part"), (2, "stretch"), (3, "between reads"), (5, "read only in part"), (6, "only partly read")], "the app's own words, partly recorded, pass")
 
     def test_a_listed_sentence_passes_and_a_listed_sentence_that_is_gone_is_stale(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -114,10 +132,34 @@ class Vocabulary(unittest.TestCase):
             (root / "tools").mkdir()
             (root / uc.ALLOW).write_text("# a comment\ncrates/widget-data/src/missing.rs stretch\ncrates/widget-data/src/gone.rs dataset\n", encoding="utf-8")
             lines = uc.vocabulary_scan(root)
-        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(len(lines), 5, lines)
         self.assertTrue(lines[0].startswith("crates/widget-data/src/missing.rs:1: user text says 'read in part'"), lines[0])
         self.assertTrue(lines[1].startswith("crates/widget-data/src/missing.rs:3: user text says 'between reads'"), lines[1])
-        self.assertEqual(lines[2], "tools/ui-copy.allow: stale entry crates/widget-data/src/gone.rs dataset matches no sentence")
+        self.assertTrue(lines[2].startswith("crates/widget-data/src/missing.rs:5: user text says 'read only in part'"), lines[2])
+        self.assertTrue(lines[3].startswith("crates/widget-data/src/missing.rs:6: user text says 'only partly read'"), lines[3])
+        self.assertEqual(lines[4], "tools/ui-copy.allow: stale entry crates/widget-data/src/gone.rs dataset matches no sentence")
+
+class Disclaimers(unittest.TestCase):
+    def test_a_mechanism_or_label_that_says_what_is_missing_is_refused_and_other_disclaimer_strings_are_counted(self):
+        banned, counted = uc.disclaimers(WIDGET)
+        self.assertEqual(banned, [(3, "Tooltip::new(\"Damage\", None, Vec::new(), anchor).note("), (6, "empty_because"), (7, "Part Not Recorded")])
+        self.assertEqual(counted, 1, "the reason is counted, the panic and the test are not")
+
+    def test_a_bare_dash_as_a_missing_value_is_refused(self):
+        banned, _ = uc.disclaimers(r'const MISSING: &str = "\u{2014}";' + '\nconst SEP: &str = " \u2014 ";\nfn f() -> String { "\u2014".to_owned() }\nconst OK: &str = "A \u2014 B";\n')
+        self.assertEqual([line for line, _ in banned], [1, 3], "a dash on its own is refused; a dash between words is a separator")
+
+    def test_a_widget_file_may_hold_no_more_disclaimer_strings_than_its_allowance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "crates" / "widget-bars" / "src" / "facts.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text('const A: &str = "This figure was not recorded";\nconst B: &str = "Read only in part at this hour";\n', encoding="utf-8")
+            over = uc.disclaimer_scan(root, {"crates/widget-bars/src/facts.rs": 1})
+            within = uc.disclaimer_scan(root, {"crates/widget-bars/src/facts.rs": 2})
+        self.assertEqual(len(over), 1)
+        self.assertTrue(over[0].startswith("crates/widget-bars/src/facts.rs: 2 string(s)"), over[0])
+        self.assertEqual(within, [])
 
 
 if __name__ == "__main__":

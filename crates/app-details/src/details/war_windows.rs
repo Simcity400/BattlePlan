@@ -9,8 +9,8 @@ use widget_data::model::{Cell, RowKey, Table};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Format, Value};
 
-use super::reader::{BAD_SUBJECT, NO_ROW, NOWHERE, Source, heading, indented, labels_of, refused, shown, text_of, text_of_tip, why};
-use crate::missing::DASH;
+use super::reader::{BAD_SUBJECT, NO_ROW, NOWHERE, Source, heading, indented, labels_of, refused, shown, text_of, text_of_tip, unread};
+use crate::missing::BLANK_VALUE;
 
 pub const FACTION: &str = native_wars::faction_timeline::DETAIL;
 
@@ -31,46 +31,47 @@ pub const COMPLETED: &str = "Completed Goals";
 pub const MANIFEST_LABEL: &str = "Manifest";
 pub const RESOURCES: &str = "Pooled Resources";
 pub const NONE_POOLED: &str = "None";
-pub const NO_MANIFEST: &str = "None";
 pub const LOGO_LABEL: &str = "Logo";
 pub const WAR: &str = "War";
 pub const SIDE: &str = "Side";
 pub const ONGOING: &str = "Ongoing";
 pub const ENDED: &str = "Ended";
 pub const AS_OF: &str = "As of";
-pub const JOINED: &str = "Joined";
 pub const LEFT: &str = "Left";
 pub const CAPITULATED: &str = "Capitulated";
 pub const MONTH: &str = "Month";
 pub const TOTAL: &str = "Total";
 
 const NO_RUNS: &str = "no membership of this faction is recorded up to this hour";
+const FOUNDED_BEFORE: &str = "it was founded before the recording began, on a date the game does not keep";
+const UNSEEN: &str = "the recording does not show when this faction ended";
 const NO_MANIFEST_ROW: &str = "no manifest of this faction is recorded at this hour";
-const BEFORE: &str = "it began before the recorded hours";
-const UNSEEN: &str = "it ended inside a recording gap";
 
 fn date(hour: i32) -> TipValue {
     TipValue::Text(format_date_time(hour))
 }
 
 fn begun(run: &Run) -> TipValue {
-    if run.held_before { TipValue::NotRecorded(why(BEFORE)) } else { date(run.start) }
+    if run.held_before { TipValue::NotRecorded } else { date(run.start) }
 }
 
 fn ended(run: &Run) -> TipValue {
     match run.end {
-        Some(_) if run.unseen => TipValue::NotRecorded(why(UNSEEN)),
+        Some(_) if run.unseen => TipValue::NotRecorded,
         Some(end) => date(end),
-        None => TipValue::NotApplicable(why(ONGOING)),
+        None => TipValue::NotApplicable,
     }
 }
 
 fn span_text(first: &Run, last: &Run) -> String {
-    let (from, missing) = begun(first).printed();
-    match last.end {
-        None if missing => format!("{JOINED} · {from}"),
-        None => format!("Since {from}"),
-        Some(_) => format!("{from} – {}", ended(last).printed().0),
+    let (from, _) = begun(first).printed();
+    let until = last.end.map(|_| ended(last).printed().0).unwrap_or_default();
+    match (from.is_empty(), until.is_empty(), last.end.is_some()) {
+        (false, true, false) => format!("Since {from}"),
+        (false, true, true) => format!("From {from}"),
+        (false, false, _) => format!("{from} \u{2013} {until}"),
+        (true, false, _) => format!("Until {until}"),
+        _ => String::new(),
     }
 }
 
@@ -116,20 +117,23 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
     let runs = source.spans(&native_wars::faction_history::FACTION_HISTORY, hour).map(|runs| runs.into_iter().filter(|run| run.lane == id).collect::<Vec<Run>>());
 
     let title = match &names {
-        Ok(state) => state.table.position(&RowKey::new(subject)).and_then(|row| cell_of(&state.table, row, dataset::NAME.key)).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None))),
-        Err(_) => DASH.to_owned(),
+        Ok(state) => state.table.position(&RowKey::new(subject)).and_then(|row| cell_of(&state.table, row, dataset::NAME.key)).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None))),
+        Err(_) => BLANK_VALUE.to_owned(),
     };
     let mut rows = Vec::new();
     match &runs {
-        Err(why_not) => rows.push(TipRow::new(STATUS, TipValue::NotRecorded(why(why_not)))),
-        Ok(runs) if runs.is_empty() => rows.push(TipRow::new(STATUS, TipValue::NotRecorded(why(NO_RUNS)))),
+        Err(why_not) => rows.push(unread(STATUS, &why_not)),
+        Ok(runs) if runs.is_empty() => rows.push(unread(STATUS, NO_RUNS)),
         Ok(runs) => {
             let active = runs.iter().any(|run| run.end.is_none());
             rows.push(TipRow::new(STATUS, TipValue::Text(if active { ACTIVE } else { DISSOLVED }.to_owned())));
             if let Some(first) = runs.iter().min_by_key(|run| (run.start, !run.held_before)) {
-                rows.push(TipRow::new(FOUNDED, begun(first)));
+                rows.push(if first.held_before { unread(FOUNDED, FOUNDED_BEFORE) } else { TipRow::new(FOUNDED, begun(first)) });
             }
             if !active && let Some(last) = runs.iter().max_by_key(|run| run.end) {
+                if last.unseen {
+                    crate::missing::met(DISSOLVED, UNSEEN, last.end);
+                }
                 rows.push(TipRow::new(DISSOLVED, ended(last)));
             }
             let leader = runs.iter().filter(|run| run.id == 1).max_by_key(|run| (run.end.is_none(), run.end, run.start));
@@ -138,7 +142,7 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                     let row = named(&labels, run.key);
                     TipRow::new(LEADER, TipValue::Text(row.label)).art(row.art)
                 }
-                None => TipRow::new(LEADER, TipValue::NotRecorded(why(NO_RUNS))),
+                None => unread(LEADER, NO_RUNS),
             });
             let mut members: BTreeMap<u64, Vec<&Run>> = BTreeMap::new();
             for run in runs {
@@ -168,18 +172,18 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| row.key.as_str().starts_with(&prefix))
-                .map(|(at, _)| (whole(cell_of(&state.table, at, SINCE.key)).unwrap_or(i64::MIN), cell_of(&state.table, at, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)))))
+                .map(|(at, _)| (whole(cell_of(&state.table, at, SINCE.key)).unwrap_or(i64::MIN), cell_of(&state.table, at, dataset::NAME.key).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)))))
                 .collect();
             runs.sort();
             if !runs.is_empty() {
                 rows.push(heading(NAMES));
                 for (since, name) in runs {
-                    let since = i32::try_from(since).map_or_else(|_| TipValue::NotRecorded(why(BEFORE)), date);
+                    let since = i32::try_from(since).map_or_else(|_| TipValue::NotRecorded, date);
                     rows.push(indented(TipRow::new(name, since)));
                 }
             }
         }
-        Err(why_not) => rows.push(TipRow::new(NAMES, TipValue::NotRecorded(why(why_not)))),
+        Err(why_not) => rows.push(unread(NAMES, &why_not)),
     }
 
     match &goals {
@@ -188,14 +192,14 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
             let ours: Vec<usize> = (0..table.len()).filter(|&row| text_at(table, row, OF_FACTION.key).as_deref() == Some(subject)).collect();
             let mut terms: BTreeMap<String, Vec<TipRow>> = BTreeMap::new();
             for &row in ours.iter().filter(|&&row| table.rows()[row].key.as_str().contains("/held#")) {
-                let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
+                let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
                 let progress = cell_of(table, row, PROGRESS.key).filter(|cell| cell.value().and_then(Value::measured).is_some());
                 let value = match progress {
                     Some(cell) => shown(cell, &table.columns()[table.column(PROGRESS.key).unwrap_or(0)].format, PROGRESS.unit),
-                    None => cell_of(table, row, STATE.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &Format::Integer, None)),
+                    None => cell_of(table, row, STATE.key).map_or_else(|| TipValue::NotRecorded, |cell| shown(cell, &Format::Integer, None)),
                 };
                 let art = cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned();
-                let term = text_at(table, row, TERM.key).unwrap_or_else(|| format!("{} · {}", TERM.label, widget_data::tooltip::State::NotRecorded.words()));
+                let term = text_at(table, row, TERM.key).unwrap_or_default();
                 terms.entry(term).or_default().push(indented(TipRow::new(name, value).art(art)));
             }
             rows.push(heading(GOALS));
@@ -206,15 +210,14 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
             let completed = ours.iter().filter(|&&row| table.rows()[row].key.as_str().contains("/completed#")).count();
             rows.push(TipRow::new(COMPLETED, TipValue::Figure(completed.to_string())));
         }
-        Err(why_not) => rows.push(TipRow::new(GOALS, TipValue::NotRecorded(why(why_not)))),
+        Err(why_not) => rows.push(unread(GOALS, &why_not)),
     }
     rows.push(match &goals {
         Ok(state) => match state.table.position(&RowKey::new(format!("{subject}/manifest"))).and_then(|row| cell_of(&state.table, row, dataset::NAME.key).map(|cell| (row, cell))) {
-            Some((_, Cell::Text(widget_data::TextValue::NotApplicable(_)))) => TipRow::new(MANIFEST_LABEL, TipValue::Text(NO_MANIFEST.to_owned())),
             Some((row, cell)) => TipRow::new(MANIFEST_LABEL, shown(cell, &Format::Integer, None)).art(cell_of(&state.table, row, dataset::ART.key).and_then(Cell::art).cloned()),
-            None => TipRow::new(MANIFEST_LABEL, TipValue::NotRecorded(why(NO_MANIFEST_ROW))),
+            None => unread(MANIFEST_LABEL, NO_MANIFEST_ROW),
         },
-        Err(why_not) => TipRow::new(MANIFEST_LABEL, TipValue::NotRecorded(why(why_not))),
+        Err(why_not) => unread(MANIFEST_LABEL, &why_not),
     });
 
     match &pools {
@@ -224,19 +227,19 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
             let held: Vec<usize> = (0..table.len()).filter(|&row| text_at(table, row, OF_FACTION.key).as_deref() == Some(subject) && text_at(table, row, POOL.key).as_deref() == Some(RESOURCE_POOL)).collect();
             let amount_format = table.column(AMOUNT.key).map_or(Format::Integer, |at| table.columns()[at].format.clone());
             match status {
-                Some(row) => rows.push(TipRow::new(RESOURCES, cell_of(table, row, AMOUNT.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &amount_format, None)))),
+                Some(row) => rows.push(TipRow::new(RESOURCES, cell_of(table, row, AMOUNT.key).map_or_else(|| TipValue::NotRecorded, |cell| shown(cell, &amount_format, None)))),
                 None if held.is_empty() => rows.push(TipRow::new(RESOURCES, TipValue::Text(NONE_POOLED.to_owned()))),
                 None => {
                     rows.push(heading(RESOURCES));
                     for row in held {
-                        let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
-                        let value = cell_of(table, row, AMOUNT.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &amount_format, None));
+                        let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
+                        let value = cell_of(table, row, AMOUNT.key).map_or_else(|| TipValue::NotRecorded, |cell| shown(cell, &amount_format, None));
                         rows.push(indented(TipRow::new(name, value).art(cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned())));
                     }
                 }
             }
         }
-        Err(why_not) => rows.push(TipRow::new(RESOURCES, TipValue::NotRecorded(why(why_not)))),
+        Err(why_not) => rows.push(unread(RESOURCES, &why_not)),
     }
     rows.push(refused(LOGO_LABEL, LOGO));
     Ok(Tooltip::new(title, Some(hour), rows, NOWHERE))

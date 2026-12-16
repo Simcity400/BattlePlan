@@ -1,6 +1,6 @@
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::reason;
-use dataset::{COMPOSITION, State};
+use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_data::model::{Cell, Table, Valid};
@@ -24,7 +24,6 @@ struct TableSpec {
     show_lost_at_cap: bool,
     choose: &'static str,
     none: &'static str,
-    spent: &'static str,
     decimals: u8,
 }
 
@@ -33,7 +32,6 @@ const POLITICAL_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: false,
     choose: "Choose a country to see its political power spending.",
     none: "The recording holds no political power spending for",
-    spent: "political power",
     decimals: 0,
 };
 
@@ -42,7 +40,6 @@ const COMMAND_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: true,
     choose: "Choose a country to see its command power spending.",
     none: "The recording holds no command power spending for",
-    spent: "command power",
     decimals: 1,
 };
 
@@ -77,9 +74,8 @@ fn format_points(value: &Value, unit: &str) -> Option<String> {
 
 fn summary(whole: &Value, gained: Option<&Value>, lost_at_cap: Option<&Value>, spec: TableSpec) -> String {
     let mut parts = Vec::new();
-    match format_points(whole, spec.unit) {
-        Some(text) => parts.push(format!("{text} spent")),
-        None => parts.push("Not recorded spent".to_owned()),
+    if let Some(text) = format_points(whole, spec.unit) {
+        parts.push(format!("{text} spent"));
     }
     if let Some(g) = gained
         && let Some(text) = format_points(g, spec.unit)
@@ -141,22 +137,20 @@ fn withheld(population: &Population) -> Option<String> {
     match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
         (None, 0) => None,
-        (None, 1) => Some("1 country's power spending is not placed.".to_owned()),
-        (None, n) => Some(format!("{n} countries' power spending is not placed.")),
+        (None, n) => Some(format!("{} power spending is not placed.", widget_data::format::counted(n, "country's", "countries'"))),
     }
 }
 
-fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+fn project(spec: TableSpec, options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| NOT_PARTS.to_owned());
-    let (owner_col, part_col, parent_col, name_col, value_col, comp_col, last_col) = (
+    let (owner_col, part_col, parent_col, name_col, value_col, last_col) = (
         column(OWNER.key).map_err(views::not_recorded)?,
         column(PART.key).map_err(views::not_recorded)?,
         column(PARENT.key).map_err(views::not_recorded)?,
         column(NAME.key).map_err(views::not_recorded)?,
         column(VALUE).map_err(views::not_recorded)?,
-        column(COMPOSITION.key).map_err(views::not_recorded)?,
         column(LAST.key).map_err(views::not_recorded)?,
     );
     let paint_col = t.column(PAINT.key);
@@ -208,8 +202,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         who
     };
     let val_of = |i: usize| t.cell(i, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Spending was not recorded")));
-    let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DATE_NOT_RECORDED)));
-    let note_of = |i: usize| text(t, i, comp_col).filter(|s| !s.is_empty());
+    let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::label(DATE_NOT_RECORDED)));
 
     let tops: Vec<(usize, &str)> = rows
         .iter()
@@ -227,12 +220,11 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
             Value::NotApplicable(why) | Value::Pending(why) => {
                 b.unavailable(why.as_str());
             }
-            Value::Partial { reason: why, .. } => {
-                b.empty("No Spending Recorded", Some(why.as_str()));
+            Value::Partial { .. } => {
+                b.empty("No Spending Recorded");
             }
             Value::Zero | Value::Known(_) => {
-                let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has spent no {} yet", spec.spent));
-                b.empty("Nothing Spent Yet", why.as_deref());
+                b.empty("Nothing Spent Yet");
             }
         }
         return b.build().map_err(views::not_built);
@@ -253,10 +245,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     for &(i, key) in &tops {
         let spent = val_of(i);
         let share = share_of(&spent, &whole_val);
-        let row = b.row(key).who(item_col, who_of(i)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(i));
-        if let Some(note) = note_of(i) {
-            row.tip_note(note);
-        }
+        b.row(key).who(item_col, who_of(i)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(i));
         let mut splits = vec![(key, key.to_owned())];
         while let Some((part, row_key)) = splits.pop() {
             for &c in rows.iter().filter(|&&c| text(t, c, parent_col) == Some(part)) {
@@ -264,10 +253,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 let child_key = format!("{row_key}/{child_part}");
                 let spent = val_of(c);
                 let share = share_of(&spent, &whole_val);
-                let child = b.row(&child_key).parent(&row_key).who(item_col, who_of(c)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(c));
-                if let Some(note) = note_of(c) {
-                    child.tip_note(note);
-                }
+                b.row(&child_key).parent(&row_key).who(item_col, who_of(c)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(c));
                 splits.push((child_part, child_key));
             }
         }

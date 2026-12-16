@@ -2,17 +2,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, BLANK_VALUE};
 use crate::value::{Reason, TextValue, Value};
 
-pub const NOT_APPLICABLE_LABEL: &str = "None";
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
-pub const NOT_APPLICABLE_SPOKEN: &str = NOT_APPLICABLE_LABEL;
-pub const AT_LEAST: &str = "At least";
+pub const AT_LEAST: &str = "+";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
 pub const MAX_DISPLAY_DECIMALS: u8 = 2;
+pub const PERCENT_SIGN: &str = "%";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FormatError {
@@ -107,6 +106,29 @@ pub enum Format {
     Number(NumberFormat),
 }
 
+pub const PERCENT_POINTS: f64 = 100.0;
+const RATIO_PADDED_BELOW: i128 = 1_000;
+
+impl Format {
+    pub fn full(&self) -> Option<Fixed> {
+        match self {
+            Format::Share => Some(Fixed::integer(1)),
+            Format::Progress | Format::RecordedPercent(_) | Format::WholePercent | Format::Percent2 => Some(Fixed::integer(100)),
+            Format::Number(n) if n.percent == Percent::Fraction => Some(Fixed::integer(1)),
+            Format::Number(n) if n.percent == Percent::Points => Some(Fixed::integer(100)),
+            _ => None,
+        }
+    }
+
+    pub fn is_percent(&self) -> bool {
+        match self {
+            Format::Percent2 | Format::Progress | Format::RecordedPercent(_) | Format::Share | Format::WholePercent => true,
+            Format::Number(number) => number.percent != Percent::No,
+            Format::Integer | Format::Decimal1 | Format::Amount | Format::Width | Format::ClockSeconds | Format::Date => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FormatOptions<'a> {
     pub figure: Option<&'a str>,
@@ -150,8 +172,6 @@ pub struct Formatted {
     pub unabbreviated: String,
     pub exact: String,
     pub spoken: String,
-    pub reason: Option<Reason>,
-    pub at_least: bool,
 }
 
 impl Formatted {
@@ -238,7 +258,7 @@ impl Decimal {
     }
 }
 
-fn group(digits: &str) -> String {
+fn group_digits(digits: &str) -> String {
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, c) in digits.chars().enumerate() {
         if at > 0 && (digits.len() - at) % 3 == 0 {
@@ -247,6 +267,56 @@ fn group(digits: &str) -> String {
         out.push(c);
     }
     out
+}
+
+pub fn grouped(n: impl Into<u128>) -> String {
+    group_digits(&n.into().to_string())
+}
+
+pub fn grouped_signed(n: impl Into<i128>) -> String {
+    let n = n.into();
+    let digits = grouped(n.unsigned_abs());
+    if n < 0 { format!("{MINUS}{digits}") } else { digits }
+}
+
+fn figure_key(text: &str) -> Option<String> {
+    let text = text.trim();
+    let digits = text.strip_prefix(['+', '-', MINUS]).unwrap_or(text);
+    let sign = &text[..text.len() - digits.len()];
+    let number = digits.find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.')).map_or(digits, |end| &digits[..end]);
+    let unit = &digits[number.len()..];
+    if !number.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let plain: String = number.chars().filter(|c| *c != ',').collect();
+    let plain = if plain.contains('.') { plain.trim_end_matches('0').trim_end_matches('.') } else { &plain };
+    Some(format!("{sign}{plain}{unit}"))
+}
+
+pub fn same_figure(a: &str, b: &str) -> bool {
+    a == b || figure_key(a).is_some_and(|key| Some(key) == figure_key(b))
+}
+
+pub const POINTS: &str = "pp";
+
+pub fn format_points(value: Fixed, format: &Format) -> Result<String, FormatError> {
+    let shown = format_shown(value, format)?;
+    Ok(match shown.strip_suffix(PERCENT_SIGN) {
+        Some(points) => format!("{points} {POINTS}"),
+        None => shown,
+    })
+}
+
+pub fn percent_text(number: impl fmt::Display) -> String {
+    format!("{number}{PERCENT_SIGN}")
+}
+
+pub fn plural<'a, N: PartialEq + From<u8>>(n: N, one: &'a str, many: &'a str) -> &'a str {
+    if n == N::from(1) { one } else { many }
+}
+
+pub fn counted<N: Copy + PartialEq + From<u8> + fmt::Display>(n: N, one: &str, many: &str) -> String {
+    format!("{n} {}", plural(n, one, many))
 }
 
 fn smallest_step(decimals: usize) -> String {
@@ -265,7 +335,7 @@ struct Style<'a> {
 }
 
 fn render(cut: Cut, style: Style<'_>) -> String {
-    let pct = if style.percent { "%" } else { "" };
+    let pct = if style.percent { PERCENT_SIGN } else { "" };
     let suffix = style.suffix;
     if cut.zero {
         return format!("0{pct}{suffix}");
@@ -282,7 +352,7 @@ fn render(cut: Cut, style: Style<'_>) -> String {
     }
     let fraction = cut.fraction.trim_end_matches('0');
     let point = if fraction.is_empty() { "" } else { "." };
-    format!("{sign}{}{point}{fraction}{pct}{suffix}", group(&cut.whole))
+    format!("{sign}{}{point}{fraction}{pct}{suffix}", group_digits(&cut.whole))
 }
 
 fn plain(decimal: &Decimal, requested: u8) -> String {
@@ -373,6 +443,38 @@ pub fn format_rational(
     ))
 }
 
+pub fn format_ratio_padded(numerator: i128, denominator: i128, decimals: u8) -> Result<String, FormatError> {
+    let text = format_rational_nearest(numerator, denominator, RationalOptions { max_decimals: decimals, ..RationalOptions::default() })?;
+    if text.starts_with('<') || numerator >= denominator.saturating_mul(RATIO_PADDED_BELOW) {
+        return Ok(text);
+    }
+    Ok(padded(text, decimals))
+}
+
+fn fraction_digits(text: &str) -> usize {
+    text.rsplit_once('.').map_or(0, |(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count())
+}
+
+fn padded(text: String, decimals: u8) -> String {
+    let held = fraction_digits(&text);
+    match usize::from(decimals).saturating_sub(held) {
+        0 => text,
+        more => format!("{text}{}{}", if held == 0 { "." } else { "" }, "0".repeat(more)),
+    }
+}
+
+pub fn format_padded(value: Fixed, decimals: u8) -> Result<String, FormatError> {
+    format_shown(value, &Format::Number(NumberFormat::new(decimals))).map(|text| padded(text, decimals))
+}
+
+pub fn shown_decimals(value: Fixed, format: &Format) -> Option<usize> {
+    format_shown(value, format).ok().map(|text| fraction_digits(&text))
+}
+
+pub fn shared_decimals(value: Fixed, format: &Format, shared: &Shared) -> Option<usize> {
+    format_shared(value, format, shared).ok().map(|text| fraction_digits(&text))
+}
+
 pub fn format_rational_nearest(numerator: i128, denominator: i128, options: RationalOptions<'_>) -> Result<String, FormatError> {
     if denominator <= 0 {
         return Err(FormatError::NonPositiveDenominator);
@@ -414,7 +516,7 @@ pub fn format_exact_rational(
         } else {
             String::new()
         };
-        let pct = if percent { "%" } else { "" };
+        let pct = if percent { PERCENT_SIGN } else { "" };
         return Ok(format!(
             "{sign}{}/{denominator}{pct}{}",
             raw.unsigned_abs(),
@@ -441,10 +543,10 @@ pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, 
         return Err(FormatError::ShareOutOfRange);
     }
     if numerator == 0 {
-        return Ok("0%".to_owned());
+        return Ok(percent_text(0));
     }
     if numerator == denominator {
-        return Ok("100%".to_owned());
+        return Ok(percent_text(100));
     }
     let hundred = numerator.checked_mul(100).ok_or(FormatError::Overflow)?;
     let doubled = hundred.checked_mul(2).and_then(|h| h.checked_add(denominator)).ok_or(FormatError::Overflow)?;
@@ -452,16 +554,35 @@ pub fn format_share_ratio(numerator: i128, denominator: i128) -> Result<String, 
     Ok(whole_share(hundred < denominator, doubled / doubled_whole))
 }
 
-fn whole_share(below_one: bool, rounded: i128) -> String {
-    match rounded {
-        _ if below_one => SHARE_BELOW_ONE.to_owned(),
-        100.. => SHARE_ABOVE_99.to_owned(),
-        n => format!("{n}%"),
+pub fn prints_whole_share(numerator: i128, denominator: i128) -> bool {
+    match (numerator.checked_mul(100), denominator.checked_mul(2)) {
+        _ if numerator == 0 || numerator == denominator => true,
+        (Some(hundred), Some(doubled_whole)) if denominator > 0 && hundred >= denominator => hundred.checked_mul(2).and_then(|h| h.checked_add(denominator)).is_some_and(|doubled| doubled / doubled_whole < 100),
+        _ => false,
     }
 }
 
-pub const SHARE_BELOW_ONE: &str = "<1%";
-pub const SHARE_ABOVE_99: &str = ">99%";
+pub fn whole_percents(fractions: &[f64]) -> Option<Vec<u32>> {
+    let raw: Vec<f64> = fractions.iter().map(|f| f * 100.0).collect();
+    if (raw.iter().sum::<f64>() - 100.0).abs() > 1e-6 {
+        return None;
+    }
+    let mut said: Vec<u32> = raw.iter().map(|r| r.floor() as u32).collect();
+    let mut by_remainder: Vec<usize> = (0..raw.len()).collect();
+    by_remainder.sort_by(|&a, &b| (raw[b] - raw[b].floor()).total_cmp(&(raw[a] - raw[a].floor())).then(a.cmp(&b)));
+    for &k in by_remainder.iter().take(100usize.saturating_sub(said.iter().sum::<u32>() as usize)) {
+        said[k] += 1;
+    }
+    Some(said)
+}
+
+fn whole_share(below_one: bool, rounded: i128) -> String {
+    match rounded {
+        _ if below_one => format!("<{}", percent_text(1)),
+        100.. => format!(">{}", percent_text(99)),
+        n => percent_text(n),
+    }
+}
 
 const COMPACT_TIERS: [(i32, usize, char); 4] =
     [(12, 13, 'T'), (9, 10, 'B'), (6, 7, 'M'), (3, 4, 'K')];
@@ -570,16 +691,16 @@ pub fn format_share(share: Fixed) -> Result<String, FormatError> {
 pub fn format_part_share(share: f64) -> String {
     let pct = share * 100.0;
     if pct.is_nan() || pct <= 0.0 {
-        "0%".to_owned()
+        percent_text(0)
     } else if pct >= 99.995 {
-        "100%".to_owned()
+        percent_text(100)
     } else {
         whole_share(pct < 1.0, pct.round() as i128)
     }
 }
 
 pub fn format_whole_percent(fraction: f64) -> String {
-    format!("{:.0}%", (fraction * 100.0).clamp(0.0, 999.0))
+    percent_text(format_args!("{:.0}", (fraction * 100.0).clamp(0.0, 999.0)))
 }
 
 pub fn format_progress(fraction: Fixed) -> String {
@@ -588,9 +709,9 @@ pub fn format_progress(fraction: Fixed) -> String {
 
 fn progress_points(points: &Decimal) -> String {
     if points.negative || points.digits == "0" {
-        return "0%".to_owned();
+        return percent_text(0);
     }
-    format!("{}%", points.cut(0).whole)
+    percent_text(points.cut(0).whole)
 }
 
 pub fn format_recorded_percent(value: Fixed, decimals: u8, signed: bool) -> String {
@@ -627,9 +748,9 @@ fn shown_to(value: Fixed, format: &Format, limit: u8) -> Result<String, FormatEr
         Format::Percent2 => percent_cut(&decimal, MAX_DISPLAY_DECIMALS, false),
         Format::WholePercent => {
             if value.is_negative() || value.is_zero() {
-                "0%".to_owned()
+                percent_text(0)
             } else if value >= Fixed::integer(100) {
-                "100%".to_owned()
+                percent_text(100)
             } else {
                 percent_cut(&decimal, 0, false)
             }
@@ -789,13 +910,13 @@ fn at_decimals(value: Fixed, format: &Format, decimals: usize) -> Option<String>
         _ => return None,
     };
     let cut = decimal_of(value, format).cut(decimals);
-    let pct = if percent { "%" } else { "" };
+    let pct = if percent { PERCENT_SIGN } else { "" };
     if !cut.zero && cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
         return Some(render(cut, Style { decimals, signed, percent, suffix: &suffix }));
     }
     let sign = if cut.negative && !cut.zero { MINUS.to_string() } else if signed && !cut.zero { "+".to_owned() } else { String::new() };
     let point = if decimals == 0 { "" } else { "." };
-    Some(format!("{sign}{}{point}{:0<decimals$}{pct}{suffix}", group(&cut.whole), cut.fraction))
+    Some(format!("{sign}{}{point}{:0<decimals$}{pct}{suffix}", group_digits(&cut.whole), cut.fraction))
 }
 
 fn tier_of(digits: usize) -> Option<usize> {
@@ -835,7 +956,7 @@ fn tiered(value: Fixed, format: &Format, (exp, letter): (i32, char), decimals: u
     }
     let sign = if cut.negative { MINUS.to_string() } else if signed { "+".to_owned() } else { String::new() };
     let point = if decimals == 0 { "" } else { "." };
-    format!("{sign}{}{point}{:0<decimals$}{suffix}", group(&cut.whole), cut.fraction)
+    format!("{sign}{}{point}{:0<decimals$}{suffix}", group_digits(&cut.whole), cut.fraction)
 }
 
 pub fn shared_form(format: &Format, compact: bool) -> Shared {
@@ -886,29 +1007,27 @@ fn met(reason: &Reason, options: &FormatOptions<'_>) {
     }
 }
 
-fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted {
+fn missing(look: Look, drawn: &str, spoken: &str) -> Formatted {
     Formatted {
         look,
         drawn: drawn.to_owned(),
         unabbreviated: drawn.to_owned(),
         exact: drawn.to_owned(),
         spoken: spoken.to_owned(),
-        reason: Some(reason.clone()),
-        at_least: false,
     }
 }
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, DASH, NOT_RECORDED, reason)
+    missing(Look::NotRecorded, BLANK_VALUE, BLANK_VALUE)
 }
 
-fn not_applicable(reason: &Reason) -> Formatted {
-    missing(Look::NotApplicable, NOT_APPLICABLE_LABEL, NOT_APPLICABLE_SPOKEN, reason)
+fn not_applicable(_: &Reason) -> Formatted {
+    missing(Look::NotApplicable, BLANK_VALUE, BLANK_VALUE)
 }
 
-fn pending(reason: &Reason) -> Formatted {
-    missing(Look::Pending, BUSY, PENDING_SPOKEN, reason)
+fn pending() -> Formatted {
+    missing(Look::Pending, BUSY, PENDING_SPOKEN)
 }
 
 fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, partial: Option<(&Reason, &FormatOptions<'_>)>) -> Formatted {
@@ -921,8 +1040,6 @@ fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, p
         unabbreviated,
         spoken: exact.clone(),
         exact,
-        reason: partial.map(|(reason, _)| reason.clone()),
-        at_least: false,
     }
 }
 
@@ -950,14 +1067,27 @@ pub fn format_value(
             let text = format_shown(Fixed::ZERO, format)?;
             figure(Look::Zero, (text.clone(), text.clone()), text, None)
         }
-        Value::Partial { value, reason, bound } => Formatted {
-            at_least: *bound == crate::Bound::AtLeast && !matches!(format, Format::Date),
-            ..figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)))
-        },
+        Value::Partial { value, reason, bound } => {
+            let formatted = figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)));
+            match bound {
+                crate::Bound::AtLeast if !matches!(format, Format::Date) => at_least(formatted),
+                _ => formatted,
+            }
+        }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
-        Value::Pending(reason) => pending(reason),
+        Value::Pending(_) => pending(),
     })
+}
+
+fn at_least(formatted: Formatted) -> Formatted {
+    Formatted {
+        drawn: format!("{}{AT_LEAST}", formatted.drawn),
+        unabbreviated: format!("{}{AT_LEAST}", formatted.unabbreviated),
+        exact: format!("{}{AT_LEAST}", formatted.exact),
+        spoken: format!("{} or more", formatted.spoken),
+        ..formatted
+    }
 }
 
 fn said_share(formatted: Formatted) -> Formatted {
@@ -987,14 +1117,14 @@ pub fn format_share_value(
             let (drawn, exact) = texts(known.get())?;
             said_share(figure(Look::Figure, (drawn.clone(), drawn), exact, None))
         }
-        Value::Zero => figure(Look::Zero, ("0%".to_owned(), "0%".to_owned()), "0%".to_owned(), None),
+        Value::Zero => figure(Look::Zero, (percent_text(0), percent_text(0)), percent_text(0), None),
         Value::Partial { value, reason, .. } => {
             let (drawn, exact) = texts(*value)?;
             said_share(figure(Look::Figure, (drawn.clone(), drawn), exact, Some((reason, options))))
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
-        Value::Pending(reason) => pending(reason),
+        Value::Pending(_) => pending(),
     })
 }
 
@@ -1014,13 +1144,13 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
         ),
         TextValue::NotRecorded(reason) => not_recorded(reason, options),
         TextValue::NotApplicable(reason) => not_applicable(reason),
-        TextValue::Pending(reason) => pending(reason),
+        TextValue::Pending(_) => pending(),
     }
 }
 
 pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason, at_least: false },
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned() },
         _ => name,
     }
 }
@@ -1039,17 +1169,17 @@ pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {
 pub fn widest_sample(format: &Format) -> String {
     match format {
         Format::WholePercent | Format::Progress | Format::Share | Format::RecordedPercent(_) => {
-            "100%".to_owned()
+            percent_text(100)
         }
         Format::Amount => "999.99".to_owned(),
         Format::Width => "99.9".to_owned(),
         Format::ClockSeconds => "99:59:59".to_owned(),
         Format::Date => crate::date::WIDEST_DAY.to_owned(),
         Format::Decimal1 => "999.9".to_owned(),
-        Format::Percent2 => "100.00%".to_owned(),
-        Format::Integer => "9,999,999".to_owned(),
-        Format::Number(number) if number.percent != Percent::No => "100.00%".to_owned(),
-        Format::Number(number) => format!("9,999,999{}", number.suffix()),
+        Format::Percent2 => percent_text("100.00"),
+        Format::Integer => grouped(9_999_999_u32),
+        Format::Number(number) if number.percent != Percent::No => percent_text("100.00"),
+        Format::Number(number) => format!("{}{}", grouped(9_999_999_u32), number.suffix()),
     }
 }
 

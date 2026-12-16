@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
@@ -33,7 +32,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 7,
+    version: 8,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded aircraft bombing totals",
@@ -41,7 +40,7 @@ pub static BOMBING_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or an aircraft bombing event without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
+    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) that name a country count for the slot that country holds, and those that name none mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or an aircraft bombing event without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused, ADR 0904), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 2] = ["dealt", "taken"];
@@ -322,11 +321,9 @@ impl BombingTotals {
     }
 
     fn active_totals(&self, holders: &Holders, slot: u32) -> Option<HolderTotals> {
-        holders.holding().ids_of_slot(slot).find_map(|id| match (self.by_holder.get(&(slot, id)), self.banked.get(&(slot, id))) {
-            (None, None) => None,
-            (Some(now), None) => Some(now.clone()),
-            (None, Some(before)) => Some(before.clone()),
-            (Some(now), Some(before)) => Some(now.merged(before)),
+        holders.holding().ids_of_slot(slot).find_map(|id| {
+            let keys = [(slot, id), (BombingTotalRow::NONE, id)];
+            keys.iter().flat_map(|key| [self.by_holder.get(key), self.banked.get(key)]).flatten().cloned().reduce(|held, next| held.merged(&next))
         })
     }
 
@@ -334,11 +331,13 @@ impl BombingTotals {
         let mut taken = false;
         let mut dealt = false;
         let mut unsupported = false;
-        for (&(slot, _), totals) in self.by_holder.iter().chain(&self.banked) {
+        for (&(slot, id), totals) in self.by_holder.iter().chain(&self.banked) {
             if slot == BombingTotalRow::NONE {
-                taken |= totals.taken_missing > 0 || totals.taken_sum != 0;
-                dealt |= totals.dealt_missing > 0 || totals.dealt_sum != 0;
                 unsupported |= totals.unsupported_rows > 0;
+                if id == BombingTotalRow::NONE {
+                    taken |= totals.taken_missing > 0 || totals.taken_sum != 0;
+                    dealt |= totals.dealt_missing > 0 || totals.dealt_sum != 0;
+                }
             }
         }
         (taken, dealt, unsupported)
@@ -409,7 +408,7 @@ impl Fold for BombingTotals {
         let mut all = table.whole || table.moved || held.renamed() || held.whole();
         self.events_read |= events.complete();
         let uncredited = !links.complete() && has_air_damage(&events);
-        if uncredited || (self.events_read && !events.complete()) {
+        if (uncredited || (self.events_read && !events.complete())) && !self.uncounted.paused_at_a_taken_up_load(at.hour) {
             all |= self.bank.miss();
             all |= self.uncounted.missed(at.hour);
         }
@@ -443,8 +442,12 @@ impl Fold for BombingTotals {
         } else {
             for &(_, raw_key) in table.deleted() {
                 let key = decode_key(raw_key);
-                if self.remove_raw(key) && key.0 != BombingTotalRow::NONE {
-                    touched.insert(key.0);
+                if self.remove_raw(key) {
+                    if key.0 != BombingTotalRow::NONE {
+                        touched.insert(key.0);
+                    } else if key.1 != BombingTotalRow::NONE {
+                        all = true;
+                    }
                 }
             }
             for (row_slot, raw_key) in table.touched() {
@@ -454,21 +457,25 @@ impl Fold for BombingTotals {
                     continue;
                 }
                 let entry = self.read_entry(&table, row_slot, kind);
-                if self.insert_raw(key, entry) && key.0 != BombingTotalRow::NONE {
-                    touched.insert(key.0);
+                if self.insert_raw(key, entry) {
+                    if key.0 != BombingTotalRow::NONE {
+                        touched.insert(key.0);
+                    } else if key.1 != BombingTotalRow::NONE {
+                        all = true;
+                    }
                 }
             }
         }
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!table.complete()).then(|| table.refused("Bombing totals are")));
         if let Some(why) = why {
             if !self.refused || at.fresh || table.moved || holders_in.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             return;
@@ -523,7 +530,7 @@ impl Fold for BombingTotals {
         (self.bank, self.banked, self.uncounted, self.events_read) = (bank, banked, uncounted, events_read);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

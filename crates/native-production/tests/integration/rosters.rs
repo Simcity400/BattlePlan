@@ -7,7 +7,7 @@ use dataset::{ART, Facts, Identities, Identity, NAME, Names, Registration, State
 use game_model::industrial_organisations::State as OrgState;
 use native_production::{design_comparison, design_stats, designs, designs_view, lines, lines_view, organisations, organisations_view};
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
+    CampaignRow, CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatEntry, VariantStatsRow, VariantUpgradeRow,
 };
 use timeline::Span;
@@ -40,7 +40,7 @@ const LINE_B: u64 = 9002;
 const LINE_ZERO_COST: u64 = 9003;
 const LINE_UNPLACED: u64 = 9004;
 
-const UNSELECTED_POLICY: u32 = 0x4c17;
+const UNSELECTED_POLICY: u32 = engine_reference_values::fixed_tokens::FixedToken::Unselected.id();
 const BASE_HOUR: i32 = 0;
 
 fn identities() -> Identities {
@@ -132,6 +132,10 @@ fn campaign() -> Campaign {
 }
 
 fn campaign_of(loaded: bool, stats: usize) -> Campaign {
+    campaign_read(loaded, stats, None)
+}
+
+fn campaign_read(loaded: bool, stats: usize, campaign_row: Option<fn(u32) -> Option<Option<i32>>>) -> Campaign {
     let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
     let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
@@ -142,6 +146,7 @@ fn campaign_of(loaded: bool, stats: usize) -> Campaign {
         LexicalTokenRow { token: 22, literal: b"zq_dockyard_guild".to_vec() },
         LexicalTokenRow { token: 23, literal: b"zq_orphan_org".to_vec() },
         LexicalTokenRow { token: 31, literal: b"zq_mass_tooling".to_vec() },
+        LexicalTokenRow { token: UNSELECTED_POLICY, literal: b"undefined".to_vec() },
     ];
     let holders_at = |hour: u32| -> Vec<TagHolderRow> {
         if hour >= 26 {
@@ -158,6 +163,11 @@ fn campaign_of(loaded: bool, stats: usize) -> Campaign {
         }
     };
     let write = |synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, run: u32| {
+        match campaign_row.map(|row| row(h)) {
+            Some(Some(start)) => snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(synthetic, TableId::Campaign, &[]),
+            None => {}
+        }
         snapshot(synthetic, TableId::TagNames, &tags);
         snapshot(synthetic, TableId::TagHolders, &holders_at(h));
         snapshot(synthetic, TableId::CountryLinks, &links_at(h));
@@ -473,12 +483,32 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
 }
 
 #[test]
+fn a_line_keeps_the_campaign_start_across_a_handover_once_its_row_is_gone_and_is_judged_again_when_it_changes() {
+    let row: fn(u32) -> Option<Option<i32>> = |h| match h {
+        0..=1 => Some(Some(game_model::calendar::HOUR_EPOCH + 24 * 10)),
+        2..=8 => None,
+        _ => Some(Some(game_model::calendar::HOUR_EPOCH)),
+    };
+    let campaign = Campaign { stretches: vec![(0, 0, 12)], span: Span::new(0, 12).unwrap(), ..campaign_read(false, 78, Some(row)) };
+    let row_b = format!("KQA#0/{LINE_B}");
+    let by_hour = states(&campaign, &lines::DATASET);
+    assert_eq!(cell(&by_hour[&8], &row_b, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(80))), "the line was first counted at the campaign's own start, read before the Campaign row was gone, so it was counted its whole life");
+    assert!(
+        matches!(cell(&by_hour[&9], &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(80) && reason.as_str().contains("Counted since")),
+        "a start that comes back after the line was first counted makes it counted only since then, at that hour, though nothing else changed: {:?}",
+        cell(&by_hour[&9], &row_b, lines::PRODUCED.key)
+    );
+    let instance = lines::DATASET.descriptor.instance(lines::DATASET.descriptor.params([]).unwrap());
+    dataset_fixtures::hands_over(&campaign, Registration::Chain(&lines::DATASET), &instance).unwrap();
+}
+
+#[test]
 fn a_production_lines_output_carries_across_a_load() {
     let by_hour = states(&campaign_of(true, 78), &lines::DATASET);
     let row_a = format!("KQA#0/{LINE_A}");
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(3));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(3));
     assert_eq!(
         cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
         &Cell::Value(Value::partial(Fixed::from(470), dataset::rows::reason(&first_hour), Bound::AtLeast)),
@@ -551,7 +581,7 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let company = model.columns().iter().position(|c| &*c.key == designs::MIO.key).expect("the design company is a column");
     let carbine_row = model.rows().position(&RowKey::from(carbine_key.as_str())).unwrap();
     assert!(matches!(model.rows().cell(carbine_row, company), widget_models::table::TableCell::Mark(_)), "a design built by a design company shows its icon");
-    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO, 1 Not Recorded"), "the foot counts the designs by a design company and names those it cannot tell");
+    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO"), "the foot counts the designs by a design company and never those it cannot tell");
 
     let all = |tag: &str| project_with(view, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))), (designs_view::SHOW_ALL.name.to_owned(), OptionValue::Toggle(true))], h2, &Beside::NONE, BASE_HOUR + 2).unwrap();
     assert!(designs_view::DEFAULT.options.iter().any(|o| o.name == designs_view::SHOW_ALL.name && o.kind == views::OptionKind::Toggle { default: false }), "Show All Equipment is a gear switch, off by default");
@@ -792,7 +822,6 @@ fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
 
 #[test]
 fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move() {
-    // 1) Finding 3: DesignStats creator link remap while holders stay fixed and another design's stats change.
     {
         let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
         let holders = [holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)];
@@ -856,7 +885,6 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         assert!(!h1.table.rows().iter().any(|r| r.key.as_str() == format!("KQA#0/{CANNON}")), "old slot 0 row for Cannon is gone");
     }
 
-    // 2) Finding 5: EquipmentDesigns & Organisations scripted organisation name updates at a new hour when inputs are quiet or another design changes.
     {
         struct YearScript;
         impl dataset::ScriptedSource for YearScript {
@@ -933,7 +961,6 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         assert_eq!(cell(&stepped_orgs[&1], &format!("KQA#0/{FOUNDRY}"), NAME.key), &Cell::Text(TextValue::Known(Text::new("Foundry 1937").unwrap())), "scripted org name on organisations updates on quiet hour 1");
     }
 
-    // 3) Finding 6: Seeking back before expiry restores a policy cooldown on Organisations.
     {
         let day2 = 48;
         let day3 = 72;
@@ -966,7 +993,6 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         let at_day3 = fold.state();
         assert!(matches!(cell(&at_day3, &format!("KQA#0/{FOUNDRY}"), organisations::COOLDOWN.key), Cell::Value(Value::NotApplicable(_))), "expired on day 3");
 
-        // Prepare a quiet, non-fresh hour at day2 (as Followed::step produces when seeking backward).
         let mut cursor2 = rec.cursor(0, organisations::DATASET.inputs);
         let _ = cursor2.at(day2 - 1, true);
         fold.hour(&cursor2.at(day2, false));

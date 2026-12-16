@@ -4,15 +4,13 @@ use crate::{
     rows::{TableId, tables},
 };
 use engine_executable::modifier_keys as keys;
-use engine_native_parts::cbuilding_database;
-use engine_native_memory::cpdx_lexer;
-use engine_research::cresearch_slot;
+pub use engine_executable::fixed_tokens::FixedToken;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Family {
     pub name: &'static str,
     pub keys: &'static [u32],
-    pub tokens: &'static [u32],
+    pub tokens: &'static [FixedToken],
     pub tables: &'static [TableId],
 }
 
@@ -88,7 +86,7 @@ pub const AIR_MAP: Family = Family {
 pub const RAILWAY_SPEED: Family = Family {
     name: "railway gun speed",
     keys: &[],
-    tokens: &[engine_railways::railway_gun_speed::MAXIMUM_SPEED_TOKEN],
+    tokens: &[FixedToken::MaximumSpeed],
     tables: &[],
 };
 
@@ -412,7 +410,7 @@ pub const NAVAL_MISSIONS: Family = Family {
 pub const RESEARCH_IDLE: Family = Family {
     name: "research slots",
     keys: &[],
-    tokens: &[cresearch_slot::IDLE_HANDLE],
+    tokens: &[FixedToken::IdleResearch],
     tables: &[
         TableId::ResearchSlots,
         TableId::ResearchInputs,
@@ -424,7 +422,7 @@ pub const RESEARCH_IDLE: Family = Family {
 pub const ORACLE_FIXED15: Family = Family {
     name: "save oracle fixed15 tokens",
     keys: &[],
-    tokens: &[cpdx_lexer::FIXED15_TOKEN],
+    tokens: &[FixedToken::Fixed15Formatter],
     tables: &[],
 };
 
@@ -444,10 +442,7 @@ pub const RAID_SUCCESS: Family = Family {
         keys::AIR_ACE_BONUSES_FACTOR,
         keys::ACE_EFFECTIVENESS_FACTOR,
     ],
-    tokens: &[
-        engine_native_air::raid_tooltip_operands::NUCLEAR_BOMB_TOKEN,
-        engine_native_air::raid_tooltip_operands::THERMONUCLEAR_BOMB_TOKEN,
-    ],
+    tokens: &[FixedToken::NuclearBomb, FixedToken::ThermonuclearBomb],
     tables: &[TableId::RaidTooltipOperands],
 };
 
@@ -461,7 +456,7 @@ pub const RAID_INTEL: Family = Family {
 pub const ORACLE_INFRASTRUCTURE: Family = Family {
     name: "save oracle infrastructure",
     keys: &[],
-    tokens: &[cbuilding_database::INFRASTRUCTURE_TOKEN],
+    tokens: &[FixedToken::StateInfrastructureBuilding],
     tables: &[],
 };
 
@@ -478,6 +473,13 @@ pub const PRODUCTION_MODIFIERS: Family = Family {
 pub const DESIGN_ORGANISATION_CHANGE: Family = Family {
     name: "design organisation change cost",
     keys: &[keys::MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_CHANGE_COST],
+    tokens: &[],
+    tables: &[TableId::DesignCountryModifiers],
+};
+
+pub const DIVISION_BRIGADE_HEIGHT: Family = Family {
+    name: "division brigade height",
+    keys: &[keys::DIVISION_BRIGADE_HEIGHT],
     tokens: &[],
     tables: &[TableId::DesignCountryModifiers],
 };
@@ -500,6 +502,7 @@ pub const FAMILIES: &[Family] = &[
     PRODUCTION_MODIFIERS,
     CIVILIAN_FACTORY_USE,
     DESIGN_ORGANISATION_CHANGE,
+    DIVISION_BRIGADE_HEIGHT,
     ORGANISATION_POLICY_COST,
     MOVEMENT,
     STRATEGIC_ACTION,
@@ -545,6 +548,15 @@ pub const FAMILIES: &[Family] = &[
     ORACLE_INFRASTRUCTURE,
 ];
 
+pub fn recorded_fixed(frame: &dyn DecodedSource, token: FixedToken) -> Result<u32, String> {
+    let tokens = frame.lexical().map_err(|e| e.to_string())?;
+    let at = tokens
+        .binary_search_by_key(&token.id(), |row| row.token)
+        .map_err(|_| token.unproven())?;
+    token.verify(&tokens[at].literal)?;
+    Ok(token.id())
+}
+
 pub fn validate_recording(frame: &dyn DecodedSource, family: Family) -> Result<(), String> {
     let definitions = frame
         .complete::<tables::ModifierDefinitions>()
@@ -565,16 +577,31 @@ pub fn validate_recording(frame: &dyn DecodedSource, family: Family) -> Result<(
         |token, name| {
             let tokens = tokens.as_ref().ok()?;
             let at = tokens.binary_search_by_key(&token, |row| row.token).ok()?;
-            Some(tokens[at].literal == name)
+            Some(name.matches(&tokens[at].literal))
         },
     )
+}
+
+#[derive(Clone, Copy)]
+pub enum Spelling<'a> {
+    Name(&'a [u8]),
+    Fixed(FixedToken),
+}
+
+impl Spelling<'_> {
+    pub fn matches(self, literal: &[u8]) -> bool {
+        match self {
+            Self::Name(name) => literal == name,
+            Self::Fixed(token) => token.spells(literal),
+        }
+    }
 }
 
 pub fn validate_definitions(
     family: Family,
     whole: Result<(), String>,
     token: impl Fn(u32) -> Option<u32>,
-    spells: impl Fn(u32, &[u8]) -> Option<bool>,
+    spells: impl Fn(u32, Spelling) -> Option<bool>,
 ) -> Result<(), String> {
     let validate = || -> Result<(), String> {
         if !engine_executable::executable_tables::is_initialized() {
@@ -591,10 +618,15 @@ pub fn validate_definitions(
         {
             let failure = |reason| format!("{} ({:#x}): {reason}", key.name, key.index);
             let token = token(key.index).ok_or_else(|| failure("definition row missing"))?;
-            match spells(token, key.name.as_bytes()) {
+            match spells(token, Spelling::Name(key.name.as_bytes())) {
                 None => return Err(failure("definition token missing from LexicalTokens")),
                 Some(false) => return Err(failure("definition token spells a different script name")),
                 Some(true) => {}
+            }
+        }
+        for &fixed in family.tokens {
+            if spells(fixed.id(), Spelling::Fixed(fixed)) != Some(true) {
+                return Err(fixed.mismatch().to_owned());
             }
         }
         Ok(())
@@ -632,19 +664,31 @@ mod tests {
                 keys.iter()
                     .map(|key| ModifierDefinitionRow {
                         index: key.index,
-                        token: key.index + 1,
+                        token: key.index + 0x6000,
                         ..Default::default()
                     })
                     .collect(),
             ));
         *frame.tables[TableId::LexicalTokens.index()] =
             TableView::Complete(TableRows::LexicalTokens(
-                keys.iter()
-                    .map(|key| LexicalTokenRow {
-                        token: key.index + 1,
-                        literal: key.name.as_bytes().to_vec(),
-                    })
-                    .collect(),
+                [
+                    (FixedToken::Fixed15Formatter, "long_float"),
+                    (FixedToken::IdleResearch, "empty"),
+                    (FixedToken::MaximumSpeed, "maximum_speed"),
+                    (FixedToken::StateInfrastructureBuilding, "infrastructure"),
+                    (FixedToken::NuclearBomb, "nuclear_bomb"),
+                    (FixedToken::ThermonuclearBomb, "thermonuclear_bomb"),
+                ]
+                .map(|(token, literal)| LexicalTokenRow {
+                    token: token.id(),
+                    literal: literal.as_bytes().to_vec(),
+                })
+                .into_iter()
+                .chain(keys.iter().map(|key| LexicalTokenRow {
+                    token: key.index + 0x6000,
+                    literal: key.name.as_bytes().to_vec(),
+                }))
+                .collect(),
             ));
         frame
     }
@@ -694,6 +738,19 @@ mod tests {
                 family.name
             );
         }
+        let mut renumbered = fixture();
+        let TableView::Complete(TableRows::LexicalTokens(tokens)) =
+            &mut *renumbered.tables[TableId::LexicalTokens.index()]
+        else {
+            panic!()
+        };
+        tokens
+            .iter_mut()
+            .find(|token| token.token == FixedToken::MaximumSpeed.id())
+            .unwrap()
+            .literal = b"renumbered_by_patch".to_vec();
+        let refusal = validate_recording(&renumbered, RAILWAY_SPEED).unwrap_err();
+        assert!(refusal.contains(RAILWAY_SPEED.name) && refusal.contains(FixedToken::MaximumSpeed.mismatch()));
     }
 
     #[test]
@@ -704,18 +761,18 @@ mod tests {
                 "uncovered key {key:#x}"
             );
         }
-        for token in engine_fixed_layout::fixed_layout::TOKEN_IDS {
+        for token in engine_fixed_layout::fixed_layout::TOKENS {
             assert!(
                 FAMILIES.iter().any(|family| family.tokens.contains(token)),
-                "uncovered token {token:#x}"
+                "uncovered token {token:?}"
             );
         }
         for family in FAMILIES {
             for index in family.keys {
                 assert!(keys::ALL_INDICES.contains(index));
             }
-            for id in family.tokens {
-                assert!(engine_fixed_layout::fixed_layout::TOKEN_IDS.contains(id));
+            for token in family.tokens {
+                assert!(engine_fixed_layout::fixed_layout::TOKENS.contains(token));
             }
         }
     }
@@ -744,7 +801,7 @@ mod tests {
                 };
                 tokens
                     .iter_mut()
-                    .find(|token| token.token == key + 1)
+                    .find(|token| token.token == key + 0x6000)
                     .unwrap()
                     .literal = b"renumbered_by_patch".to_vec();
                 let refusal = validate_recording(&frame, family).unwrap_err();
@@ -826,7 +883,7 @@ mod tests {
         };
         tokens
             .iter_mut()
-            .find(|token| token.token == keys::SPOTTING_CHANCE_AGAINST + 1)
+            .find(|token| token.token == keys::SPOTTING_CHANCE_AGAINST + 0x6000)
             .unwrap()
             .literal = b"renumbered_by_patch".to_vec();
         let refusal = validate_recording(&spotting_mismatch, NAVAL_MISSIONS).unwrap_err();
@@ -842,7 +899,7 @@ mod tests {
             };
             tokens
                 .iter_mut()
-                .find(|token| token.token == key + 1)
+                .find(|token| token.token == key + 0x6000)
                 .unwrap()
                 .literal = b"renumbered_by_patch".to_vec();
             let owner = FAMILIES

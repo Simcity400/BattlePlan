@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp};
-use scene_style::TypeRole;
 use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::model::RowKey;
 use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
@@ -76,9 +75,8 @@ pub enum Mark {
     Band { key: Key, rect: Rect, colour: Color, radius: f32 },
     Own(Option<Piece>),
     Area { piece: Piece, rect: Rect },
-    Said { key: Key, rect: Rect, name: String, value: String },
+    Said { key: Key, rect: Rect, name: String, value: String, amount: String },
     Outline { key: Key, rect: Rect, colour: Color, radius: f32 },
-    Partial { key: Key, rect: Rect, colour: Color },
     Toggle { key: Key, rect: Rect, name: String, id: Arc<str>, hidden: bool },
     Shown { subject: Arc<str>, fact: &'static str, shown: Seen },
 }
@@ -216,13 +214,12 @@ pub struct Ink {
     pub primary: Color,
     pub secondary: Color,
     pub tertiary: Color,
-    pub warn: Color,
 }
 
 impl Ink {
     pub fn of(cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.breakdown;
-        Ink { primary: cx.ink(st.primary_ink), secondary: cx.ink(st.secondary_ink), tertiary: cx.ink(st.tertiary_ink), warn: cx.ink(st.warn_mark) }
+        Ink { primary: cx.ink(st.primary_ink), secondary: cx.ink(st.secondary_ink), tertiary: cx.ink(st.tertiary_ink) }
     }
 }
 
@@ -310,7 +307,7 @@ impl Cx<'_, '_> {
 
     pub fn amount_in(&self, s: &Shown, compact: bool) -> facts::NameFigure {
         let f = facts::figure(&s.value, &self.model.spec.0.format, compact);
-        facts::NameFigure { drawn: if f.look.is_missing() { facts::NOT_RECORDED.to_owned() } else { f.drawn } }
+        if f.look.is_missing() { facts::NameFigure { drawn: facts::MISSING.to_owned(), spoken: facts::MISSING.to_owned() } } else { facts::NameFigure { drawn: f.drawn, spoken: f.spoken } }
     }
 
     pub fn hover(&self) -> Option<&Piece> {
@@ -414,7 +411,10 @@ fn fitting<R>(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &C
     let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
     let unhidden = (!model.spec.0.hidden.is_empty()).then(|| BreakdownModel { spec: Spec(BreakdownSpec { hidden: Vec::new(), ..model.spec.0.clone() }), ..model.clone() });
     let small = size != Size::Tiny;
-    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows: room_rows(body, cx), size, small, rules: Rules::of(&cx.styles.breakdown, cx.tokens), body, cx })
+    let rules = Rules::of(&cx.styles.breakdown, cx.tokens);
+    let rows = room_rows(body, cx);
+    let rules = if state.every { Rules { colours: rules.colours.max(rows), whole: true, ..rules } } else { rules };
+    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows, size, small, rules, body, cx })
 }
 
 fn missing_root(model: &BreakdownModel, state: &BreakdownState, tree: &Tree) -> bool {
@@ -560,16 +560,13 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
     let drilled = state.path.len() > state.root && level.depth > state.root;
     let scope = if drilled {
         None
-    } else if let Some(&i) = level.skipped.first() {
-        Some(Scope { text: level::plain_name(&model.rows, i), note: level::text_of(&model.rows, i, col::NOTE).map(str::to_owned) })
     } else {
-        spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
+        level.skipped.first().map(|&i| Scope::said(level::plain_name(&model.rows, i)))
     };
     let share = drilled.then(|| drilled_share(model, level)).flatten().map(facts::share_text);
-    Foot { scope, total: Some(total), share, part: None, dash: None }
+    Foot { scope, total: Some(total), all: None, share }
 }
 
-pub const SINCE: &str = "Since";
 
 fn drilled_share(model: &BreakdownModel, level: &Level) -> Option<f64> {
     let whole = level::amount(&model.spec.0.whole).filter(|w| *w > 0.0)?;
@@ -589,7 +586,7 @@ pub fn outside(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
         .iter()
         .map(|o| {
             let f = facts::figure(&o.value, &c.model.spec.0.format, c.compact());
-            let fig = if f.look.is_missing() { facts::NOT_RECORDED.to_owned() } else { f.drawn };
+            let fig = if f.look.is_missing() { facts::MISSING.to_owned() } else { f.drawn };
             format!("{} {fig} {}", o.name, o.unit)
         })
         .collect();
@@ -682,10 +679,8 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
         .map(|s| {
             let indent = if s.sub { st.sub_indent } else { 0.0 };
             let art = flag_of(c, s.shown).map_or(0.0, |_| st.flag_w + st.art_gap);
-            let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
-            let dot = if partial { st.dot_size + st.dot_gap } else { 0.0 };
             let font = if s.bold { st.open_name_font } else { st.name_font };
-            indent + st.swatch + st.swatch_gap + art + cx.text.width(&s.shown.name, &cx.ty(font)) + dot
+            indent + st.swatch + st.swatch_gap + art + cx.text.width(&s.shown.name, &cx.ty(font))
         })
         .fold(0.0f32, f32::max);
     let height = specs.iter().map(|s| if s.sub { st.sub_row_height } else { st.row_height }).sum();
@@ -714,7 +709,7 @@ fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<Strin
     let widest = |form: Option<&widget_core::format::Shared>| -> (Vec<String>, f32) {
         let compact = form.is_some_and(widget_core::format::Shared::compacted);
         let texts: Vec<String> = specs.iter().map(|s| match (s.shown.value.measured(), form) {
-            (Some(v), Some(form)) => widget_core::format::format_shared(v, format, form).unwrap_or_else(|_| c.amount_in(s.shown, compact).drawn),
+            (Some(v), Some(form)) if !matches!(s.shown.value, widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }) => widget_core::format::format_shared(v, format, form).unwrap_or_else(|_| c.amount_in(s.shown, compact).drawn),
             _ => c.amount_in(s.shown, compact).drawn,
         }).collect();
         let w = texts.iter().zip(specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(t, s)| cx.text.width(t, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
@@ -726,7 +721,7 @@ fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<Strin
         return full;
     }
     let (short, short_w) = widest(forms.iter().find(|f| f.compacted()));
-    if full_w <= short_w + 0.5 { full } else { short }
+    if full_w <= short_w + c.cx.styles.frame.fit_slack { full } else { short }
 }
 
 fn cue_room(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> f32 {
@@ -753,6 +748,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     };
     let cue_w = cue_room(c, &specs);
     let amounts = column_figures(c, &specs, rect.width() - share_w_of(cols, cx) - cue_w);
+    let amounts_said: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).spoken).collect();
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
     let share_x1 = rect.x1 - cue_w;
     let share_w = if cols.share { st.share_width } else { 0.0 };
@@ -813,7 +809,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             && c.size >= Size::Medium
         {
             let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
-            let text = if f.look.is_missing() { format!("{label} {}", facts::NOT_RECORDED) } else { format!("{} {label}", f.drawn) };
+            let text = if f.look.is_missing() { format!("{label} {}", facts::MISSING) } else { format!("{} {label}", f.drawn) };
             let t = cx.shape(&text, st.share_font, None);
             let ux = amount_x1 - value_w - st.units_gap - t.width;
             if ux > x + st.name_min {
@@ -821,8 +817,6 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
                 figures.push(text_mark(key("units", p), ux, 0.0, h, t, ink.tertiary));
             }
         }
-        let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
-        let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
         let flagged = flag.is_some();
         if let Some(art) = flag {
@@ -830,31 +824,24 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
             x += st.flag_w + st.art_gap;
         }
-        let name_room = (right_edge - st.value_gap - x - dot_room).max(0.0);
+        let name_room = (right_edge - st.value_gap - x).max(0.0);
         if flagged {
             flagged_names.push((s.shown.name.clone(), font, name_room));
         }
         if drawn.contains(&n) {
-            pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, partial, amount));
+            pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, amount));
         }
     }
     let names = cx.flag_set_in(flagged_names.iter().map(|(name, font, room)| (name.as_str(), *font, *room)));
     let mut rows = Vec::with_capacity(pending.len());
-    for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, partial, amount) in pending {
+    for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, amount) in pending {
         let p = &s.shown.piece;
         let t = cx.fit_name(&s.shown.name, font, name_room, flagged, names);
-        let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();
-        let name_ink = if unnamed { ink.tertiary } else if s.sub { ink.secondary } else { ink.primary };
-        let nw = t.width;
+        let name_ink = if s.sub { ink.secondary } else { ink.primary };
         marks.push(text_mark(key("name", p), x, 0.0, h, t, name_ink));
-        if partial {
-            let d = st.dot_size;
-            let dr = Rect::from_size((x + nw + st.dot_gap).round(), (f32::midpoint(h, 0.0) - f32::midpoint(d, 0.0)).round(), d, d);
-            marks.push(Mark::Partial { key: key("dot", p), rect: dr, colour: ink.warn });
-        }
         marks.extend(figures);
-        let said = [Some(amount.clone()), share_drawn(s.shown)].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        marks.push(Mark::Said { key: key("said", p), rect: Rect::new(rect.x0, 0.0, rect.x1, h), name: s.shown.full.clone(), value: said });
+        let said = [Some(amounts_said[n].clone()).filter(|_| !amount.is_empty()), share_drawn(s.shown)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        marks.push(Mark::Said { key: key("said", p), rect: Rect::new(rect.x0, 0.0, rect.x1, h), name: s.shown.full.clone(), value: said, amount: amount.clone() });
         rows.push(ListRow {
             piece: p.clone(),
             top,
@@ -883,19 +870,9 @@ pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
-    let bar = Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + st.bar_height);
-    marks.push(Mark::Hatch { key: Key::of(("breakdown", "whole missing")), rect: bar, radius: st.bar_radius });
-    let line = Rect::new(rect.x0, bar.y1 + st.bar_gap, rect.x1, bar.y1 + st.bar_gap + st.row_height);
-    let t = cx.shape(facts::NOT_RECORDED_HOUR, st.name_font, Some(rect.width()));
-    let tw = t.width;
+    let line = Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + st.row_height);
+    let t = cx.shape(facts::MISSING, st.name_font, Some(rect.width()));
     marks.push(text_mark(Key::of(("breakdown", "whole missing text")), line.x0, line.y0, line.height(), t, ink.secondary));
-    let d = cx.shape(facts::DETAILS, TypeRole::Label, None);
-    let dx = line.x0 + tw + st.value_gap;
-    if dx + d.width <= rect.x1 {
-        let dr = Rect::new(dx, line.y0, dx + d.width, line.y1);
-        marks.push(Mark::Area { piece: Piece::Whole, rect: dr });
-        marks.push(text_mark(Key::of(("breakdown", "whole missing details")), dx, line.y0, line.height(), d, ink.tertiary));
-    }
 }
 
 pub fn says_nothing_in(model: &BreakdownModel, l: &BreakdownLayout) -> bool {

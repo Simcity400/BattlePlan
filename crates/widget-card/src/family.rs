@@ -38,7 +38,7 @@ impl Family for Card {
         let scope = layout::sole_section(model, &cols).and_then(|i| match compose(&model.rows, &cols, i, &meters) {
             RowFacts::Section(s) => {
                 let title = text_of(s.title, "Title").drawn;
-                Some(widget_core::frame::Scope { text: s.count.map_or_else(|| title.clone(), |c| format!("{} {title}", text_of(c, "Count").drawn)), note: None })
+                Some(widget_core::frame::Scope::said(s.count.map_or_else(|| title.clone(), |c| format!("{} {title}", text_of(c, "Count").drawn))))
             }
             _ => None,
         });
@@ -112,26 +112,12 @@ impl Family for Card {
         CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
     }
 
+    fn says_nothing(model: &CardModel, layout: &CardLayout) -> bool {
+        crate::marks::says_nothing(model, layout)
+    }
+
     fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {
         (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
-    }
-
-    fn part_not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
-        let head = model.head.entries().filter_map(|(_, cell)| cell.value());
-        widget_core::frame::part_not_recorded(head.chain(model.rows.values()).chain(model.meters.rows.values()))
-    }
-
-    fn not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
-        use crate::model::col;
-        let keys = model.rows.columns();
-        let items = |cells: &[widget_core::model::Cell]| keys.iter().zip(cells).any(|(column, cell)| column.key.starts_with(col::ITEM) && *cell != widget_core::model::Cell::Empty);
-        let drawn = model.rows.rows().iter().flat_map(|row| {
-            let listed = items(&row.cells);
-            keys.iter().zip(row.cells.iter()).filter(move |(column, _)| ![col::DETAIL, col::TIP].contains(&&*column.key) && (&*column.key != col::NONE || !listed)).map(|(_, cell)| cell)
-        });
-        let head = model.head.entries().map(|(_, cell)| cell);
-        let meters = model.meters.rows.rows().iter().flat_map(|row| row.cells.iter());
-        dashes(head.chain(drawn).chain(meters))
     }
 
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
@@ -157,20 +143,6 @@ impl Family for Card {
     }
 }
 
-pub(crate) fn dashes<'a>(cells: impl IntoIterator<Item = &'a widget_core::model::Cell>) -> Option<std::sync::Arc<str>> {
-    let mut reasons: Vec<&widget_core::value::Reason> = Vec::new();
-    for cell in cells {
-        let reason = match cell {
-            widget_core::model::Cell::Value(widget_core::Value::NotRecorded(reason)) | widget_core::model::Cell::Text(widget_core::TextValue::NotRecorded(reason)) => reason,
-            _ => continue,
-        };
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
-        }
-    }
-    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
-}
-
 pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option<Tooltip> {
     match target {
         CardTarget::Hero(key) => {
@@ -182,7 +154,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             rows.extend(crate::facts::tip_rows(&model.tips, &crate::model::tip::hero(key)));
             let tip = Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned());
             Some(match l.head.heroes.iter().find(|h| &h.key == key) {
-                Some(h) => tip.beyond(&widget_core::tooltip::Seen::of(&h.drawn.said).at(model.hour)),
+                Some(h) => tip.beyond(&h.drawn.said.clone().at(model.hour)),
                 None => tip,
             })
         }
@@ -203,21 +175,21 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     let sub = item.sub.map(|s| text_of(s, "Detail").drawn);
                     let art = item.flag.or(item.art).cloned();
                     let row = item.look == crate::model::ItemLook::Row;
-                    let drawn = |label: &str| match label {
-                        "Date" => row && l.geo.date_w > 0.0 && !l.geo.date_short,
-                        "Place" => row && l.geo.place,
-                        "State" => row && l.geo.state_w > 0.0,
+                    let drawn = |of: Option<&widget_core::tooltip::Of>| match of.map(|of| of.field) {
+                        Some(widget_models::card::facts::FACT_DATE) => row && l.geo.date_w > 0.0 && !l.geo.date_short,
+                        Some(widget_models::card::facts::FACT_PLACE) => row && l.geo.place,
+                        Some(widget_models::card::facts::FACT_STATE) => row && l.geo.state_w > 0.0,
                         _ => false,
                     };
                     let mut rows = item.tip_rows();
-                    rows.retain(|r| !(drawn(&r.label) && matches!(r.value, TipValue::Text(_) | TipValue::Figure(_))));
+                    rows.retain(|r| !(drawn(r.of.as_ref()) && matches!(r.value, TipValue::Text(_) | TipValue::Figure(_))));
                     (text_of(item.title, "Name").drawn, rows, note, art, sub, exact)
                 }
                 RowFacts::List(list) => (list.label(), list.tip_rows(), None, None, None, None),
                 RowFacts::Meter(mut m) => {
                     m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
                     let mut rows = m.meter.tip_rows();
-                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing() || f.reason.is_some()) {
+                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing()) {
                         rows.insert(0, TipRow::of("Name", &f));
                     }
                     let title = m.meter.name.map(|n| text_of(n, "Name").drawn).or_else(|| m.gutter.map(|g| text_of(g, "Label").drawn)).unwrap_or_default();
@@ -234,7 +206,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let hour = exact.filter(|_| rows.is_empty() && sub.is_none());
             let tip = Tooltip::new(title, hour, rows, anchor).art(art).sub(sub);
             Some(match l.placed(key) {
-                Some(p) => tip.beyond(&widget_core::tooltip::Seen::of(&p.said)),
+                Some(p) => tip.beyond(&p.said),
                 None => tip,
             })
         }

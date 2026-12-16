@@ -318,8 +318,26 @@ mod tests {
         };
         export.step(open.clone());
         let first = request(&mut export, ExportEvent::Preview).start().expect("the dialog preview");
+        export.step(ExportEvent::Seek(10));
+        export.step(ExportEvent::Seek(20));
+        previews.cancel_superseded(export.state(), None);
+        assert!(!first.control.cancelled(), "continuous seeking lets a compatible dialog preview finish instead of starving it");
+        let Some(first_token) = (match export.state() {
+            Exporting::Configuring { preview, .. } => preview.rendering(),
+            _ => None,
+        }) else {
+            panic!("the compatible preview stays active")
+        };
+        let follow_up = export.step(ExportEvent::PreviewShown { token: first_token }).effects();
+        let [ExportEffect::RenderPreview { token: coalesced_token, job }] = follow_up.as_slice() else {
+            panic!("finishing a compatible render immediately schedules one coalesced render for the latest hour")
+        };
+        assert_eq!(job.preview_hour(), 20);
+        let coalesced = previews.queue(*coalesced_token).start().expect("the coalesced preview");
+        previews.cancel_superseded(export.state(), None);
+        assert!(!coalesced.control.cancelled());
         let whole = request(&mut export, ExportEvent::PreviewWhole).start().expect("the crop preview");
-        assert!(first.control.cancelled());
+        assert!(coalesced.control.cancelled());
         export.step(ExportEvent::Seek(25));
         previews.cancel_superseded(export.state(), None);
         assert!(whole.control.cancelled());

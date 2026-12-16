@@ -34,14 +34,12 @@ fn levels(
     let mut projected = Vec::new();
     for row in actual.iter().filter(|row| row.level != 1) {
         let token = match row.level {
-            0 => engine_production::market_ledger::LOW_PRICE_TOKEN,
-            1 => engine_production::market_ledger::NORMAL_PRICE_TOKEN,
-            2 => engine_production::market_ledger::HIGH_PRICE_TOKEN,
+            0 => FixedToken::MarketLowPrice,
+            1 => FixedToken::MarketNormalPrice,
+            2 => FixedToken::MarketHighPrice,
             _ => return Err(invalid("unsupported market price level")),
         };
-        let name = tokens
-            .get(&token)
-            .ok_or_else(|| invalid("market price level token unresolved"))?;
+        let name = fixed(tokens, token).ok_or_else(|| invalid(token.mismatch()))?;
         projected.push((row.variant, name.to_vec()));
     }
     equal(
@@ -115,6 +113,10 @@ fn subsidies(
     );
     Ok(())
 }
+const REQUEST_REMOVED: u8 = 12;
+const REQUEST_TERMS_COPIED: u8 = 35;
+const REQUEST: u8 = 0;
+
 pub fn compare(
     frame: &DecodedFrame,
     saved: &Save,
@@ -445,11 +447,22 @@ pub fn compare(
         let mut previous = None;
         let mut incomplete = Vec::new();
         let mut compared = 0;
+        let mut copied = std::collections::BTreeSet::new();
         for row in rows {
             if previous.is_some_and(|id| id >= row.id) {
                 incomplete.push("market occurrence ids not ordered".to_owned());
             }
             previous = Some(row.id);
+            match (row.kind, row.flags) {
+                (REQUEST_TERMS_COPIED, REQUEST) => {
+                    copied.insert((row.country, row.agreement));
+                }
+                (REQUEST_REMOVED, REQUEST) if !copied.remove(&(row.country, row.agreement)) => incomplete.push(format!(
+                    "MarketEvents row {} hour {} country {} request {:016x} ended with no terms copied, so a request posted and ended within one hour holds no equipment",
+                    row.id, row.hour, row.country, row.agreement,
+                )),
+                _ => {}
+            }
             if let Some(reason) = row.delivery_unavailable_reason() {
                 let (holder, source) = match row.mode {
                     3 => ("agreement", "delivered total"),
@@ -511,6 +524,24 @@ mod tests {
     }
 
     #[test]
+    fn a_request_posted_and_ended_in_one_hour_carries_its_terms_copied_before_its_removal() {
+        use replay_data::rows::MarketEventRow;
+        let request = 0x0abc_0000_0000_0051;
+        let row = |id, kind, flags| MarketEventRow { id, kind, flags, country: 101, agreement: request, ..Default::default() };
+        let copied = |id, ordinal| MarketEventRow { ordinal, variant: 0x1234, amount_raw: 1_500_000, ..row(id, 35, 0) };
+        let accepted = vec![row(1, 10, 0), copied(2, 0), row(3, 12, 0), MarketEventRow { agreement: 0x0abc_0000_0000_0052, ..row(4, 11, 0) }];
+        let withdrawn = vec![row(1, 10, 0), copied(2, 0), row(3, 12, 0)];
+        for (case, rows) in [("accepted", accepted), ("withdrawn", withdrawn)] {
+            let (result, report) = compare_events(rows.clone());
+            assert!(result.is_ok(), "{case}: a request whose terms were copied as it ended compares whole: {:?}", report.failed_comparisons);
+            let (result, report) = compare_events(rows.into_iter().filter(|row| row.kind != 35).collect());
+            assert!(result.is_err(), "{case}: a request that ended within the hour it was posted, with no terms copied, leaves the ledger without its equipment");
+            let failure = &report.failed_comparisons["economy MarketEvents"];
+            assert!(failure.contains("request 0abc000000000051") && failure.contains("no terms copied"), "{failure}");
+        }
+    }
+
+    #[test]
     fn transient_contract_amount_refusal_makes_matching_save_comparison_incomplete() {
         use replay_data::rows::MarketEventRow;
         let contract = 0xf123_4567_89ab_cdef;
@@ -534,6 +565,7 @@ mod tests {
             MarketEventRow {
                 id: 3,
                 kind: 12,
+                flags: 1,
                 country: 101,
                 agreement: contract,
                 ..Default::default()
@@ -668,11 +700,11 @@ mod tests {
     fn market_oracle_projects_only_native_omitted_normal_price_entries() {
         let tokens = BTreeMap::from([
             (
-                engine_production::market_ledger::LOW_PRICE_TOKEN,
+                FixedToken::MarketLowPrice.id(),
                 b"low".as_slice(),
             ),
             (
-                engine_production::market_ledger::HIGH_PRICE_TOKEN,
+                FixedToken::MarketHighPrice.id(),
                 b"high".as_slice(),
             ),
         ]);

@@ -669,10 +669,19 @@ impl Presentation {
             self.active.sort_unstable();
         }
         let mut placed = Vec::with_capacity(self.active.len());
+        let mut last_province: Option<(u32, Option<&'static str>)> = None;
         for &index in &self.active {
             let city = &self.cities[index];
             let mut instance = city.instance;
-            if let Some(state) = self.state(city.province) {
+            let state = match last_province {
+                Some((province, cached)) if province == city.province => cached,
+                _ => {
+                    let computed = self.state(city.province);
+                    last_province = Some((city.province, computed));
+                    computed
+                }
+            };
+            if let Some(state) = state {
                 let actor = self.actors[index].get_or_insert_with(|| Actor {
                     start: time,
                     state,

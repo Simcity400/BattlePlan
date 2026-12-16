@@ -87,8 +87,7 @@ pub fn percent_cell(raw: Option<i64>, missing: &str) -> Cell {
 pub fn unplaced(count: usize) -> Population {
     let refused = match count {
         0 => None,
-        1 => Some(reason("1 occupied state is not shown: States holds no row for it at this hour")),
-        n => Some(reason(&format!("{n} occupied states are not shown: States holds no row for them at this hour"))),
+        n => Some(reason(&format!("{} not shown: States holds no row for {} at this hour", widget_data::format::counted(n, "occupied state is", "occupied states are"), widget_data::format::plural(n, "it", "them")))),
     };
     Population { refused, unplaced: 0, breakdown: None }
 }
@@ -159,7 +158,7 @@ fn canonical(links: &In<'_>, f: &Fields, raw: Option<i64>) -> Option<u32> {
 }
 
 fn unread(table: &In<'_>) -> Option<String> {
-    (!table.complete()).then(|| table.refusal())
+    ((!table.complete()).then(|| table.refusal())).map(String::from)
 }
 
 fn high(key: u128) -> u128 {
@@ -483,11 +482,12 @@ impl OccupiedStates {
         self.shown.set(state, RowKey::new(format!("state#{state}")), cells);
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.unplaced.clear();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -508,15 +508,15 @@ impl Fold for OccupiedStates {
             }
             return;
         }
-        let unheld = held.holding().refused().map(str::to_owned);
-        let mut all = self.refused || unheld != self.unheld || held.whole() || held.renamed() || !held.changed().is_empty();
+        let unheld = held.holding().refused().cloned();
+        let mut all = self.refused || unheld.as_ref().map(|m| m.as_str()) != self.unheld.as_deref() || held.whole() || held.renamed() || !held.changed().is_empty();
         all |= inputs.iter().any(|table| table.whole || table.moved) || !links.quiet();
         let joined = JOINS_AT.map(|index| at.input(index));
         if all || joined.iter().any(|table| table.whole || table.moved || !table.quiet()) {
             self.joins = Joins::read(&self.fields, &links, &joined);
             all = true;
         }
-        self.unheld = unheld;
+        self.unheld = unheld.map(String::from);
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;

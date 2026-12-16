@@ -154,7 +154,7 @@ pub fn names_children(decl: &Decl) -> bool {
 }
 
 pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
-    if keyed(decl) { (0..descriptor.columns.len()).map(|at| u16::try_from(at).ok()).collect() } else { fields(descriptor, decl) }
+    if keyed(decl) { descriptor.columns.iter().enumerate().map(|(at, column)| u16::try_from(at).ok().filter(|_| !column.parent_only)).collect() } else { fields(descriptor, decl) }
 }
 
 pub fn child_kinds(child_fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
@@ -248,7 +248,7 @@ impl Inherit {
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
         let generation = Generation::new(0);
         let mut batch = reader.batch(&generation);
-        let births = batch.born(&line, TableId::Form(self.given.form), born..=born);
+        let births = batch.born(&line, TableId::Form(self.given.form), born..=born.saturating_add(1));
         let mut answers = batch.run(None);
         let births = answers.take(births).map_err(refused)?;
         drop(answers);
@@ -264,7 +264,7 @@ impl Inherit {
             };
             for (at, row) in page.rows.iter().enumerate() {
                 let cells = &page.cells[at * page.columns..(at + 1) * page.columns];
-                if number(cells.get(usize::from(ID))).and_then(|held| u64::try_from(held).ok()) != Some(id) {
+                if row.born != born || number(cells.get(usize::from(ID))).and_then(|held| u64::try_from(held).ok()) != Some(id) {
                     continue;
                 }
                 let index = match cells.get(usize::from(INDEX)) {
@@ -316,6 +316,12 @@ impl LogWriter {
 
     pub(crate) fn inherit(&mut self, read_at: Arc<dyn ReadAt + Send + Sync>, given: Inherited) {
         self.inherit = Some(Inherit { given, parent: ParentLog::Recording(read_at), amended: BTreeMap::new() });
+    }
+
+    pub(crate) fn handed_through(&mut self, read: Hour) {
+        if let Some(inherit) = &mut self.inherit {
+            inherit.given.read = read;
+        }
     }
 
     pub(crate) fn inherit_known(&mut self, parent: RunId, read: Hour, table: u32, known: KnownLogs) {

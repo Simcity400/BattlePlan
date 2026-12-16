@@ -138,6 +138,58 @@ fn ended_runs_end_in_a_cap_points_take_their_colour_and_spread_apart() {
     assert_eq!(diamonds.len(), 2);
     assert!(diamonds.iter().all(|(_, fill)| *fill == Paint::Series(1).resolve(&kit.tokens)), "a keyed event is drawn in its key's colour: {diamonds:?}");
     assert!((diamonds[1].0 - diamonds[0].0).abs() >= st.event_size * std::f32::consts::SQRT_2, "two events of one hour sit side by side, not over each other: {diamonds:?}");
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.lane("cmd", text("Command"));
+    b.run("cmd", "a", FIRST, None).label(text("First Army")).paint(Paint::Series(0));
+    b.lane("traits", text("Traits"));
+    for (k, day) in [300, 306, 312, 318, 0, 0, 0, 20].into_iter().enumerate() {
+        b.event("traits", &format!("t{k}"), FIRST + day * DAY).label(text(&format!("Trait {k}"))).paint(Paint::Series(1));
+    }
+    let close = b.build().unwrap().into_model();
+    let spread = draw(&kit, &close, 1200.0, 300.0);
+    let lane = spread.layout.placed(&RowKey::from("traits")).unwrap();
+    let mut xs: Vec<f32> = lane.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, .. } = mk { Some((p.at, centre.x)) } else { None })).map(|(at, dx)| spread.layout.to_panel(lane, Rect::new(at, 0.0, at, 0.0), true).x0 + dx).collect();
+    xs.sort_by(f32::total_cmp);
+    assert_eq!(xs.len(), 8);
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= st.event_size * std::f32::consts::SQRT_2 - 0.01), "events a few days apart in a chain all sit side by side, none over its neighbour, however the chain groups, and a cluster held inside the plot's edge never pushes into the next: {xs:?}");
+    let plot = spread.layout.geo.plot;
+    assert!(xs.iter().all(|&x| x - st.event_size * std::f32::consts::FRAC_1_SQRT_2 >= plot.0 - 0.5), "a cluster at the window's start stays inside the plot: {xs:?} from {}", plot.0);
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.lane("cmd", text("Command"));
+    b.run("cmd", "a", FIRST, None).label(text("First Army")).paint(Paint::Series(0));
+    b.lane("caps", text("Capitulations"));
+    for k in 0..9 {
+        b.event("caps", &format!("c{k}"), FIRST + 360 * DAY).label(text(&format!("Capitulation {k}"))).paint(Paint::Series(1));
+    }
+    let dense = b.build().unwrap().into_model();
+    let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
+    let (least, full) = (9.0 * (half + half), 8.0 * (half + half + st.mark_stroke) + half + half);
+    let narrow = (150..900).step_by(2).map(|w| draw(&kit, &dense, w as f32, 300.0)).find(|d| (least..full).contains(&(d.layout.geo.plot.1 - d.layout.geo.plot.0))).expect("some width gives a plot that holds the diamonds only with a narrower gap");
+    let lane = narrow.layout.placed(&RowKey::from("caps")).unwrap();
+    let mut xs: Vec<f32> = lane.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, .. } = mk { Some((p.at, centre.x)) } else { None })).map(|(at, dx)| narrow.layout.to_panel(lane, Rect::new(at, 0.0, at, 0.0), true).x0 + dx).collect();
+    xs.sort_by(f32::total_cmp);
+    let plot = narrow.layout.geo.plot;
+    let inside: Vec<f32> = xs.iter().copied().filter(|&x| x - half >= plot.0 - 0.5 && x + half <= plot.1 + 0.5).collect();
+    assert!(inside.len() >= 9, "in a narrow plot that holds every diamond, the gap between them shrinks so none is pushed past its edge: {xs:?} in {plot:?}");
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.lane("cmd", text("Command"));
+    b.run("cmd", "a", FIRST, None).label(text("First Army")).paint(Paint::Series(0));
+    b.lane("caps", text("Capitulations"));
+    for k in 0..7 {
+        b.event("caps", &format!("e{k}"), FIRST + (15 + 15 * k) * DAY).label(text(&format!("Capitulation {k}"))).paint(Paint::Series(1));
+    }
+    for (key, day) in [("past", 290), ("later", 292)] {
+        b.event("caps", key, FIRST + day * DAY).label(text(key)).paint(Paint::Series(1));
+    }
+    let edge = b.build().unwrap().into_model();
+    let state = TimelineState { zoom: Some(Zoom { span: 288 * DAY, end: Some(FIRST + 288 * DAY) }), ..TimelineState::default() };
+    let (least, full) = (7.0 * (half + half), 6.0 * (half + half + st.mark_stroke) + half + half);
+    let at_edge = (150..900).step_by(2).map(|w| draw_with(&kit, &kit.cx(), &edge, None, &state, Rect::new(0.0, 0.0, w as f32, 300.0))).find(|d| (least..full).contains(&(d.layout.geo.plot.1 - d.layout.geo.plot.0))).expect("some width squeezes the seven visible diamonds");
+    let lane = at_edge.layout.placed(&RowKey::from("caps")).unwrap();
+    let mut xs: Vec<f32> = lane.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, .. } = mk { Some((p.at, centre.x)) } else { None })).map(|(at, dx)| at_edge.layout.to_panel(lane, Rect::new(at, 0.0, at, 0.0), true).x0 + dx).collect();
+    xs.sort_by(f32::total_cmp);
+    assert!(xs.len() > 7, "the events just past the window's edge are laid out too: {xs:?}");
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= half + half - 0.01), "a diamond just past the window's edge keeps a full diamond clear of the squeezed group beside it: {xs:?} in {:?}", at_edge.layout.geo.plot);
     let war = l.placed(&RowKey::from("war")).unwrap();
     let flags: Vec<Rect> = war.head.iter().filter_map(|mk| if let Mark::Art { rect, .. } = mk { Some(*rect) } else { None }).collect();
     assert_eq!(flags.len(), 2);
@@ -299,7 +351,7 @@ fn gapped(hour: i32, since: Since, until: Until) -> TimelineModel {
 }
 
 #[test]
-fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
+fn hours_read_in_part_are_no_gap_and_draw_and_say_nothing() {
     let kit = Kit::new();
     let why = "The ideas were read in part in the hour of a load.";
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
@@ -307,13 +359,12 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     b.lane("slot", text("Economy law"));
     b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy"));
     let m = b.build().unwrap().into_model();
+    assert!(m.spec.0.gaps.iter().all(|g| !g.kind.is_gap()), "an hour read in part is no gap, though the model keeps it for stepping");
     let d = draw(&kit, &m, 640.0, 200.0);
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains(widget_core::missing::PART_NOT_RECORDED) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
-    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::PART_NOT_RECORDED && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
+    assert!(!p.cache[0].speech.contains(why) && !p.cache[0].speech.contains("Not Recorded"), "{}", p.cache[0].speech);
     let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
-    assert_eq!(keys, [widget_core::missing::PART_NOT_RECORDED], "the key names what the hatching is");
+    assert!(keys.is_empty(), "and nothing is hatched or keyed");
 }
 
 #[test]
@@ -332,13 +383,13 @@ fn a_run_across_a_recording_gap_is_plain_and_the_gap_is_hatched_across_all_lanes
     assert_eq!(pieces.last().map(|r| r.y1), Some(d.layout.geo.axis.y0), "down to the axis below the lanes: {pieces:?}");
     assert!(pieces.windows(2).all(|w| w[0].y1 == w[1].y0 && w[0].x0 == w[1].x0 && w[0].x1 == w[1].x1), "in pieces that meet exactly: {pieces:?}");
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP) && !p.cache[0].speech.contains("not read"), "{}", p.cache[0].speech);
+    assert!(p.cache[0].speech.contains(widget_core::body::STATE_NOT_RECORDED) && !p.cache[0].speech.contains("not read"), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(&r.value, TipValue::Text(range) if !range.contains("not read"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::body::STATE_NOT_RECORDED && matches!(&r.value, TipValue::Text(range) if !range.contains("not read"))), "{:?}", tip.rows);
 }
 
 #[test]
-fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_keeps_its_gap_edge_and_typed_reason() {
+fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_keeps_its_gap_edge() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::HeldBefore, Until::Unseen);
     let f = crate::facts::run(&m, m.runs.row(&run_key("slot", "a")).unwrap()).unwrap();
@@ -351,7 +402,7 @@ fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_k
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(!tip.rows.iter().any(|r| r.label == crate::facts::STARTED), "an exact start is said once, in the card's dates: {:?}", tip.rows);
     assert_eq!(tip.sub, Some(widget_core::date::format_date_range(FIRST, FIRST + 200 * DAY)));
-    assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::ENDED_UNSEEN)), "the unseen end keeps its typed reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Figure(_))) && tip.rows.iter().all(|r| !r.value.printed().0.contains(crate::facts::ENDED_UNSEEN)), "the unseen end shows its date and never its reason: {:?}", tip.rows);
 }
 
 #[test]
@@ -365,7 +416,7 @@ fn a_lane_name_that_is_not_recorded_is_drawn_and_said_as_missing() {
     assert_eq!(shown_as(&d.layout, "x", "name"), Some(Shown::Missing));
     assert_eq!(shown_as(&d.layout, "y", "name"), Some(Shown::Exact));
     let x = d.layout.placed(&RowKey::from("x")).unwrap();
-    assert!(x.spoken.2.contains(widget_core::missing::NOT_RECORDED) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
+    assert!(x.spoken.2.contains(widget_core::missing::BLANK_VALUE) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
     assert!(!x.head.iter().any(|mk| matches!(mk, Mark::Hatch { .. })), "a missing name draws a dash, not a hatch");
 }
 
@@ -399,6 +450,35 @@ fn a_closed_group_hides_its_lanes_and_headings_are_neither_navigable_nor_targets
     assert_eq!(p.layout().unwrap().lines.len(), 3, "the group closed and hid its two lanes");
     let _ = p.key(&cx, Nav::Down, widget_core::Mods::default(), 3);
     assert_eq!(p.state().list.focus, Some(TimelineTarget::Lane(RowKey::from("jap"))), "the heading between is skipped");
+}
+
+#[test]
+fn an_expanded_timeline_opens_its_shut_groups_where_they_fit_and_a_group_shut_there_stays_shut_only_there() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimelineBuilder::new(FIRST + 200 * DAY, FIRST);
+    b.group("axis", text("Axis")).opens(false);
+    b.lane("ger", text("Germany")).within("axis");
+    b.lane("ita", text("Italy")).within("axis");
+    b.heading("h", text("Others"));
+    b.lane("jap", text("Japan"));
+    b.run("axis", "a", FIRST + 10 * DAY, None);
+    b.run("ger", "g", FIRST + 10 * DAY, None);
+    b.run("ita", "i", FIRST + 40 * DAY, Some(FIRST + 90 * DAY));
+    b.run("jap", "j", FIRST + 60 * DAY, None);
+    let shut = b.build().unwrap().into_model();
+    let lines = |state: &TimelineState, h: f32| draw_with(&kit, &cx, &shut, None, state, Rect::new(0.0, 0.0, 640.0, h)).layout.lines.len();
+    assert_eq!(lines(&TimelineState::default(), 300.0), 3, "a tile keeps a shut group shut");
+    let expanded = TimelineState { expanded: true, ..TimelineState::default() };
+    assert_eq!(lines(&expanded, 300.0), 5, "expanded with room, the group opens to show its lanes");
+    let opened = draw_with(&kit, &cx, &shut, None, &expanded, Rect::new(0.0, 0.0, 640.0, 300.0)).layout;
+    assert!(opened.every, "the layout says it opened every group, so a click shuts one there");
+    let wide = draw_with(&kit, &cx, &shut, None, &expanded, Rect::new(0.0, 0.0, 1600.0, 300.0)).layout;
+    let label = wide.geo.label.1 - wide.geo.label.0;
+    assert!(wide.natural.stretches && wide.natural.width.is_some_and(|w| w >= label + label && w < 1600.0), "its natural width keeps a lane at least as wide as its names, so growing it never squeezes its runs into a sliver, and it still spans its plate: {:?} for {label}", wide.natural);
+    assert_eq!(lines(&TimelineState { shut: vec![RowKey::from("axis")], ..expanded.clone() }, 300.0), 3, "a group shut while expanded stays shut there");
+    assert_eq!(lines(&TimelineState { flipped: vec![RowKey::from("axis")], ..TimelineState::default() }, 300.0), 5, "the tile's own choice is kept apart from the expanded one");
+    assert_eq!(lines(&expanded, 90.0), 3, "expanded without room for its lanes, the group keeps the tile's choice rather than scroll");
 }
 
 #[test]
@@ -603,7 +683,7 @@ fn gap_hours_have_no_run_target() {
     assert!(intents.is_empty(), "a gap has no action: {intents:?}");
     assert!(matches!(p.state().list.hover, Some(TimelineTarget::Gap(_, h)) if h == FIRST + 4), "the gap hour is the gap target, not the run: {:?}", p.state().list.hover);
     assert_eq!(p.tooltip(), None, "a click hides the card until the pointer reaches another target");
-    let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+    let gap = TipRow::new(widget_core::body::STATE_NOT_RECORDED, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
     assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span, never its reason");
     let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
     let _ = p.pointer_move(&cx, before);
@@ -638,7 +718,7 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
         assert!(intents.is_empty(), "a click on the hatched gap at {at:?} has no action: {intents:?}");
         assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
         let _ = p.pointer_leave(&cx);
-        let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+        let gap = TipRow::new(widget_core::body::STATE_NOT_RECORDED, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
         assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span at {at:?}, never its reason");
         assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Text(t) if t.contains(paused))));
     }
@@ -990,14 +1070,14 @@ fn a_runs_facts_follow_its_dates_in_the_hover_and_the_speech_with_one_column_per
     let a = tip("a");
     let labels: Vec<&str> = a.rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!((a.hour, a.sub.clone()), (None, Some(widget_core::date::format_date_range(FIRST + 100 * DAY, FIRST + 200 * DAY))), "the card heads with the dates the run held, never the replay hour");
-    assert_eq!(labels, [crate::facts::LANE, crate::facts::DURATION, "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "one row says how long it ran, and the facts follow before the gap: {:?}", a.rows);
+    assert_eq!(labels, [crate::facts::LANE, crate::facts::DURATION, "Tag", "Annexed by", widget_core::body::STATE_NOT_RECORDED], "one row says how long it ran, and the facts follow before the gap: {:?}", a.rows);
     assert_eq!(a.rows[1].value, TipValue::Text("3 Months".to_owned()), "a hundred days and one hour read as months");
     assert_eq!(tip("b").sub, Some(format!("{} {}", crate::facts::SINCE, widget_core::date::format_day(FIRST + 300 * DAY))), "an ongoing run heads with since when");
     assert_eq!(a.rows[2].value, TipValue::Text("ARV".to_owned()));
     let b_tip = tip("b");
     assert_eq!(b_tip.title, "Arvenia");
     assert!(!b_tip.rows.iter().any(|r| r.label == crate::facts::LANE), "a run that already names the lane needs no second copy of its name");
-    assert!(b_tip.rows.iter().any(|r| r.label == "Annexed by" && matches!(r.value, TipValue::NotRecorded(_))), "a fact the recording does not hold is shown as missing, never guessed: {:?}", b_tip.rows);
+    assert!(b_tip.rows.iter().any(|r| r.label == "Annexed by" && matches!(r.value, TipValue::NotRecorded)), "a fact the recording does not hold is shown as missing, never guessed: {:?}", b_tip.rows);
     assert!(!b_tip.rows.iter().any(|r| r.label == "Tag"), "a run without the fact shows no row for it: {:?}", b_tip.rows);
     assert!(!tip("c").rows.iter().any(|r| r.label == "Tag" || r.label == "Annexed by"));
     let p = d.layout.placed(&RowKey::from("side")).unwrap();
@@ -1235,7 +1315,7 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     assert!(tip.rows.iter().any(|r| r.label == crate::facts::DURATION), "and how long it lasted: {:?}", tip.rows);
 
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain \u{b7} 3 sides")).outcome(text("Won by Nationalist Spain"));
+    b.group("cw", text("Spanish Civil War")).sub(text("3 sides")).outcome(text("Won by Nationalist Spain"));
     b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY)).paint(Paint::Series(2));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 840.0, 200.0);
@@ -1249,27 +1329,76 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     }).collect();
     assert_eq!(texts.iter().filter(|t| t.contains("Won by")).count(), 1, "the row says its outcome once, in its outcome column, and its detail keeps the rest: {texts:?}");
     assert!(texts.iter().any(|t| t == "3 sides"), "{texts:?}");
-    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
-    let said: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
-    assert!(!said.contains(&crate::facts::OUTCOME), "an outcome its detail already says is said once: {said:?}");
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain")).outcome(text("Won by Nationalist Spain"));
+    b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 200.0);
+    let texts: Vec<String> = d.layout.placed(&RowKey::from("cw")).unwrap().head.iter().filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        _ => None,
+    }).collect();
+    assert_eq!(texts.iter().filter(|t| t.contains("Won by")).count(), 1, "a detail that is the outcome itself is said once, in the outcome column: {texts:?}");
+}
+
+#[test]
+fn a_runs_card_leaves_out_the_lane_its_row_names_and_a_title_the_lanes_detail_names() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    let _ = b.lane("law", text("Economy Law")).sub(text("Total Mobilization")).sub_names(text("Total Mobilization"));
+    b.run("law", "old", FIRST, Some(FIRST + 100 * DAY)).label(text("Civilian Economy"));
+    b.run("law", "now", FIRST + 101 * DAY, None).label(text("Total Mobilization"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 300.0);
+    assert_eq!(shown_as(&d.layout, "law", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
+    let old = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("law"), run_key("law", "old"))).unwrap();
+    assert!(old.rows.iter().any(|r| r.label == crate::facts::LANE), "a run's card names its lane: {:?}", old.rows);
+    assert!(!old.lines().iter().any(|r| r.label == crate::facts::LANE), "but does not say it again when its row names the lane whole: {:?}", old.lines());
+    assert!(!old.title_seen, "a run the lane's detail does not name keeps its title");
+    let now = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("law"), run_key("law", "now"))).unwrap();
+    assert!(now.title_seen, "the run the lane's detail names is not titled again");
 }
 
 #[test]
 fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     let kit = Kit::new();
-    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.lane("gold", text("Expand the Axis Gold Trade")).sub(text("Active since 22 May 1940"));
-    b.run("gold", "r", FIRST + 100 * DAY, None).paint(Paint::Series(1));
-    let m = b.build().unwrap().into_model();
+    let since = FIRST + 100 * DAY;
+    let active = format!("Active since {}", widget_core::date::format_day(since));
+    let gold = |days: bool| {
+        let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+        let lane = b.lane("gold", text("Widen the Coastal Salt Trade")).sub(text(&active));
+        if days {
+            let _ = lane.sub_days(since + 5, None);
+        }
+        b.run("gold", "r", since, None).paint(Paint::Series(1));
+        b.build().unwrap().into_model()
+    };
+    let m = gold(true);
     let d = draw(&kit, &m, 840.0, 300.0);
     assert_eq!(shown_as(&d.layout, "gold", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
     let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
-    assert!(!said.iter().any(|v| v == "Active since 22 May 1940"), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(!said.contains(&active), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(!tip.rows.iter().any(|r| r.label == crate::family::ONGOING_SINCE), "nor the start day the detail names, an hour of the same day: {:?}", tip.rows);
     assert!(tip.title_seen, "and knows its row shows the name whole");
+    let undated = gold(false);
+    let d = draw(&kit, &undated, 840.0, 300.0);
+    let tip = crate::tooltip(&undated, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == crate::family::ONGOING_SINCE), "a detail that names no day leaves the start to the card, whatever its words say: {:?}", tip.rows);
     let run = d.layout.hit_rects().into_iter().find_map(|(t, _)| matches!(t, TimelineTarget::Run(..)).then_some(t)).expect("the run is a target");
     let card = crate::tooltip(&m, &d.layout, &run).unwrap();
     assert!(card.lines().iter().all(|r| r.value.printed().0 != "Active since 22 May 1940"), "and a run's card in the lane does not repeat it either: {:?}", card.lines());
+
+    let (start, end) = (FIRST + 120 * DAY, FIRST + 146 * DAY);
+    let dates = format!("{} \u{2013} {}", widget_core::date::format_day(start), widget_core::date::format_day(end - 1));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("cw", text("Congo-Stanleyville")).pair(text("Belgian Congo"), None).sub(text(&dates)).sub_days(start, Some(end - 1)).outcome(text("Ended without annexation of either side"));
+    b.run("cw", "r", start, Some(end)).paint(Paint::Series(1));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 720.0, 200.0);
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
+    let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+    assert!(tip.title_seen && !said.contains(&dates) && tip.heading().1.is_none(), "a pair drawn whole beside its dates is neither titled nor dated again, though its outcome is cut: {:?} {said:?}", tip.heading());
 }
 
 #[test]
@@ -1755,7 +1884,7 @@ proptest! {
         let nodes = d.scene.semantics();
         for p in &d.layout.placed {
             let lane = crate::facts::lane(&m.lanes, p.index);
-            if let Some(r) = crate::facts::said(lane.name, "Name").reason {
+            if let TextValue::Partial { reason: r, .. } | TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) = lane.name {
                 prop_assert!(!p.spoken.2.contains(r.as_str()), "a reason is never spoken: {}", p.spoken.2);
             }
             if lane.kind != crate::Kind::Heading {
@@ -1814,7 +1943,7 @@ proptest! {
                 prop_assert!(!matches!(got, Some(Target::Body(TimelineTarget::Run(..)))), "{:?} inside the gap {:?}", got, gap);
                 if let Some(Target::Body(t @ TimelineTarget::Gap(..))) = got {
                     let tip = crate::tooltip(&m, l, &t).unwrap();
-                    prop_assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(r.value, TipValue::Text(_))), "{:?}", tip.rows);
+                    prop_assert!(tip.rows.iter().any(|r| r.label == widget_core::body::STATE_NOT_RECORDED && matches!(r.value, TipValue::Text(_))), "{:?}", tip.rows);
                 }
             }
         }
@@ -1996,8 +2125,7 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     let lane_name = "Ruritanian Timber & Guild Merchants";
     let very_long = "Extraordinarily Long Special Project Engineering Directorate Name";
     let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
-    let note = "The game has no name for this kind of grouping; its key is ZQ_GROUPING";
-    b.group("grp", text(group_name)).opens(true).note(text(note));
+    b.group("grp", text(group_name)).opens(true);
     b.lane("child", text(lane_name)).within("grp");
     b.run("child", "r1", FIRST, Some(FIRST + 200)).label(text(lane_name));
     b.lane("long", text(very_long)).within("grp");
@@ -2015,9 +2143,6 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         })
         .expect("group header drawn");
     assert_eq!(grp_text, group_name, "run-less group header should span past label column without clipping");
-    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("grp"))).unwrap();
-    assert_eq!(tip.note.as_deref(), Some(note), "a heading's note is said on its hover");
-    assert!(grp.spoken.2.contains(note), "and to a screen reader: {}", grp.spoken.2);
     assert!(d.layout.geo.label.1 - d.layout.geo.label.0 > 180.0, "label column should expand into available room");
 
     let long_row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();
@@ -2074,8 +2199,8 @@ fn an_event_is_a_diamond_the_axis_starts_just_before_the_first_bar_and_a_tone_li
     assert_eq!(war.points.len(), 1, "the capitulation is one diamond on the war's row");
     assert!(matches!(war.points[0].marks.as_slice(), [Mark::Own(Some(TimelineTarget::Run(..))), Mark::Diamond { .. }]), "the diamond is the event's own hit");
     let rule = war.live.iter().find_map(|mk| if let Mark::Rect { ink, rect, .. } = mk { Some((*ink, rect.from.height())) } else { None }).unwrap();
-    assert_ne!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's bar is a neutral rule, never its lead's colour");
-    assert!(rule.1 < kit.styles.timeline.bar_height);
+    assert_eq!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's painted run keeps its colour");
+    assert!(rule.1 < kit.styles.timeline.bar_height, "and draws as a rule thinner than a lane's bar");
     let member = d.layout.placed(&RowKey::from("member")).unwrap();
     let ink = member.live.iter().find_map(|mk| if let Mark::Rect { ink, .. } = mk { Some(*ink) } else { None }).unwrap();
     assert!(ink.a() < Paint::Series(0).resolve(&kit.tokens).a(), "a light tone draws an open run lighter");
@@ -2169,7 +2294,7 @@ fn a_run_label_that_repeats_its_title_is_left_out_and_one_inside_a_bar_is_whole_
     assert!(said(d.layout.placed(&RowKey::from("spirit")).unwrap()).is_empty(), "a bar beside its lane's own name does not repeat it");
     assert_eq!(said(d.layout.placed(&RowKey::from("law")).unwrap()), ["Civilian Economy"], "a label that adds a name stays");
 
-    let label = "Expand the Axis Gold Trade";
+    let label = "Widen the Coastal Salt Trade";
     let mut b = TimelineBuilder::new(FIRST + 6 * YEAR, FIRST);
     b.lane("x", text("Spirit"));
     b.run("x", "long", FIRST, Some(FIRST + 5 * YEAR)).label(text("Long Spirit"));

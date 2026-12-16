@@ -1,6 +1,7 @@
 use scene_style::{BuiltInTheme, Colour, ColourRole, Corners as DrawnCorners, FloatingSurface, Mode, Overrides, Radii, RadiusRole, Srgb8, ThemeInputs};
+use widget_data::format::percent_text;
 
-use crate::settings::{Backdrop, ChartMotion, Corner, CornerRole, Corners, Half, Panels, Pattern, Settings, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
+use crate::settings::{Backdrop, ChartMotion, Corner, CornerRole, Corners, Ground, Half, ImageLook, Panels, Pattern, Settings, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
 
 pub const REFERENCE_CONTRAST: u8 = ThemeInputs::DARK.contrast as u8;
 pub const CONTRAST: std::ops::RangeInclusive<u8> = 50..=100;
@@ -9,6 +10,17 @@ pub const OPACITY: std::ops::RangeInclusive<u8> = scene_style::Appearance::OPACI
 pub const CORNER_SCALE: std::ops::RangeInclusive<u16> = 0..=200;
 pub const CORNER_MAX: u8 = DrawnCorners::ROLE_MAX as u8;
 pub const BUNDLED_FONT: &str = "Inter";
+pub const DIM: std::ops::RangeInclusive<u8> = 0..=90;
+pub const DIM_DEFAULT: u8 = 55;
+pub const BLUR: std::ops::RangeInclusive<u8> = 0..=40;
+
+pub fn dim_share(dim: u8) -> f32 {
+    f32::from(dim.min(*DIM.end())) / 100.0
+}
+
+pub fn stored_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':']) && name.len() <= 255
+}
 
 pub fn built_ins() -> impl Iterator<Item = &'static BuiltInTheme> {
     BuiltInTheme::all().iter()
@@ -41,7 +53,7 @@ pub fn hex_of(colour: Colour) -> String {
 }
 
 pub fn opacity_of(colour: Colour) -> String {
-    format!("{}%", (colour.alpha * 100.0).round())
+    percent_text((colour.alpha * 100.0).round())
 }
 
 pub fn typed_hex(text: &str, alpha: f32) -> Option<Colour> {
@@ -119,14 +131,16 @@ pub fn built_in_theme(built: &BuiltInTheme) -> Theme {
     Theme {
         id: built.id.to_owned(),
         name: built.name.to_owned(),
-        dark: Box::new(half_of(built, Mode::Dark)),
-        light: Box::new(half_of(built, Mode::Light)),
+        dark: Some(Box::new(half_of(built, Mode::Dark))),
+        light: Some(Box::new(half_of(built, Mode::Light))),
         style: Box::new(ThemeStyle {
             backdrop: match style.backdrop {
                 scene_style::BackdropStyle::Ambient | scene_style::BackdropStyle::Image => Backdrop::Ambient,
                 scene_style::BackdropStyle::Solid => Backdrop::Solid,
                 scene_style::BackdropStyle::Clear => Backdrop::Clear,
             },
+            image: ImageLook::default(),
+            main: None,
             pattern: match style.pattern {
                 scene_style::Pattern::None => Pattern::None,
                 scene_style::Pattern::Grid => Pattern::Grid,
@@ -147,18 +161,39 @@ pub fn built_in_theme(built: &BuiltInTheme) -> Theme {
     }
 }
 
+fn check_image(image: ImageLook, what: &str) -> Result<(), String> {
+    if !DIM.contains(&image.dim) {
+        return Err(format!("{what} image dim runs from {} to {}", percent_text(DIM.start()), percent_text(DIM.end())));
+    }
+    if !BLUR.contains(&image.blur) {
+        return Err(format!("{what} image blur runs from {} to {} px", BLUR.start(), BLUR.end()));
+    }
+    Ok(())
+}
+
+fn check_ground(backdrop: &Backdrop, image: ImageLook, what: &str) -> Result<(), String> {
+    match backdrop {
+        Backdrop::Image(name) if !stored_name(name) => Err(format!("{what} image “{name}” isn’t one BattlePlan stored")),
+        _ => check_image(image, what),
+    }
+}
+
 pub fn check_style(style: &ThemeStyle) -> Result<(), String> {
+    check_ground(&style.backdrop, style.image, "the backdrop")?;
+    if let Some(main) = &style.main {
+        check_ground(&main.backdrop, main.image, "the main view’s backdrop")?;
+    }
     if !GLASS.contains(&style.glass) {
         return Err(format!("glass runs from {} to {}", GLASS.start(), GLASS.end()));
     }
     let opacity = style.opacity;
     for (name, value) in [("menu", opacity.menus), ("hover", opacity.hovers), ("popup", opacity.popups), ("dialog", opacity.dialogs)] {
         if !OPACITY.contains(&value) {
-            return Err(format!("{name} opacity runs from {}% to {}%", OPACITY.start(), OPACITY.end()));
+            return Err(format!("{name} opacity runs from {} to {}", percent_text(OPACITY.start()), percent_text(OPACITY.end())));
         }
     }
     if !CORNER_SCALE.contains(&style.corners.scale) {
-        return Err(format!("the corner scale runs from {}% to {}%", CORNER_SCALE.start(), CORNER_SCALE.end()));
+        return Err(format!("the corner scale runs from {} to {}", percent_text(CORNER_SCALE.start()), percent_text(CORNER_SCALE.end())));
     }
     for role in CornerRole::ALL {
         if let Corner::Points(points) = style.corners.get(role)
@@ -235,7 +270,7 @@ pub fn chart_motion(motion: ChartMotion) -> scene_style::ChartMotion {
 }
 
 pub fn derive(theme: &Theme, mode: Mode, motion: ChartMotion) -> Result<scene_style::Theme, String> {
-    let half = theme.half(half(mode));
+    let half = theme.half(half(mode)).ok_or_else(|| format!("it has no {} variant", half(mode).word()))?;
     let (inputs, overrides) = inputs(half, mode)?;
     let derived = if overrides.is_empty() && inputs == ThemeInputs::reference(mode) {
         scene_style::Theme::built_in(mode).clone()
@@ -251,6 +286,18 @@ pub fn derive(theme: &Theme, mode: Mode, motion: ChartMotion) -> Result<scene_st
 pub fn chosen(settings: &Settings) -> Theme {
     let id = &settings.appearance.theme;
     settings.themes.iter().find(|theme| &theme.id == id).cloned().or_else(|| built_in(id).map(built_in_theme)).unwrap_or_else(|| built_in_theme(reference()))
+}
+
+pub fn shown_mode(settings: &Settings, wanted: Mode) -> Mode {
+    mode(chosen(settings).shown(half(wanted)))
+}
+
+pub fn ground(theme: &Theme) -> Ground {
+    Ground { backdrop: theme.style.backdrop.clone(), image: theme.style.image }
+}
+
+pub fn main_ground(theme: &Theme) -> Ground {
+    theme.style.main.clone().unwrap_or_else(|| ground(theme))
 }
 
 pub fn fallback(mode: Mode, motion: ChartMotion) -> scene_style::Theme {

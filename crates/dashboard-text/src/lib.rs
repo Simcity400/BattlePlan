@@ -1,9 +1,4 @@
 
-#[cfg(test)]
-#[global_allocator]
-static TEST_ALLOCATOR: test_allocator::Allocator = test_allocator::Allocator;
-#[cfg(test)]
-mod test_allocator;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_country_links;
 

@@ -6,7 +6,7 @@ usage:
       [--game DIR] [--user DIR] [--baseline FILE]
       [--tighten] [--init] [--tree-only] [--json FILE]
 
-Enforces ADR 1443 on every push:
+Enforces ADR 1444 on every push:
 1. Validates `perf/desktop-baseline.toml` and, with `--against REF`, verifies that no committed
    baseline increased compared to REF (ratchet-down only, unless `--allow-increase` is given).
 2. When a desktop GPU, a release `battleplan` binary, and a scratch recording are available, runs a
@@ -31,6 +31,7 @@ Exits 0 on pass (or skipped timed pass with valid baseline), 1 on regression/rat
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -226,7 +227,7 @@ def tighten_threshold(baseline_ms, tighten_pct, tighten_ms):
     return round(baseline_ms - max(baseline_ms * tighten_pct, tighten_ms), 2)
 
 
-def evaluate_measurements(baseline, measured_ops, measured_mem, peak_private_ws_bytes):
+def evaluate_measurements(baseline, measured_ops, measured_mem, peak_private_ws_bytes, export_drag=None):
     """Compare measured release numbers against baseline + noise, tighten thresholds, and 50 ms / ADR 1431 targets.
 
     Returns (regressions, tighten_candidates, rows, updated_baseline).
@@ -318,6 +319,31 @@ def evaluate_measurements(baseline, measured_ops, measured_mem, peak_private_ws_
             status = "PASS"
         rows.append((status, label, f"{val:.1f} MiB", f"{base_mib:.1f} MiB", f"{limit_mib:.1f} MiB", f"{ceiling_mib:g} MiB", vs_cap))
         updated["memory"].append(new_entry)
+
+    if export_drag is not None:
+        preview_hours = export_drag.get("preview_hours")
+        shown_hours = export_drag.get("shown_hours")
+        if shown_hours is None or preview_hours is None:
+            regressions.append("export_preview_drag_shown_hours: missing drag progress measurement")
+            rows.append(("FAIL", "Export preview drag updates", "missing", ">= 2 hrs", ">= 2 hrs", ">= 2 hrs", "MISSING"))
+        elif preview_hours < 2:
+            regressions.append(
+                f"export_preview_drag_shown_hours: drag moved across only {preview_hours} preview hour(s) (expected >= 2)"
+            )
+            rows.append(("FAIL", "Export preview drag updates", f"{shown_hours}/{preview_hours} hrs", ">= 2 hrs", ">= 2 hrs", ">= 2 hrs", "NO DRAG"))
+        elif shown_hours < 2:
+            regressions.append(
+                f"export_preview_drag_shown_hours: only {shown_hours} distinct hour shown during drag across {preview_hours} preview hours (expected >= 2; preview starved)"
+            )
+            rows.append(("FAIL", "Export preview drag updates", f"{shown_hours}/{preview_hours} hrs", ">= 2 hrs", ">= 2 hrs", ">= 2 hrs", "STARVED"))
+        else:
+            rows.append(("PASS", "Export preview drag updates", f"{shown_hours}/{preview_hours} hrs", ">= 2 hrs", ">= 2 hrs", ">= 2 hrs", "ON TARGET"))
+        settle_ms = export_drag.get("settle_ms")
+        if settle_ms is None:
+            regressions.append("export_preview_drag_settle: the preview did not show the released hour after mouse-up in every trial")
+            rows.append(("FAIL", "Export preview drag settles", "timeout", "settles", "settles", "settles", "TIMEOUT"))
+        else:
+            rows.append(("PASS", "Export preview drag settles", f"{settle_ms:.2f} ms", "settles", "settles", "settles", "ON TARGET"))
 
     return regressions, tighten_candidates, rows, updated
 
@@ -421,7 +447,7 @@ def build_timing_script(out_dir, page_a, page_b):
         {"drag": {"name": "map_drag_warm", "sweeps": [6], "seconds": 20.0}},
         {"app": {"ExportOf": "Map"}},
         {"frames": {"count": 10, "dt": 1.0 / 60.0}},
-        {"export-scrub": {"name": "export_scrub", "at": [0.2, 0.5, 0.8], "drag_steps": 8, "seconds": 30.0, "release_caches": True}},
+        {"export-scrub": {"name": "export_scrub", "at": [0.2, 0.5, 0.8], "drag_steps": 16, "seconds": 30.0, "release_caches": True}},
         {"app": {"Export": "Dismiss"}},
     ]
 
@@ -501,6 +527,35 @@ def extract_timing_metrics(measure):
         "export_preview_drag_frame_p50": ((export.get("drag") or {}).get("frameMs") or {}).get("p50") if isinstance(export.get("drag"), dict) else None,
     }
     return ops, peak_bytes
+
+
+def extract_export_drag(measure):
+    """Extract export preview drag progress counters from `measure.rs` JSON output."""
+    steps = measure.get("steps") or {}
+    export = steps.get("export_scrub") or {}
+    drag = export.get("drag") if isinstance(export.get("drag"), dict) else None
+    if drag is None:
+        return {}
+    preview = drag.get("distinctPreviewHoursDuringDrag")
+    shown = drag.get("distinctShownHoursDuringDrag")
+    settle = drag.get("settleAfterUpMs")
+    settled = isinstance(settle, (int, float)) and not isinstance(settle, bool) and math.isfinite(settle)
+    return {
+        "steps": drag.get("steps"),
+        "preview_hours": int(preview) if isinstance(preview, int) and not isinstance(preview, bool) else None,
+        "shown_hours": int(shown) if isinstance(shown, int) and not isinstance(shown, bool) else None,
+        "settle_ms": float(settle) if settled else None,
+    }
+
+
+def combine_export_drags(drags):
+    """Fold every trial's drag into the one the gate judges: its fewest hours and its slowest settle, or None once any trial lacks one."""
+
+    def every(key, fold):
+        values = [drag.get(key) for drag in drags]
+        return fold(values) if values and all(value is not None for value in values) else None
+
+    return {"preview_hours": every("preview_hours", min), "shown_hours": every("shown_hours", min), "settle_ms": every("settle_ms", max)}
 
 
 def run_timing_pass(exe, recording, page_a, page_b, size, out_dir, game=None, user=None):
@@ -692,7 +747,7 @@ def _median(values):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Timed desktop release performance gate (ADR 1443).")
+    parser = argparse.ArgumentParser(description="Timed desktop release performance gate (ADR 1444).")
     parser.add_argument("--against", metavar="REF", help="verify baseline did not loosen compared to REF")
     parser.add_argument("--allow-increase", action="store_true", help="accept a reviewed baseline increase against REF")
     parser.add_argument("--exe", help="path to release battleplan binary (default BATTLEPLAN_RELEASE_EXE or target/release/battleplan.exe)")
@@ -753,6 +808,7 @@ def main(argv=None):
         work_recording = out_dir / recording_path.name
         shutil.copy2(recording_path, work_recording)
         all_ops = []
+        all_drags = []
         timing_peak_bytes = 0
         measure = None
         for _ in range(trials):
@@ -769,12 +825,14 @@ def main(argv=None):
                 return 1
             ops_i, peak_i = extract_timing_metrics(measure)
             all_ops.append(ops_i)
+            all_drags.append(extract_export_drag(measure))
             timing_peak_bytes = max(timing_peak_bytes, peak_i)
 
         measured_ops = {
             name: _median([trial.get(name) for trial in all_ops])
             for name, _, _ in TIMING_OPERATIONS
         }
+        measured_drag = combine_export_drags(all_drags)
         measured_mem, mem_peak_bytes, _ = run_memory_pass(exe, work_recording, page_a, size, out_dir, game=game_dir, user=user_dir)
         peak_bytes = max(timing_peak_bytes, mem_peak_bytes)
         measured_mem["peak_private_ws_mib"] = round(peak_bytes / MIB, 1)
@@ -789,11 +847,11 @@ def main(argv=None):
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(format_toml(baseline), encoding="utf-8", newline="\n")
         print(f"Initialized {baseline_path} from release measurements:")
-        _, _, rows, _ = evaluate_measurements(baseline, measured_ops, measured_mem, peak_bytes)
+        _, _, rows, _ = evaluate_measurements(baseline, measured_ops, measured_mem, peak_bytes, export_drag=measured_drag)
         print(format_table(rows))
         return 0
 
-    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, peak_bytes)
+    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, peak_bytes, export_drag=measured_drag)
     gpu = measure.get("gpu") or {}
     print(f"Desktop release performance gate | GPU={gpu.get('name', '?')} ({gpu.get('deviceType', '?')}/{gpu.get('backend', '?')}) | target={baseline['target_ms']:g} ms")
     print(format_table(rows))
@@ -803,6 +861,7 @@ def main(argv=None):
             "gpu": gpu,
             "operations": measured_ops,
             "memory": measured_mem,
+            "exportDrag": measured_drag,
             "peakPrivateWsBytes": peak_bytes,
             "regressions": regressions,
             "tightenCandidates": tighten_candidates,

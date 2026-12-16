@@ -35,6 +35,7 @@ pub struct Data {
     vertices: Arc<Vec<f32>>,
     count: usize,
     source_draws: u64,
+    cached_bounds: Option<([u32; 2], [f32; 4])>,
 }
 
 pub(super) const ROWS_BINDING: u32 = batch_shader::META_BINDING;
@@ -260,12 +261,40 @@ impl Pipeline {
             vertices: Arc::new(packed),
             count: vertices.count,
             source_draws: 1,
+            cached_bounds: None,
         }))
     }
 }
 
 impl Data {
+    pub fn ensure_bounds(&mut self, size: [u32; 2], scratch: &mut Vec<(f64, f64)>) -> [f32; 4] {
+        if let Some((cached_size, cached)) = self.cached_bounds
+            && cached_size == size
+        {
+            return cached;
+        }
+        let computed = self
+            .program
+            .shader
+            .position
+            .as_ref()
+            .and_then(|plan| {
+                plan.bounds(
+                    &self.constants,
+                    &self.program.inputs,
+                    &self.vertices,
+                    self.program.stride - 1,
+                    size,
+                    scratch,
+                )
+            })
+            .unwrap_or([0.0, 0.0, size[0] as f32, size[1] as f32]);
+        self.cached_bounds = Some((size, computed));
+        computed
+    }
+
     pub fn rebound(&mut self, at: &[u32], bytes: &[u8]) {
+        self.cached_bounds = None;
         for ((binding, held), (_, stride)) in Arc::make_mut(&mut self.constants)
             .iter_mut()
             .zip(&self.program.shader.buffers)
@@ -379,7 +408,7 @@ impl Batch {
         self.source_draws += data.source_draws;
     }
 
-    fn finish(self, arena: &Arena) -> Result<crate::stream::Submission, String> {
+    fn finish(self, arena: &Arena, limits: &wgpu::Limits) -> Result<crate::stream::Submission, String> {
         let device = arena.device();
         let mut slices: Vec<Slice> = self
             .constants
@@ -425,7 +454,7 @@ impl Batch {
             used.set(frame);
             group.clone()
         } else {
-            let limit = u64::from(device.limits().max_storage_buffer_binding_size);
+            let limit = u64::from(limits.max_storage_buffer_binding_size);
             let group = super::scoped(device, || {
                 super::stats::create_bind_group(
                     device,
@@ -531,16 +560,16 @@ struct OverlapIndex {
 
 impl OverlapIndex {
     fn new(bounds: &[Option<[f32; 4]>]) -> Self {
-        let mut index = Self {
-            nodes: Vec::new(),
-            leaves: vec![None; bounds.len()],
-            root: None,
-        };
         let mut active: Vec<_> = bounds
             .iter()
             .enumerate()
             .filter_map(|(i, bounds)| bounds.map(|bounds| (i, bounds)))
             .collect();
+        let mut index = Self {
+            nodes: Vec::with_capacity(active.len().saturating_mul(2)),
+            leaves: vec![None; bounds.len()],
+            root: None,
+        };
         if !active.is_empty() {
             index.root = Some(index.build(&mut active, None));
         }
@@ -615,24 +644,33 @@ pub(crate) fn viewport_clip([x, y, width, height]: [u32; 4], [w, h]: [u32; 2]) -
     [across(x, w) - 1.0, 1.0 - across(y + height, h), across(x + width, w) - 1.0, 1.0 - across(y, h)]
 }
 
-fn bounds(item: &Item, size: [u32; 2], scratch: &mut Vec<(f64, f64)>) -> Option<[f32; 4]> {
-    let data = item.packet.batched()?;
-    let bounds = data
-        .program
-        .shader
-        .position
-        .as_ref()
-        .and_then(|plan| {
-            plan.bounds(
-                &data.constants,
-                &data.program.inputs,
-                &data.vertices,
-                data.program.stride - 1,
-                size,
-                scratch,
-            )
-        })
-        .unwrap_or([0.0, 0.0, size[0] as f32, size[1] as f32]);
+fn bounds(item: &mut Item, size: [u32; 2], scratch: &mut Vec<(f64, f64)>) -> Option<[f32; 4]> {
+    let Packet::Batched(data) = &mut item.packet else {
+        return None;
+    };
+    let bounds = match data.cached_bounds {
+        Some((cached_size, cached)) if cached_size == size => cached,
+        _ => {
+            let computed = data
+                .program
+                .shader
+                .position
+                .as_ref()
+                .and_then(|plan| {
+                    plan.bounds(
+                        &data.constants,
+                        &data.program.inputs,
+                        &data.vertices,
+                        data.program.stride - 1,
+                        size,
+                        scratch,
+                    )
+                })
+                .unwrap_or([0.0, 0.0, size[0] as f32, size[1] as f32]);
+            data.cached_bounds = Some((size, computed));
+            computed
+        }
+    };
     let [x, y, width, height] = item.scissor;
     let bounds = [
         bounds[0].max(x as f32),
@@ -644,7 +682,7 @@ fn bounds(item: &Item, size: [u32; 2], scratch: &mut Vec<(f64, f64)>) -> Option<
 }
 
 pub fn prepare(
-    items: Vec<Item>,
+    mut items: Vec<Item>,
     views: &mut Views,
     arena: &Arena,
     size: [u32; 2],
@@ -653,7 +691,7 @@ pub fn prepare(
     let limits = arena.device().limits();
     let mut scratch = Vec::new();
     let bounds: Vec<_> = items
-        .iter()
+        .iter_mut()
         .map(|item| bounds(item, size, &mut scratch))
         .collect();
     let mut failed = vec![false; items.len()];
@@ -763,7 +801,7 @@ pub fn prepare(
             Ordered::Batch(batch) => {
                 let count = batch.source_draws;
                 let label = batch.source.label.clone();
-                match batch.finish(arena) {
+                match batch.finish(arena, &limits) {
                     Ok(submission) => Some((submission, None)),
                     Err(reason) => {
                         refuse(format!("{label}: {reason}"), count);

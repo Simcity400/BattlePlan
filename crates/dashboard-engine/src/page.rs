@@ -184,9 +184,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         feed_kinds: (view.kind == "event-feed").then(|| {
             view.options.iter().map(|spec| spec.name).filter(|&name| views::table::kinds::section(name).is_some() && options.toggle(name)).collect()
         }),
-        feed_country: (view.kind == "event-feed")
-            .then(|| views::series::single_country_tag(options).or_else(|| options.country(views::common::FOLLOW.name)).map(Arc::from))
-            .flatten(),
+        sift: views::log::sifted(&program, options, &views::Beside::NONE),
     });
     Some(Scope { trailing, px, zoom: None, log })
 }
@@ -194,8 +192,14 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
 type Sourced = (Instance, Option<Scope>, Vec<Instance>);
 
 fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
-    let filter = held.and_then(|held| held.log).map(|ask| ask.filter);
-    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), filter: filter.unwrap_or(ask.filter), ..ask });
+    let held = held.and_then(|held| held.log).map(|ask| (ask.filter, ask.sift));
+    let log = scope.log.map(|ask| match held {
+        Some((filter, sift)) => {
+            let sift = if sift.unranked() == ask.sift.unranked() { sift } else { ask.sift.clone() };
+            views::LogAsk { offset: rows.unwrap_or(ask.offset), filter, sift, ..ask }
+        }
+        None => views::LogAsk { offset: rows.unwrap_or(ask.offset), ..ask },
+    });
     Scope { zoom, log, ..scope }
 }
 
@@ -235,9 +239,9 @@ fn side_scope(instance: &Instance, options: &Options) -> Option<Scope> {
                 let filter = views::log::country(instance.descriptor, "country", options, "country")
                     .filter(|f| !f.values().is_empty());
                 let limit = if filter.is_some() { u32::MAX } else { 0 };
-                Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit, filter, shallow: true, feed_kinds: None, feed_country: None }) })
+                Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit, filter, shallow: true, feed_kinds: None, sift: Default::default() }) })
             } else {
-                Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, feed_country: None }) })
+                Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, sift: Default::default() }) })
             }
         }
     }
@@ -260,32 +264,32 @@ fn refusal(body: &Body) -> Option<Body> {
 
 fn side(decision: &Decision) -> Option<Sided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None, refused: refusal(&decision.body) });
+    let without = |why: widget_core::missing::Missing| Some(Sided { side: Side::Without(why), hour: at, next: None, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
             let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
             Sided { side: Side::Read(Arc::clone(state)), hour: at, next, refused: None }
         }),
-        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
-        Body::OutsideRecording { .. } => without(OUTSIDE),
-        Body::Unavailable { message } => without(message),
-        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
-        Body::NotUpToDate { reason } => without(reason),
-        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        Body::NotRecorded { reason, .. } => without(reason.clone().unwrap_or_else(|| UNREASONED.into())),
+        Body::OutsideRecording { .. } => without(OUTSIDE.into()),
+        Body::Unavailable { message } => without(message.into()),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail.into()),
+        Body::NotUpToDate { reason } => without(reason.into()),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
 }
 
 fn window_side(decision: &Decision) -> Option<WindowSided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at, refused: refusal(&decision.body) });
+    let without = |why: widget_core::missing::Missing| Some(WindowSided { side: WindowSide::Without(why), hour: at, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at, refused: None }),
-        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
-        Body::OutsideRecording { .. } => without(OUTSIDE),
-        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
-        Body::NotUpToDate { reason } => without(reason),
-        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        Body::NotRecorded { reason, .. } => without(reason.clone().unwrap_or_else(|| UNREASONED.into())),
+        Body::OutsideRecording { .. } => without(OUTSIDE.into()),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail.into()),
+        Body::NotUpToDate { reason } => without(reason.into()),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail).into()),
         _ => None,
     }
 }
@@ -622,6 +626,10 @@ impl Page {
         self.frame(clock).requests
     }
 
+    pub fn skipped(&mut self, request: &Request) -> bool {
+        self.engine.skipped(request)
+    }
+
     pub fn deliver(&mut self, delivery: Delivery) -> bool {
         let source = delivery.request.source;
         match self.engine.deliver(delivery) {
@@ -915,8 +923,9 @@ impl Page {
             {
                 checked += 1;
                 let wanted = views::log::asked(&program, placement.view.options, &placement.options, &beside);
-                if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
-                    moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
+                let sift = views::log::sifted(&program, &placement.options, &beside);
+                if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted || ask.sift != sift) {
+                    moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, sift, ..ask }), ..scope }));
                 }
             }
             if has_construction_side {

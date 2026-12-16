@@ -75,7 +75,6 @@ pub struct BarsSpec {
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<widget_data::body::Empty>,
     pub warnings: Arc<[Arc<str>]>,
-    pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
     pub counts: bool,
     pub segment_labels: bool,
@@ -83,7 +82,7 @@ pub struct BarsSpec {
     pub bar_header: Option<(Arc<str>, Arc<str>)>,
     pub ratio: Option<(RatioTone, u8)>,
     pub order: Option<Head>,
-    pub foot: Option<Arc<str>>,
+    pub foot: Vec<widget_data::frame::Phrase>,
     pub balance: bool,
     pub tracks: bool,
     pub drill: Option<widget_data::Drillable>,
@@ -403,7 +402,7 @@ impl RowMut<'_> {
 }
 
 pub fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+    format!("The ranking is incomplete: {} {why}.", widget_data::format::counted(n, "contender is", "contenders are"))
 }
 
 fn own_columns(form: Form) -> &'static [&'static str] {
@@ -539,7 +538,6 @@ impl BarsBuilder {
                 unsplit: None,
                 empty: None,
                 warnings: Arc::from([]),
-                info: None,
                 hatched: Arc::from([]),
                 counts: false,
                 segment_labels: true,
@@ -547,7 +545,7 @@ impl BarsBuilder {
                 bar_header: None,
                 ratio: None,
                 order: None,
-                foot: None,
+                foot: Vec::new(),
                 balance: false,
                 tracks: false,
                 drill: None,
@@ -800,11 +798,6 @@ impl BarsBuilder {
         self
     }
 
-    pub fn info(&mut self, line: &str) -> &mut Self {
-        self.spec.info = Some(line.into());
-        self
-    }
-
     pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
         self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
@@ -851,8 +844,8 @@ impl BarsBuilder {
         self
     }
 
-    pub fn foot(&mut self, text: &str) -> &mut Self {
-        self.spec.foot = Some(text.into());
+    pub fn foot(&mut self, phrases: impl IntoIterator<Item = widget_data::frame::Phrase>) -> &mut Self {
+        self.spec.foot = phrases.into_iter().collect();
         self
     }
 
@@ -942,10 +935,6 @@ impl BarsBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
-        self
-    }
 
     pub fn empty_state(&mut self, empty: widget_data::body::Empty) -> &mut Self {
         self.spec.empty = Some(empty);
@@ -1114,7 +1103,6 @@ impl Codec for BarsSpec {
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.warnings, |w, s| w.str(s));
-        w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
         w.bool(self.counts);
         w.bool(self.segment_labels);
@@ -1128,7 +1116,7 @@ impl Codec for BarsSpec {
             w.u8(*decimals);
         });
         w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
-        w.opt(&self.foot, |w, s| w.str(s));
+        w.list(&self.foot, |w, phrase| phrase.encode(w));
         w.bool(self.balance);
         w.bool(self.tracks);
         w.opt(&self.drill, |w, d| d.encode(w));
@@ -1176,7 +1164,6 @@ impl Codec for BarsSpec {
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(widget_data::body::Empty::decode)?;
         let warnings = r.list(Reader::str)?.into();
-        let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();
         let counts = r.bool()?;
         let segment_labels = r.bool()?;
@@ -1184,7 +1171,7 @@ impl Codec for BarsSpec {
         let bar_header = r.opt(|r| Ok((r.str()?, r.str()?)))?;
         let ratio = r.opt(|r| Ok((of_tag(TONES, r.u8()?)?, r.u8()?)))?;
         let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
-        let foot = r.opt(Reader::str)?;
+        let foot = r.list(widget_data::frame::Phrase::decode)?;
         let balance = r.bool()?;
         let tracks = r.bool()?;
         let drill = r.opt(widget_data::Drillable::decode)?;
@@ -1216,7 +1203,6 @@ impl Codec for BarsSpec {
             unsplit,
             empty,
             warnings,
-            info,
             hatched,
             counts,
             segment_labels,

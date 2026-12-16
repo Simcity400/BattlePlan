@@ -13,6 +13,9 @@ pub trait DirectTable: Sync {
     fn reason(&self) -> Option<&str>;
     fn columns(&self) -> &[usize];
     fn kinds(&self) -> &[Kind];
+    fn sampled(&self) -> Option<i32> {
+        None
+    }
     fn rows(&self) -> Vec<(u32, u128)>;
     fn slot(&self, key: u128) -> Option<u32>;
     fn key(&self, slot: u32) -> Option<u128>;
@@ -108,6 +111,13 @@ impl<'a> Source<'a> {
         match self {
             Self::Store { input, .. } => &input.columns,
             Self::Direct(d) => d.columns(),
+        }
+    }
+
+    pub(crate) fn sampled(self) -> Option<i32> {
+        match self {
+            Self::Store { input, store } => store.table_state(input.index).and_then(TableState::sampled_at),
+            Self::Direct(d) => d.sampled(),
         }
     }
 

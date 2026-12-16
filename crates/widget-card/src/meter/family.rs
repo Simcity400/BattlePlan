@@ -93,14 +93,6 @@ impl Family for Meters {
         (!layout.visible.is_empty()).then_some(layout.natural)
     }
 
-    fn part_not_recorded(model: &MeterModel) -> Option<std::sync::Arc<str>> {
-        widget_core::frame::part_not_recorded(model.rows.values())
-    }
-
-    fn not_recorded(model: &MeterModel) -> Option<std::sync::Arc<str>> {
-        crate::family::dashes(model.rows.rows().iter().flat_map(|row| row.cells.iter()))
-    }
-
     fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {
         layout.visible.iter().flat_map(|p| p.row.drawn(&p.key.0)).collect()
     }
@@ -133,7 +125,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let named = |n: Option<&TextValue>| n.map(name_of);
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {
-        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing() || f.reason.is_some()) {
+        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
             rows.insert(0, TipRow::of(label, f));
         }
     }
@@ -142,7 +134,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    let seen = l.placed(target.row()).map(|p| widget_core::tooltip::Seen::of(&p.row.said).at(model.hour));
+    let seen = l.placed(target.row()).map(|p| p.row.said.clone().at(model.hour));
     let tip = Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub);
     Some(match seen {
         Some(seen) => tip.beyond(&seen),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{self, DefinitionSource, Definitions};
 use dataset::stream::{Dark, Decoder};
 use dataset::stream_out::HistoryOut;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
 use native_politics::advisor_modifiers::{self, ADVISOR_MODIFIERS};
 use native_politics::idea_timelines::{CATEGORY_CHOICES, IDEA_TIMELINE, SPIRIT_HISTORY};
@@ -285,6 +285,10 @@ fn campaign_with(renaming: bool) -> Campaign {
 }
 
 fn campaign_of(renaming: bool, tie: Option<bool>) -> Campaign {
+    campaign_reading(renaming, tie, false)
+}
+
+fn campaign_reading(renaming: bool, tie: Option<bool>, hour_six_in_part: bool) -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QRR".to_vec() }]);
         let slot0 = if ord >= 12 { holder("QRR", 2, 0, QRR) } else { holder("KRR", 0, 0, KRR) };
@@ -312,6 +316,8 @@ fn campaign_of(renaming: bool, tie: Option<bool>) -> Campaign {
         snapshot(s, TableId::LexicalTokens, &tokens);
         if ord != 6 {
             snapshot(s, TableId::ActiveIdeas, &ideas_at(ord));
+        } else if hour_six_in_part {
+            snapshot_in_part(s, TableId::ActiveIdeas, &ideas_at(ord));
         }
         let mut advisors = if (2..12).contains(&ord) { vec![HiredAdvisorRow { country: KRR, ordinal: 0, character: 7, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }] } else { Vec::new() };
         if let Some(reversed) = tie {
@@ -438,6 +444,9 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");
     assert!(active[&6].missing.as_deref().is_some_and(|why| why.starts_with("Ideas are")), "an unread hour is refused, naming why");
+    assert!(active[&6].missing.as_ref().is_some_and(|why| !why.in_part()), "and refused whole");
+    let in_part = states(&campaign_reading(false, None, true), Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    assert!(in_part[&6].missing.as_ref().is_some_and(|why| why.in_part()), "an hour whose ideas were read in part is refused in part: {:?}", in_part[&6].missing);
     assert_eq!(number(cell(&active[&7], &held(7, "synth_spirit_mill"), ideas::SINCE_AT)), Some(3), "a holding read on both sides of an unread hour keeps its start");
     assert_eq!((number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::SINCE_AT)), number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::HELD_BEFORE_AT))), (Some(7), Some(1)), "an idea first seen after an unread hour was held before");
     assert_eq!(active[&10].missing, None, "the first recorded hour after a session gap is not refused");
@@ -450,8 +459,8 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let listed_keys: Vec<&str> = listed.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(listed_keys, ["synth_cat_design", "synth_cat_council", "synth_cat_laws", "synth_cat_untold"], "only political-screen categories with slots are listed as choices");
     let category = |key: &str, at: usize| categories[&0].table.cell(categories[&0].table.position(&RowKey::from(key)).unwrap(), at).clone();
-    assert_eq!(category("synth_cat_untold", ideas::CAT_NAME_AT), Cell::Text(TextValue::Known(Text::new("Unnamed Idea Category").unwrap())), "a category the game has no name for is named in the app's words, never by its key");
-    assert_eq!(category("synth_cat_untold", ideas::CAT_NOTE_AT), Cell::Text(TextValue::Known(Text::new("The game has no name for this idea category; its key is synth_cat_untold").unwrap())));
+    assert!(matches!(category("synth_cat_untold", ideas::CAT_NAME_AT), Cell::Text(TextValue::NotRecorded(_))), "a category the game has no name for is blank, never named by its key");
+    assert!(matches!(category("synth_cat_untold", ideas::CAT_NOTE_AT), Cell::Text(TextValue::NotApplicable(_))), "and carries no note");
     assert!(matches!(category("synth_cat_laws", ideas::CAT_NOTE_AT), Cell::Text(TextValue::NotApplicable(_))), "a category the game names needs no note");
 }
 
@@ -522,9 +531,9 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_spirit_rain"), col::SUB), Cell::Empty, "a spirit has no data line");
     assert_eq!(words(&at(national_spirits::SECTION, col::COUNT)), Some(keys.iter().filter(|k| k.starts_with("KRR#")).count().to_string()), "the section counts the spirits");
     assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
-    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Since {}", widget_data::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(widget_data::date::format_day(0)), "by the owner's rule a spirit held at the recording's first read shows that date plain");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
-    assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Since ")));
+    assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some() && at(&id("synth_spirit_mill"), col::FIGURE_LED) == widget_data::model::Cell::Int(1), "a spirit's day is led by Since");
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
     assert_eq!(at(&id("synth_mystery"), col::TITLE), Cell::Text(TextValue::Known(widget_data::Text::new("synth_mystery").unwrap())), "an idea the localisation does not name shows its raw key, never Not Recorded");
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");
@@ -638,7 +647,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert!(first_ended > 0 && order[first_ended..].iter().all(|k| !in_force(k)) && order.contains(&rain.as_str()), "the spirits in force at the hour come first, so a list that cannot show every lane opens on them: {order:?}");
     let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
     assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
-    assert!(model.spec.0.gaps.iter().any(|g| g.first == 12 && g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are a named gap");
+    assert!(!model.spec.0.gaps.iter().any(|g| g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are not a gap in the recording");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 6 && g.last == Some(6)), "the unread hour is a gap");
 
     let (active_only, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("ended".to_owned(), OptionValue::Choice(Arc::from("hidden")))], 7);
@@ -661,8 +670,7 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_any_chosen_categories
     let (default_cat, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [], 7);
     let groups = |model: &widget_models::timeline::TimelineModel| model.lanes.rows().iter().filter(|row| kind_of(row) == Some(widget_models::timeline::Kind::Group)).map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(groups(&default_cat), ["category:synth_cat_laws", "category:synth_cat_design", "category:synth_cat_council", "category:synth_cat_untold"], "with no choice every category of the recording's own is drawn, each its own group in the recording's order");
-    assert_eq!(lane_name(&default_cat, "category:synth_cat_untold").as_deref(), Some("Unnamed Idea Category"));
-    assert_eq!(words(lane_cell(&default_cat, "category:synth_cat_untold", L::Note)).as_deref(), Some("The game has no name for this idea category; its key is synth_cat_untold"), "the heading's hover gives the key the game has no name for");
+    assert_eq!(lane_name(&default_cat, "category:synth_cat_untold").as_deref(), None, "a category the game has no name for is blank; naming it by its key is a separate change");
     assert_eq!(lane_name(&default_cat, "category:synth_cat_laws").as_deref(), Some("Ledger Laws"));
     assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_models::timeline::Kind::Group));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0").as_deref(), Some("Ledger"));

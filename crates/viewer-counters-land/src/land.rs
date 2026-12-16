@@ -167,7 +167,7 @@ pub struct PreparedLand {
     pub countries: Arc<Countries>,
     pub templates: Arc<TemplateIcons>,
     pub vision: Arc<Vision>,
-    pub order: Vec<usize>,
+    pub order: Vec<(usize, [f32; 2], f32)>,
     pub pointer: Option<CounterPointer>,
     pub exits: Vec<super::CounterExit>,
     pub time: f32,
@@ -221,25 +221,31 @@ impl PreparedLand {
     }
 
     pub fn keep_drawn_by_value(&mut self, old: &mut PreparedLand) {
-        if !(self.countries.same_flags(&old.countries)
-            && Arc::ptr_eq(&self.templates, &old.templates)
-            && self.vision.ours() == old.vision.ours())
-        {
+        if self.vision.ours() != old.vision.ours() {
             return;
         }
-        let held: std::collections::HashMap<&[u64], usize> = old
+        let same_all_flags = Arc::ptr_eq(&self.countries, &old.countries);
+        let same_all_templates = Arc::ptr_eq(&self.templates, &old.templates);
+        let held: std::collections::HashMap<(bool, &[u64]), usize> = old
             .stacks
             .iter()
             .enumerate()
             .filter(|(member, _)| old.sprites[*member].is_some())
-            .map(|(member, stack)| (&*stack.divisions, member))
+            .map(|(member, stack)| ((stack.gun.is_some(), &*stack.divisions), member))
             .collect();
         let mut carried = Vec::new();
         for (member, stack) in self.stacks.iter().enumerate() {
             if self.sprites[member].is_none()
-                && let Some(&from) = held.get(&*stack.divisions)
-                && old.stacks[from] == *stack
+                && let Some(&from) = held.get(&(stack.gun.is_some(), &*stack.divisions))
                 && old.styles[from] == self.styles[member]
+                && old.stacks[from].same_plate(stack, &self.styles[member])
+                && (same_all_flags
+                    || self.countries.same_flag(&old.countries, stack.flag_owner))
+                && (same_all_templates
+                    || (self.templates.by_template.get(&stack.template)
+                        == old.templates.by_template.get(&stack.template)
+                        && self.templates.by_template.get(&stack.alternate_template)
+                            == old.templates.by_template.get(&stack.alternate_template)))
             {
                 carried.push((member, from));
             }
@@ -259,6 +265,7 @@ impl PreparedLand {
         at_sea: &mut Vec<AtSeaPlate>,
     ) -> io::Result<Vec<Arc<ColumnPlacement>>> {
         {
+            let _span = viewer_runtime::profiling::span("land_tracks");
             let mut history = inputs
                 .movement_history
                 .lock()
@@ -336,37 +343,65 @@ impl PreparedLand {
             };
             count_noted(gaps, STACK_WINDOW, &diagnostics);
         }
-        let view_projection = inputs.camera.view_projection(inputs.viewport);
-        let depth = |anchor: [f32; 3]| {
-            let offset = inputs.camera.wrap_offset(anchor, inputs.viewport);
-            Camera::map_icon_depth(&view_projection, [anchor[0] + offset, anchor[1], anchor[2]])
-        };
-        self.order.clear();
-        self.order.extend(0..self.groups.len());
-        let groups = &self.groups;
-        let hovered = &self.hovered;
-        self.order.sort_by(|a, b| {
-            hovered[*a]
-                .cmp(&hovered[*b])
-                .then_with(|| depth(groups[*b].anchor).total_cmp(&depth(groups[*a].anchor)))
-                .then_with(|| groups[*a].members.first().cmp(&groups[*b].members.first()))
-                .then_with(|| a.cmp(b))
-        });
+        {
+            let _span = viewer_runtime::profiling::span("land_column_order");
+            let camera = &inputs.camera;
+            let view_projection = camera.view_projection(inputs.viewport);
+            let groups = &self.groups;
+            let hovered = &self.hovered;
+            self.order.clear();
+            self.order.extend(groups.iter().enumerate().filter_map(|(index, group)| {
+                let world = group.anchor;
+                let screen = camera.project_map_icon_with(&view_projection, world, viewport)?.position;
+                let offset = camera.wrap_offset_with(&view_projection, world, inputs.viewport);
+                let depth = Camera::map_icon_depth(&view_projection, [world[0] + offset, world[1], world[2]]);
+                Some((index, screen, depth))
+            }));
+            self.order.sort_unstable_by(|(a, _, a_depth), (b, _, b_depth)| {
+                hovered[*a]
+                    .cmp(&hovered[*b])
+                    .then_with(|| b_depth.total_cmp(a_depth))
+                    .then_with(|| groups[*a].members.first().cmp(&groups[*b].members.first()))
+                    .then_with(|| a.cmp(b))
+            });
+        }
+        let _span = viewer_runtime::profiling::span("land_visible_columns");
         let mut ordinal = 0;
-        let navy_size = inputs.navy_size();
-        let mut placed_columns = Vec::with_capacity(self.groups.len());
-        let roots = [LAND_WINDOW, GUN_WINDOW, NAVY_WINDOW]
-            .map(|name| window(&inputs.windows.guis, name).map_err(|why| why.to_string()));
+        let land_size = inputs
+            .assets
+            .layouts
+            .land
+            .as_ref()
+            .map(|land| land.size)
+            .map_err(Clone::clone);
+        let gun_size = inputs
+            .assets
+            .layouts
+            .gun
+            .as_ref()
+            .map(|gun| gun.size)
+            .map_err(Clone::clone);
+        let navy_size = inputs
+            .navy_size()
+            .map_err(|why| format!("{NAVY_WINDOW}: {why}"));
+        let mut placed_columns = Vec::new();
+        let positioner = native_gui::GridPositioner::new(grid, holder.content, holder.position)
+            .map_err(|refusal| refused_cause(STACK_WINDOW, &refusal));
+        let root_offsets = [LAND_WINDOW, GUN_WINDOW, NAVY_WINDOW].map(|name| {
+            window(&inputs.windows.guis, name)
+                .map_err(|why| why.to_string())
+                .and_then(|root| {
+                    native_gui::GridPositioner::item_offset(root, viewport)
+                        .map_err(|refusal| refused_cause(STACK_WINDOW, &refusal))
+                })
+        });
         let styles = [false, true].map(|gun| PlateStyle::read(inputs, gun));
         let mut plates = Vec::new();
         let mut sizes = Vec::new();
-        let mut items = Vec::new();
+        let mut locals = Vec::new();
         for position in 0..self.order.len() {
-            let index = self.order[position];
+            let (index, screen, _) = self.order[position];
             let world = self.groups[index].anchor;
-            let Some(screen) = inputs.screen(world) else {
-                continue;
-            };
             let height = inputs.icon_height(world);
             let lift = zoom_lift(columns, inputs.content.defines.units_cutoff, height);
             let anchor = [screen[0], screen[1] + lift];
@@ -385,13 +420,16 @@ impl PreparedLand {
                 .map(|anchor| anchor.moving(moving));
             plates.clear();
             sizes.clear();
-            items.clear();
+            locals.clear();
+            let mut has_naval = false;
             let collected = self.items[index].iter().try_for_each(|plate| {
                 let size = match plate {
-                    Plate::Land(member) => plate_size(inputs, &self.stacks[*member]),
-                    Plate::Naval(_) => navy_size
-                        .clone()
-                        .map_err(|why| format!("{NAVY_WINDOW}: {why}")),
+                    Plate::Land(member) if self.stacks[*member].gun.is_some() => gun_size.clone(),
+                    Plate::Land(_) => land_size.clone(),
+                    Plate::Naval(_) => {
+                        has_naval = true;
+                        navy_size.clone()
+                    }
                 }?;
                 plates.push((*plate, size));
                 sizes.push(size);
@@ -408,30 +446,20 @@ impl PreparedLand {
             }
             let mut below = 0i32;
             let collected = plates.iter().try_for_each(|(plate, size)| {
-                let root = match plate {
-                    Plate::Land(member) if self.stacks[*member].gun.is_some() => &roots[1],
-                    Plate::Land(_) => &roots[0],
-                    Plate::Naval(_) => &roots[2],
+                let offset = match plate {
+                    Plate::Land(member) if self.stacks[*member].gun.is_some() => &root_offsets[1],
+                    Plate::Land(_) => &root_offsets[0],
+                    Plate::Naval(_) => &root_offsets[2],
                 }
                 .as_ref()
                 .copied()
                 .map_err(Clone::clone)?;
                 below = below.wrapping_add(size[1] as i32);
-                items.push((root, [0, below]));
+                locals.push(([0, below], offset));
                 Ok::<_, String>(())
             });
-            let layout = collected.and_then(|()| {
-                native_gui::finalize_grid_positions(
-                    grid,
-                    holder.content,
-                    viewport,
-                    items.iter().copied(),
-                    holder.position,
-                )
-                .map_err(|refusal| refused_cause(STACK_WINDOW, &refusal))
-            });
-            let layout = match layout {
-                Ok(layout) => layout,
+            let positioner = match collected.and_then(|()| positioner.as_ref().map_err(Clone::clone)) {
+                Ok(positioner) => positioner,
                 Err(why) => {
                     refuse_column(
                         self.items[index].iter().copied(),
@@ -445,33 +473,39 @@ impl PreparedLand {
             let Some(screen) = column_origin(anchor, &sizes) else {
                 continue;
             };
-            let representative = self.groups[index].members[0];
-            let source = &self.icons[representative];
-            let column = Arc::new(ColumnPlacement {
-                hovered: self.hovered[index],
-                priority,
-                anchor: icon,
-                identity: (
-                    level,
-                    source.kind,
-                    source.owner,
-                    source.province,
-                    self.source_kinds[representative],
-                ),
-                count: plates.len(),
-                screen,
-                holder: holder.clone(),
-                grid: layout.origin,
+            let column_hovered = self.hovered[index];
+            let grid_origin = positioner.origin();
+            let naval_column = has_naval.then(|| {
+                let representative = self.groups[index].members[0];
+                let source = &self.icons[representative];
+                let column = Arc::new(ColumnPlacement {
+                    hovered: column_hovered,
+                    priority,
+                    anchor: icon,
+                    identity: (
+                        level,
+                        source.kind,
+                        source.owner,
+                        source.province,
+                        self.source_kinds[representative],
+                    ),
+                    count: plates.len(),
+                    screen,
+                    holder: holder.clone(),
+                    grid: grid_origin,
+                });
+                placed_columns.push(Arc::clone(&column));
+                column
             });
-            placed_columns.push(Arc::clone(&column));
-            for (plate_index, local) in layout.items.into_iter().enumerate() {
+            for (plate_index, &(slot, offset)) in locals.iter().enumerate() {
+                let local = positioner.place_slot(slot, offset);
                 let (plate, size) = plates[plate_index];
                 let place = [
-                    column.grid[0].wrapping_add(local[0]),
-                    column.grid[1].wrapping_add(local[1]),
+                    grid_origin[0].wrapping_add(local[0]),
+                    grid_origin[1].wrapping_add(local[1]),
                 ];
                 let origin = [0, 1].map(|axis| {
-                    screen[axis] as f32 + column.holder.origin[axis] + place[axis] as f32
+                    screen[axis] as f32 + holder.origin[axis] + place[axis] as f32
                 });
                 let hit_start = report.unit_hits.len();
                 let shown = match plate {
@@ -502,7 +536,7 @@ impl PreparedLand {
                         at_sea.push(AtSeaPlate {
                             member,
                             ordinal,
-                            column: Arc::clone(&column),
+                            column: Arc::clone(naval_column.as_ref().expect("naval column built")),
                             local,
                         });
                         ordinal += 1;
@@ -512,7 +546,7 @@ impl PreparedLand {
                 let Some(sprite) = drawn else {
                     continue;
                 };
-                let base = hovered_layer(priority, column.hovered, ordinal, 0);
+                let base = hovered_layer(priority, column_hovered, ordinal, 0);
                 for hit in &mut report.unit_hits[hit_start..] {
                     hit.layer = base;
                 }
@@ -560,7 +594,7 @@ impl PreparedLand {
         origin: [f32; 2],
         size: [f32; 2],
         priority: i8,
-        styles: &[PlateStyle<'_>; 2],
+        styles: &[PlateStyle; 2],
     ) -> io::Result<Option<&hovers::Sprite>> {
         let stack = &self.stacks[member];
         if !admitted(origin, size, inputs.extent()) && !abilities_on_screen(inputs, stack, origin)
@@ -638,34 +672,17 @@ impl PreparedLand {
             members: Arc::clone(&stack.divisions),
             timing: Arc::clone(&stack.timing),
         };
-        let plate_rect = style.child.filter(|_| style.takes_pointer).and_then(|child| {
-            let hq = stack.hq && stack.gun.is_none() && !stack.coarse;
-            let sprite = if hq {
-                "GFX_onmap_unit_counter_empty"
-            } else {
-                child.sprite.as_str()
-            };
-            let plain = inputs
-                .assets
-                .gui
-                .registry()
-                .sprite(sprite.as_bytes())
-                .and_then(|facts| facts.kind.plain());
-            if plain.is_some_and(|plain| plain.always_transparent) {
-                return None;
+        let plate_rect = style.takes_pointer.then(|| {
+            let hq = usize::from(stack.hq && stack.gun.is_none() && !stack.coarse);
+            match style.plate_hits[hq] {
+                PlateHit::None => None,
+                PlateHit::Alpha => {
+                    *report.land_counter_gaps.entry("count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn".into()).or_default() += 1;
+                    None
+                }
+                PlateHit::Rect([dx, dy, w, h]) => Some([origin[0] + dx, origin[1] + dy, w, h]),
             }
-            if plain.is_some_and(|plain| plain.transparence_check) {
-                *report.land_counter_gaps.entry("count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn".into()).or_default() += 1;
-                return None;
-            }
-            let size = inputs.assets.sheet(sprite)?.frame_size();
-            Some([
-                origin[0] + child.at[0],
-                origin[1] + child.at[1],
-                size[0] * child.scale,
-                size[1] * child.scale,
-            ])
-        });
+        }).flatten();
         let click = viewer_native_gui::counter_hovers::unit_hits::Hit {
             ours,
             port: false,
@@ -811,29 +828,72 @@ impl PreparedLand {
     }
 }
 
-pub struct PlateStyle<'a> {
-    authored: Option<viewer_native_gui::counter_hovers::gui_authored::Authored>,
-    takes_pointer: bool,
-    child: Option<&'a Child>,
+#[derive(Clone, Copy)]
+enum PlateHit {
+    None,
+    Alpha,
+    Rect([f32; 4]),
 }
 
-impl<'a> PlateStyle<'a> {
-    pub fn read(inputs: &CounterInputs<'a>, gun: bool) -> Self {
+pub struct PlateStyle {
+    authored: Option<viewer_native_gui::counter_hovers::gui_authored::Authored>,
+    takes_pointer: bool,
+    plate_hits: [PlateHit; 2],
+}
+
+impl PlateStyle {
+    pub fn read(inputs: &CounterInputs<'_>, gun: bool) -> Self {
         let name = if gun { GUN_WINDOW } else { LAND_WINDOW };
         let root = inputs.windows.guis.template(name);
+        let takes_pointer = root
+            .and_then(|root| root.find(content_reader_gui::gui::native::Kind::Button, "count_bg"))
+            .and_then(content_reader_gui::gui::native::Element::button)
+            .is_some_and(|button| !button.always_transparent && button.enabled);
+        let child = if gun {
+            inputs.assets.layouts.gun.as_ref().ok().map(|gun| &gun.plate)
+        } else {
+            inputs.assets.layouts.land.as_ref().ok().map(|land| &land.plate)
+        };
+        let resolve = |hq: bool| -> PlateHit {
+            if !takes_pointer {
+                return PlateHit::None;
+            }
+            let Some(child) = child else {
+                return PlateHit::None;
+            };
+            let sprite = if hq {
+                "GFX_onmap_unit_counter_empty"
+            } else {
+                child.sprite.as_str()
+            };
+            let plain = inputs
+                .assets
+                .gui
+                .registry()
+                .sprite(sprite.as_bytes())
+                .and_then(|facts| facts.kind.plain());
+            if plain.is_some_and(|plain| plain.always_transparent) {
+                return PlateHit::None;
+            }
+            if plain.is_some_and(|plain| plain.transparence_check) {
+                return PlateHit::Alpha;
+            }
+            let Some(size) = inputs.assets.sheet(sprite).map(SpriteSheet::frame_size) else {
+                return PlateHit::None;
+            };
+            PlateHit::Rect([
+                child.at[0],
+                child.at[1],
+                size[0] * child.scale,
+                size[1] * child.scale,
+            ])
+        };
         Self {
             authored: root.and_then(|root| {
                 viewer_native_gui::counter_hovers::gui_authored::Authored::read(root, false)
             }),
-            takes_pointer: root
-                .and_then(|root| root.find(content_reader_gui::gui::native::Kind::Button, "count_bg"))
-                .and_then(content_reader_gui::gui::native::Element::button)
-                .is_some_and(|button| !button.always_transparent && button.enabled),
-            child: if gun {
-                inputs.assets.layouts.gun.as_ref().ok().map(|gun| &gun.plate)
-            } else {
-                inputs.assets.layouts.land.as_ref().ok().map(|land| &land.plate)
-            },
+            takes_pointer,
+            plate_hits: [resolve(false), resolve(true)],
         }
     }
 }
@@ -868,6 +928,34 @@ pub struct Stack {
     pub defending_area: bool,
     pub gun: Option<GunStack>,
     pub abilities: Option<Vec<AbilityIcon>>,
+}
+
+impl Stack {
+    fn same_plate(&self, other: &Self, style: &StackStyle) -> bool {
+        self.selected == other.selected
+            && self.owner == other.owner
+            && self.plate == other.plate
+            && self.flag_owner == other.flag_owner
+            && self.coarse == other.coarse
+            && self.type_tint == other.type_tint
+            && self.hq == other.hq
+            && self.portrait == other.portrait
+            && self.hidden == other.hidden
+            && self.bars == other.bars
+            && self.members.is_empty() == other.members.is_empty()
+            && self.template == other.template
+            && self.alternate_template == other.alternate_template
+            && self.disclosure == other.disclosure
+            && self.action == other.action
+            && self.marker == other.marker
+            && self.leader_en_route == other.leader_en_route
+            && self.defending_area == other.defending_area
+            && self.gun == other.gun
+            && self.abilities == other.abilities
+            && (self.hidden
+                || style.glyphs.supply != counter_status::SupplyFrame::Uncertain
+                || self.members == other.members)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -2833,26 +2921,6 @@ fn abilities_on_screen(inputs: &CounterInputs<'_>, stack: &Stack, origin: [f32; 
     })
 }
 
-fn plate_size(inputs: &CounterInputs<'_>, stack: &Stack) -> Result<[f32; 2], String> {
-    if stack.gun.is_some() {
-        inputs
-            .assets
-            .layouts
-            .gun
-            .as_ref()
-            .map(|gun| gun.size)
-            .map_err(Clone::clone)
-    } else {
-        inputs
-            .assets
-            .layouts
-            .land
-            .as_ref()
-            .map(|land| land.size)
-            .map_err(Clone::clone)
-    }
-}
-
 pub fn column_origin(anchor: [f32; 2], sizes: &[[f32; 2]]) -> Option<[i32; 2]> {
     let first = sizes.first()?;
     let total = sizes
@@ -3398,6 +3466,147 @@ mod cached_division_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(signature(&cached), signature(&fresh));
+    }
+
+    #[test]
+    fn keep_drawn_by_value_carries_sprites_across_unrelated_changes_and_invalidates_own_changes() {
+        use super::{
+            Countries, Movement, PreparedLand, Stack, StackStyle, TemplateIcon, TemplateIcons,
+            counter_move, counter_status, hovers,
+        };
+        use std::collections::BTreeMap;
+
+        let make_countries = |owner1_tag: &str, owner2_tag: &str| {
+            let mut countries = Countries::default();
+            countries.tags.insert(1, owner1_tag.to_owned());
+            countries.tags.insert(2, owner2_tag.to_owned());
+            Arc::new(countries)
+        };
+        let make_templates = |t1: &str, t2: &str| {
+            let mut by_template = BTreeMap::new();
+            by_template.insert(
+                10,
+                TemplateIcon { name: t1.to_owned(), custom_icon: -1, custom_icon_nato: 0 },
+            );
+            by_template.insert(
+                20,
+                TemplateIcon { name: t2.to_owned(), custom_icon: -1, custom_icon_nato: 0 },
+            );
+            Arc::new(TemplateIcons {
+                by_template,
+                grouping: BTreeMap::new(),
+                priorities: BTreeMap::new(),
+            })
+        };
+        let make_stack = |eta: Option<(i64, i64)>, plate_r: f32| Stack {
+            selected: false,
+            owner: 1,
+            logical: Some(1),
+            plate: Ok([plate_r, 0.5, 0.5, 1.0]),
+            flag_owner: 1,
+            coarse: false,
+            type_tint: None,
+            hq: false,
+            portrait: None,
+            hidden: false,
+            hit_points: vec![100],
+            organisation: vec![100],
+            bars: true,
+            status_recorded: true,
+            members: vec![counter_status::Member::default()],
+            divisions: Arc::from([42_u64]),
+            timing: Arc::from([]),
+            template: 10,
+            alternate_template: 10,
+            disclosure: Ok(true),
+            grouping_unknown: None,
+            moving: Some(Movement {
+                path: vec![1, 2],
+                eta,
+                ..Default::default()
+            }),
+            action: Ok(0),
+            marker: Ok(None),
+            leader_en_route: None,
+            defending_area: false,
+            gun: None,
+            abilities: None,
+        };
+        let make_prepared = |stack: Stack, countries: Arc<Countries>, templates: Arc<TemplateIcons>, with_sprite: bool| PreparedLand {
+            stacks: vec![stack],
+            styles: vec![StackStyle {
+                organisation: 1.0,
+                strength: 1.0,
+                glyphs: counter_status::Glyphs::default(),
+                count: "1".to_owned(),
+            }],
+            sprites: vec![with_sprite.then(|| hovers::Sprite { painting: 77, ..Default::default() })],
+            plans: vec![None],
+            flotillas: Vec::new(),
+            positions: Vec::new(),
+            units: Vec::new(),
+            layout: counter_move::DrawnLayout::new(1),
+            icons: Vec::new(),
+            source_kinds: Vec::new(),
+            groups: Vec::new(),
+            items: Vec::new(),
+            hovered: Vec::new(),
+            levels: Vec::new(),
+            extents: Default::default(),
+            countries,
+            templates,
+            vision: Arc::new(Vision::sharing(1, [])),
+            order: Vec::new(),
+            pointer: None,
+            exits: Vec::new(),
+            time: 0.0,
+            exits_running: Default::default(),
+            pointer_running: Default::default(),
+            pointer_refused: Default::default(),
+            pointer_drawn: Default::default(),
+        };
+
+        let mut old = make_prepared(
+            make_stack(Some((5, 10)), 0.25),
+            make_countries("GER", "FRA"),
+            make_templates("infantry", "armor"),
+            true,
+        );
+        let mut next = make_prepared(
+            make_stack(Some((4, 9)), 0.25),
+            make_countries("GER", "ENG"),
+            make_templates("infantry", "motorized"),
+            false,
+        );
+        next.keep_drawn_by_value(&mut old);
+        assert_eq!(next.sprites[0].as_ref().map(|s| s.painting), Some(77));
+
+        let mut own_flag_changed = make_prepared(
+            make_stack(Some((4, 9)), 0.25),
+            make_countries("SOV", "ENG"),
+            make_templates("infantry", "motorized"),
+            false,
+        );
+        own_flag_changed.keep_drawn_by_value(&mut next);
+        assert!(own_flag_changed.sprites[0].is_none());
+
+        let mut own_template_changed = make_prepared(
+            make_stack(Some((4, 9)), 0.25),
+            make_countries("GER", "ENG"),
+            make_templates("cavalry", "motorized"),
+            false,
+        );
+        own_template_changed.keep_drawn_by_value(&mut next);
+        assert!(own_template_changed.sprites[0].is_none());
+
+        let mut plate_changed = make_prepared(
+            make_stack(Some((4, 9)), 0.75),
+            make_countries("GER", "ENG"),
+            make_templates("infantry", "motorized"),
+            false,
+        );
+        plate_changed.keep_drawn_by_value(&mut next);
+        assert!(plate_changed.sprites[0].is_none());
     }
 }
 

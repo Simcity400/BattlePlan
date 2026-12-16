@@ -209,7 +209,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         map_loading: None,
         page_note: None,
         map_pane_cut: None,
-        updating: None,
+        upgrades: BTreeMap::new(),
         map_tile: None,
         grid_height: 0.0,
         grid_inset: 0.0,
@@ -658,7 +658,7 @@ fn an_export_page_renderer_draws_heat_cells_on_either_colour_ramp() {
     let gpu = offscreen_gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::new(1.0).expect("a unit scale"));
-    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens, None).expect("an export page renderer");
+    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens, (&Default::default(), 1.0)).expect("an export page renderer");
     let id = renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, 64.0, 32.0), layer: Layer::Page }).expect("a widget");
     let mut b = SceneBuilder::new();
     for (at, kind) in [RampKind::Sequential, RampKind::Diverging].into_iter().enumerate() {
@@ -812,7 +812,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
             playing: false,
             clock: Default::default(),
         }));
-        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded("not named".into()))];
+        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded)];
         host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
     }
     let styles = scene_style::FamilyStyles::at(Scale::ONE);

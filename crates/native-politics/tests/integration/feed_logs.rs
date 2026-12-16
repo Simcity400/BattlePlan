@@ -79,7 +79,7 @@ impl DefinitionSource for Content {
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
         let defined = matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_mission" | "synth_dec_abort" | "synth_dec_demand");
         let highlighted = matches!(token, "synth_dec_sweep" | "synth_dec_invite" | "synth_dec_rally");
-        Ok((defined || highlighted).then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: highlighted }))
+        Ok((defined || highlighted).then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: highlighted, cost: definitions::Decision::cost_of(if token == "synth_dec_mission" { b"15" } else { b"" }) }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
@@ -339,7 +339,7 @@ fn campaign() -> Campaign {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 20, filter: None }
+    Ask { offset: 0, limit: 20, filter: None, sift: Default::default() }
 }
 
 fn words(cell: &Cell) -> Option<String> {
@@ -467,8 +467,20 @@ fn marked(sequence: u64, hour: i32, change: EventFeedScriptChange) -> EventFeedE
     EventFeedEvent { generation: LOADED, script: Some(EventFeedScript { change: Some(change), ..EventFeedScript::default() }), ..pending(sequence, hour, EventFeedSource::ScriptState, 0, None) }
 }
 
-fn across_a_load(first_read_whole: bool) -> Campaign {
+const SURVEY: u32 = 74;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AtLoad {
+    ReadWhole,
+    ReadAfterLoss,
+    AnsweredWithBaseline,
+}
+
+fn across_a_load(shape: AtLoad) -> Campaign {
+    let first_read_whole = shape == AtLoad::ReadWhole;
+    let answered = shape == AtLoad::AnsweredWithBaseline;
     let sampled = if first_read_whole { 8 } else { 9 };
+    let answer = if answered { sampled } else { 10 };
     let rec = dataset::testing::recording_runs(&[(0, 8), (8, 8)], |s, run, ord| {
         let h = i32::try_from(ord).unwrap() + if run == 0 { 0 } else { 8 };
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
@@ -478,17 +490,28 @@ fn across_a_load(first_read_whole: bool) -> Campaign {
             (0, 1) => (vec![FeedEventRow { instance: Some(FLOOD), ..edge(1, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood") }], vec![registered(1, h, 1, FLOOD, FLOOD_DUE, (0, 0))], b""),
             (0, 2) => (vec![FeedEventRow { instance: Some(COMET), ..edge(2, h, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet") }], vec![registered(2, h, 1, COMET, 30, (0, 0))], b""),
             (0, 3) => (vec![FeedEventRow { instance: Some(ROCKFALL), ..edge(3, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_flood") }], vec![registered(3, h, 1, ROCKFALL, 11, (0, 0))], b""),
-            (1, h) if h == sampled => (
-                Vec::new(),
-                vec![
+            (1, h) if h == sampled => {
+                let mut events = vec![
                     marked(1, h, EventFeedScriptChange::PendingBaseline),
                     registered(2, h, LOADED, FLOOD, FLOOD_DUE, (0, 17)),
                     registered(3, h, LOADED, ROCKFALL, 11, (0, 17)),
                     marked(4, h, EventFeedScriptChange::PendingReady),
-                ],
-                b"synth_event_flood",
-            ),
-            (1, 10) => (
+                ];
+                let mut feed = Vec::new();
+                if answered {
+                    events.extend([
+                        EventFeedEvent { generation: LOADED, ..pending(5, h, EventFeedSource::EventOption, FLOOD, None) },
+                        EventFeedEvent { generation: LOADED, ..pending(6, h, EventFeedSource::ScriptState, FLOOD, Some(EventFeedScriptChange::PendingRemoved)) },
+                        registered(7, h, LOADED, SURVEY, 30, (0, 17)),
+                    ]);
+                    feed = child(vec![
+                        FeedEventRow { option: Some(1), instance: Some(FLOOD), ..edge(4, h, feed_logs::EVENT_OPTION, KRR, MNN, "synth_event_flood") },
+                        FeedEventRow { instance: Some(SURVEY), ..edge(5, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood") },
+                    ]);
+                }
+                (feed, events, b"synth_event_flood")
+            }
+            (1, h) if h == answer => (
                 child(vec![FeedEventRow { option: Some(1), instance: Some(FLOOD), ..edge(4, h, feed_logs::EVENT_OPTION, KRR, MNN, "synth_event_flood") }]),
                 vec![EventFeedEvent { generation: LOADED, ..pending(5, h, EventFeedSource::EventOption, FLOOD, None) }, EventFeedEvent { generation: LOADED, ..pending(6, h, EventFeedSource::ScriptState, FLOOD, Some(EventFeedScriptChange::PendingRemoved)) }],
                 b"",
@@ -499,10 +522,11 @@ fn across_a_load(first_read_whole: bool) -> Campaign {
         let generation = if run == 0 { 1 } else { LOADED };
         let (coverage, script_refusals) = match (run, h) {
             (1, 8) if !first_read_whole => (EventFeedCoverage::Unavailable, 1),
-            (1, h) if h == sampled && !first_read_whole => (EventFeedCoverage::Partial, 0),
+            (1, h) if h == sampled && shape == AtLoad::ReadAfterLoss => (EventFeedCoverage::Partial, 0),
             _ => (EventFeedCoverage::Complete, 0),
         };
-        snapshot(s, TableId::EventFeedHistory, &[EventFeedHistoryRow { generation, coverage, script_refusals, script_tokens: tokens.to_vec(), ..history_pack(h, events) }]);
+        let failure = (coverage == EventFeedCoverage::Unavailable).then(|| b"Event feed world observation unavailable".to_vec());
+        snapshot(s, TableId::EventFeedHistory, &[EventFeedHistoryRow { generation, coverage, script_refusals, failure, script_tokens: tokens.to_vec(), ..history_pack(h, events) }]);
         snapshot(s, TableId::FeedEvents, &feed);
     });
     Campaign {
@@ -516,12 +540,18 @@ fn across_a_load(first_read_whole: bool) -> Campaign {
 
 #[test]
 fn an_event_awaiting_at_a_load_is_answered_or_expires_in_the_session_that_loaded_the_game_holding_it() {
-    for first_read_whole in [true, false] {
-        let campaign = across_a_load(first_read_whole);
+    for shape in [AtLoad::ReadWhole, AtLoad::ReadAfterLoss, AtLoad::AnsweredWithBaseline] {
+        let first_read_whole = shape == AtLoad::ReadWhole;
+        let answer = if shape == AtLoad::AnsweredWithBaseline { 9 } else { 10 };
+        let campaign = across_a_load(shape);
         let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
         let born = |page: &Page, hour: i32| page.rows.iter().find(|row| row.occurrence.born == hour).map(|row| row.occurrence.clone()).unwrap();
         let held = baked.page(9, all());
-        assert_eq!(why(&born(&held, 1).cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING), "the loaded game holds the same pending event, so it still awaits a choice, first read whole: {first_read_whole}");
+        if answer == 10 {
+            assert_eq!(why(&born(&held, 1).cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING), "the loaded game holds the same pending event, so it still awaits a choice, {shape:?}");
+        } else {
+            assert_eq!(why(&born(&held, 9).cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING), "an event fired after the loaded game's first read of its pending events awaits a choice");
+        }
         let gone = if first_read_whole {
             format!("Answered or expired while the game was paused on {}", widget_data::date::format_day(8))
         } else {
@@ -531,11 +561,11 @@ fn an_event_awaiting_at_a_load_is_answered_or_expires_in_the_session_that_loaded
             matches!(&born(&held, 2).cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == gone),
             "the loaded game no longer holds it, and the recording did not see how it ended: {:?}", born(&held, 2).cells[choice::OPTION]
         );
-        let chosen = baked.page(10, all());
-        assert_eq!(chosen.total, 3, "the choice made after the load continues the event's own occurrence");
+        let chosen = baked.page(answer, all());
+        assert_eq!(chosen.total, if answer == 10 { 3 } else { 4 }, "the choice made after the load continues the event's own occurrence, {shape:?}");
         let flood = born(&chosen, 1);
-        assert_eq!(words(&flood.cells[choice::OPTION]).as_deref(), Some("Build levees"));
-        assert_eq!(flood.cells[choice::RESOLVED], Cell::Int(10));
+        assert_eq!(words(&flood.cells[choice::OPTION]).as_deref(), Some("Build levees"), "{shape:?}");
+        assert_eq!(flood.cells[choice::RESOLVED], Cell::Int(i64::from(answer)));
         assert_eq!(flood.children.iter().map(|child| words(&child.cells[choice::NAME])).collect::<Vec<_>>(), [Some("Country event fired".to_owned()), Some(feed_logs::CHOSEN.to_owned())], "with the row the earlier session wrote when it fired");
         let expired = born(&baked.page(12, all()), 3);
         assert!(matches!(&expired.cells[choice::OPTION], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::EXPIRED), "{:?}", expired.cells[choice::OPTION]);
@@ -761,19 +791,22 @@ fn omens(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { window: Recorded::NotRecorded, instance: Some(92), ..edge(3, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
             FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::ExistingInstance), instance: Some(93), ..edge(4, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
         ],
-        2 => vec![FeedEventRow {
-            generation: FeedEventRow::DERIVED,
-            sequence: 7,
-            kind: FeedEventRow::WINDOW_PRESENTED,
-            instance: Some(91),
-            presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
-                instance: 91,
-                token: Recorded::Value(b"synth_event_omen".to_vec()),
-                description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
-                ..Default::default()
-            })),
-            ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
-        }],
+        2 => vec![
+            FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::AiControlled), instance: Some(90), ..edge(5, h, feed_logs::SCRIPT_EVENT, MNN, MNN, "synth_event_omen") },
+            FeedEventRow {
+                generation: FeedEventRow::DERIVED,
+                sequence: 7,
+                kind: FeedEventRow::WINDOW_PRESENTED,
+                instance: Some(91),
+                presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
+                    instance: 91,
+                    token: Recorded::Value(b"synth_event_omen".to_vec()),
+                    description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
+                    ..Default::default()
+                })),
+                ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
+            },
+        ],
         _ => Vec::new(),
     }
 }
@@ -802,8 +835,11 @@ fn a_description_the_game_picks_by_triggers_is_the_shown_window_or_was_never_wri
     assert!(matches!(described(2), Cell::Text(TextValue::NotRecorded(_))), "without the firing's window decision the text stays not recorded");
     assert!(!matches!(described(3), Cell::Text(TextValue::NotApplicable(_))), "a firing whose window the player already has is not a text the game never wrote");
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
-    let row = (0..model.rows().len()).find(|&row| widget_models::table::exact_text(&model, row, model.column("description").unwrap()) == feed_logs::NOT_WRITTEN_WORD);
-    assert!(row.is_some(), "the table says the column's word for a description never written");
+    assert!(model.column("description").is_none(), "the event's text is read in its event window, not drawn as a column or a hover paragraph");
+    let child = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).expect(key), model.column("event").unwrap());
+    assert_eq!(child("1-1/0"), "Country event fired", "a firing the game made a new pending event for reads as fired");
+    assert_eq!(child("1-3/0"), feed_logs::FIRED_AGAIN, "a firing whose window gate found the pending event the country already held reads as fired again");
+    assert_eq!((page.total, child("1-0/0"), child("1-0/1")), (4, "Country event fired".to_owned(), feed_logs::FIRED_AGAIN.to_owned()), "a second firing on the event its country still holds joins that occurrence and reads as fired again, whatever its window verdict");
 }
 
 #[test]
@@ -936,6 +972,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_models::table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
+    assert_eq!(widget_models::table::exact_text(&model, mission, model.column("cost").unwrap()), "15 PP", "a decision nothing was charged for shows the price its definition sets");
+    assert!(matches!(model.rows().cell(mission, model.column("cost").unwrap()), widget_models::table::TableCell::Text(TextValue::Known(_), _)), "and the price is a plain known figure, never a partial one");
     assert_eq!(tip(&model, mission, "Lifecycle").as_deref(), Some("Failed \u{b7} Timed out the same day"), "a timed-out mission's lifecycle line");
     assert_eq!(tip(&model, mission, "Failure Observed"), Some(widget_data::date::format_date_time(2)), "the hour the failure was recorded");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
@@ -943,7 +981,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
 
     let page = decisions.page(4, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
-    assert_eq!(model.spec().gaps.len(), 1, "the unread hour is placed");
+    assert!(model.spec().gaps.is_empty(), "an unread hour is not a gap in the recording, so the log places none");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Decisions"));
     assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter::one(decision::COUNTRY as u8, 1)));
 
@@ -954,7 +992,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
     assert!(["date", "event", "choice"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name and its choice beside its date");
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
-    assert_eq!(widget_models::table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
+    assert!(model.column("description").is_none(), "the event's text is in its event window, below");
     let choice_countries = widget_models::table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
     let detail = model.rows().info(flood).detail.clone().expect("an event row opens the game's own event window");

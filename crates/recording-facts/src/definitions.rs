@@ -146,8 +146,19 @@ fn scripted<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> Result<T, String>
     scoped(from, || registries().map(|()| work()))
 }
 
+fn auxiliary<T>(names: &str, table: impl FnOnce(&'static executable_tables::auxiliary::AuxiliaryTables) -> &'static engine_executable::availability::Verified<T>) -> Result<&'static T, String> {
+    if !executable_tables::is_initialized() {
+        return Err(format!("The recording's {names} are unavailable: it carries no executable tables"));
+    }
+    executable_tables::auxiliary_part(table).map_err(|withheld| format!("The recording's {names} are unavailable: {withheld}"))
+}
+
+fn category_names() -> Result<&'static [(&'static str, u64)], String> {
+    auxiliary("unit category names", |tables| &tables.category_names).map(Vec::as_slice)
+}
+
 fn role_of(mask: u64) -> Result<Role, String> {
-    let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+    let table = category_names()?;
     let mut unknown = mask;
     let mut names = Vec::new();
     for &(name, bit) in table {
@@ -323,6 +334,7 @@ pub struct Decoded {
     ideologies: Loaded<Ideologies>,
     occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
+    autonomy_tiers: Loaded<Arc<[String]>>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: RwLock<HashMap<String, Arc<OnceLock<Result<Arc<Guis>, String>>>>>,
     gui_icon_sprites: RwLock<HashMap<(String, String), Result<Option<String>, String>>>,
@@ -334,6 +346,17 @@ pub struct Decoded {
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
     state_names: Loaded<BTreeMap<u32, Result<String, String>>>,
+    temperature: Loaded<Arc<replay_data::temperature::Content>>,
+}
+
+pub type WeatherReader = fn(&content_reader_layers::ResolvedLayers) -> Result<replay_data::temperature::Content, String>;
+
+static WEATHER_READER: std::sync::OnceLock<WeatherReader> = std::sync::OnceLock::new();
+
+const NO_WEATHER_READER: &str = "this program reads no weather content";
+
+pub fn read_weather_with(reader: WeatherReader) {
+    let _ = WEATHER_READER.set(reader);
 }
 
 impl Decoded {
@@ -366,6 +389,7 @@ impl Decoded {
             || self.ideologies.get().is_some()
             || self.occupation_laws.get().is_some()
             || self.power_balances.get().is_some()
+            || self.autonomy_tiers.get().is_some()
             || self.air_orders.get().is_some()
             || !self.guis.read().unwrap_or_else(PoisonError::into_inner).is_empty()
             || self.medals.get().is_some()
@@ -376,6 +400,7 @@ impl Decoded {
             || self.province_states.get().is_some()
             || self.province_terrains.get().is_some()
             || self.state_names.get().is_some()
+            || self.temperature.get().is_some()
     }
 
     pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
@@ -729,7 +754,7 @@ impl Decoded {
     pub fn decision(&self, from: &dyn Holder, token: &str) -> Result<Option<Decision>, String> {
         let decisions = self.decisions(from)?;
         match decisions.decision(token.as_bytes())? {
-            Some(decision) => Ok(Some(Decision { category: text_of(&decision.category, "The decision's category")?, state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty() })),
+            Some(decision) => Ok(Some(Decision { category: text_of(&decision.category, "The decision's category")?, state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty(), cost: dataset::definitions::Decision::cost_of(&decision.cost) })),
             None => Ok(None),
         }
     }
@@ -1103,6 +1128,11 @@ impl Decoded {
         .cloned()
     }
 
+    pub fn temperature_content(&self, from: &dyn Holder) -> Result<Arc<replay_data::temperature::Content>, String> {
+        let reader = *WEATHER_READER.get().ok_or(NO_WEATHER_READER)?;
+        self.read(from, &self.temperature, "weather and province layout", |layers| reader(layers).map(Arc::new).map_err(std::io::Error::other)).map(Arc::clone)
+    }
+
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
         self.read(from, &self.regions, "strategic regions", content_reader_regions::regions::read)
     }
@@ -1321,6 +1351,22 @@ impl Decoded {
         Ok(self.buildings(from)?.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
+    pub fn building_types(&self, from: &dyn Holder) -> Result<Vec<(String, Building)>, String> {
+        let buildings = self.buildings(from)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(buildings.types.len());
+        for token in &buildings.declaration_order {
+            let key = token.to_ascii_lowercase();
+            if !seen.contains(&key)
+                && let Some(building) = buildings.types.get(token)
+            {
+                out.push((key.clone(), building_of(building)));
+                seen.insert(key);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn sprite(&self, from: &dyn Holder, name: &str) -> Result<Option<Sprite>, String> {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
     }
@@ -1383,6 +1429,15 @@ impl Decoded {
         Ok(Some(Ideology { name_key: group.token.clone(), color, order }))
     }
 
+    pub fn autonomy_tiers(&self, from: &dyn Holder) -> Result<Arc<[String]>, String> {
+        let tiers = self.read(from, &self.autonomy_tiers, "autonomy level definitions", |layers| {
+            let (states, _) = content_reader_politics::autonomy::read(layers)?;
+            let order = states.ordered();
+            Ok(order.placed.iter().chain(&order.unplaced).map(|state| state.id.clone()).collect())
+        })?;
+        Ok(Arc::clone(tiers))
+    }
+
     pub fn power_balance(&self, from: &dyn Holder, token: &str) -> Result<Option<PowerBalance>, String> {
         let balances = self.read(from, &self.power_balances, "power balance definitions", content_reader_politics::power_balance::read_descriptions)?;
         let Some(def) = balances.definition(token.as_bytes()) else { return Ok(None) };
@@ -1426,7 +1481,7 @@ impl Decoded {
 
     pub fn equipment_stat(&self, from: &dyn Holder, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
         scoped(from, || {
-            let table = executable_tables::auxiliary_part(|tables| &tables.stat_metadata).map_err(|withheld| format!("The recording's equipment stat names are unavailable: {withheld}"))?;
+            let table = auxiliary("equipment stat names", |tables| &tables.stat_metadata)?;
             Ok(table.get(index as usize).map(|&(keyword, label_key, higher_is_better)| dataset::definitions::EquipmentStat { keyword: keyword.to_owned(), label_key: label_key.to_owned(), higher_is_better }))
         })
     }
@@ -1438,15 +1493,17 @@ impl Decoded {
         let equipment = &db.equipment[at];
         scoped(from, || {
             let modular = !equipment.module_slots.is_empty() && db.category(equipment) & modular_categories(query.dlc_mask)? != 0;
+            let in_plane_family = |index: usize| db.category(&db.equipment[index]) & engine_executable::native_values::equipment_type::PLANE_MASK != 0;
+            let plane = in_plane_family(at) || equipment.archetype.is_some_and(in_plane_family);
             let assignments: Vec<Assignment<'_>> = query.modules.iter().map(|&(slot, module, active)| Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active }).collect();
             let validity = db.validate_modules(equipment, &assignments)?;
-            Ok(Some(dataset::definitions::EquipmentRank { depth: equipment.depth, modular, failures: validity.failures }))
+            Ok(Some(dataset::definitions::EquipmentRank { depth: equipment.depth, modular, plane, failures: validity.failures }))
         })
     }
 
     pub fn unit_category_mask(&self, from: &dyn Holder, name: &str) -> Result<Option<u64>, String> {
         scoped(from, || {
-            let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+            let table = category_names()?;
             Ok(table.iter().find(|(key, _)| name.eq_ignore_ascii_case(key)).map(|&(_, mask)| mask))
         })
     }
@@ -1936,8 +1993,16 @@ mod source {
             self.decoded().state(&*self.content, id)
         }
 
+        fn temperature_content(&self) -> Result<std::sync::Arc<replay_data::temperature::Content>, String> {
+            self.decoded().temperature_content(&*self.content)
+        }
+
         fn building(&self, token: &str) -> Result<Option<Building>, String> {
             self.decoded().building(&*self.content, token)
+        }
+
+        fn buildings(&self) -> Result<Vec<(String, Building)>, String> {
+            self.decoded().building_types(&*self.content)
         }
 
         fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
@@ -1990,6 +2055,10 @@ mod source {
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
             self.decoded().power_balance(&*self.content, token)
+        }
+
+        fn autonomy_tiers(&self) -> Result<std::sync::Arc<[String]>, String> {
+            self.decoded().autonomy_tiers(&*self.content)
         }
 
         fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {

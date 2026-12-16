@@ -117,14 +117,14 @@ fn meta(look: &MatrixLook, beside: &Beside<'_>) -> HashMap<u64, (String, Option<
         .collect()
 }
 
-fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, String> {
+fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, widget_data::missing::Missing> {
     let state = match beside.of(rank.by) {
         Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(rank.none.to_owned()),
+        Some(Side::Without(why)) => return Err(why.clone()),
+        None => return Err(rank.none.into()),
     };
     if let Some(_) = &state.missing {
-        return Err("Top countries cannot be ranked at this hour".to_owned());
+        return Err("Top countries cannot be ranked at this hour".into());
     }
     let Some(column) = state.table.column(rank.column) else { return Ok(HashMap::new()) };
     let mut out: HashMap<u64, Value> = HashMap::with_capacity(state.table.len());
@@ -426,9 +426,9 @@ mod tests {
         assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(10), None).0, [1, 6, 2], "a zero, a lower bound of zero and a country with nothing read hold no place; the unread one follows those that were read; a tie goes to the lower slot");
         assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(1), None).0, [1]);
         assert_eq!(topped(vec![3, 1, 5], &score, None, None).0, [3, 1, 5], "without a top every country is listed");
-        let empty = |slots: Vec<u64>| topped(slots, &score, Some(10), None).1.map(|e| (e.label().to_owned(), e.why().is_some()));
-        assert_eq!(empty(vec![3]), Some(("No Country Above Zero".to_owned(), false)), "a top in which no country holds a place says so, and pins no followed country");
-        assert_eq!(empty(vec![3, 4]), Some(("Nothing Seen".to_owned(), true)), "with a lower bound of zero among them it says what is known, with the reason");
+        let empty = |slots: Vec<u64>| topped(slots, &score, Some(10), None).1.map(|e| e.label().to_owned());
+        assert_eq!(empty(vec![3]), Some("No Country Above Zero".to_owned()), "a top in which no country holds a place says so, and pins no followed country");
+        assert_eq!(empty(vec![3, 4]), Some("No Country Above Zero".to_owned()), "with a lower bound of zero among them it says the same, with no reason");
     }
 
     #[test]

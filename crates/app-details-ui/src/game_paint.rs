@@ -1,10 +1,17 @@
 use app_base::access;
 use crate::controls::{self, Icon};
-use app_details::details::game::{Hit, Laid, Look, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, tooltip_line};
-use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
+use app_details::details::game::{Hit, Laid, Look, actionable, control, hour_text, key, panel_origin, region_key, region_name, region_value, role, spoken_tooltip};
+use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, ShapedText, TextMeasure};
 use scene_style::{ColourRole, SpaceRole, Tokens, TypeRole};
 
 use crate::parts::{half, twice};
+
+pub const MISSING_TOOLTIP_ART: &str = "Tooltip art missing";
+
+enum Tipped {
+    Game(String, Rect),
+    Missing(String, String, Rect),
+}
 
 pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::Build, Laid) {
     let Look { title, held, tokens, styles, text } = *look;
@@ -13,6 +20,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let said = scene_marks::spoken(title);
     let chrome = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
+    let placeholder = RectStyle::fill(ink(chrome.placeholder_band)).stroke(chrome.control_stroke, ink(chrome.quiet_ink));
     let (w, h) = size;
     let pad = tokens.space.get(SpaceRole::Sm);
     let mut b = SceneBuilder::new();
@@ -23,31 +31,29 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let label_style = tokens.type_scale.get(chrome.tooltip_font);
     let body = Rect::new(0.0, 0.0, w, h);
     let shown = held.shown.as_ref().filter(|_| held.failed.is_none());
-    let note = held.note().map(str::to_owned);
-    if shown.is_none() {
-        crate::parts::panel(&mut b, Key::of("game panel"), body, pad, chrome.control_stroke, tokens);
-        if let Some(note) = &note {
-            let shaped = text.shape(note, &tokens.type_scale.get(TypeRole::Body), Some((w - twice(pad)).max(0.0)));
-            b.text(key(Hit::Body).child("note"), Point::new(half(w - shaped.width), widget_core::ctx::baseline(0.0, h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-        }
+    if let Some(note) = held.unnamed() {
+        b.rect(key(Hit::Body).child("placeholder"), body, &placeholder);
+        let shaped = text.shape(note, &tokens.type_scale.get(TypeRole::Body), Some((w - twice(pad)).max(0.0)));
+        b.text(key(Hit::Body).child("note"), Point::new(half(w - shaped.width), widget_core::ctx::baseline(0.0, h, &shaped)), &shaped, ink(chrome.quiet_ink));
     }
     hits.push((body, Hit::Body));
     let value = match shown {
+        Some(_) if held.named() => held.refusal().or(held.note()).map(str::to_owned),
         Some(_) => held.shown_hour().map(hour_text),
-        None => note,
+        None => held.unnamed().or(held.note()).map(str::to_owned),
     };
     nodes.push(access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: said.clone().into_owned(), value, bounds: body });
 
-    let mut anchor = None;
+    let mut tipped = None;
     if let Some(shown) = shown {
         let [ox, oy] = panel_origin(body, shown.composition.logical_size, shown.scale);
         let place = |[x, y, w, h]: [f32; 4]| Rect::new(ox + x * shown.scale, oy + y * shown.scale, ox + (x + w) * shown.scale, oy + (y + h) * shown.scale);
         let clip = f.clip(body);
         f.set_clip(clip);
-        for (at, placeholder) in shown.composition.placeholders.iter().enumerate() {
-            let rect = place(placeholder.rect);
-            f.rect(Key::of(("game placeholder", at)), rect, &RectStyle::fill(ink(chrome.placeholder_band)).stroke(chrome.control_stroke, ink(chrome.quiet_ink)));
-            let shaped = text.shape(&placeholder.label, &label_style, Some(rect.width().max(0.0)));
+        for (at, placeholder_art) in shown.composition.placeholders.iter().enumerate() {
+            let rect = place(placeholder_art.rect);
+            f.rect(Key::of(("game placeholder", at)), rect, &placeholder);
+            let shaped = text.shape(&placeholder_art.label, &label_style, Some(rect.width().max(0.0)));
             f.text(Key::of(("game placeholder label", at)), Point::new(rect.x0, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, ink(chrome.quiet_ink));
         }
         for (at, region) in shown.composition.regions.iter().enumerate() {
@@ -68,45 +74,122 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             let bounds = shown.composition.regions.iter().find(|region| region.path == entry.path).map_or(body, |region| place(region.rect));
             let value = match (&entry.value, &entry.missing) {
                 (Some(value), _) => Some(scene_marks::spoken(value).into_owned()),
-                (None, Some(_)) => Some(app_base::missing::DASH.to_owned()),
+                (None, Some(_)) => Some(app_base::missing::BLANK_VALUE.to_owned()),
                 (None, None) => None,
             };
             nodes.push(access::Node { key: Key::of(("game text", at)), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: entry.label.clone(), value, bounds });
         }
-        let hovered = held.hover.or(match held.focus {
-            Some(Hit::Region(at)) => Some(at),
-            _ => None,
-        });
-        anchor = hovered.and_then(|at| held.regions().get(at)).and_then(|region| tooltip_line(region).map(|tip| (tip, place(region.rect))));
+        tipped = match held.tip() {
+            Some((at, tip, [x, y])) => held.regions().get(at).and_then(spoken_tooltip).map(|line| Tipped::Game(line, place([x, y, tip.size[0] as f32, tip.size[1] as f32]))),
+            None => held.tip_refused().and_then(|(at, why)| {
+                let region = held.regions().get(at)?;
+                Some(Tipped::Missing(spoken_tooltip(region)?, why, place(region.rect)))
+            }),
+        };
     }
     f.set_clip(scene_marks::ClipId::WIDGET);
 
-    if shown.is_none() || held.own_close() {
+    if held.own_close() {
         let side = chrome.icon_button_size;
         let close = Rect::new(w - pad - side, pad, w - pad, pad + side);
-        crate::plate::plate(&mut f, key(Hit::Close).child("plate"), close, tokens, tokens.radius.get(chrome.chip_radius), scene_style::FloatingSurface::Popup, false);
-        nodes.push(controls::icon_button(&mut f, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {said}"), enabled: true, focused: held.ring(Hit::Close) }));
+        f.rect(key(Hit::Close).child("placeholder"), close, &placeholder);
+        controls::glyph(&mut f, &kit, key(Hit::Close), close, Icon::Close, chrome.quiet_ink);
+        if held.ring(Hit::Close) {
+            controls::ring(&mut f, &kit, key(Hit::Close).child("focus"), close);
+        }
+        nodes.push(access::Node { key: key(Hit::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: format!("Close {said}"), value: None, bounds: close });
         hits.push((close, Hit::Close));
     }
-    if let Some((tip, region)) = anchor {
-        nodes.push(tooltip(&mut f, &tip, region, body, tokens, text));
+    match tipped {
+        Some(Tipped::Game(line, bounds)) => nodes.push(access::Node { key: Key::of("game tooltip"), parent: None, role: egui::accesskit::Role::Tooltip, actionable: false, name: scene_marks::spoken(&line).into_owned(), value: None, bounds }),
+        Some(Tipped::Missing(line, why, region)) => nodes.push(missing_tooltip(&mut f, &line, &why, region, body, tokens, text)),
+        None => {}
     }
     (b.finish(), f.finish(), Laid { hits, nodes, controls: Vec::new(), body })
+}
+
+fn missing_tooltip(f: &mut SceneBuilder, line: &str, why: &str, anchor: Rect, room: Rect, tokens: &Tokens, text: &dyn TextMeasure) -> access::Node {
+    let styles = tokens.styles();
+    let c = &styles.chrome;
+    let key = Key::of("game tooltip");
+    let named = format!("{line}\n{MISSING_TOOLTIP_ART}: {why}");
+    let (rect, lines, line_height) = block(&named, anchor, room, tokens, text);
+    f.rect(key.child("placeholder"), rect, &RectStyle::fill(tokens.colour(c.placeholder_band).into()).stroke(c.control_stroke, tokens.colour(c.quiet_ink).into()));
+    for (at, shaped) in lines.iter().enumerate() {
+        f.text(key.child(("line", at)), Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + line_height * at as f32 + shaped.ascent), shaped, tokens.colour(c.quiet_ink).into());
+    }
+    access::Node { key, parent: None, role: egui::accesskit::Role::Tooltip, actionable: false, name: scene_marks::spoken(&named).into_owned(), value: None, bounds: rect }
 }
 
 pub(crate) fn tooltip(f: &mut SceneBuilder, label: &str, anchor: Rect, room: Rect, tokens: &Tokens, text: &dyn TextMeasure) -> access::Node {
     let styles = tokens.styles();
     let c = &styles.chrome;
     let key = Key::of("game tooltip");
+    let (rect, lines, line_height) = block(label, anchor, room, tokens, text);
+    crate::plate::plate(f, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), scene_style::FloatingSurface::Hover, true);
+    for (at, line) in lines.iter().enumerate() {
+        f.text(key.child(("line", at)), Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + line_height * at as f32 + line.ascent), line, tokens.colour(c.overlay_ink).into());
+    }
+    access::Node { key, parent: None, role: egui::accesskit::Role::Tooltip, actionable: false, name: scene_marks::spoken(label).into_owned(), value: None, bounds: rect }
+}
+
+fn block(label: &str, anchor: Rect, room: Rect, tokens: &Tokens, text: &dyn TextMeasure) -> (Rect, Vec<ShapedText>, f32) {
+    let styles = tokens.styles();
+    let c = &styles.chrome;
     let inset = tokens.space.get(SpaceRole::Sm);
     let widest = c.tooltip_max_width.min(room.width() - twice(inset + c.tooltip_pad_x)).max(0.0);
-    let shaped = text.shape(label, &tokens.type_scale.get(c.tooltip_font), Some(widest));
-    let (w, h) = (shaped.width + twice(c.tooltip_pad_x), shaped.ascent + shaped.descent + twice(c.tooltip_pad_y));
+    let style = tokens.type_scale.get(c.tooltip_font);
+    let lines: Vec<ShapedText> = label
+        .lines()
+        .flat_map(|paragraph| wrap(paragraph, |line| text.width(line, &style) <= widest))
+        .map(|line| text.shape(&line, &style, Some(widest)))
+        .collect();
+    let line_height = lines.first().map_or(0.0, |line| line.ascent + line.descent);
+    let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+    let (w, h) = (width + twice(c.tooltip_pad_x), line_height * lines.len() as f32 + twice(c.tooltip_pad_y));
     let x = (anchor.x0 + half(anchor.width() - w)).clamp(room.x0 + inset, (room.x1 - inset - w).max(room.x0 + inset));
     let below = anchor.y1 + c.tooltip_offset;
     let y = if below + h <= room.y1 - inset { below } else { (anchor.y0 - c.tooltip_offset - h).max(room.y0 + inset) };
-    let rect = Rect::new(x, y, x + w, y + h);
-    crate::plate::plate(f, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), scene_style::FloatingSurface::Hover, true);
-    f.text(key, Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + shaped.ascent), &shaped, tokens.colour(c.overlay_ink).into());
-    access::Node { key, parent: None, role: egui::accesskit::Role::Tooltip, actionable: false, name: scene_marks::spoken(label).into_owned(), value: None, bounds: rect }
+    (Rect::new(x, y, x + w, y + h), lines, line_height)
+}
+
+fn wrap(paragraph: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut space = None;
+    for ch in paragraph.chars() {
+        if ch.is_whitespace() {
+            space = Some(line.len());
+        }
+        line.push(ch);
+        while line.chars().nth(1).is_some() && !fits(line.trim_end()) {
+            match space.take().filter(|at| *at > 0) {
+                Some(at) => {
+                    let rest = line.split_off(at);
+                    lines.push(line.trim_end().to_owned());
+                    line = rest.trim_start().to_owned();
+                }
+                None => {
+                    let Some(last) = line.pop() else { break };
+                    lines.push(std::mem::replace(&mut line, last.to_string()));
+                }
+            }
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap;
+
+    #[test]
+    fn a_tooltip_wraps_between_words_and_between_characters_of_unspaced_text() {
+        let fits = |line: &str| line.chars().count() <= 5;
+        assert_eq!(wrap("one two three", fits), ["one", "two", "three"]);
+        assert_eq!(wrap("日本語の文章です", fits), ["日本語の文", "章です"]);
+        assert_eq!(wrap("Speed 日本語の文章です", fits), ["Speed", "日本語の文", "章です"]);
+        assert_eq!(wrap("", fits), [""]);
+    }
 }

@@ -4,11 +4,11 @@ use std::sync::{Arc, OnceLock};
 use app_state::app::App;
 use app_state::layout::{Placement, PlacementId, ViewRef};
 use app_state::pages::{Edit, Panel};
-use app_state::session::Branch;
+use app_state::session::{Branch, Role};
 use scene_style::{ChromeStyle, FamilyStyles, Tokens};
 
 use crate::draw_pass::PreparedPass;
-use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot, UpdatingRecording};
+use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, SaveUpgrade, Spot};
 
 pub type Pixels = [u32; 2];
 
@@ -18,6 +18,8 @@ pub const DISMISS: &str = "Dismiss";
 pub const CANCEL: &str = "Cancel";
 pub const RESET: &str = "Reset";
 pub const OPEN_RECORDING: &str = "Open A Recording…";
+pub const WRONG_FILE_TYPE: &str = "This file isn’t a BattlePlan recording.";
+pub use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING};
 pub const RECORDING_GAPS: &str = "Recording Gaps";
 pub const IMPORT_THEME: &str = "Import A Theme…";
 pub const EXPORT_THEME: &str = "Export…";
@@ -145,7 +147,7 @@ pub struct Shown<'a> {
     pub map_loading: Option<String>,
     pub page_note: Option<PageNote>,
     pub map_pane_cut: Option<String>,
-    pub updating: Option<&'a UpdatingRecording>,
+    pub upgrades: BTreeMap<Role, SaveUpgrade>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub grid_inset: f32,
@@ -226,6 +228,7 @@ pub trait ChromeHost: PreparedPass {
     fn tokens(&self) -> Tokens;
     fn reduced(&self) -> bool;
     fn header_flag_size(&self) -> egui::Vec2;
+    fn card_printed(&self, tip: &widget_core::Tooltip) -> Vec<(String, String)>;
     fn any_popover_open(&self) -> bool;
     fn plate_holds_escape(&self) -> bool;
     fn note_input(&self, events: &[egui::Event]);

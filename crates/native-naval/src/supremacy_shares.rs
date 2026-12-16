@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use game_model::naval_supremacy::NEGATIVE_SCORE;
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
@@ -10,7 +10,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population,
 use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_data::model::{Cell, Paint, Valid};
 use widget_data::format::{NumberFormat, Percent};
-use widget_data::{Fixed, Format, Text, TextValue, Value};
+use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_REGIONS, picked, pin_first, sea_region_label};
 use crate::supremacy::{
@@ -99,11 +99,12 @@ fn u32_cell(cell: &Cell) -> Option<u32> {
     cell.value()?.measured().and_then(|f| (f.scale() == 0).then(|| u32::try_from(f.trunc()).ok()).flatten())
 }
 
-fn value_cell(cell: &Cell, fallback: &str) -> Value {
-    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
+fn value_cell(cell: &Cell, fallback: Reason) -> Value {
+    cell.value().cloned().unwrap_or(Value::NotRecorded(fallback))
 }
 
 pub const SHIPS: &str = "Ships";
+const SHIPS_NOT_RECORDED: &str = "Ships not recorded";
 const ENEMY_SHIPS_UNREAD: &str = "The enemy's ships here were not recorded";
 const OWN_SHIPS_UNREAD: &str = "This side's own ships here were not recorded";
 
@@ -124,7 +125,7 @@ fn ships_readout(own: &Value, enemy: &Value) -> TextValue {
             own.reason()
                 .or_else(|| enemy.reason())
                 .cloned()
-                .unwrap_or_else(|| reason("Ships not recorded")),
+                .unwrap_or_else(|| label(SHIPS_NOT_RECORDED)),
         ),
     }
 }
@@ -196,11 +197,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             Cell::Text(text) => text.clone(),
             _ => partial_region_name(region, REGION_NAME_ABSENT),
         };
-        let friendly = value_cell(state.table.cell(row_idx, friendly_col), CONTROL_OPERANDS_MISSING);
-        let enemy = value_cell(state.table.cell(row_idx, enemy_col), CONTROL_OPERANDS_MISSING);
-        let share = value_cell(state.table.cell(row_idx, share_col), SHARE_OPERANDS_MISSING);
-        let own_ships = value_cell(state.table.cell(row_idx, own_ships_col), "Ships not recorded");
-        let enemy_ships = value_cell(state.table.cell(row_idx, enemy_ships_col), "Ships not recorded");
+        let friendly = value_cell(state.table.cell(row_idx, friendly_col), reason(CONTROL_OPERANDS_MISSING));
+        let enemy = value_cell(state.table.cell(row_idx, enemy_col), reason(CONTROL_OPERANDS_MISSING));
+        let share = value_cell(state.table.cell(row_idx, share_col), reason(SHARE_OPERANDS_MISSING));
+        let own_ships = value_cell(state.table.cell(row_idx, own_ships_col), label(SHIPS_NOT_RECORDED));
+        let enemy_ships = value_cell(state.table.cell(row_idx, enemy_ships_col), label(SHIPS_NOT_RECORDED));
         let readout = ships_readout(&own_ships, &enemy_ships);
         let control = control_text(state.table.cell(row_idx, control_col));
 
@@ -281,7 +282,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let share = Format::Number(NumberFormat::new(widget_data::format::DEFAULT_PERCENT_DECIMALS).fixed().percent(Percent::Points));
     let mut b = BarsBuilder::shares(hour, "Dominance Share", share, &parts);
-    b.unit("Naval Dominance").readout_header(SHIPS).empty_because("No Active Sea Regions", &viewer.label).status(CONTROL_LABEL);
+    b.unit("Naval Dominance").readout_header(SHIPS).empty("No Active Sea Regions").status(CONTROL_LABEL);
     if unranked {
         b.unranked(UNRANKED_WHY);
     }
@@ -319,7 +320,7 @@ mod tests {
     use super::*;
     use crate::supremacy::{EVERY_VIEWER_SHIPS, table_columns};
     use dataset::State;
-    use dataset::rows::{count, reason};
+    use dataset::rows::{count, label, reason};
     use views::OptionValue;
     use widget_models::bars::col;
     use widget_data::model::{Cell, Column, RowKey, Table};
@@ -432,7 +433,7 @@ mod tests {
         supremacy_row(&mut table, Some(4), 7, text("Outer Reef"), fixed5(300_000), fixed5(100_000), share_pct(75_000), ships(5), ships(1));
         supremacy_row(&mut table, None, 7, text("Outer Reef"), fixed5(10_000), fixed5(10_000), share_pct(50_000), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)));
         supremacy_row(&mut table, None, 9, text("Glass Bight"), fixed5(0), fixed5(500_000), share_pct(0), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)));
-        supremacy_row(&mut table, Some(4), 11, text("Quiet Sound"), fixed5(0), fixed5(0), Value::NotApplicable(reason("No naval activity")), ships(0), ships(0));
+        supremacy_row(&mut table, Some(4), 11, text("Quiet Sound"), fixed5(0), fixed5(0), Value::NotApplicable(label("No naval activity")), ships(0), ships(0));
         supremacy_row(&mut table, Some(4), 13, partial_region_name(13, "Strategic region 13 is absent"), fixed5(200_000), fixed5(200_000), share_pct(42_500), ships(3), Value::NotRecorded(reason("enemy missing")));
         supremacy_row(&mut table, Some(5), 20, text("Far Bay"), fixed5(900_000), fixed5(900_000), share_pct(50_000), ships(9), ships(9));
         let control = table.column(COL_CONTROL).unwrap();

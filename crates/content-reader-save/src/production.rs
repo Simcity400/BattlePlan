@@ -46,6 +46,7 @@ pub struct Production {
     pub organisations: Vec<Organisation>,
     pub policies: Vec<Policy>,
     pub design_templates: Vec<DesignTemplate>,
+    pub project_modules: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -635,6 +636,15 @@ fn parse_production(items: &[Item]) -> io::Result<Production> {
                                 .collect::<io::Result<Vec<_>>>()?,
                         })
                     })
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .transpose()?
+            .unwrap_or_default(),
+        project_modules: field(items, b"enable_equipment_modules")?
+            .map(|value| {
+                block(value)?
+                    .iter()
+                    .map(|item| scalar(&item.value).map(<[u8]>::to_vec))
                     .collect::<io::Result<Vec<_>>>()
             })
             .transpose()?

@@ -296,8 +296,8 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         })
         .collect();
     tables.sort_by_key(|table| table.table);
-    let parent = dir.start.join.map(|join| Parent { run: join.parent, hour: join.hour, evidence: evidence(join.evidence), carried: join.carried });
-    let candidates = dir.start.candidates.iter().map(|candidate| Parent { run: candidate.parent, hour: candidate.hour, evidence: evidence(candidate.evidence), carried: false }).collect();
+    let parent = dir.start.join.map(|join| Parent { run: join.parent, hour: join.hour, evidence: evidence(join.evidence), carried: join.carried, rereads: false });
+    let candidates = dir.start.candidates.iter().map(|candidate| Parent { run: candidate.parent, hour: candidate.hour, evidence: evidence(candidate.evidence), carried: false, rereads: false }).collect();
     RunInfo {
         id: dir.run,
         first: dir.start.first,
@@ -309,6 +309,23 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         candidates,
         spool_branch: dir.start.branch,
         tables,
+    }
+}
+
+fn mark_rereads(file: &RecordingFile, runs: &mut [RunInfo], dirs: &[RunDir], at: usize) {
+    let child = &dirs[at];
+    let rereads = |parent: &Parent| {
+        let found = runs.binary_search_by_key(&parent.run, |held| held.id).ok();
+        found.is_some_and(|parent_at| crate::links::rereads(file, &dirs[parent_at], child, parent.hour))
+    };
+    let parent = runs[at].parent.as_ref().map(rereads);
+    let candidates: Vec<bool> = runs[at].candidates.iter().map(rereads).collect();
+    let run = &mut runs[at];
+    if let (Some(held), Some(rereads)) = (run.parent.as_mut(), parent) {
+        held.rereads = rereads;
+    }
+    for (held, rereads) in run.candidates.iter_mut().zip(candidates) {
+        held.rereads = rereads;
     }
 }
 
@@ -433,6 +450,7 @@ impl File {
             .collect();
         let mut runs = Vec::with_capacity(file.runs().len());
         let mut dirs = Vec::with_capacity(file.runs().len());
+        let mut fresh = Vec::new();
         for &listed in file.runs() {
             if let Some(&old) = reused.get(&listed) {
                 runs.push(previous.runs[old].clone());
@@ -443,6 +461,10 @@ impl File {
             let lexicon = file.lexicon(&dir).map_err(refused)?;
             runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
+            fresh.push(runs.len() - 1);
+        }
+        for at in fresh {
+            mark_rereads(&file, &mut runs, &dirs, at);
         }
         let facts = facts(&file)?;
         Ok(File {
@@ -471,6 +493,9 @@ impl File {
             let lexicon = file.lexicon(&dir).map_err(refused)?;
             runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
+        }
+        for at in 0..runs.len() {
+            mark_rereads(&file, &mut runs, &dirs, at);
         }
         let facts = facts(&file)?;
         Ok(File {

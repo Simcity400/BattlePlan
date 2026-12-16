@@ -77,6 +77,7 @@ enum PageAction {
     MoveDown,
     Delete,
     Reset,
+    Icon(crate::icon_style::Choice),
 }
 
 pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
@@ -85,9 +86,13 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
         kit_ui::popover_close(ctx, id, false);
         return;
     };
-    let label = document.pages[index].label.clone();
+    let label = app.pages().label(&document.pages[index]).to_owned();
     let delete_title = format!("Delete “{label}”?");
-    let entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
+    let target = crate::icon_style::Target::Sidebar(crate::icon_style::page(page));
+    let mut entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
+    let at = entries.iter().position(|(action, _)| *action == PageAction::Delete).unwrap_or(entries.len());
+    let icons = crate::icon_style::entries(app.settings().value(), &target).into_iter().map(|(choice, item)| (PageAction::Icon(choice), item));
+    entries.splice(at..at, icons);
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
     let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
     let out = kit_ui::context_menu(ctx, kit, id, anchor, crate::chrome::PAGE_ACTIONS, &items);
@@ -102,6 +107,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
                 acts.push(pages(PagesEvent::Confirm));
             }
             PageAction::Reset => acts.push(pages(PagesEvent::ResetPages)),
+            PageAction::Icon(choice) => crate::icon_style::choose(ctx, app.settings().value(), (target, &label), anchor.rect, choice, acts),
         }
     }
     if out.closed {
@@ -253,7 +259,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
         PageTask::Renaming { .. } if ctx.read_response(crate::frame::input::page_name_id()).is_some() => {}
         PageTask::Renaming { label, .. } => rename_page_modal(ctx, kit, label, acts),
         PageTask::Deleting { page } => {
-            let label = app.pages().document().page(page).map(|page| page.label.clone()).unwrap_or_default();
+            let label = app.pages().document().page(page).map(|page| app.pages().label(page).to_owned()).unwrap_or_default();
             let at = app.pages().document().pages.iter().position(|shown| shown.id == *page).unwrap_or(0);
             let title = format!("Delete “{label}”?");
             confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, action: CONFIRM_DELETE }, acts);
@@ -403,11 +409,13 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
 #[derive(Clone, Copy)]
 enum IconAction {
     Settings,
+    Style(crate::icon_style::Choice),
     Remove,
 }
 
-fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
+fn icon_menu_entries(can_remove: bool, styles: Vec<(crate::icon_style::Choice, MenuItem<'static>)>) -> Vec<(IconAction, MenuItem<'static>)> {
     let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Sliders))];
+    entries.extend(styles.into_iter().map(|(choice, item)| (IconAction::Style(choice), item)));
     if can_remove {
         entries.push((IconAction::Remove, MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
@@ -416,11 +424,13 @@ fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
 
 fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
     let can_remove = editing(app).is_some();
-    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove).into_iter().unzip();
+    let target = crate::icon_style::Target::Widget(menu.view.kind.clone());
+    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove, crate::icon_style::entries(app.settings().value(), &target)).into_iter().unzip();
     let out = kit_ui::context_menu(ctx, kit, Id::new(("widget icon menu", menu.placement.0)), AnchorRect::at(menu.anchor), &format!("{} icon", menu.title), &items);
     if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
         match action {
             IconAction::Settings => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
+            IconAction::Style(choice) => crate::icon_style::choose(ctx, app.settings().value(), (target, &menu.title), egui::Rect::from_min_size(menu.anchor, egui::Vec2::ZERO), choice, acts),
             IconAction::Remove if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
             IconAction::Remove => {}
         }
@@ -594,8 +604,7 @@ fn measure_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, se
         m.separator();
     }
     for (name, label) in unoffered {
-        let hint = crate::catalogue::unoffered(&placement.view, name).unwrap_or_default();
-        m.item(&MenuItem::new(label).hint(hint).disabled(true).checked(name == current).reserve_icon_slot(false));
+        m.item(&MenuItem::new(label).disabled(true).checked(name == current).reserve_icon_slot(false));
     }
     if let Some(target) = focus_target {
         m.scope.autofocus(&target);
@@ -684,11 +693,7 @@ fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, dr
     views
         .iter()
         .map(|(view, label, icon)| {
-            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown);
-            let item = match drawn.and_then(|d| d.refused(&view.view)) {
-                Some(why) => item.hint(why).disabled(true),
-                None => item,
-            };
+            let item = MenuItem::new(label).icon(*icon).checked(&*view.view == shown).disabled(drawn.is_some_and(|d| d.refused(&view.view).is_some()));
             (view, item)
         })
         .collect()
@@ -721,7 +726,7 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
     kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
-pub const PERCENT: &str = "%";
+pub const PERCENT: &str = widget_core::format::PERCENT_SIGN;
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
@@ -765,6 +770,7 @@ pub fn value_label(view: &ViewRef, option: &OptionEntry, value: &OptionValue) ->
         OptionValue::Country(None) => SELECTED_COUNTRY.to_owned(),
         OptionValue::NoCountry => NONE.to_owned(),
         OptionValue::Country(Some(tag)) => tag.clone(),
+        OptionValue::Text(text) => text.clone(),
         OptionValue::Number(_) | OptionValue::Countries(_) | OptionValue::Row(_) | OptionValue::Rows(_) => String::new(),
     }
 }
@@ -875,7 +881,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
 fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let id = placement.id;
-    let title = placement.title.as_ref().unwrap_or(&entry.title);
+    let title = app.pages().title(placement);
     let catalogue = app.pages().catalogue();
     let reset = catalogue.reset_target(placement).is_some_and(|target| target != *placement).then_some(RESET_WIDGET);
     let editing = editing(app).is_some();
@@ -886,11 +892,11 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         delete: editing.then_some(REMOVE),
         close: CLOSE,
     };
-    let head = m.heading(title, actions);
-    if head.add && let Some((root, title)) = drilled {
+    let head = m.heading(&title, actions);
+    if head.add && let Some((root, _)) = drilled {
         acts.push(pages(match sibling {
             Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
-            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
+            None => PagesEvent::AddRooted { source: id, root: root.clone() },
         }));
         m.scope.close();
     }
@@ -919,6 +925,12 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (kinds, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::kinds::section(&option.name).is_some());
+    let (typed, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| matches!(option.kind, OptionKind::Text { .. }));
+    for option in typed {
+        if let Some(value) = control(m, option) {
+            acts.push(set(Change::Option(option.name.clone(), value)));
+        }
+    }
     if !kinds.is_empty() {
         m.caption("Filters");
         for &(caption, names) in views::table::kinds::SECTIONS {
@@ -998,7 +1010,8 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
-    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
+    let built_in = app.pages().catalogue().built_in_title(placement);
+    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, &built_in, None));
     keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {
@@ -1169,8 +1182,20 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             m.caption(&option.label);
             number_option(m, &option.label, *min..=*max, value)
         }
+        OptionKind::Text { max } => text_option(m, &option.label, *max, value),
         OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } | OptionKind::Keys => None,
     }
+}
+
+fn text_option(m: &mut Menu<'_>, label: &str, max: u16, value: Option<&OptionValue>) -> Option<OptionValue> {
+    let held = match value {
+        Some(OptionValue::Text(text)) => text.as_str(),
+        _ => "",
+    };
+    let mut text = held.to_owned();
+    m.field(Id::new(("text option", label)), &mut text, label, label, Some(crate::icons::Icon::Search));
+    let text: String = text.chars().take(usize::from(max)).collect();
+    (text != held).then_some(OptionValue::Text(text))
 }
 
 fn automatic(view: &ViewRef, option: &str) -> Option<&'static str> {
@@ -1209,8 +1234,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         }
         let at = choices.iter().position(|(name, _)| *name == current);
         let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
-        let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
-        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().tips(&tips).held(&held)));
+        let picked = padded(m, |m| m.segments(menu_id, &Segments::new(label, &labels, at).full().held(&held)));
         return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
@@ -1249,12 +1273,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
         }
         for (at, (name, shown)) in choices.iter().enumerate() {
             let checked = *name == current && (inherit.is_none() || overridden);
-            let why = greyed.get(at).copied().flatten();
-            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false);
-            let item = match why {
-                Some(why) => item.hint(why).disabled(true),
-                None => item,
-            };
+            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false).disabled(greyed.get(at).copied().flatten().is_some());
             let response = s.item(&item);
             rows.push(response.id);
             if checked {
@@ -1287,7 +1306,7 @@ fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&Op
         _ => default,
     };
     let id = Id::new(("toggle option", label));
-    let availability = held.map_or(Availability::Open, Availability::Held);
+    let availability = held.map_or(Availability::Open, |_| Availability::Held(""));
     let tip = inherit.and_then(Inherit::tip);
     let (used, flip) = m.setting_row_edited(id.with("use default"), label, tip.as_deref(), |m| m.switch(id, on, label, availability));
     if used {
@@ -2155,10 +2174,7 @@ fn time_menu(m: &mut Menu<'_>, current: TimeKind, supported: &[TimeKind], has_ca
         let reason = time_mode_disabled_reason(kind, true, has_campaign);
         let selected = kind == current;
         let response = m.item(&MenuItem::new(label).checked(selected).disabled(reason.is_some()).reserve_icon_slot(false));
-        if let Some(why) = reason {
-            m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-        }
-        let response = kit_ui::on_hover_tooltip(response, &m.kit, reason.unwrap_or(tooltip), false);
+        let response = if reason.is_none() { kit_ui::on_hover_tooltip(response, &m.kit, tooltip, false) } else { response };
         if reason.is_none() {
             enabled_ids.push(response.id);
             if focus_target.is_none() || selected {
@@ -2406,22 +2422,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_with_its_reason() {
+    fn the_view_menu_ticks_the_form_drawn_and_holds_a_form_that_cannot_be_drawn_without_a_reason() {
         let view = app_state::layout::ViewRef { kind: "political-power-spending-breakdown".into(), view: "ring".into() };
         let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the ring is catalogued");
         let views = own_views(&view.kind);
-        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled.then_some(item.hint).flatten())).collect::<Vec<_>>();
-        fn state<'a>(rows: &[(String, bool, Option<&'a str>)], id: &str) -> (bool, Option<&'a str>) {
-            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, why)| (*checked, *why)).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
+        let rows = |drawn: Option<&widget_core::ViewDrawn>| view_rows(&views, &placement, drawn).into_iter().map(|(v, item)| (v.view.to_string(), item.checked, item.disabled, item.hint.is_some())).collect::<Vec<_>>();
+        fn state(rows: &[(String, bool, bool, bool)], id: &str) -> (bool, bool) {
+            rows.iter().find(|(v, ..)| v == id).map(|(_, checked, held, hinted)| {
+                assert!(!hinted, "{id} carries no hint");
+                (*checked, *held)
+            }).unwrap_or_else(|| panic!("{id} is offered: {rows:?}"))
         }
         let saved = rows(None);
-        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
+        assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, false), (false, false)), "with nothing said of the drawing, the saved choice is ticked");
         let why = "Too many small parts to show as a ring at this size.";
         let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
         let fell = rows(Some(&fell));
-        assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
-        assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");
-        assert_eq!(state(&fell, "mosaic"), (false, None), "a form that can be drawn stays offered");
+        assert_eq!(state(&fell, "parts"), (true, false), "the form drawn is ticked");
+        assert_eq!(state(&fell, "ring"), (false, true), "the saved form that cannot be drawn is held, with no reason on hover or for a screen reader");
+        assert_eq!(state(&fell, "mosaic"), (false, false), "a form that can be drawn stays offered");
         assert_eq!(placement.view, view, "the saved choice is kept, so the ring comes back when its parts allow");
     }
 
@@ -2481,7 +2500,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_held_control_lays_out_no_reason_text_and_keeps_it_for_the_hover() {
+    fn a_held_control_shows_no_reason_beside_it_on_hover_or_to_a_screen_reader() {
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
@@ -2494,7 +2513,7 @@ pub(crate) mod tests {
                     crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
                         toggle_option(m, "Count Refits", true, None, Some(why), None);
                         choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)], None);
-                        m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
+                        m.item(&MenuItem::new("Delete Page").disabled(true));
                     });
                 });
                 out.textures_delta.clear();
@@ -2508,7 +2527,7 @@ pub(crate) mod tests {
         let (labels, described) = labels(3);
         assert!(["Count Refits", "IC", "Units", "Delete Page"].iter().all(|shown| labels.iter().any(|label| label == shown)), "the held controls are laid out: {labels:?}");
         assert!(!labels.iter().any(|label| label.contains(why)), "no reason text sits under or beside a held control: {labels:?}");
-        assert!(described, "the reason stays with the control, for its hover and a screen reader");
+        assert!(!described, "a held widget setting says no reason, on hover or to a screen reader");
     }
 
     #[test]
@@ -2601,9 +2620,15 @@ pub(crate) mod tests {
 
     #[test]
     fn the_widget_icon_menu_offers_only_what_it_can_do_and_no_disabled_custom_icon_entries() {
-        let labels = |can_remove| super::icon_menu_entries(can_remove).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
-        assert_eq!(labels(false), [(crate::shell::WIDGET_SETTINGS, false)]);
-        assert_eq!(labels(true), [(crate::shell::WIDGET_SETTINGS, false), (REMOVE, false)], "Remove only while editing the page");
+        use crate::icon_style::{CHANGE_COLOUR, CHANGE_ICON, RESET_ICON, UPLOAD_IMAGE};
+        let settings = app_state::settings::Settings::default();
+        let target = crate::icon_style::Target::Widget("bars".into());
+        let labels = |can_remove, settings: &app_state::settings::Settings| super::icon_menu_entries(can_remove, crate::icon_style::entries(settings, &target)).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
+        let styling = [(CHANGE_ICON, false), (UPLOAD_IMAGE, false), (CHANGE_COLOUR, false)];
+        assert_eq!(labels(false, &settings), [[(crate::shell::WIDGET_SETTINGS, false)].as_slice(), &styling].concat());
+        assert_eq!(labels(true, &settings), [[(crate::shell::WIDGET_SETTINGS, false)].as_slice(), &styling, &[(REMOVE, false)]].concat(), "Remove only while editing the page");
+        let styled = target.with(&settings, |style| style.colour = Some("#336699".into()));
+        assert_eq!(labels(false, &styled).last(), Some(&(RESET_ICON, false)), "Reset appears once the kind is styled");
     }
 }
 

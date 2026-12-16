@@ -23,7 +23,7 @@ const YES: &str = "Yes";
 pub const EQUIPMENT: &str = "Equipment";
 pub const NEEDED: &str = "needed";
 
-pub fn queue(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn queue(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = chosen::tag(options)?;
     let t = &state.table;
     let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>().map_err(views::not_recorded)?;
@@ -58,8 +58,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
         b.warn(why);
     }
     if rows.is_empty() {
-        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| withheld.is_none());
-        b.empty("No Divisions In Training", why.as_deref());
+        b.empty("No Divisions In Training");
     }
     let mut first = true;
     let progress_bar = |value: Value| match &value {
@@ -106,7 +105,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
 }
 
 fn order_note(divisions: i128, trained: impl Iterator<Item = Value>) -> String {
-    let count = format!("{divisions} {}", if divisions == 1 { "Division" } else { "Divisions" });
+    let count = widget_data::format::counted(divisions, "Division", "Divisions");
     let measured: Vec<Fixed> = trained.filter_map(|v| v.measured()).collect();
     let shown = |v: Fixed| format_shown(v, &Format::Progress).ok();
     let range = match (measured.iter().min().copied().and_then(shown), measured.iter().max().copied().and_then(shown)) {

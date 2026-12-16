@@ -36,7 +36,7 @@ pub const NO_PARTS: &str = "No Parts";
 
 pub const AIR_WITH_PARTS: &[&str] = &["planes", "wings", "equipment"];
 
-const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("army-size", "breakdown", army_size::WITH_PARTS), ("army-size", "mix", army_size::WITH_PARTS), ("air-force-size", "mix", AIR_WITH_PARTS)];
+const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("air-force-size", "mix", AIR_WITH_PARTS)];
 
 pub fn unoffered(view: &View, choice: &str) -> Option<&'static str> {
     let (.., with) = PARTS_ONLY.iter().find(|(kind, name, _)| *kind == view.kind && *name == view.view)?;
@@ -91,7 +91,7 @@ pub const LANE_ROWS: &str = "Regions";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Side {
     Read(Arc<State>),
-    Without(Arc<str>),
+    Without(widget_data::missing::Missing),
 }
 
 impl Side {
@@ -115,7 +115,7 @@ impl Side {
 #[derive(Clone, Debug)]
 pub enum WindowSide {
     Read(Slice),
-    Without(Arc<str>),
+    Without(widget_data::missing::Missing),
 }
 
 impl WindowSide {
@@ -164,6 +164,10 @@ impl<'a> Beside<'a> {
         self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
     }
 
+    pub fn started(&self, dataset: &Descriptor) -> Vec<&'a Side> {
+        self.reads.iter().zip(self.sides).filter(|(read, _)| read.dataset.name == dataset.name && read.params.iter().any(|(_, param)| matches!(param, Param::RangeStart))).map(|(_, side)| side).collect()
+    }
+
     pub fn every(&self, dataset: &Descriptor) -> Vec<&'a Side> {
         self.reads.iter().zip(self.sides).filter(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side).collect()
     }
@@ -179,12 +183,12 @@ impl<'a> Beside<'a> {
 
 pub use widget_data::body::{Ask, Blocked};
 
-pub fn not_recorded(reason: impl fmt::Display) -> Blocked {
-    Blocked::NotRecorded(reason.to_string())
+pub fn not_recorded(reason: impl Into<widget_data::missing::Missing>) -> Blocked {
+    Blocked::NotRecorded(reason.into())
 }
 
 pub fn not_built(why: impl fmt::Display) -> Blocked {
-    Blocked::NotRecorded(why.to_string())
+    Blocked::NotRecorded(why.to_string().into())
 }
 
 pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, Blocked>;

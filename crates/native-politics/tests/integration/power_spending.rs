@@ -101,7 +101,7 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
+        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false, cost: None }))
     }
 
     fn focus(&self, token: &str) -> Result<Option<definitions::Focus>, String> {
@@ -933,7 +933,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
     let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(6));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(6));
     assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().ends_with(&in_part)), "a hole names the hour it could not count: {:?}", cell(h7, "QRR#0", VALUE));
 
     let h8 = &by_hour[&8];
@@ -1103,7 +1103,6 @@ fn political_power_spending_breakdown_shows_whole_parts_and_children_in_every_vi
     assert_eq!(model.spec.0.form, widget_models::breakdown::Form::Ring);
     assert_eq!((model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), ("Spent", Some("PP")));
     assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(20_000_000, 5).unwrap()));
-    assert_eq!(model.spec.0.since, None, "spending is carried across loads, so the foot names no start");
     assert_eq!(model.rows.len(), 4);
     let title = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_models::breakdown::col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
     assert!(title("decisions").is_some_and(|t| t.ends_with("\u{b7} Political Power")), "a category drills to <Category> \u{b7} Political Power: {:?}", title("decisions"));

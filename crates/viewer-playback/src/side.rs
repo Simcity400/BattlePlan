@@ -611,20 +611,46 @@ impl SideThread {
         }
         let made = self.products.frame.made;
         if self.products.pick_divisions_of != Some(made) {
-            if let Some(divisions) = self.try_with_side(|side| {
-                if side.draws("units")
+            let (same, divisions) = self.with_side(|side| {
+                let divisions = if side.draws("units")
                     && let Some(units) = viewer_layers_forces::units::of(side)
                 {
                     Arc::new(units.pick_divisions())
                 } else {
                     Arc::default()
-                }
-            }) {
-                self.products.pick_divisions_of = Some(made);
-                self.products.pick_divisions = divisions;
-            }
+                };
+                (side.last_frame().made == made, divisions)
+            });
+            self.products.pick_divisions_of = same.then_some(made);
+            self.products.pick_divisions = divisions;
         }
         Arc::clone(&self.products.pick_divisions)
+    }
+
+    pub fn try_pick_divisions(&mut self) -> Option<Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>>> {
+        if !self.products.has_pick_divisions {
+            return Some(Arc::clone(&self.products.pick_divisions));
+        }
+        let made = self.products.frame.made;
+        if self.products.pick_divisions_of != Some(made) {
+            let divisions = self.try_with_side(|side| {
+                if side.last_frame().made != made {
+                    return None;
+                }
+                Some(
+                    if side.draws("units")
+                        && let Some(units) = viewer_layers_forces::units::of(side)
+                    {
+                        Arc::new(units.pick_divisions())
+                    } else {
+                        Arc::default()
+                    },
+                )
+            })??;
+            self.products.pick_divisions_of = Some(made);
+            self.products.pick_divisions = divisions;
+        }
+        Some(Arc::clone(&self.products.pick_divisions))
     }
 
     pub fn with_side<T>(&self, read: impl FnOnce(&MapSide) -> T) -> T {

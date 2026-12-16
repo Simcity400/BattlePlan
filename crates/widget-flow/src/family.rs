@@ -35,6 +35,10 @@ impl Family for Flow {
         marks::marks(model, layout, state, cx, out);
     }
 
+    fn says_nothing(_: &FlowModel, layout: &FlowLayout) -> bool {
+        layout.fixed.none.is_some()
+    }
+
     fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
         layout.fixed.none.is_none().then_some(widget_core::natural::Natural::chart(layout.max_aspect))
     }
@@ -122,10 +126,6 @@ impl Family for Flow {
         widget_core::frame::Foot::total(model.spec.0.foot.clone())
     }
 
-    fn part_not_recorded(model: &FlowModel) -> Option<std::sync::Arc<str>> {
-        widget_core::frame::part_not_recorded(model.nodes.values().chain(model.edges.values()))
-    }
-
     fn drawn(_model: &FlowModel, layout: &FlowLayout) -> Vec<Drawn> {
         layout::drawn(layout)
     }
@@ -157,7 +157,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
     let plan = &l.plan;
     let format = format_of(model, cols);
     let unshown = |t: &FlowTarget| l.placed(t).map(|p| p.unshown.clone()).unwrap_or_default();
-    let seen = widget_core::tooltip::Seen::of(l.placed(target).map_or(&[][..], |p| &p.said));
+    let seen = l.placed(target).map_or_else(widget_core::tooltip::Seen::new, |p| p.said.clone());
     let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target)).shown_at(model.hour).beyond(&seen);
     match target {
         FlowTarget::Node(End::Node(k)) => {

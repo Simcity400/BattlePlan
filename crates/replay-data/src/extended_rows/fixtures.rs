@@ -983,6 +983,7 @@ impl Fixture for DecisionRow {
 fixture!(DynamicModifierRow, |key| {country: (key >> 32) as u32, ordinal: key as u32}, {scope_country: u32, scope_state: i32, days_remaining: i32, enabled: u8, token: Vec<u8>, values: Vec<i64>});
 fixture!(PreferredTacticRow, |key| {country: key as u32}, {tactic_id: i32, token: Vec<u8>});
 fixture!(CountryTacticUnlockRow, |key| {country: key as u32}, {unlocked_tactic_ids: Vec<u32>});
+fixture!(CountryEquipmentModuleRow, |key| {country: key as u32}, {unlocked: Vec<u32>, newest: Vec<u32>});
 fixture!(TechSharingGroupRow, |key| {id: key as u32}, {base_bonus: i64, member_count: u32});
 fixture!(TechSharingMemberRow, |key| {group: (key >> 32) as u32, ordinal: key as u32}, {country: u32, bonus: i64});
 fixture!(PowerBalanceRow, |key| {ordinal: key as u32}, {value_raw: i64, balance: Vec<u8>, left: Vec<u8>, right: Vec<u8>, trending: Vec<u8>, active_range: Vec<u8>});
@@ -1087,6 +1088,21 @@ sample_struct!(UnitBonusTarget {
     grants: Vec<UnitBonusGrant>
 });
 fixture!(CountryUnitBonusRow, |key| {country: (key >> 32) as u32, ordinal: key as u32}, {source_kind: u8, source_id: u32, source_number: i32, label: Vec<u8>, targets: Vec<UnitBonusTarget>});
+sample_struct!(SubunitModuleNeed {
+    group: u32,
+    token: u32,
+    amount: i32
+});
+sample_struct!(SubunitListing {
+    ordinal: u32,
+    unlocked: bool,
+    module_needs: Vec<SubunitModuleNeed>
+});
+sample_struct!(SubunitAdjuster {
+    attack: i64,
+    defence: i64,
+    movement: i64
+});
 impl Fixture for SubunitDesignRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
@@ -1111,6 +1127,12 @@ impl Fixture for SubunitDesignRow {
                 battalion_mults,
                 fill_weights: Vec::sample(tick + 1),
             },
+            listing: Recorded::Value(SubunitListing::sample(tick)),
+            cost_modifier: Recorded::Value(tick as u32),
+            adjusters: Recorded::Value(SubunitAdjusters {
+                fixed: (0..SubunitAdjusters::FIXED).map(|at| SubunitAdjuster::sample(tick + at)).collect(),
+                terrain: Vec::sample(tick),
+            }),
         }
     }
 }
@@ -1458,6 +1480,7 @@ impl Fixture for UnitLeaderRow {
             formation_reference: Recorded::Value(Option::<u64>::sample(tick)),
             visible_state: Recorded::Value(Option::<u8>::sample(tick).map(|state| state % 3)),
             visible_origin: Recorded::Value(Option::<ScientistTemplateOrigin>::sample(tick)),
+            deployment_command_power: Recorded::Value(Option::<i64>::sample(tick)),
         }
     }
 }
@@ -2130,6 +2153,16 @@ impl Fixture for LogisticsEquipmentRow {
         }
     }
 }
+impl Fixture for EquipmentAvailabilityRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        Self {
+            country: (key >> 32) as u32,
+            archetype: key as u32,
+            token: u32::sample(tick),
+            state: if tick % 2 == 0 { Self::AVAILABLE } else { Self::UNDECIDED },
+        }
+    }
+}
 fixture!(IndustrialOrganisationRow, |key| {organisation: key as u64}, {country: u32, ordinal: u32, owner: u32, token: u32, name: Vec<u8>, icon: Vec<u8>});
 fixture!(IndustrialOrganisationHistoryRow, |key| {organisation: (key >> 64) as u64, variant: key as u64}, {units: i32, design_hour: Recorded<Option<i32>>});
 impl Fixture for IndustrialOrganisationPoliciesRow {
@@ -2219,6 +2252,8 @@ impl Fixture for ConstructionLineOutputRow {
             target_country: Recorded::Value((!railway).then(|| u32::sample(tick + 5))),
             route_first: Recorded::Value(railway.then(|| u32::sample(tick + 6))),
             route_last: Recorded::Value(railway.then(|| u32::sample(tick + 7))),
+            built_levels: Recorded::Value((!railway).then(|| i64::from(u16::sample(tick)))),
+            repaired_levels: Recorded::Value((!railway).then(|| i64::from(u16::sample(tick + 1)))),
         }
     }
 }
@@ -3790,6 +3825,9 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::LogisticsEquipment => {
             TableRows::LogisticsEquipment(rows::<LogisticsEquipmentRow>(tick))
         }
+        TableId::EquipmentAvailability => {
+            TableRows::EquipmentAvailability(rows::<EquipmentAvailabilityRow>(tick))
+        }
         TableId::IndustrialOrganisations => {
             TableRows::IndustrialOrganisations(rows::<IndustrialOrganisationRow>(tick))
         }
@@ -4364,6 +4402,9 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::SubunitDesigns => TableRows::SubunitDesigns(rows::<SubunitDesignRow>(tick)),
         TableId::AvailableEquipmentVariants => {
             TableRows::AvailableEquipmentVariants(rows::<AvailableEquipmentVariantRow>(tick))
+        }
+        TableId::CountryEquipmentModules => {
+            TableRows::CountryEquipmentModules(rows::<CountryEquipmentModuleRow>(tick))
         }
         TableId::CountryUnitBonuses => {
             TableRows::CountryUnitBonuses(rows::<CountryUnitBonusRow>(tick))
@@ -6140,6 +6181,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<RadarCoverageRow>(TableId::RadarCoverage);
     check_table::<SentVolunteerRow>(TableId::SentVolunteers);
     check_table::<LogisticsEquipmentRow>(TableId::LogisticsEquipment);
+    check_table::<EquipmentAvailabilityRow>(TableId::EquipmentAvailability);
     check_table::<IndustrialOrganisationRow>(TableId::IndustrialOrganisations);
     check_table::<IndustrialOrganisationHistoryRow>(TableId::IndustrialOrganisationHistory);
     check_table::<IndustrialOrganisationPoliciesRow>(TableId::IndustrialOrganisationPolicies);
@@ -6291,6 +6333,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<CountryLocalSubunitRow>(TableId::CountryLocalSubunits);
     check_table::<SubunitDesignRow>(TableId::SubunitDesigns);
     check_table::<AvailableEquipmentVariantRow>(TableId::AvailableEquipmentVariants);
+    check_table::<CountryEquipmentModuleRow>(TableId::CountryEquipmentModules);
     check_table::<CountryUnitBonusRow>(TableId::CountryUnitBonuses);
     check_table::<DivisionEquipmentRow>(TableId::NewDivisionEquipment);
     check_table::<AirRegionalMissionRow>(TableId::AirRegionalMissions);
@@ -7230,12 +7273,10 @@ impl Fixture for VariantBonusSnapshotRow {
     fn fixture(key: u128, tick: usize) -> Self {
         let source = VariantBonusSource {
             terrain_attrition: vec![tick as i64],
+            trait_name: tick.is_multiple_of(2).then(|| format!("trait {tick}").into_bytes()),
             ..Default::default()
         };
-        Self {
-            id: key as u64,
-            source,
-        }
+        Self::new(key as u64, source)
     }
 }
 

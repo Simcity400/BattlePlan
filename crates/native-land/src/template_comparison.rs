@@ -18,7 +18,7 @@ use crate::templates::{COUNTER, COUNTRY, FIELDED, NAME, ORDINAL, TEMPLATES};
 pub const KIND: &str = "template-comparison";
 const CHOOSE: &str = "Choose Templates";
 const NOT_READ: &str = "The division templates were not read at this hour";
-pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a division at this hour.";
+pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a division at this hour";
 const LEADING: usize = 2;
 
 static TEMPLATE_CHOICES: Choices = Choices { dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Template", every: None, unset: Unset::Lead(most_fielded_of) };
@@ -51,7 +51,7 @@ pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<F
     }
     fielded.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
     if fielded.is_empty() {
-        return Ok(Followed::Absent(NONE_FIELDED.to_owned()));
+        return Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_FIELDED)));
     }
     Ok(Followed::Row(fielded.into_iter().take(LEADING).map(|(.., key)| key.to_owned()).collect()))
 }
@@ -60,11 +60,11 @@ pub const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: 
 
 const READS: &[Read] = &[Read { dataset: &STAT_PANELS, params: &[] }, Read { dataset: &TEMPLATES, params: &[] }, Read { dataset: &COUNTRIES, params: &[] }];
 
-fn read<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+fn read<'s>(beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(&TEMPLATES) {
-        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.to_string())),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(NOT_READ.to_owned()),
+        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.clone())),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(NOT_READ.into()),
     }
 }
 
@@ -191,7 +191,7 @@ mod tests {
     }
 
     fn project() -> widget_data::model::Valid<TableModel> {
-        let sides = [Side::Read(Arc::new(templates())), Side::Without(Arc::from("no countries"))];
+        let sides = [Side::Read(Arc::new(templates())), Side::Without("no countries".into())];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let picked = ["101", "202", "303", "404"].map(Arc::from).to_vec();
         let options = DEFAULT.options([(TEMPLATES_OPTION.name.to_owned(), OptionValue::Rows(picked))]).unwrap();
@@ -230,10 +230,10 @@ mod tests {
             assert_eq!(most_fielded_of(tag, &rostered(), &Beside::NONE), Err(crate::templates::UNLINKED_DIVISION.to_owned()), "unknown counts prevent ranking the country's templates");
         }
         assert_eq!(most_fielded_of("KQA", &rostered(), &Beside::NONE), Ok(Followed::Row(vec!["14".to_owned(), "12".to_owned()])), "most fielded first, a tie broken by roster order, any slot of the tag");
-        assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(NONE_FIELDED.to_owned())), "a country fielding none says so rather than guessing");
+        assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_FIELDED))), "a country fielding none says so rather than guessing");
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();
         assert_eq!(DEFAULT.prompt(&followed), None, "with a country followed the body does not ask");
-        let sides = [Side::Read(Arc::new(rostered())), Side::Without(Arc::from("no countries"))];
+        let sides = [Side::Read(Arc::new(rostered())), Side::Without("no countries".into())];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let Program::Stamped(views::Stamped::Table(f)) = DEFAULT.program else { panic!("a table view") };
         let model = f(&followed, &panels(), &Population::default(), &beside, 0).unwrap();
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_the_recording_lacks_fold_into_not_recorded_bands_and_never_read_zero() {
+    fn stats_the_recording_lacks_draw_no_row_and_never_read_zero() {
         let model = project();
         let cost = figure(&model, "stat:production-cost", "101");
         assert!(matches!(cost.value, Value::NotRecorded(_)) && cost.band.map(|band| band.part) == Some(BandPart::Single), "a cost with an undesigned equipment type is a band of one");
@@ -269,7 +269,6 @@ mod tests {
         assert_eq!(dynamic, [Some(BandPart::First), Some(BandPart::Last)], "a dynamic template's combat stats fold into one column band");
         assert!(matches!(figure(&model, "stat:speed", "303").value, Value::NotRecorded(_)));
         assert!(figure(&model, "stat:manpower", "303").band.is_none(), "its recorded manpower is still compared");
-        assert!(model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "a stat no template records is never a row of zeros");
-        assert_eq!(model.spec().end_note.as_deref(), Some("4 Templates \u{b7} 1 Not At This Date \u{b7} Fuel Usage Not Recorded"), "it is said once, in the foot");
+        assert!(model.rows().position(&RowKey::new("band:fuel-usage")).is_none() && model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "a stat no template records has no row at all, never a row of zeros or a band naming it");
     }
 }

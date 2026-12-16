@@ -1576,6 +1576,7 @@ fn the_game_cull_tests_the_eye_s_distance_to_the_sphere_s_centre_then_the_four_s
         sides: [[1., 0., 0., wide], [-1., 0., 0., wide], [0., 0., 1., wide], [0., 0., -1., wide]],
         x: 0.,
         pad: 0.,
+        turn: 0.,
     };
     let default = content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED;
     assert_eq!(cull.test([400., 0., 0.], 1., default), None);
@@ -1583,6 +1584,12 @@ fn the_game_cull_tests_the_eye_s_distance_to_the_sphere_s_centre_then_the_four_s
     assert_eq!(cull.test([420., 0., 0.], 1., 600. * 600.), None, "a mesh's own cull distance");
     assert_eq!(cull.test([-wide - 2., 0., 0.], 1., 1.0e12), Some(Culled::Planes), "wholly outside a side plane");
     assert_eq!(cull.test([-wide - 0.5, 0., 0.], 1., 1.0e12), None, "a sphere crossing a side plane is inside");
+    let turned = GameCull { turn: 0.1, ..cull };
+    assert_eq!(
+        turned.test([-wide - 500., 0., 0.], 1., 1.0e12),
+        None,
+        "angular turn slack widens side planes proportionally to distance"
+    );
 }
 
 #[test]
@@ -1592,7 +1599,7 @@ fn a_figure_walked_on_a_camera_moved_onto_another_map_copy_is_culled_where_it_st
     let eye = viewer_gpu::camera::Camera { center: [-10., 0.], height: 100., map: MapSize::TEST, defines: MapDefines::test(), pose: viewer_gpu::camera::Pose::Map };
     let moved = viewer_gpu::camera::Camera { center: [width - 10., 0.], ..eye };
     let pass = ModelPass::new(&library_with_one_mesh(1.), "unit models");
-    let cull = GameCull { eye: [-10., 100., 0.], sides: [[1., 0., 0., wide], [-1., 0., 0., wide], [0., 0., 1., wide], [0., 0., -1., wide]], x: -10., pad: 0. };
+    let cull = GameCull { eye: [-10., 100., 0.], sides: [[1., 0., 0., wide], [-1., 0., 0., wide], [0., 0., 1., wide], [0., 0., -1., wide]], x: -10., pad: 0., turn: 0. };
     pass.set_cull(Some(cull), Some(cull));
     let instance = ModelInstance { position: [width - 20., 0., 0.], scale: 1.0, ..ModelInstance::default() };
     assert_eq!(pass.game_culled(0, &instance, 0., &moved), None, "beside the moved eye: drawn");
@@ -1605,8 +1612,8 @@ fn a_pan_draws_a_moved_figure_by_its_own_camera_s_cull_and_its_held_one_only_gat
     let pass = ModelPass::new(&library_with_one_mesh(1.), "unit models");
     let sides = [[1., 0., 0., wide], [-1., 0., 0., wide], [0., 0., 1., wide], [0., 0., -1., wide]];
     let pad = viewer_gpu::camera::PAD;
-    let held = GameCull { eye: [1000., 0.5, 0.], sides, x: 1000., pad };
-    let own = |x: f32| GameCull { eye: [x, 0.5, 0.], sides, x, pad: 0. };
+    let held = GameCull { eye: [1000., 0.5, 0.], sides, x: 1000., pad, turn: 0. };
+    let own = |x: f32| GameCull { eye: [x, 0.5, 0.], sides, x, pad: 0., turn: 0. };
     let camera = |x: f32| viewer_gpu::camera::Camera { center: [x, 0.], height: 100., map: MapSize::TEST, defines: MapDefines::test(), pose: viewer_gpu::camera::Pose::Map };
     let at = |x: f32| ModelInstance { position: [x, 0., 0.], scale: 1.0, ..ModelInstance::default() };
     let default = content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED;

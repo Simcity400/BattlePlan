@@ -84,6 +84,14 @@ fn state_bytes(state: &State) -> usize {
     back::state_bytes(state)
 }
 
+struct WeakHeld<'a> {
+    instance: &'a Instance,
+    state: &'a Arc<State>,
+    revision: Revision,
+    run: RunId,
+    hour: i32,
+}
+
 struct Kept {
     tick: u64,
     followed: Vec<(Followed, u64, usize)>,
@@ -118,6 +126,17 @@ impl Kept {
             self.weak_formed.swap_remove(victim);
         }
         self.weak_formed.push(entry);
+    }
+
+    fn advance_weak_followed(&mut self, held: &WeakHeld<'_>, hour: i32, tick: u64) -> bool {
+        let Some(entry) = self.weak_followed.iter_mut().find(|e| {
+            e.instance == *held.instance && std::ptr::eq(e.state.as_ptr(), Arc::as_ptr(held.state)) && e.revision == held.revision && e.run == held.run && e.hour == held.hour
+        }) else {
+            return false;
+        };
+        entry.hour = hour;
+        entry.tick = tick;
+        true
     }
 
     fn push_weak_followed(&mut self, entry: WeakFollowed) {
@@ -635,13 +654,13 @@ impl OnReader {
                     })
                     .collect();
                 let mut probe_answers = probe.run(deadline);
-                let mut advanced: Vec<Instance> = Vec::new();
+                let mut advanced: Vec<(usize, i32)> = Vec::new();
                 for (cand, ask) in weak_cands.into_iter().zip(asks_probe) {
                     if let Ok(changes) = probe_answers.take(ask)
                         && cand.watched.iter().all(|(table, _)| table.recorded().is_some_and(|rec| changes.changed_fields(rec) == Some(0)))
                     {
                         weak_hits[cand.idx] = Some((cand.state, cand.standing));
-                        advanced.push(distinct[cand.idx].1.clone());
+                        advanced.push((cand.idx, cand.prev_hour));
                     }
                 }
                 if !advanced.is_empty() {
@@ -649,11 +668,9 @@ impl OnReader {
                     if self.release_gen.load(Ordering::Acquire) == gen_before {
                         kept.tick += 1;
                         let tick = kept.tick;
-                        for instance in advanced {
-                            if let Some(entry) = kept.weak_followed.iter_mut().find(|e| e.instance == instance) {
-                                entry.hour = hour;
-                                entry.tick = tick;
-                            }
+                        for (idx, from) in advanced {
+                            let Some((state, _)) = &weak_hits[idx] else { continue };
+                            kept.advance_weak_followed(&WeakHeld { instance: distinct[idx].1, state, revision: reading.revision, run, hour: from }, hour, tick);
                         }
                     }
                 }

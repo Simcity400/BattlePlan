@@ -9,7 +9,6 @@ use std::{
 mod scans;
 pub use scans::Scans;
 
-use engine_native_parts::cbuilding_template;
 use content_reader_map::map::ProvinceKind;
 #[cfg(test)]
 use replay_data::rows::AirBaseRow;
@@ -655,13 +654,18 @@ impl<'a> StrategicTargetSources<'a> {
         let regional_states = &regions.strategic;
         let state_buildings = complete::<tables::StateBuildings>(frame)?;
         let province_buildings = complete::<tables::ProvinceBuildings>(frame)?;
+        let railway = replay_derive::fixed_layout::recorded_fixed(
+            frame,
+            engine_executable::fixed_tokens::FixedToken::RailwayBuildingTemplate,
+        )
+        .map_err(io::Error::other)?;
         Ok(Self {
             wars,
             provinces,
             states: complete::<tables::States>(frame)?,
             regional_states,
-            state_buildings: active_buildings(state_buildings),
-            province_buildings: active_buildings(province_buildings),
+            state_buildings: active_buildings(state_buildings, railway),
+            province_buildings: active_buildings(province_buildings, railway),
             occupants: Occupants::read(frame)?,
         })
     }
@@ -743,14 +747,14 @@ impl<'a> StrategicTargetSources<'a> {
     }
 }
 
-fn active_buildings(rows: Option<&[BuildingRow]>) -> Option<BTreeMap<u32, ActiveBuildings>> {
+fn active_buildings(rows: Option<&[BuildingRow]>, railway: u32) -> Option<BTreeMap<u32, ActiveBuildings>> {
     rows.map(|rows| {
         let mut locations = BTreeMap::<u32, ActiveBuildings>::new();
         for row in rows.iter().filter(|row| row.active) {
             let location = locations.entry(row.location).or_default();
             if row.level >= 1 {
                 location.counted = true;
-            } else if row.building_type == cbuilding_template::RAIL_WAY_TOKEN {
+            } else if row.building_type == railway {
                 location.railway_below_one = true;
             }
         }

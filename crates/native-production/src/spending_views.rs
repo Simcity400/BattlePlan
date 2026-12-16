@@ -49,13 +49,25 @@ pub(crate) const FACTORY_READS: &[Read] = &[
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air"))] },
     Read { dataset: &LINES, params: &[] },
     Read { dataset: &CONVERSION_LINES, params: &[] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("at", Param::RangeStart)] },
 ];
 pub(crate) const DOCKYARD_READS: &[Read] = &[
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes"))] },
     Read { dataset: &REPAIRS, params: &[] },
     Read { dataset: &LINES, params: &[] },
     Read { dataset: &native_naval::refit_history::REFIT_HISTORY, params: &[] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("at", Param::RangeStart)] },
+    Read { dataset: &REPAIRS, params: &[("at", Param::RangeStart)] },
 ];
+
+fn at_start<'a>(options: &Options, beside: &Beside<'a>, dataset: &dataset::Descriptor, nth: usize) -> Option<&'a State> {
+    options.number(views::flow::SINCE.name)?;
+    match beside.started(dataset).get(nth)? {
+        Side::Read(state) => Some(state),
+        Side::Without(_) => None,
+    }
+}
 pub(crate) const BUILDING_READS: &[Read] = &[Read { dataset: &CIVILIAN_USE, params: &[] }, views::series::LABELS, Read { dataset: &CONSTRUCTION, params: &[] }, Read { dataset: &LOG, params: &[] }];
 
 pub const NEW_PRODUCTION: &str = "New Production";
@@ -63,7 +75,7 @@ pub const CONVERSIONS: &str = "Conversions";
 pub const NEW_SHIPS: &str = "New Ships";
 pub const REFITS: &str = "Refits";
 pub const REPAIRS_NAME: &str = "Repairs";
-pub const PURPOSE_NOT_RECORDED: &str = "Purpose Not Recorded";
+pub const PURPOSE_NOT_RECORDED: &str = widget_data::missing::BLANK_VALUE;
 pub const OTHER_PURPOSES: &str = "Other Purposes";
 pub const CONVERTED_FROM: &str = "Converted From";
 pub const CONVERTED_FROM_WHY: &str = "The recording holds the design converted to, not the one converted from.";
@@ -143,10 +155,9 @@ fn group_of(purpose: &str, naval: bool) -> Option<Group> {
     }
 }
 
-pub const CATEGORY_NOT_RECORDED: &str = "Category Not Recorded";
+pub const CATEGORY_NOT_RECORDED: &str = "No Category";
 
 pub(crate) const UNKNOWN_CATEGORY: &str = "~category";
-pub const NO_CATEGORY: &str = "The recording holds no production category for this equipment";
 
 #[derive(Clone)]
 pub(crate) struct Cat {
@@ -154,7 +165,6 @@ pub(crate) struct Cat {
     key: String,
     name: TextValue,
     art: Option<widget_data::Art>,
-    why: Option<String>,
 }
 
 impl Cat {
@@ -162,8 +172,8 @@ impl Cat {
         (self.order, self.key.clone(), self.name.clone(), self.art.clone())
     }
 
-    pub(crate) fn unknown(why: Option<String>) -> Cat {
-        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_data::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why: Some(why.unwrap_or_else(|| NO_CATEGORY.to_owned())) }
+    pub(crate) fn unknown() -> Cat {
+        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_data::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None }
     }
 }
 
@@ -181,9 +191,9 @@ pub(crate) fn categories_of(state: &State) -> HashMap<String, Cat> {
                     Cell::Art(a) => Some(a.clone()),
                     _ => None,
                 });
-                Cat { order, key: token.as_str().to_owned(), name: t.cell(i, name).text().cloned().unwrap_or_else(|| TextValue::Known(token.clone())), art, why: None }
+                Cat { order, key: token.as_str().to_owned(), name: t.cell(i, name).text().cloned().unwrap_or_else(|| TextValue::Known(token.clone())), art }
             }
-            Some(TextValue::NotRecorded(why)) => Cat::unknown(Some(why.as_str().to_owned())),
+            Some(TextValue::NotRecorded(_)) => Cat::unknown(),
             _ => continue,
         };
         out.insert(r.key.as_str().to_owned(), cat);
@@ -244,7 +254,7 @@ fn merge_design(into: &mut Vec<Part>, d: Part) {
 }
 
 fn place<'a>(cats: &'a mut Cats, cat: Option<&Cat>, ty: &Part, can: Can) -> &'a mut TypeAcc {
-    let cat = cat.cloned().unwrap_or_else(|| Cat::unknown(None));
+    let cat = cat.cloned().unwrap_or_else(|| Cat::unknown());
     let entry = cats.entry((cat.order, cat.key.clone())).or_default();
     entry.cat.get_or_insert(cat);
     let next = entry.types.len();
@@ -319,7 +329,7 @@ fn types_parts(types: BTreeMap<String, TypeAcc>, naval: bool, title_suffix: &str
 fn cats_parts(cats: Cats, naval: bool, suffix: &str) -> Vec<Part> {
     cats.into_values()
         .map(|acc| {
-            let cat = acc.cat.unwrap_or_else(|| Cat::unknown(None));
+            let cat = acc.cat.unwrap_or_else(|| Cat::unknown());
             let types = types_parts(acc.types, naval, suffix);
             let values: Vec<&Value> = types.iter().map(|t| &t.value).collect();
             let value = sum(&values);
@@ -329,8 +339,7 @@ fn cats_parts(cats: Cats, naval: bool, suffix: &str) -> Vec<Part> {
                 Some(a) => who.art(a),
                 None => who,
             };
-            let mut part = Part::new(cat.key, who, value).title(format!("{name} {suffix}")).children(types);
-            part.note = cat.why;
+            let part = Part::new(cat.key, who, value).title(format!("{name} {suffix}")).children(types);
             part
         })
         .collect()
@@ -401,17 +410,9 @@ fn converted_from() -> Detail {
 }
 
 fn arrow(from: &TextValue, to: &TextValue) -> TextValue {
-    let f = from.text().map_or(widget_models::breakdown::NOT_RECORDED, |t| t.as_str());
-    let t = to.text().map_or(widget_models::breakdown::NOT_RECORDED, |t| t.as_str());
+    let f = from.text().map_or(widget_models::breakdown::MISSING, |t| t.as_str());
+    let t = to.text().map_or(widget_models::breakdown::MISSING, |t| t.as_str());
     widget_data::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
-}
-
-fn missing_why(t: &TextValue) -> Option<String> {
-    match t {
-        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => Some(why.as_str().to_owned()),
-        TextValue::Partial { reason, .. } => Some(reason.as_str().to_owned()),
-        _ => None,
-    }
 }
 
 pub(crate) struct Moves {
@@ -435,7 +436,6 @@ fn conversion_moves(beside: &Beside<'_>, owner: &str) -> Moves {
         let value = t.cell(i, ic).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("The IC this conversion spent was not recorded.")));
         let mut part = Part::new(line, Who::unpainted(arrow(&f, &to_name)), value);
         part.count = units.and_then(|c| t.cell(i, c).value().cloned());
-        part.note = missing_why(&f);
         by_type.entry(ty.to_owned()).or_default().push(part);
     }
     Moves { read: true, by_type }
@@ -468,7 +468,6 @@ fn refit_moves(beside: &Beside<'_>, owner: &str) -> Moves {
         let value = t.cell(i, ic).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("The IC this refit line spent was not recorded.")));
         let mut part = Part::new(line, Who::unpainted(arrow(&f, &to_name)), value);
         part.count = ships.and_then(|c| t.cell(i, c).value().cloned());
-        part.note = missing_why(&f);
         by_type.entry(ty.to_owned()).or_default().push(part);
     }
     Moves { read: true, by_type }
@@ -513,6 +512,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let scope = options.choice(SCOPE.name);
     let count = options.toggle_or(COUNT_CONVERSIONS.name, true);
     let keep = |g: Group| count || !matches!(g, Group::Converted | Group::Refit);
+    let state = &*breakdown::since(state, at_start(options, beside, &SPENDING, 0));
     let first = breakdown::read(&FACTORY, options, state)?;
     let owner = owner_of(state, &first);
     let lines = line_rows(beside, &owner);
@@ -523,6 +523,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     if scope == "all" {
         match beside.of(&SPENDING) {
             Some(Side::Read(s)) => {
+                let s = &*breakdown::since(s, at_start(options, beside, &SPENDING, 1));
                 let air = breakdown::read(&FACTORY, options, s).unwrap_or_else(|why| Parts::unrecorded(first.format.clone(), &why.to_string()));
                 let air_owner = owner_of(s, &air);
                 regroup(&air, &Source::of(s, &air_owner, false), &keep, Group::Converted, &mut open, &mut cats);
@@ -534,7 +535,8 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     }
     let mut parts = cats_parts(cats, false, "Spending");
     let mut details = Vec::new();
-    attach(&mut parts, "", false, &lines, &conversion_moves(beside, &owner), &mut details);
+    let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { conversion_moves(beside, &owner) };
+    attach(&mut parts, "", false, &lines, &moves, &mut details);
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), if whole.measured().is_some() { whole_of(&parts, &first) } else { whole });
     out.parts = parts;
     out.details = details;
@@ -546,6 +548,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
 pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let count = options.toggle_or(COUNT_REFITS.name, true);
     let keep = |g: Group| count || g != Group::Refit;
+    let state = &*breakdown::since(state, at_start(options, beside, &SPENDING, 0));
     let built = breakdown::read(&DOCKYARD, options, state)?;
     let owner = owner_of(state, &built);
     let tag = options.country(COUNTRY.name).unwrap_or("").to_owned();
@@ -553,6 +556,7 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut open = BTreeSet::new();
     regroup(&built, &Source::of(state, &owner, true), &keep, Group::Refit, &mut open, &mut cats);
     if let Some(Side::Read(s)) = beside.of(&REPAIRS)
+        && let s = &*breakdown::since(s, at_start(options, beside, &REPAIRS, 0))
         && let Ok(rep) = breakdown::read(&REPAIR, options, s)
     {
         let lookup = categories_of(s);
@@ -571,7 +575,8 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     }
     let mut parts = cats_parts(cats, true, "Spending");
     let mut details = Vec::new();
-    attach(&mut parts, "", true, &line_rows(beside, &owner), &refit_moves(beside, &owner), &mut details);
+    let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { refit_moves(beside, &owner) };
+    attach(&mut parts, "", true, &line_rows(beside, &owner), &moves, &mut details);
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, &built));
     out.parts = parts;
     out.details = details;
@@ -796,14 +801,14 @@ const FACTORY_BASE: View = View {
     label: "Parts",
     family: Family::Breakdown,
     reads: FACTORY_READS,
-    options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_BAR],
+    options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_BAR, views::flow::SINCE],
     choose: Some(Choose { option: COUNTRY.name, prompt: FACTORY_CHOOSE }),
     program: Program::Stamped(views::Stamped::Breakdown(factory_parts)),
 };
 
 pub static FACTORY_PARTS: View = FACTORY_BASE;
-pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
-pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
+pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
+pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
 
 const DOCKYARD_BASE: View = View {
     kind: "dockyard-spending",
@@ -813,14 +818,14 @@ const DOCKYARD_BASE: View = View {
     label: "Parts",
     family: Family::Breakdown,
     reads: DOCKYARD_READS,
-    options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_BAR],
+    options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_BAR, views::flow::SINCE],
     choose: Some(Choose { option: COUNTRY.name, prompt: DOCKYARD_CHOOSE }),
     program: Program::Stamped(views::Stamped::Breakdown(dockyard_parts)),
 };
 
 pub static DOCKYARD_PARTS: View = DOCKYARD_BASE;
-pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
-pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
+pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
+pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
 
 const BUILDING_BASE: View = View {
     kind: "construction-spending",

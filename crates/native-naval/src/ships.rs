@@ -94,7 +94,7 @@ fn found(input: &In<'_>, id: u64) -> Option<u32> {
 }
 
 fn missing(input: &In<'_>) -> String {
-    if input.complete() { NOT_IN_RECORDING.to_owned() } else { input.refusal() }
+    if input.complete() { NOT_IN_RECORDING.to_owned() } else { input.refusal().to_string() }
 }
 
 pub fn text(bytes: &[u8], why: &str) -> TextValue {

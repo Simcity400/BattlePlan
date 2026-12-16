@@ -45,6 +45,7 @@ pub struct Painter<'a> {
     pub s: f32,
     pub tier: GlassTier,
     pub reduced: bool,
+    pub time: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +111,7 @@ impl Painter<'_> {
             Ink::Danger => self.colour(self.c.negative_ink),
             Ink::Notice(crate::components::Severity::Warning) => self.colour(self.c.warning_mark),
             Ink::Notice(crate::components::Severity::Error) => self.colour(self.c.negative_ink),
+            Ink::Own(colour) => colour,
         }
     }
 
@@ -121,21 +123,11 @@ impl Painter<'_> {
         }
     }
 
-    fn enabled(&self, ctl: Ctl) -> bool {
-        let transport = self.model.bar.transport.as_ref();
-        match ctl {
-            Ctl::Play => transport.is_some_and(|t| t.can_play),
-            Ctl::Speed => transport.is_some_and(|t| t.open),
-            Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline => self.model.timeline.as_ref().is_some_and(|t| t.enabled),
-            _ => true,
-        }
-    }
-
     fn pose(&self, placed: &Placed) -> Pose {
         let Some((ctl, skin, rect)) = self.owner(placed) else { return Pose::REST };
         let c = self.r(rect).centre();
         let centre = Point::new(c.x, c.y);
-        if skin.press && self.look.pressed == Some(ctl) && self.enabled(ctl) {
+        if skin.press && self.look.pressed == Some(ctl) && self.model.enabled(ctl) {
             return Pose { centre, scale: self.cx.tokens.lens.hover.press_scale };
         }
         Pose::REST
@@ -223,7 +215,7 @@ impl Painter<'_> {
         let owner = self.owner(placed);
         let lit = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && matches!(skin.hover, Hover::Glow | Hover::Fill | Hover::Close));
         let closing = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && skin.hover == Hover::Close);
-        let dim = owner.is_some_and(|(ctl, ..)| !self.enabled(ctl));
+        let dim = owner.is_some_and(|(ctl, ..)| !self.model.enabled(ctl));
         let line = if self.dimmed_with_line(at) { self.line_dim() } else { 1.0 };
         let clip = placed.clip.map(|clip| out.b.clip(self.r(clip)));
         if let Some(clip) = clip {
@@ -297,6 +289,28 @@ impl Painter<'_> {
                     _ => self.text_in(&mut out.b, key, text, *role, placed.rect, pose, colour),
                 }
             }
+            Kind::Upgrade(progress) => {
+                let track = self.r(placed.rect);
+                let radius = half(track.height());
+                out.b.rect(key.child("track"), track, &RectStyle::fill(self.colour(self.c.shell_track)).radius(radius));
+                let (left, width) = match progress {
+                    Some(fraction) => (track.x0, track.width() * fraction),
+                    None => {
+                        let period = widget_core::pose::seconds(self.cx.styles.frame.busy_period_ms);
+                        let width = half(track.width());
+                        let offset = if self.reduced || period <= 0.0 {
+                            half(width)
+                        } else {
+                            half(width * (1.0 - (self.time as f32 * std::f32::consts::TAU / period).cos()))
+                        };
+                        (track.x0 + offset, width)
+                    }
+                };
+                if width > 0.0 {
+                    let fill = Rect::from_size(left, track.y0, width, track.height());
+                    out.b.rect(key, fill, &RectStyle::fill(self.colour(self.c.shell_accent_tint)).radius(radius.min(half(width))));
+                }
+            }
             Kind::Ring(progress) => {
                 let r = self.r(placed.rect);
                 let stroke = self.c.bar_ring_stroke * self.s;
@@ -348,7 +362,7 @@ impl Painter<'_> {
     fn control(&self, out: &mut Out<()>, key: Key, at: usize, ctl: Ctl, skin: super::layout::Skin, placed: &Placed, pose: Pose) {
         let rect = self.r(placed.rect);
         let radius = skin.radius * self.s;
-        let enabled = self.enabled(ctl);
+        let enabled = self.model.enabled(ctl);
         if let Some(icon) = skin.step {
             let live = chrome_controls::scene::Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), ring: self.look.focused == Some(ctl), held: !enabled };
             let kit = self.kit();
@@ -514,6 +528,12 @@ impl Painter<'_> {
                 }
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {
                     self.track(&mut out, timeline, rect);
+                } else if let Some(rect) = self.laid.line {
+                    let c = self.c;
+                    let y = rect.y0 + c.line_base_y;
+                    let h = half(c.line_track_height);
+                    let track = Rect::new(rect.x0 + c.line_pad, y - h, (rect.x1 - c.line_pad).max(rect.x0 + c.line_pad), y + h);
+                    out.b.rect(Key::of("empty track"), self.r(track), &RectStyle::fill(self.colour(c.shell_track)).radius(h * self.s));
                 }
                 self.zoom_label(&mut out);
                 self.rail(&mut out);

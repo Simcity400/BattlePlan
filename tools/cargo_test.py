@@ -225,7 +225,12 @@ class Slots(unittest.TestCase):
             mock.patch.object(cargo, "git_directory", side_effect=directories.__getitem__),
             mock.patch.object(Path, "cwd", return_value=ROOT),
         ):
-            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False})
+            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False, "boat_heavy": 5, "boat_light": 10})
+            cargo.main(["config", "boat", "heavy", "3"])
+            cargo.main(["config", "boat", "light", "7"])
+            self.assertEqual(cargo.settings(shared), {"cap": 4, "boat": False, "boat_heavy": 3, "boat_light": 7})
+            with self.assertRaises(SystemExit):
+                cargo.main(["config", "boat", "heavy", "0"])
             cargo.main(["config", "cap", "4"])
             cargo.main(["config", "boat", "off"])
             with (
@@ -280,10 +285,16 @@ class Slots(unittest.TestCase):
             loaded = cargo.load_installed(shared)
             self.assertIsNotNone(loaded)
             self.assertEqual(Path(loaded.__file__).resolve(), installed.resolve())
+            self.assertEqual(loaded.boat_script(), (shared / "tools" / "boat.py").resolve())
+            self.assertTrue((shared / "tools" / "ci.py").is_file())
+            self.assertFalse((shared / "tools" / "boat_test.py").exists())
+            self.assertEqual(cargo.main(["config", "install"]), 0)
+            self.assertEqual(sorted(path.name for path in shared.iterdir() if path.name.startswith("tools")), ["tools"])
             installed.write_text("def main(args):\n    return 42 if args == ['clippy'] else 1\n", encoding="utf-8")
             self.assertEqual(cargo.main(["clippy"]), 42)
             self.assertEqual(cargo.main(["config", "uninstall"]), 0)
             self.assertFalse(installed.exists())
+            self.assertFalse((shared / "tools").exists())
             self.assertIsNone(cargo.load_installed(shared))
 
 

@@ -3,5 +3,3 @@ crates/native-players/src/campaign_clock.rs dataset
 crates/native-politics/src/power_spending_table.rs dataset
 crates/recorder-forms/src/carry.rs dataset
 crates/views/src/breakdown.rs dataset
-crates/widget-data/src/page_read.rs dataset
-crates/widget-data/src/page_read.rs datasets

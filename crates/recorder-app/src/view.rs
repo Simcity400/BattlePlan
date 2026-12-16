@@ -187,17 +187,20 @@ impl Draw<'_> {
             Fix::Again => again,
             Fix::ChooseFolder => Some(Act::SaveFolder),
             Fix::ShowFolder => Some(Act::Folder),
-            Fix::OpenBattlePlan => Some(Act::Open(None)),
+            Fix::BrowseUser => Some(Act::UserFolder),
             Fix::Refresh => Some(Act::Relist),
             Fix::ShowFiles => Some(Act::ShowFiles),
             Fix::Dismiss => Some(Act::Dismiss),
             Fix::OpenSettings => Some(Act::View(View::Settings)),
-            Fix::Download | Fix::Restart | Fix::Switch => Some(Act::UpdatePress),
+            Fix::CheckForUpdates | Fix::Download | Fix::Restart | Fix::Switch => Some(Act::UpdatePress),
         }
     }
 
     fn status(&mut self, ui: &mut Ui, key: &str, notice: &Notice, again: Option<Act>, ready: bool) {
-        let fix = notice.fix.filter(|fix| ready && (*fix != Fix::Again || again.is_some()));
+        let fix = match notice.fix.filter(|fix| ready && (*fix != Fix::Again || again.is_some())) {
+            Some(Fix::CheckForUpdates) if self.model.update_pending || words::update_action(self.model.update.as_ref()) != Some(app_update::Action::Check) => Some(Fix::OpenSettings),
+            other => other,
+        };
         let shown = Status { tone: notice.tone, title: &notice.title, quantity: notice.quantity.as_deref(), action: fix.map(Fix::label), reason: notice.reason.as_deref(), details: notice.details.as_deref() };
         let hooks = Hooks { reduced: self.kit.reduced, face: status::Face::Warnings, ..Hooks::plain() };
         let id = ui.id().with(("status", key));
@@ -396,7 +399,7 @@ impl Draw<'_> {
                 Some(record.rect)
             }
             Some(CardAction::Open) => {
-                let open = kit::button(&mut action_ui, self.kit, Kind::Primary, "Open", true);
+                let open = kit::button(&mut action_ui, self.kit, Kind::Primary, "Watch", true);
                 if open.clicked() {
                     self.act(Act::Open(model.snapshot.recording.clone()));
                 }
@@ -766,14 +769,16 @@ impl Draw<'_> {
 
     fn unsaved(&mut self, ui: &mut Ui, row: &Unsaved) {
         let key = format!("{}/{}", row.session, row.campaign);
-        let asking = self.model.confirming_waiting.as_deref() == Some(key.as_str()) && row.status == Row::Waiting;
+        let ready = matches!(row.status, Row::Waiting | Row::Recovered);
+        let asking = self.model.confirming_waiting.as_deref() == Some(key.as_str()) && ready;
         let name = words::recording_name(row.name.as_deref());
         ui.vertical(|ui| {
             let (mut rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), self.kit.grown(ROW_HEIGHT + 8.0)), Sense::hover());
-            if row.status == Row::Waiting && !asking {
+            if ready && !asking {
                 let mut actions = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
                 let save = Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false };
-                if self.model.offers(&save) && self.button(&mut actions, Kind::Primary, "Save", true) {
+                let label = if row.status == Row::Recovered { "Recover" } else { "Save" };
+                if self.model.offers(&save) && self.button(&mut actions, Kind::Primary, label, true) {
                     self.act(save);
                 }
                 let discard = kit::button(&mut actions, self.kit, Kind::Quiet, "Discard\u{2026}", true);
@@ -858,6 +863,10 @@ impl Draw<'_> {
                 if let Some(on) = draw.switch_row(ui, "Auto Save", Some(words::AUTO_SAVE_HINT), settings.auto_save) {
                     draw.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
                 }
+                draw.rule(ui);
+                if let Some(on) = draw.switch_row(ui, "Show After Save", None, settings.show_after_save) {
+                    draw.act(Act::Settings(SettingsPatch { show_after_save: Some(on), ..SettingsPatch::default() }));
+                }
             });
             let hover = format!("{}\n{}", view.recordings_folder, words::SHARED_WITH_BATTLEPLAN);
             draw.group(ui, Some("Folders"), |draw, ui| {
@@ -912,9 +921,9 @@ impl Draw<'_> {
         let height = (text_height.max(kit::button_height(kit)) + 2.0 * pad).max(kit.grown(ROW_HEIGHT));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let mut right = rect.right();
-        if let Some((label, enabled)) = row.and_then(|row| row.button.map(|label| (label, row.enabled))) {
+        if let Some((label, enabled, restarts)) = row.and_then(|row| row.button.map(|label| (label, row.enabled, row.restarts))) {
             let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            let kind = if label.starts_with("Restart") { Kind::Primary } else { Kind::Secondary };
+            let kind = if restarts { Kind::Primary } else { Kind::Secondary };
             let press = kit::button(&mut action_ui, kit, kind, label, enabled);
             self.focus(&press, Focus::UpdateSettings);
             if press.clicked() {
@@ -951,9 +960,11 @@ impl Draw<'_> {
 pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, Option<Act>)> {
     let mut rows: Vec<(&'static str, Notice, Option<Act>)> = Vec::new();
     if let Some(problem) = &snapshot.problem {
-        let files = problem.failure() && snapshot.session.is_some();
-        let fix = problem.fix.or(files.then_some(Fix::ShowFiles));
-        let again = (problem.title == words::NOT_CONNECTED).then_some(Act::Record);
+        let fix = match problem.fix {
+            None | Some(Fix::ShowFiles) if problem.failure() => snapshot.session.as_ref().map(|_| Fix::ShowFiles),
+            other => other,
+        };
+        let again = problem.is(crate::fault::Problem::NotConnected).then_some(Act::Record);
         let earlier = snapshot.phase == Phase::Waiting && problem.failure() && problem.quantity.is_none();
         let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
         rows.push(("problem", Notice { fix, quantity, ..problem.clone() }, again));
@@ -962,7 +973,7 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
         rows.push(("behind", Notice::warning(words::FALLING_BEHIND).quantity(words::hours_text(behind)).reason(words::FALLING_BEHIND_REASON), None));
     }
     if let Some(build) = &snapshot.build_warning {
-        rows.push(("build", Notice::warning(words::UNRECOGNISED_BUILD).reason(words::UNRECOGNISED_BUILD_REASON).details(build.as_str()).fix(Fix::OpenSettings), None));
+        rows.push(("build", Notice::warning(words::UNRECOGNISED_BUILD).details(build.as_str()).fix(Fix::CheckForUpdates), None));
     }
     if let Some(omitted) = words::omitted(snapshot.omitted.as_ref()) {
         rows.push(("omitted", omitted, None));
@@ -1028,11 +1039,16 @@ mod tests {
         let behind = rows(&snapshot).into_iter().find(|(key, ..)| *key == "behind").map(|(_, notice, _)| notice).expect("falling behind");
         assert_eq!(behind.reason.as_deref(), Some(words::FALLING_BEHIND_REASON), "falling behind says what it means for the recording");
         let build = rows(&snapshot).into_iter().find(|(key, ..)| *key == "build").map(|(_, notice, _)| notice).expect("the build warning");
-        assert_eq!(build.fix, Some(crate::fault::Fix::OpenSettings), "an unrecognised build offers its next step");
+        assert_eq!(build.fix, Some(Fix::CheckForUpdates));
+        assert_eq!(build.details, snapshot.build_warning);
         let waited = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::UnknownBuild, "withheld")), ..Snapshot::default() };
         let last = rows(&waited).into_iter().next().map(|(_, notice, _)| notice).expect("the failure");
         assert_eq!(last.quantity.as_deref(), Some(words::LAST_SESSION), "while waiting, a failure belongs to the last session");
         let live = Snapshot { phase: Phase::Recording, ..waited };
         assert_eq!(rows(&live).into_iter().next().and_then(|(_, notice, _)| notice.quantity), None, "while recording it is this session's");
+        let mut partial = Snapshot { problem: Some(words::trouble(recorder::controller::Trouble::Unfinished, "spool retained")), ..Snapshot::default() };
+        assert_eq!(rows(&partial)[0].1.fix, None, "a timeout before attachment has no session directory to show");
+        partial.session = Some("attached".into());
+        assert_eq!(rows(&partial)[0].1.fix, Some(Fix::ShowFiles));
     }
 }

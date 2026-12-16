@@ -193,10 +193,11 @@ impl FactionGoals {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
         self.has_scripted = false;
         self.last_hour = None;
@@ -256,7 +257,7 @@ impl Fold for FactionGoals {
                 None => Err(MANIFEST_UNRECORDED.to_owned()),
             })).collect()
         } else {
-            let why = status.refused("Faction goal statuses are");
+            let why = status.refused("Faction goal statuses are").to_string();
             let mut factions: Vec<u64> = rows.keys().map(|entry| (entry >> 40) as u64).collect();
             factions.dedup();
             factions.into_iter().map(|faction| (faction, Err(why.clone()))).collect()

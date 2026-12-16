@@ -187,12 +187,7 @@ const LEVEL_DECIMALS: u8 = 2;
 pub(crate) fn displayed_level(cell: &Cell) -> Option<Cell> {
     let Cell::Text(TextValue::Known(text)) = cell else { return None };
     let value = Fixed::parse(text.as_str()).ok()?;
-    let cut = widget_data::format::format_shown(value, &Format::Number(widget_data::NumberFormat::new(LEVEL_DECIMALS))).ok()?;
-    let places = cut.split_once('.').map_or(0, |(_, decimals)| decimals.len());
-    let shown = match places {
-        0 => format!("{cut}.{}", "0".repeat(usize::from(LEVEL_DECIMALS))),
-        n => format!("{cut}{}", "0".repeat(usize::from(LEVEL_DECIMALS).saturating_sub(n))),
-    };
+    let shown = widget_data::format::format_padded(value, LEVEL_DECIMALS).ok()?;
     if shown == text.as_str() {
         return None;
     }
@@ -612,8 +607,8 @@ impl Fold for Agencies {
             }
         }
         let next_levels_refusal = (!levels.complete()).then(|| levels.refusal());
-        let levels_refusal_changed = next_levels_refusal != self.levels_refusal;
-        self.levels_refusal = next_levels_refusal;
+        let levels_refusal_changed = next_levels_refusal.as_ref().map(|m| m.as_str()) != self.levels_refusal.as_deref();
+        self.levels_refusal = next_levels_refusal.map(String::from);
         if levels.whole || levels.moved {
             self.levels.clear();
             if levels.complete() {
@@ -653,13 +648,13 @@ impl Fold for Agencies {
         }
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!agencies.complete()).then(|| agencies.refused("Intelligence agencies are")));
         if let Some(why) = why {
             if !self.refused || agencies.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
                 self.unplaced = None;
             }
@@ -693,7 +688,7 @@ impl Fold for Agencies {
         (self.days, self.sharing) = (days, sharing);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

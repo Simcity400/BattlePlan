@@ -8,7 +8,7 @@ use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::model::{Cell, Valid};
-use widget_data::date::{format_date_time, format_day};
+use widget_data::date::{format_date_time, same_day};
 use widget_data::{Text, TextValue};
 use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
@@ -58,7 +58,7 @@ fn who_at(labels: &Labels, cell: &Cell, at_hour: i32) -> Option<Who> {
     }
 }
 
-pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -87,7 +87,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
             _ => Who::new(text(&cells[COL_SHIP])),
         };
         let subject = encode_sinking_subject(sink_hour, OccurrenceId { born: o.born, id: o.id });
-        let later = (format_day(o.born) != format_day(sink_hour)).then(|| TipLine::text(FIRST_RECORDED, first_recorded(o.born)));
+        let later = (!same_day(o.born, sink_hour)).then(|| TipLine::text(FIRST_RECORDED, first_recorded(o.born)));
         t.row(&key)
             .hour(sink_hour)
             .at(date, sink_hour)
@@ -103,8 +103,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     t.counted(page.total, "Sunk", "Sunk");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, COUNTRY.name, beside, page, str::to_owned, crate::mines_view::EVERY_COUNTRY);
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }
@@ -117,9 +116,9 @@ pub static SHIPS_SUNK: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[COUNTRY],
+    options: &[views::log::SEARCH, COUNTRY],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: sinkings_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: sinkings_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -162,7 +161,7 @@ mod tests {
         assert_eq!(SHIPS_SUNK.hosted(), Ok(()));
         let page = Page {
             hour: 10,
-            ask: Ask { offset: 0, limit: 10, filter: None },
+            ask: Ask { offset: 0, limit: 10, filter: None, sift: Default::default() },
             total: 1,
             bounded: true,
             gaps: vec![dataset::log::Run::new(4, 5, dataset::stream::Dark::Blind(Arc::from("blind hour")))],
@@ -197,7 +196,7 @@ mod tests {
         let options = SHIPS_SUNK.options([]).unwrap();
         let model = sinkings_table(&options, &page, &beside, 10).unwrap();
         assert_eq!(model.rows().len(), 1);
-        assert_eq!(model.spec().gaps.len(), 1);
+        assert!(model.spec().gaps.is_empty(), "a stretch the reads missed is not a gap in the recording");
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "1 Sunk"));
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_models::table::exact_text(&model, 0, countries_col);

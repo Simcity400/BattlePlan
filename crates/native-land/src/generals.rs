@@ -31,7 +31,6 @@ const TRAITS_LABEL: &str = "Traits";
 pub const HELD_BEFORE: &str = "Held before";
 pub const GAINED: &str = "Gained";
 pub const UNDATED: &str = "Date not recorded";
-pub const TRAITS_LISTED: usize = 3;
 
 fn unresolved(fought: &Value, won: &Value, lost: &Value) -> Value {
     let (Some(f), Some(w), Some(l)) = (fought.measured(), won.measured(), lost.measured()) else {
@@ -89,7 +88,7 @@ fn trait_date_cached(
         (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
         _ => UNDATED.to_owned(),
     };
-    let val = Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known);
+    let val = Text::new(text).map_or_else(|_| TextValue::NotRecorded(dataset::rows::label(UNDATED)), TextValue::Known);
     cache.insert(key, val.clone());
     val
 }
@@ -124,11 +123,11 @@ impl std::hash::BuildHasher for FnvBuild {
 
 type FastMap<K, V> = HashMap<K, V, FnvBuild>;
 
-type Held<'a> = (FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)>, HashMap<&'a str, Art>);
+type Held<'a> = (FastMap<&'a str, (Vec<Icon>, Vec<TipLine>)>, HashMap<&'a str, Art>);
 
 fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
     let [parent, name, art, date, gain] = *columns;
-    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>, usize)> = HashMap::with_capacity_and_hasher((t.len() / 6).max(64), FnvBuild);
+    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>)> = HashMap::with_capacity_and_hasher((t.len() / 6).max(64), FnvBuild);
     let mut skill_sprites: HashMap<&'a str, Art> = HashMap::new();
     let mut date_cache: FastMap<(Option<i32>, Option<i32>), TextValue> = HashMap::with_hasher(FnvBuild);
     let fallback_name = Text::new(NO_TRAITS_NAMED).expect("fixed text");
@@ -147,13 +146,9 @@ fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
             _ => None,
         };
         let name = named.unwrap_or_else(|| fallback_name.clone());
-        let (icons_vec, lines, extra) = by_parent.entry(parent_str).or_default();
-        if lines.len() < TRAITS_LISTED {
-            let line = TipLine::text(name.as_str(), trait_date_cached(t, row, date, gain, &mut date_cache)).indent();
-            lines.push(if lines.is_empty() { line.divider() } else { line });
-        } else {
-            *extra += 1;
-        }
+        let (icons_vec, lines) = by_parent.entry(parent_str).or_default();
+        let line = TipLine::text(name.as_str(), trait_date_cached(t, row, date, gain, &mut date_cache)).indent();
+        lines.push(if lines.is_empty() { line.divider() } else { line });
         icons_vec.push(Icon { art: art.clone(), name, count: None });
     }
     (by_parent, skill_sprites)
@@ -283,13 +278,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
                 vec![TipLine::text(TRAITS_LABEL, TextValue::NotRecorded(why.clone())).divider()]
             }
             _ => {
-                let (icons_vec, mut lines, extra) = by_parent.remove(key).unwrap_or_default();
+                let (icons_vec, lines) = by_parent.remove(key).unwrap_or_default();
                 r = r.icons(strip, icons_vec);
-                if extra > 0
-                    && let Ok(text) = Text::new(format!("+{extra} More"))
-                {
-                    lines.push(TipLine::text(TRAITS_LABEL, TextValue::Known(text)).indent());
-                }
                 lines
             }
         };
@@ -307,7 +297,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             r.country(owner);
         }
     }
-    b.empty("No Commanders", None);
+    b.empty("No Commanders");
     b.build().map_err(views::not_built)
 }
 
@@ -331,14 +321,31 @@ pub static LAND: View = View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use widget_data::model::Column;
 
     #[test]
-    fn a_commanders_card_lists_three_traits_and_counts_the_rest() {
-        let line = |name: &str| TipLine::text(name, TextValue::Known(Text::new(GAINED).unwrap())).indent();
-        let five: Vec<TipLine> = ["A", "B", "C", "D", "E"].map(line).into();
-        let labels: Vec<String> = capped(five).iter().map(|t| format!("{} {:?}", t.label, t.figure)).collect();
-        assert_eq!(labels.len(), TRAITS_LISTED + 1, "{labels:?}");
-        assert!(labels[TRAITS_LISTED].starts_with(TRAITS_LABEL) && labels[TRAITS_LISTED].contains("+2 More"), "{labels:?}");
-        assert_eq!(capped(["A", "B", "C"].map(line).into()).len(), 3, "three traits are listed whole");
+    fn a_commanders_card_carries_every_dated_trait_for_the_shared_list_folding() {
+        let keys = [PARENT.key, "name", "art", "rank", "country", "flag", "traits", "skill", "attack", "defense", "third", "fourth", TRAIT_DATE.key, TRAIT_GAIN.key];
+        let mut t = Table::new(keys.map(|key| Column::new(key, key)).to_vec());
+        let named = |text: &str| Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+        let whole = |n: i64| Cell::Value(Value::known(widget_data::Fixed::from(n)));
+        let mut commander = vec![Cell::Empty; keys.len()];
+        (commander[1], commander[4]) = (named("Erwin Varo"), named("ARV#1"));
+        t.push(RowKey::new("ARV#1"), commander).unwrap();
+        let traits = ["Brilliant Strategist", "Trickster", "Winter Expert", "Engineer", "Panzer Leader"];
+        for (n, name) in traits.into_iter().enumerate() {
+            let n = i64::try_from(n).unwrap();
+            let mut row = vec![Cell::Empty; keys.len()];
+            (row[0], row[1], row[2], row[12], row[13]) = (named("ARV#1"), named(name), Cell::Art(Art::new(format!("trait:{n}"), name)), whole(24 * n), whole(1));
+            t.push(RowKey::new(format!("ARV#1/t{n}")), row).unwrap();
+        }
+        let model = commanders(&LAND.options([]).unwrap(), &State::new(t), &Population::default(), &Beside::NONE, 0).unwrap();
+        let at = model.rows().position(&RowKey::new("ARV#1")).expect("the commander's row");
+        let lines = &model.rows().info(at).tips;
+        assert_eq!(lines.iter().map(|line| &*line.label).collect::<Vec<_>>(), traits, "every dated trait reaches the card, with no count row of its own");
+        let rows = lines.iter().map(widget_models::table::facts::tip_line).collect();
+        let shown = widget_data::Tooltip::new("Commander", None, rows, Default::default()).summary(3);
+        let printed: Vec<String> = shown.iter().map(|row| format!("{} {}", row.label, row.value.printed().0)).collect();
+        assert!(printed.iter().any(|row| row.contains("Engineer") && row.contains("Panzer Leader")) && !printed.iter().any(|row| row.contains("More")), "the shared folding names the traits past its cap: {printed:?}");
     }
 }

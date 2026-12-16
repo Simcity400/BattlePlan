@@ -7,7 +7,7 @@ use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::keyed::NameKey;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recording::{AliveAt, Answers, At, Batch, CarriedView, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording::{AliveAt, Answers, At, Batch, CarriedView, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, SampledAt, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
@@ -17,7 +17,7 @@ use replay_data::rows::{LOGS, TableId as RecordedTable};
 use widget_data::TextValue;
 use widget_data::model::{Cell as Shown, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, PACKED_RANK, PACKED_ROW, ROW, cell_key, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_IN_PART, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, PACKED_RANK, PACKED_ROW, ROW, cell_key, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};
 use crate::drive::{Driver, Folding};
 use crate::named::{Columns as NamedColumns, Naming, Shared, naming_of};
@@ -93,7 +93,7 @@ pub enum Assembled {
 }
 
 pub(crate) enum TableAsk<'r> {
-    Table { alive: Slot<AliveAt<'r>>, slots: Slot<ColumnAt<'r>>, columns: Vec<Slot<ColumnAt<'r>>> },
+    Table { alive: Slot<AliveAt<'r>>, slots: Slot<ColumnAt<'r>>, columns: Vec<Slot<ColumnAt<'r>>>, sampled: Slot<SampledAt> },
     Log(Slot<LogAt>),
 }
 
@@ -101,6 +101,7 @@ pub(crate) struct Rowed<'r> {
     alive: AliveAt<'r>,
     slots: Option<ColumnAt<'r>>,
     columns: Vec<ColumnAt<'r>>,
+    sampled: Option<i32>,
 }
 
 impl Rowed<'_> {
@@ -136,6 +137,7 @@ pub(crate) fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(Recorded
                     alive: batch.alive(at, id, Keys::All),
                     slots: batch.column(at, ColumnId { table: id, field: Field::Slot }, Keys::All),
                     columns: columns.iter().map(|&column| batch.column(at, ColumnId { table: id, field: Field::Value(column as u16) }, Keys::All)).collect(),
+                    sampled: batch.sampled(at, id),
                 },
             }
         })
@@ -146,7 +148,8 @@ pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Re
     asks.into_iter()
         .map(|ask| {
             let read = match ask {
-                TableAsk::Table { alive, slots, columns } => {
+                TableAsk::Table { alive, slots, columns, sampled } => {
+                    let sampled = answers.take(sampled).ok().and_then(|sampled| sampled.last);
                     let alive = answers.take(alive);
                     let slots = match answers.take(slots) {
                         Ok(slots) => Ok(Some(slots)),
@@ -154,7 +157,7 @@ pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Re
                         Err(refusal) => Err(refusal),
                     };
                     let columns: Vec<Result<ColumnAt<'r>, Refusal>> = columns.into_iter().map(|slot| answers.take(slot)).collect();
-                    alive.and_then(|alive| Ok(Read::Table(Box::new(Rowed { alive, slots: slots?, columns: columns.into_iter().collect::<Result<Vec<_>, _>>()? }))))
+                    alive.and_then(|alive| Ok(Read::Table(Box::new(Rowed { alive, slots: slots?, columns: columns.into_iter().collect::<Result<Vec<_>, _>>()?, sampled }))))
                 }
                 TableAsk::Log(slot) => answers.take(slot).map(Read::Log),
             };
@@ -247,6 +250,13 @@ fn put_changed(store: &mut Store, index: usize, column: usize, kind: Stored, slo
     put(store, index, column, kind, slot, cell, work)
 }
 
+fn sampled_of(read: &Took<'_>) -> Option<i32> {
+    match read {
+        Ok(Read::Table(rowed)) => rowed.sampled,
+        _ => None,
+    }
+}
+
 fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status> {
     Ok(match read {
         Err(reason) => Status::Unavailable { reason: store.intern(reason.as_bytes())? },
@@ -281,6 +291,7 @@ struct DirectRead<'a, 'r> {
     kinds: &'a [Stored],
     status: Status,
     reason: Option<&'a str>,
+    sampled: Option<i32>,
     rowed: Option<&'a Rowed<'r>>,
 }
 
@@ -292,6 +303,7 @@ impl<'a, 'r> DirectRead<'a, 'r> {
         for (pos, &col) in declared.iter().enumerate() {
             col_map[col] = pos as u16;
         }
+        let sampled = sampled_of(read);
         let (status, reason, rowed) = match read {
             Err(why) => (Status::Unavailable { reason: 0 }, Some(why.as_str()), None),
             Ok(Read::Log(log)) => match &log.standing {
@@ -307,7 +319,7 @@ impl<'a, 'r> DirectRead<'a, 'r> {
                 Standing::Unavailable(why) | Standing::Withheld(why) => (Status::Unavailable { reason: 0 }, Some(why.as_ref()), None),
             },
         };
-        Self { table, declared, col_map, kinds, status, reason, rowed }
+        Self { table, declared, col_map, kinds, status, reason, sampled, rowed }
     }
 
     #[inline]
@@ -339,6 +351,10 @@ impl dataset::source::DirectTable for DirectRead<'_, '_> {
 
     fn kinds(&self) -> &[Stored] {
         self.kinds
+    }
+
+    fn sampled(&self) -> Option<i32> {
+        self.sampled
     }
 
     fn rows(&self) -> Vec<(u32, u128)> {
@@ -828,7 +844,7 @@ fn step_store(
         match step {
             Move::Status => {
                 let status = status_of(store, read)?;
-                store.status(index, status, true, None, false)?;
+                store.status(index, status, true, sampled_of(read), false)?;
             }
             Move::Place => {
                 fill(store, index, declared, read, &mut all_slots[at], false, work)?;
@@ -837,7 +853,7 @@ fn step_store(
             }
             Move::Delta { touched, cells, seed } => {
                 let status = status_of(store, read)?;
-                store.status(index, status, true, None, false)?;
+                store.status(index, status, true, sampled_of(read), false)?;
                 let Ok(Read::Table(rowed)) = read else { return Err(io::Error::new(io::ErrorKind::InvalidData, "a stepped table read no rows")) };
                 let Rowed { alive, columns, .. } = &**rowed;
                 let slots = &mut all_slots[at];
@@ -958,11 +974,12 @@ impl<'r> Rows<'r> {
                     Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
                     Registration::Stream(dataset) => dataset.kind != Kind::Series,
                 };
+                let forward_only = registration.seed() != Seed::Hour;
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
                     Some(kept) if kept.store.is_none() && !needs_before => Way::Step { from: kept.hour },
-                    Some(kept) if kept.steppable && hour > kept.hour && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
+                    Some(kept) if kept.steppable && (!forward_only || hour > kept.hour) && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
                 let kept = match way {
@@ -1343,7 +1360,7 @@ pub(crate) struct Filled {
 
 pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut Vec<u32>, whole: bool, work: &mut Work) -> io::Result<Filled> {
     let status = status_of(store, read)?;
-    store.status(index, status, true, None, false)?;
+    store.status(index, status, true, sampled_of(read), false)?;
     let Ok(read) = read else { return Ok(Filled { rows: false, exact: true }) };
     if !matches!(status, Status::Complete | Status::Truncated { .. }) {
         return Ok(Filled { rows: false, exact: true });
@@ -1867,7 +1884,7 @@ impl FormedRead {
         self.registration.descriptor().word(&mut columns);
         let columns = with_resolved_columns(columns, self.decl, self.registration, self.naming);
         let missing = match &attr_row[usize::from(ATTR_MISSING)] {
-            Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
+            Cell::Missing(id) => Some(refusal(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?, attr_row.get(usize::from(ATTR_IN_PART)))),
             _ => None,
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
@@ -2325,7 +2342,7 @@ impl FormedRead {
                 return self.assemble_with_cache(reader, run, countries, facts);
             }
             let missing = match &attr_row[usize::from(ATTR_MISSING)] {
-                Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
+                Cell::Missing(id) => Some(refusal(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?, attr_row.get(usize::from(ATTR_IN_PART)))),
                 _ => None,
             };
             let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)])
@@ -2931,6 +2948,7 @@ pub fn place_run(reader: &Reader, line: &recording::Line, hour: i32) -> Option<R
 pub(crate) struct Replayer {
     reader: Reader,
     line: recording::Line,
+    own: recording::Line,
     dir: recording_format::RunDir,
 }
 
@@ -2973,7 +2991,9 @@ impl Replayer {
     pub(crate) fn open_cached(cached: Option<&Reader>, file: &recording_format::RecordingFile, run: recording_format::RunId) -> Result<Replayer, String> {
         let dir = file.run_dir(run).map_err(|why| format!("the earlier session's run directory does not read: {why}"))?;
         let (reader, line) = crate::logs::opened_cached(cached, file, run)?;
-        Ok(Replayer { reader, line, dir })
+        let alone = recording::Choices { parents: BTreeMap::from([(run, None)]) };
+        let own = reader.line(u64::from(run.0), &alone).map_err(|why| why.to_string())?;
+        Ok(Replayer { reader, line, own, dir })
     }
 
     pub(crate) fn dir(&self) -> &recording_format::RunDir {
@@ -3014,7 +3034,7 @@ impl Replayer {
         let registrations: Vec<Registration> = jobs.iter().map(|job| job.registration).collect();
         let mut driver = Driver::new(&registrations, facts);
         let tables = driver.tables().to_vec();
-        let at = At { revision: self.reader.revision(), line: self.line.id, hour };
+        let at = At { revision: self.reader.revision(), line: self.own.id, hour };
         let mut batch = self.reader.batch(generation);
         let asks = ask_tables(&mut batch, &at, &tables);
         let mut answers = batch.run(None);
@@ -3073,7 +3093,7 @@ impl Replayer {
         let mut prev_hour: Option<i32> = None;
         let mut work = Work::default();
         for hour in min_from..=through {
-            let at = At { revision: self.reader.revision(), line: self.line.id, hour };
+            let at = At { revision: self.reader.revision(), line: self.own.id, hour };
             let mut batch = self.reader.batch(generation);
             let asks = ask_tables(&mut batch, &at, &tables);
             let mut answers = batch.run(None);
@@ -3118,5 +3138,12 @@ impl Replayer {
             }
         }
         Ok(())
+    }
+}
+
+pub(crate) fn refusal(why: &str, in_part: Option<&Cell>) -> widget_data::missing::Missing {
+    match in_part {
+        Some(Cell::Value(Scalar::Int(1) | Scalar::Uint(1))) => widget_data::missing::Missing::part(why),
+        _ => widget_data::missing::Missing::whole(why),
     }
 }

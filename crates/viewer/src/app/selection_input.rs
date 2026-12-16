@@ -327,7 +327,14 @@ impl super::Viewer {
         let (eye, ray) = (view.camera.eye(), view.camera.ray(screen, view.viewport));
         let Some(side) = self.playhead_map.as_mut().filter(|side| side.on_screen().is_some()) else { return Ok(None) };
         let ours = side.products().ours;
-        let divisions = side.pick_divisions();
+        let divisions = if click {
+            side.pick_divisions()
+        } else {
+            let Some(divisions) = side.try_pick_divisions() else {
+                return Ok(None);
+            };
+            divisions
+        };
         let library = document.content.unit_models.library();
         let pass = scene.unit_pass();
         let units = self.unit_selection.units();

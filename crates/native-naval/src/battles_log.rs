@@ -574,7 +574,7 @@ impl BattlesFold {
 
     fn resolve_slot(&self, links: &In<'_>, raw: u32) -> Result<u32, String> {
         if !links.complete() {
-            return Err(links.refusal());
+            return Err(links.refusal().to_string());
         }
         let Some(row_slot) = links.find(u128::from(raw)) else {
             return Err("This owner's country is not known".to_owned());
@@ -784,7 +784,7 @@ impl Stream for BattlesFold {
                 }
                 (ships, convoys, countries, missing, sunk_costs)
             } else {
-                let why = participants_in.refusal();
+                let why = participants_in.refusal().to_string();
                 ([None, None], [None, None], [Vec::new(), Vec::new()], [Some(why.clone()), Some(why)], Vec::new())
             };
 
@@ -945,7 +945,7 @@ impl Stream for BattlesFold {
                 }
                 (sides, missing)
             } else {
-                let why = res_countries_in.refusal();
+                let why = res_countries_in.refusal().to_string();
                 ([Vec::new(), Vec::new()], [Some(why.clone()), Some(why)])
             };
 
@@ -1265,7 +1265,7 @@ mod tests {
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
         let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
-        let at1 = baked.page(1, Ask { offset: 0, limit: 10, filter: None });
+        let at1 = baked.page(1, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at1.total, 1);
         let live = &at1.rows[0].occurrence;
         assert_eq!(battle_key(live), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
@@ -1274,7 +1274,7 @@ mod tests {
         assert!(matches!(&live.cells[COL_DEFENDER_SUNK], Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
         assert!(matches!(&live.cells[COL_DEFENDER_IC], Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(350_000, FIXED5).unwrap()));
 
-        let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None });
+        let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at2.total, 1);
         let resolved = &at2.rows[0].occurrence;
         assert_eq!(battle_key(resolved), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(resolved.cells[COL_DEFENDER_SUNK], Cell::Value(Value::known(Fixed::integer(1))));
         assert_eq!(resolved.cells[COL_DEFENDER_IC], Cell::Value(Value::known(Fixed::from_i64(350_000, FIXED5).unwrap())));
 
-        let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None });
+        let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at4.total, 2);
         assert!(matches!(
             &at4.rows[0].occurrence.cells[COL_BATTLE],
@@ -1290,7 +1290,7 @@ mod tests {
         ));
         assert_eq!(at4.rows[0].occurrence.cells[COL_RESULT], known_text(STATUS_ENDED));
 
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
+        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         assert_eq!(at9.total, 3);
         assert!(at9.bounded);
         let strike = &at9.rows[0].occurrence;
@@ -1298,7 +1298,7 @@ mod tests {
         assert_eq!(strike.cells[COL_RESULT], known_text(STATUS_DEFENDER_WON));
         assert_eq!(strike.cells[COL_BATTLE], known_text("Port strike · Bex Bay"));
 
-        let slot2 = baked.page(4, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)) });
+        let slot2 = baked.page(4, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)), sift: Default::default() });
         assert_eq!(slot2.total, 1);
     }
 

@@ -82,7 +82,7 @@ impl AgencyUpgradeDefinitions {
             Err(why) => {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 return;
             }
         };
@@ -123,7 +123,7 @@ impl Fold for AgencyUpgradeDefinitions {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

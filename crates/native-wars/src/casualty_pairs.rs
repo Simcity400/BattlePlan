@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Scalars, StateKey};
-use dataset::rows::{Population, count, reason};
+use dataset::rows::{Population, count, label, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::casualties::{Identity, fold_pairs};
 use replay_data::rows::TableId;
@@ -26,7 +26,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an own
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
-    version: 2,
+    version: 3,
     title: "Casualties between countries",
     shape: Shape::Table,
     key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)",
@@ -118,7 +118,7 @@ pub struct CasualtyPairs {
     lives: BranchLives,
     totals: Totals,
     ids: BTreeSet<RowId>,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     told: Scalars,
 }
@@ -148,16 +148,17 @@ impl CasualtyPairs {
         self.seen = u64::MAX;
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.lives.dark();
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
         self.ids.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.clone());
     }
 
     fn rebuild(&mut self, holders: &Holders, hour: i32) {
@@ -183,7 +184,7 @@ impl CasualtyPairs {
             let mut cells = Vec::with_capacity(9);
             cells.push(count(i64::try_from(entity).ok(), None, None));
             cells.push(Cell::Empty);
-            cells.push(Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR))));
+            cells.push(Cell::Value(Value::NotApplicable(label(NOT_AT_WAR))));
             cells.extend(id_cells);
             cells.push(last_hour);
             cells.push(count(Some(i64::from(rec.slot)), None, None));
@@ -231,7 +232,7 @@ impl CasualtyPairs {
         let mut cells = Vec::with_capacity(9);
         cells.push(count(i64::try_from(entity).ok(), None, None));
         cells.push(Cell::Empty);
-        cells.push(Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR))));
+        cells.push(Cell::Value(Value::NotApplicable(label(NOT_AT_WAR))));
         cells.extend(id_cells);
         cells.push(last_hour);
         cells.push(count(Some(i64::from(rec.slot)), None, None));
@@ -285,7 +286,7 @@ impl Fold for CasualtyPairs {
         let recovering = self.refused.is_some();
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!lives.complete()).then(|| lives.refused("Casualties between countries are")))
             .or_else(|| (!totals.complete()).then(|| totals.refused("Casualties between countries are")));
         if let Some(why) = why {

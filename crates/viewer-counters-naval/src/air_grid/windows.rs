@@ -32,10 +32,14 @@ pub struct View {
     refused: HashMap<u32, String>,
     last: Option<f32>,
     active: bool,
+    resources_stamp: Option<u64>,
+    flag_stamp: Option<u64>,
+    prototype: Option<(usize, [i32; 2], Instance)>,
 }
 #[derive(Debug)]
 pub struct Composed {
     pub parts: Vec<Vec<native_gui::Part>>,
+    pub stamp: Option<u64>,
     hits: Vec<(
         viewer_native_gui::counter_hovers::unit_hits::Blocker,
         AirGridHover,
@@ -45,6 +49,7 @@ impl Composed {
     pub fn empty(holders: usize) -> Self {
         Self {
             parts: vec![Vec::new(); holders],
+            stamp: Some(0),
             hits: Vec::new(),
         }
     }
@@ -60,6 +65,13 @@ impl View {
         self.entries.clear();
         self.refused.clear();
         self.last = None;
+        self.prototype = None;
+    }
+    pub fn set_resources_stamp(&mut self, stamp: Option<u64>) {
+        self.resources_stamp = stamp;
+    }
+    pub fn set_flag_stamp(&mut self, stamp: Option<u64>) {
+        self.flag_stamp = stamp;
     }
     pub fn tick(&mut self, time: f32) -> Tick {
         self.active = false;
@@ -125,6 +137,14 @@ impl View {
             .gui_type(WINDOW.as_bytes())
             .ok_or("Air wing counter template is absent")?;
         let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
+        let item_ptr = std::ptr::from_ref(item) as usize;
+        let prototype = &mut self.prototype;
+        if prototype
+            .as_ref()
+            .is_none_or(|(ptr, at, _)| *ptr != item_ptr || *at != viewport)
+        {
+            *prototype = None;
+        }
         let entry = self
             .entries
             .entry(owner)
@@ -134,8 +154,16 @@ impl View {
             entry.1.clear();
         }
         while entry.1.len() < values.len() {
+            let instance = match prototype.as_ref() {
+                Some((_, _, held)) => held.clone_fresh(),
+                None => {
+                    let built = Instance::construct(item, viewport, resources)?;
+                    *prototype = Some((item_ptr, viewport, built.clone()));
+                    built
+                }
+            };
             entry.1.push(Entry {
-                instance: Instance::construct(item, viewport, resources)?,
+                instance,
                 data: None,
                 refused: BTreeMap::new(),
             });
@@ -157,9 +185,15 @@ impl View {
                 entry.instance.hide(item, item)?;
             }
         }
-        let layout = instance
-            .layout(root, resources, None)
-            .map_err(|e| format!("{e:?}"))?;
+        let layout = match self.resources_stamp {
+            Some(stamp) => {
+                instance.layout_kept_arc_flagged(root, resources, false, stamp, self.flag_stamp)
+            }
+            None => instance
+                .layout(root, resources, None)
+                .map(|layout| layout.map(Arc::new)),
+        }
+        .map_err(|e| format!("{e:?}"))?;
         let Some(holder) = layout.as_ref().and_then(|layout| {
             layout
                 .holders
@@ -228,6 +262,12 @@ impl View {
         let Some((_, entries)) = self.entries.get_mut(&owner) else {
             return Ok(composed);
         };
+        use std::hash::{Hash, Hasher};
+        let mut stamp_hasher = self.resources_stamp.map(|stamp| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            stamp.hash(&mut hasher);
+            hasher
+        });
         let item = inputs
             .windows
             .gui_type(WINDOW.as_bytes())
@@ -259,21 +299,43 @@ impl View {
             let Some(at) = holder else {
                 continue;
             };
-            let Some(mut layout) = entry
-                .instance
-                .layout(item, resources, None)
-                .map_err(|e| format!("{e:?}"))?
-            else {
+            let layout = match self.resources_stamp {
+                Some(stamp) => entry
+                    .instance
+                    .layout_kept_arc_flagged(item, resources, false, stamp, self.flag_stamp),
+                None => entry
+                    .instance
+                    .layout(item, resources, None)
+                    .map(|layout| layout.map(Arc::new)),
+            }
+            .map_err(|e| format!("{e:?}"))?;
+            let Some(layout) = layout else {
                 continue;
             };
-            let holder = &drawn.layout.holders[at];
-            layout.parts = holder.place(entry.instance.position(), &layout);
-            layout.regions = holder.place_regions(entry.instance.position(), &layout.regions);
-            composed.parts[at].extend(layout.parts.iter().cloned());
-            if let Some((outer, place)) = outer {
-                layout.parts = outer.place(place, &layout);
-                layout.regions = outer.place_regions(place, &layout.regions);
+            if let Some(hasher) = &mut stamp_hasher {
+                if layout.read_flags {
+                    self.flag_stamp.hash(hasher);
+                }
+                (at, entry.instance.revision(), entry.instance.position()).hash(hasher);
             }
+            let holder = &drawn.layout.holders[at];
+            let mut placed_layout = native_gui::Layout {
+                size: layout.size,
+                parts: holder.place(entry.instance.position(), &layout),
+                holders: Vec::new(),
+                diagnostics: Vec::new(),
+                pointed: None,
+                hovered: None,
+                target: None,
+                boxes: Vec::new(),
+                regions: Vec::new(),
+                read_flags: layout.read_flags,
+            };
+            composed.parts[at].extend(placed_layout.parts.iter().cloned());
+            if let Some((outer, place)) = outer {
+                placed_layout.parts = outer.place(place, &placed_layout);
+            }
+            let layout = placed_layout;
             for (name, kind, text, members) in [
                 (
                     "count_bg",
@@ -324,6 +386,7 @@ impl View {
                 }
             }
         }
+        composed.stamp = stamp_hasher.map(|hasher| hasher.finish());
         Ok(composed)
     }
 }
@@ -551,7 +614,7 @@ mod tests {
                 let drawn = Drawn {
                     owner: 0,
                     origin: [100, 200],
-                    layout: instance.layout(root, &resources, None).unwrap().unwrap(),
+                    layout: Arc::new(instance.layout(root, &resources, None).unwrap().unwrap()),
                 };
                 let outer = native_gui::Holder {
                     path: "outer".into(),
@@ -582,7 +645,7 @@ mod tests {
                         &mut report,
                     )
                     .unwrap();
-                let mut composed = drawn.layout.clone();
+                let mut composed = (*drawn.layout).clone();
                 composed.parts = drawn.layout.composed_parts(&grid.parts).cloned().collect();
                 let placed = outer.place([3, 4], &composed);
                 assert!(placed.iter().any(|part| part.path.ends_with("count_bg")));
@@ -626,6 +689,7 @@ mod tests {
         Composed {
             parts: Vec::new(),
             hits: vec![(blocker(1.), hover.clone()), (blocker(2.), hover.clone())],
+            stamp: None,
         }
         .commit(&mut report);
         assert_eq!(report.base_hits, [blocker(0.), blocker(1.), blocker(2.)]);
@@ -709,7 +773,7 @@ mod tests {
                 let drawn = Drawn {
                     owner: 0,
                     origin: [100, 200],
-                    layout: instance.layout(root, &resources, None).unwrap().unwrap(),
+                    layout: Arc::new(instance.layout(root, &resources, None).unwrap().unwrap()),
                 };
                 let mut report = CounterReport::default();
                 let grid = view

@@ -508,3 +508,192 @@ fn art_bounds_are_the_drawn_corners_clipped_to_the_scissor_and_placed_by_the_zoo
     let zoom = drawn.zoom.unwrap();
     assert_eq!(zoom.unpoint(zoom.point([14., 9.])), [14., 9.], "a point drawn by the zoom is found again where it was laid out");
 }
+
+fn batched_effect() -> Arc<Effect> {
+    let mut vertex = shader(
+        r#"
+struct Constants { m: mat4x4<f32>, color: vec4<f32>, offsets: vec4<f32>, clocks: vec4<f32> }
+@group(0) @binding(0) var<uniform> c: Constants;
+struct Input { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32> }
+struct Output { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex fn main(v: Input) -> Output { var o: Output; o.position = c.m * vec4<f32>(v.position, 1.0); o.uv = v.uv; return o; }
+"#,
+    );
+    vertex.independent_draws = true;
+    vertex.buffers = vec![Buffer {
+        binding: 0,
+        size: 112,
+        reads: std::iter::once(0..64).collect(),
+    }];
+    vertex.inputs = [("POSITION", 3), ("TEXCOORD0", 2)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (semantic, components))| VertexInput {
+            kind: ScalarKind::Float,
+            location: i as u32,
+            semantic: semantic.into(),
+            components,
+        })
+        .collect();
+    let mut pixel = shader(
+        r#"
+struct Constants { m: mat4x4<f32>, color: vec4<f32>, offsets: vec4<f32>, clocks: vec4<f32> }
+@group(0) @binding(1) var<uniform> c: Constants;
+@group(1) @binding(1) var image: texture_2d<f32>;
+@group(2) @binding(1) var image_sampler: sampler;
+@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { return textureSample(image, image_sampler, uv) * c.color; }
+"#,
+    );
+    pixel.independent_draws = true;
+    pixel.buffers = vec![Buffer {
+        binding: 1,
+        size: 112,
+        reads: std::iter::once(64..80).collect(),
+    }];
+    pixel.textures = vec![(1, TextureKind::D2)];
+    pixel.samplers = vec![1];
+    pixel.sampling_pairs = vec![(1, 1)];
+    Effect::from_compiled(
+        Arc::new(program()),
+        vec![],
+        vec![
+            Ok(Arc::new(Compiled { vertex, pixel })),
+            Err("synthetic selection failed".into()),
+        ],
+    )
+}
+
+#[test]
+fn retained_window_packets_match_fresh_gpu_render_across_shifts_additions_and_inherited_state() {
+    let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
+    let pages: Vec<_> = [[255, 0, 0, 255], [0, 255, 0, 255]]
+        .into_iter()
+        .map(|c| {
+            content_reader_image::dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
+                width: 1,
+                height: 1,
+                pixels: c.to_vec(),
+            })
+        })
+        .collect();
+    let images = sprites::IconTextures::new(&device, &queue, &pages).unwrap();
+    let lazy = crate::lazy_icons::LazyTextures::new();
+    let mut kept = SpritePass::new(
+        &device,
+        &queue,
+        &images,
+        &lazy,
+        wgpu::TextureFormat::Rgba8Unorm,
+    )
+    .unwrap();
+    let asset = batched_effect();
+    let make_native = |path: &str, x: f32, y: f32, tex: Option<usize>, red: f32| {
+        let mut native = draw(Arc::clone(&asset), path);
+        native.vertices = bytemuck::cast_slice(&[
+            0_f32, -6., 0., 0., 1., 0., 0., 0., 0., 0., 6., -6., 0., 1., 1., 6., 0., 0., 1., 0.,
+        ])
+        .to_vec();
+        native.constants[12] = x;
+        native.constants[13] = -y;
+        native.constants[16] = red;
+        native.textures[0].1 = tex;
+        native
+    };
+    let make_quad = |native: Arc<draw::Quad>, x: f32, y: f32| {
+        let mut q = quad((*native).clone());
+        q.rect = [x, y, 6., 6.];
+        let exact = q.exact.as_mut().unwrap();
+        exact.native = Some(native);
+        exact.corners = [[x, y], [x + 6., y], [x + 6., y + 6.], [x, y + 6.]];
+        q
+    };
+    let render_pass = |pass: &mut SpritePass, batch: &Batch| {
+        let arena = shader_pipeline::gpu::Arena::new(&device);
+        pass.upload(&device, &queue, &arena, batch, [16, 16], 1.);
+        arena.flush(&queue);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        pass.draw_pages(&mut encoder);
+        queue.submit(pass.bake_buffers().into_iter().chain([encoder.finish()]));
+        viewer_gpu::test_support::gpu::render_with(&device, &queue, |render| {
+            pass.draw_runs(render, [16, 16])
+        })
+    };
+    let render_fresh = |batch: &Batch| {
+        let mut fresh = SpritePass::new(
+            &device,
+            &queue,
+            &images,
+            &lazy,
+            wgpu::TextureFormat::Rgba8Unorm,
+        )
+        .unwrap();
+        render_pass(&mut fresh, batch)
+    };
+
+    let w1 = sprites::WindowKey::new(sprites::WindowPool::Label, 0, 1u64);
+    let w2 = sprites::WindowKey::new(sprites::WindowPool::Label, 0, 2u64);
+    let w3 = sprites::WindowKey::new(sprites::WindowPool::Label, 0, 3u64);
+    let w4 = sprites::WindowKey::new(sprites::WindowPool::Label, 0, 4u64);
+
+    let w1_frame0 = Arc::new(make_native("root/w1", 1., 1., Some(0), 1.));
+    let w2_static = Arc::new(make_native("root/w2", 9., 1., Some(1), 1.));
+    let mut frame0 = Batch::default();
+    frame0.at_window_standing(w1, sprites::WindowStamp { painting: 1, taken: 1 }, [0, 0]);
+    frame0.push(make_quad(Arc::clone(&w1_frame0), 1., 1.));
+    frame0.at_window_standing(w2, sprites::WindowStamp { painting: 2, taken: 1 }, [0, 0]);
+    frame0.push(make_quad(Arc::clone(&w2_static), 9., 1.));
+    frame0.no_window();
+    assert!(sprites::stream_self_contained(&frame0));
+    assert_eq!(render_pass(&mut kept, &frame0), render_fresh(&frame0));
+    assert_eq!(kept.window_packets.len(), 2);
+
+    let w1_shifted = Arc::new(make_native("root/w1", 1., 5., Some(0), 1.));
+    let w3_added = Arc::new(make_native("root/w3", 9., 9., Some(0), 0.5));
+    let mut frame1 = Batch::default();
+    frame1.at_window_standing(w1, sprites::WindowStamp { painting: 1, taken: 1 }, [0, 4]);
+    frame1.push(make_quad(Arc::clone(&w1_shifted), 1., 5.));
+    frame1.at_window_standing(w2, sprites::WindowStamp { painting: 2, taken: 1 }, [0, 0]);
+    frame1.push(make_quad(Arc::clone(&w2_static), 9., 1.));
+    frame1.at_window_standing(w3, sprites::WindowStamp { painting: 3, taken: 1 }, [0, 0]);
+    frame1.push(make_quad(Arc::clone(&w3_added), 9., 9.));
+    frame1.no_window();
+    assert!(sprites::stream_self_contained(&frame1));
+    assert_eq!(render_pass(&mut kept, &frame1), render_fresh(&frame1));
+    assert_eq!(kept.window_packets.len(), 3);
+
+    let mut inherited_native = make_native("root/w4", 1., 9., None, 1.);
+    inherited_native.effect.technique = "Absent".into();
+    inherited_native.textures.clear();
+    let mut frame2 = Batch::default();
+    frame2.at_window_standing(w2, sprites::WindowStamp { painting: 2, taken: 1 }, [0, 0]);
+    frame2.push(make_quad(Arc::clone(&w2_static), 9., 1.));
+    frame2.at_window_standing(w4, sprites::WindowStamp { painting: 4, taken: 1 }, [0, 0]);
+    frame2.push(make_quad(Arc::new(inherited_native), 1., 9.));
+    frame2.no_window();
+    assert!(!sprites::stream_self_contained(&frame2));
+    assert_eq!(render_pass(&mut kept, &frame2), render_fresh(&frame2));
+    assert!(kept.native_refusals.is_empty());
+
+    let w2_repainted = Arc::new(make_native("root/w2", 9., 1., Some(0), 0.5));
+    let mut frame3 = Batch::default();
+    frame3.at_window_standing(w2, sprites::WindowStamp { painting: 5, taken: 2 }, [0, 0]);
+    frame3.push(make_quad(Arc::clone(&w2_repainted), 9., 1.));
+    frame3.no_window();
+    assert!(sprites::stream_self_contained(&frame3));
+    assert_eq!(render_pass(&mut kept, &frame3), render_fresh(&frame3));
+
+    let w2_moved_in_place = Arc::new(make_native("root/w2", 3., 4., Some(0), 0.5));
+    let mut frame4 = Batch::default();
+    frame4.at_window_standing(w2, sprites::WindowStamp { painting: 5, taken: 2 }, [-6, 3]);
+    frame4.push(make_quad(Arc::clone(&w2_moved_in_place), 3., 4.));
+    frame4.no_window();
+    assert_eq!(render_pass(&mut kept, &frame4), render_fresh(&frame4));
+
+    let mut frame5 = Batch::default();
+    frame5.at_window_standing(w2, sprites::WindowStamp { painting: 5, taken: 3 }, [-6, 3]);
+    frame5.push(make_quad(Arc::clone(&w2_moved_in_place), 3., 4.));
+    frame5.at_window_standing(w3, sprites::WindowStamp { painting: 6, taken: 1 }, [0, 0]);
+    frame5.push(make_quad(Arc::clone(&w3_added), 9., 9.));
+    frame5.no_window();
+    assert_eq!(render_pass(&mut kept, &frame5), render_fresh(&frame5));
+}

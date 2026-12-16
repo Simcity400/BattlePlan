@@ -18,6 +18,10 @@ use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
 pub use crate::legend::IDLE;
+
+pub fn idle_tip() -> widget_core::tooltip::TipValue {
+    widget_core::tooltip::TipValue::NotApplicable
+}
 pub const NOW: &str = "Now";
 pub const OTHERS: &str = "Others";
 const WHEN: &str = "When";
@@ -77,7 +81,7 @@ impl TileFacts<'_> {
     }
 
     pub fn printed(&self, hidden: &[Arc<str>]) -> (String, Shown) {
-        let missing = || (widget_core::missing::NOT_RECORDED.to_owned(), Shown::Missing);
+        let missing = || (widget_core::missing::BLANK_VALUE.to_owned(), Shown::Missing);
         let label = match &self.said {
             Said::Figure(f) => {
                 let shown = Shown::of(f.text().look);
@@ -126,9 +130,9 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn reading(&self, label: &str, legend: &Legend, hidden: &[Arc<str>]) -> TipRow {
+    pub fn reading(&self, label: &str, legend: &Legend, hidden: &[Arc<str>], unit: Option<&str>) -> TipRow {
         match &self.said {
-            Said::Figure(f) => TipRow::of(label, f.text()),
+            Said::Figure(f) => TipRow::of(label, &exact_where_cut(f.text())).unit(unit),
             Said::Category(category, key) => {
                 let mut row = TipRow::new(label, TipValue::Text(category.map_or(*key, |c| &c.label).to_owned()));
                 row.swatch = legend.category_swatch(key);
@@ -137,12 +141,11 @@ impl TileFacts<'_> {
             Said::Parts(parts, _) => {
                 let Some((part, _)) = self.lead(hidden) else {
                     let missing = parts.iter().find(|p| p.visible(hidden));
-                    return TipRow::new(label, missing.map_or_else(|| TipValue::NotRecorded(UNCOVERED.into()), |p| TipValue::of(p.share.text())));
+                    return TipRow::new(label, missing.map_or_else(|| TipValue::NotRecorded, |p| TipValue::of(p.share.text())));
                 };
                 let named = |figure: String| format!("{} {figure}", part.label);
                 let value = match TipValue::of(part.share.text()) {
                     TipValue::Figure(figure) => TipValue::Text(named(figure)),
-                    TipValue::Partial { figure, reason } => TipValue::Partial { figure: named(figure), reason },
                     other => other,
                 };
                 let mut row = TipRow::new(label, value);
@@ -152,8 +155,8 @@ impl TileFacts<'_> {
         }
     }
 
-    pub fn tips(&self, label: &str, legend: &Legend) -> Vec<TipRow> {
-        let Said::Parts(parts, _) = &self.said else { return vec![self.reading(label, legend, &[])] };
+    pub fn tips(&self, label: &str, legend: &Legend, unit: Option<&str>) -> Vec<TipRow> {
+        let Said::Parts(parts, _) = &self.said else { return vec![self.reading(label, legend, &[], unit)] };
         parts.iter().map(|p| {
             let mut row = TipRow::of(p.label, p.share.text());
             row.swatch = p.category.and_then(|c| legend.category_swatch(&c.key));
@@ -334,8 +337,8 @@ pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Gap> {
     gap_index(m, hour).map(|i| &m.spec.0.gaps[i])
 }
 
-pub fn gap_said(g: &Gap, span: String) -> String {
-    if g.kind.gives_reason() { format!("{span}. {}", g.reason.as_str()) } else { span }
+pub fn gap_said(_: &Gap, span: String) -> String {
+    span
 }
 
 pub fn idle(v: &Value) -> bool {
@@ -392,15 +395,22 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
         for (.., why) in uncovered(m, &runs) {
             match why {
-                Some(g) if g.kind.gives_reason() => seen.read_in_part = true,
                 Some(_) => seen.gap = true,
                 None => idle_seen = true,
             }
         }
-        if idle_seen && seen.gap && seen.read_in_part {
+        if idle_seen && seen.gap {
             break;
         }
     }
     let values: Vec<&Value> = values.into_iter().filter(|v| !idle(v)).collect();
     Census { span: Span::of(&spec.scale, values), seen, levels, idle: idle_seen, first }
+}
+
+pub(crate) fn exact_where_cut(text: &Formatted) -> std::borrow::Cow<'_, Formatted> {
+    if text.unabbreviated.contains('<') && !text.exact.is_empty() {
+        std::borrow::Cow::Owned(Formatted { unabbreviated: text.exact.clone(), ..text.clone() })
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }

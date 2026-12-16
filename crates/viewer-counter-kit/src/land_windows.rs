@@ -189,6 +189,23 @@ impl PreparedCombats {
             })
             .collect();
         view.pool.set_cleaning(self.placed.iter().any(|p| schedule.cleans(p.marker.province)));
+        view.pool.set_resources_stamp(Some({
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            (
+                std::ptr::from_ref(inputs.assets) as usize,
+                inputs.windows.identity(),
+                std::ptr::from_ref(inputs.localisation) as usize,
+                countries.map(Countries::flags_fingerprint),
+                inputs.viewport,
+                inputs.ui_scale.to_bits(),
+                inputs.assets.gui.window_art_version(),
+                inputs.assets.flags.own_version(),
+                inputs.assets.large_flags.own_version(),
+            )
+                .hash(&mut hasher);
+            hasher.finish()
+        }));
         view.pool.present_recorded(
             &context,
             &Plan {

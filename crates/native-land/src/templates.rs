@@ -274,7 +274,7 @@ impl Templates {
         }
         match by.find(template_key(slot, self.side, template)) {
             None => Value::Zero,
-            Some(row) => template::count(by.number(self.divisions, row), NOT_COUNTED),
+            Some(row) => template::count(by.number(self.divisions, row), reason(NOT_COUNTED)),
         }
     }
 
@@ -377,14 +377,15 @@ impl Templates {
         Population { refused: (unplaced > 0).then(|| reason(UNPLACED)), unplaced, breakdown: None }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.designer.forget();
         self.shown.clear();
         self.unplaced.clear();
         self.owners.clear();
         self.by_slot.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -402,7 +403,7 @@ impl Fold for Templates {
         let held = at.holders();
         let holding = held.holding();
         let (holders, links, roster) = (at.input(0), at.input(LINKS), at.input(ROSTER));
-        let why = holding.refused().map(str::to_owned).or_else(|| {
+        let why = holding.refused().cloned().or_else(|| {
             [(links, TableId::CountryLinks), (roster, TableId::DivisionTemplates)].into_iter().find(|(table, _)| !table.complete()).map(|(table, _)| table.refused("Division templates are"))
         });
         if let Some(why) = why {

@@ -362,7 +362,7 @@ impl Journal {
 }
 
 fn days(n: i32) -> String {
-    if n == 1 { "1 day".to_owned() } else { format!("{n} days") }
+    widget_data::format::counted(n, "day", "days")
 }
 
 fn without(stretch: (i32, i32), taken: &[(i32, i32)]) -> Vec<(i32, i32)> {
@@ -551,7 +551,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let mut lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
         lane = match &now {
             Some((name, _, art)) => {
-                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str)));
+                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str))).sub_names(name.clone());
                 match art {
                     Some(art) => sub.sub_icon(art.clone()),
                     None => sub,
@@ -571,8 +571,25 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             None if every.is_empty() => lane.sub(known(NO_RESEARCH)),
             None => lane.sub(known(CLOSED)),
         };
-        if let Some(words) = blank_of(first, hour, &open, &every, &holder, &gap_spans) {
+        let idle: Vec<(i32, i32)> = open.iter().flat_map(|stretch| without((stretch.start, stretch.end.unwrap_or(hour)), &every).into_iter().map(move |(a, z)| (a, z, stretch.end.is_none() && z >= hour))).filter(|&(a, z, _)| a <= z).map(|(a, z, ongoing)| (a, if ongoing { i32::MAX } else { z })).collect();
+        let mut filled = every.clone();
+        filled.extend(idle.iter().map(|&(a, z)| (a, z.min(hour))));
+        filled.sort_unstable();
+        let filtered = slot_runs.len() < every.len();
+        if let Some(words) = blank_of(first, hour, &open, &filled, &holder, &gap_spans).filter(|_| !filtered) {
             let _ = lane.blank(known(words));
+        }
+        for &(a, z) in &idle {
+            let end = (z != i32::MAX).then_some(z);
+            let saved = reads.iter().rev().find_map(|&(ra, rz, (reading, _))| match reading {
+                SlotReading::Saved(raw) if ra <= z.min(hour) && rz >= a => Fixed::from_i64(raw, 5).ok().map(Value::known),
+                _ => None,
+            });
+            let mut entry = b.run(&lane_key, &format!("idle@{a}"), a, end).label(known(IDLE)).tone(Tone::Outline);
+            if let Some(days) = banked_days(saved.as_ref()).text() {
+                entry = entry.fact(SAVED, known(days.as_str()));
+            }
+            let _ = entry;
         }
         for (shade, run) in slot_runs.into_iter().enumerate() {
             let (label, paint, art) = tech_labels.who(run_tech_id(run.id));
@@ -593,7 +610,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                     .tone(tone)
                     .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen })
-                    .fact(STATUS, known(status));
+                    .fact(STATUS, if status == OUTCOME_NOT_RECORDED { TextValue::NotRecorded(reason(status)) } else { known(status) });
                 if let Some(art) = &art {
                     entry = entry.icon(art.clone());
                 }
@@ -926,10 +943,12 @@ mod tests {
         };
         assert_eq!(spans_of("slot:1", OPENED), [(Some(6), Some(6))], "a slot that opened while recorded is marked where it opened");
         assert_eq!(spans_of("slot:0", OPENED), [], "a slot open when its coverage began has no opening mark");
-        assert_eq!(spans_of("slot:0", IDLE), [], "an idle stretch is the slot's empty track, not a bar");
+        assert_eq!(spans_of("slot:0", IDLE), [(Some(0), Some(1)), (Some(11), Some(14)), (Some(17), None)], "each idle stretch of an open slot is an outlined bar of its own, the last ongoing");
+        let idle_tones: Vec<Option<Tone>> = on("slot:0").into_iter().filter(|&i| text(&model, i, R::Label.at()).as_deref() == Some(IDLE)).map(|i| model.runs.get(i, R::Tone.at()).and_then(|c| widget_models::timeline::pick(widget_models::timeline::TONES, c))).collect();
+        assert!(idle_tones.iter().all(|t| *t == Some(Tone::Outline)), "idle bars are outlined: {idle_tones:?}");
         let blank = |lane: &str| model.lanes.position(&RowKey::from(lane)).and_then(|i| model.lanes.rows()[i].cells[widget_models::timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
-        assert_eq!(blank("slot:0").as_deref(), Some(IDLE), "a slot open throughout answers its empty stretches as idle");
-        assert_eq!(blank("slot:1"), None, "a slot both not yet open and idle names neither for all its empty stretches");
+        assert_eq!(blank("slot:0"), None, "a slot open throughout draws its idle stretches, so no empty stretch is left to name");
+        assert_eq!(blank("slot:1").as_deref(), Some(NOT_YET_OPENED), "its idle stretches drawn, a slot's only empty stretch is before it opened");
         assert_eq!(blank("slot:2"), None, "a stretch before a slot whose opening was not seen is not named");
 
         let filtered_opts = DEFAULT

@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_shell::chrome::{Act, Chrome, Shown};
 use app_shell::details::aircraft::{
-    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origins_id, row_id,
+    Action as AircraftAction, AircraftPicker, BuiltCatalogue, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origins_id, row_id,
     trigger_id,
 };
 use app_shell::settings_page::DraftRefused;
@@ -130,7 +130,7 @@ fn run_chrome(
         map_loading: None,
         page_note: None,
         map_pane_cut: None,
-        updating: None,
+        upgrades: BTreeMap::new(),
         map_tile: None,
         grid_height: 0.0,
         grid_inset: 0.0,
@@ -277,7 +277,8 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
 
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let tree = chrome.tree();
-    assert!(tree.iter().any(|n| node_text(n) == Some(FREE_CAMERA)), "shows free camera status");
+    assert!(tree.iter().any(|n| node_text(n) == Some("Free Camera")), "Free Camera is a named picker choice");
+    assert!(!tree.iter().any(|n| node_text(n) == Some(FREE_CAMERA)), "no redundant status paragraph before choosing");
     assert!(!tree.iter().any(|n| node_text(n).is_some_and(|l| l.contains(ArtSource::CurrentInstallation.label()))), "where the art came from goes to the log, not the picker");
     assert!(find_node(&chrome, row_id("zz_kestrel_entity").accesskit_id()).is_some());
     assert!(find_node(&chrome, row_id("zz_broken_entity").accesskit_id()).is_some());
@@ -295,7 +296,10 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
         })
         .expect("selecting a flyable aircraft emits Configure for only the chosen model");
     assert_eq!(app.notes().value().of(&RecordingId("alpha".into())).and_then(|n| n.aircraft.as_deref()), Some("zz_kestrel_entity"), "persisted through NoteEdit::Aircraft");
-    assert!(picker.is_open(), "popover remains open after picking so Loading/Refused feedback is visible");
+    assert!(!picker.is_open(), "selecting a model closes the picker for map placement");
+    let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(trigger_id())]);
+    apply_acts(&mut app, &mut picker, acts);
+    assert!(picker.is_open(), "the model list can be reopened to see loading or refusal");
 
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     assert!(chrome.tree().iter().any(|n| node_text(n) == Some(format!("Sky Kestrel {}", app_shell::missing::BUSY).as_str())));
@@ -329,6 +333,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
         })
         .expect("switching aircraft emits new Configure");
     assert!(g2 > g1);
+    assert!(!picker.is_open(), "switching aircraft also closes the picker");
     assert_eq!(
         app.step(AppEvent::Map(
             MapSurface::Page,
@@ -352,6 +357,8 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
             change: ViewerChange::Aircraft(AircraftStatus { aircraft: Some("zz_falcon_entity".into()), state: AircraftState::Ready }),
         },
     ));
+    let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(trigger_id())]);
+    apply_acts(&mut app, &mut picker, acts);
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     assert!(chrome.tree().iter().any(|n| node_text(n) == Some("Flying Cloud Falcon")));
     assert!(find_node(&chrome, eject_id().accesskit_id()).is_some(), "Eject button shown while flying an aircraft");
@@ -423,7 +430,7 @@ fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refus
     let mod_tab = origins_id().with(2_usize);
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(mod_tab)]);
     apply_acts(&mut app, &mut picker, acts);
-    assert_eq!(picker.origin(), Some(&OriginFilter::Mod("cloud-mod".into())));
+    assert_eq!(picker.origin(), Some(&OriginFilter::Modded));
 
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let hero_before = find_node(&chrome, row_id("zz_cloud_hero_entity").accesskit_id()).expect("mod hero visible");
@@ -440,6 +447,54 @@ fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refus
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let hero_after = find_node(&chrome, row_id("zz_cloud_hero_entity").accesskit_id()).expect("filtered hero visible");
     assert_eq!(hero_before.id, hero_after.id, "content-keyed row id stays stable across filtering and reordering");
+
+    let toggle = egui::Id::new("include all installed aircraft mods");
+    assert!(find_node(&chrome, toggle.accesskit_id()).is_some(), "Modded shows the opt-in switch");
+    assert!(!picker.view(None, &flags).include_installed, "the replay catalogue remains the default");
+    assert!(picker.next_job().is_none(), "the installed-mod scan doesn't run by default");
+    let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(toggle)]);
+    let effects = apply_acts(&mut app, &mut picker, acts);
+    assert!(effects.is_empty(), "browsing installed mods never configures the map or activates mods");
+    let job = picker.next_job().expect("opt-in schedules the background scan");
+    assert!(job.include_installed);
+    assert!(picker.apply(AircraftAction::IncludeInstalled(false)));
+    assert!(job.cancel.load(Ordering::Acquire), "turning it off cancels an in-flight scan");
+    assert!(!picker.view(None, &flags).include_installed);
+
+    assert!(picker.apply(AircraftAction::IncludeInstalled(true)));
+    let job = picker.next_job().expect("re-enabling starts a fresh scan");
+    let base = picker.catalogue().expect("recorded catalogue stays available");
+    let mut entries: Vec<_> = base.entries().cloned().collect();
+    let mut origins = base.origins().to_vec();
+    let outsider = Origin::Mod { id: "visual:outside".into(), name: "Other Mod".into() };
+    origins.push(outsider.clone());
+    entries.push(make_entry(
+        "zz_cloud_hero_entity",
+        "Zephyr Mod Hero Repaint",
+        Some("ZZB"),
+        Some(outsider),
+        Some(Refusal { kind: RefusalKind::OutsideReplay, reason: "Not in this recording.".into() }),
+    ));
+    let index = CatalogueIndex::new(base.version().clone(), entries, origins, Vec::new());
+    assert!(picker.finish(JobResult { job_id: job.job_id, scope: job.scope, outcome: Ok(LoadedCatalogue {
+        recording: None,
+        catalogue: BuiltCatalogue::Expanded(Arc::new(index)),
+    }) }));
+
+    let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
+    let repaint = egui::Id::new(("installed aircraft", "visual:outside", "zz_cloud_hero_entity"));
+    assert!(find_node(&chrome, repaint.accesskit_id()).is_some(), "both same-name sources have separate rows");
+    let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(repaint)]);
+    assert!(apply_acts(&mut app, &mut picker, acts).is_empty(), "installed-only row cannot silently select the recorded mesh");
+    assert_eq!(app.map().camera().aircraft, None);
+
+    assert!(picker.apply(AircraftAction::IncludeInstalled(false)));
+    let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
+    assert!(find_node(&chrome, repaint.accesskit_id()).is_none(), "switching off restores the original list");
+    let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(row_id("zz_cloud_hero_entity"))]);
+    let effects = apply_acts(&mut app, &mut picker, acts);
+    assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Map(MapSurface::Page, MapEffect::Configure { camera, .. })
+        if camera.active_aircraft() == Some("zz_cloud_hero_entity"))));
 }
 
 fn missing_art_failure_banner_shows_named_reason_and_retry_button() {

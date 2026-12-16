@@ -26,7 +26,9 @@ pub mod col {
     pub const DETAIL: &str = "detail";
     pub const SUBJECT: &str = "subject";
     pub const SUB_ICON: &str = "sub.icon";
-    pub const NOTE: &str = "note";
+    pub const SUB_FROM: &str = "sub.from";
+    pub const SUB_TO: &str = "sub.to";
+    pub const SUB_NAME: &str = "sub.name";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -48,7 +50,7 @@ pub mod col {
     }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON, col::NOTE];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON, col::SUB_FROM, col::SUB_TO, col::SUB_NAME];
 pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON, col::TONE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,7 +70,9 @@ pub enum L {
     Detail,
     Subject,
     SubIcon,
-    Note,
+    SubFrom,
+    SubTo,
+    SubName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,6 +138,7 @@ pub enum Tone {
     Full,
     Light,
     Lighter,
+    Outline,
 }
 
 pub const KINDS: &[Kind] = &[Kind::Lane, Kind::Group, Kind::Heading];
@@ -141,7 +146,7 @@ pub const SHAPES: &[Shape] = &[Shape::Bar, Shape::Event];
 pub const SINCES: &[Since] = &[Since::Seen, Since::HeldBefore, Since::By];
 pub const UNTILS: &[Until] = &[Until::Seen, Until::Unseen];
 pub const OPENINGS: &[Opens] = &[Opens::Closed, Opens::Open];
-pub const TONES: &[Tone] = &[Tone::Full, Tone::Light, Tone::Lighter];
+pub const TONES: &[Tone] = &[Tone::Full, Tone::Light, Tone::Lighter, Tone::Outline];
 
 pub fn tag<T: PartialEq>(all: &[T], v: &T) -> i64 {
     all.iter().position(|x| x == v).and_then(|i| i64::try_from(i).ok()).unwrap_or(i64::MAX)
@@ -184,8 +189,7 @@ pub struct TimelineSpec {
     pub height: Height,
     pub gaps: Vec<Gap>,
     pub legend: Vec<Entry>,
-    pub empty: Text,
-    pub why: Option<Arc<str>>,
+    pub empty: Option<Text>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub plated: bool,
@@ -407,7 +411,7 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     if !matches!(c(L::Name), Cell::Text(_)) {
         return Err(wrong(col::NAME));
     }
-    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK), (L::Detail, col::DETAIL), (L::Subject, col::SUBJECT)] {
+    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK), (L::Detail, col::DETAIL), (L::Subject, col::SUBJECT), (L::SubName, col::SUB_NAME)] {
         if !text_or_empty(c(l)) {
             return Err(wrong(name));
         }
@@ -427,6 +431,11 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     }
     if !matches!(c(L::Opens), Cell::Empty) && opens_of(row).is_none() {
         return Err(wrong(col::OPENS));
+    }
+    match (c(L::SubFrom), c(L::SubTo)) {
+        (Cell::Int(_), Cell::Empty | Cell::Int(_)) | (Cell::Empty, Cell::Empty) => {}
+        (Cell::Int(_) | Cell::Empty, _) => return Err(wrong(col::SUB_TO)),
+        _ => return Err(wrong(col::SUB_FROM)),
     }
     match c(L::Parent) {
         Cell::Empty => {}
@@ -605,7 +614,7 @@ fn gap_step(gaps: &[Gap], step: &GapStep, hour: i32) -> Result<(), BuildError> {
 }
 
 fn gaps_stepped(old: &TimelineSpec, next: &TimelineSpec, hour: i32) -> Option<Result<(), BuildError>> {
-    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty || next.why != old.why || next.placed != old.placed || next.hidden != old.hidden {
+    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty || next.placed != old.placed || next.hidden != old.hidden {
         return None;
     }
     let keep = old.gaps.len() - usize::from(old.gaps.last().is_some_and(|g| g.last.is_none()));
@@ -785,6 +794,18 @@ impl LaneMut<'_> {
         self.set(L::SubIcon, Cell::Art(art))
     }
 
+    pub fn sub_days(self, first: i32, last: Option<i32>) -> Self {
+        let s = self.set(L::SubFrom, Cell::Int(i64::from(first)));
+        match last {
+            Some(last) => s.set(L::SubTo, Cell::Int(i64::from(last))),
+            None => s,
+        }
+    }
+
+    pub fn sub_names(self, label: TextValue) -> Self {
+        self.set(L::SubName, Cell::Text(label))
+    }
+
     pub fn flag(self, art: Art) -> Self {
         self.set(L::Flag, Cell::Art(art))
     }
@@ -811,10 +832,6 @@ impl LaneMut<'_> {
 
     pub fn blank(self, text: TextValue) -> Self {
         self.set(L::Blank, Cell::Text(text))
-    }
-
-    pub fn note(self, text: TextValue) -> Self {
-        self.set(L::Note, Cell::Text(text))
     }
 
     pub fn within(self, parent: &str) -> Self {
@@ -876,7 +893,7 @@ pub const NOTHING_YET: &str = "Nothing Yet";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
-        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence"), why: None, placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
+        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).ok(), placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
         Self { hour, spec, lanes: Vec::new(), runs: Vec::new() }
     }
 
@@ -896,13 +913,13 @@ impl TimelineBuilder {
     }
 
     pub fn empty(&mut self, sentence: Text) -> &mut Self {
-        self.spec.empty = sentence;
+        self.spec.empty = Some(sentence);
         self
     }
 
-    pub fn empty_because(&mut self, label: Text, why: &str) -> &mut Self {
-        self.spec.why = Some(Arc::from(why));
-        self.empty(label)
+    pub fn blank_when_empty(&mut self) -> &mut Self {
+        self.spec.empty = None;
+        self
     }
 
     pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: Reason) -> &mut Self {
@@ -1055,8 +1072,7 @@ impl Codec for TimelineSpec {
         w.u8(tag8(HEIGHTS, &self.height));
         w.list(&self.gaps, |w, g| g.encode(w));
         w.list(&self.legend, |w, e| e.encode(w));
-        w.str(self.empty.as_str());
-        w.opt(&self.why, |w, y| w.str(y));
+        w.str(self.empty.as_ref().map_or("", Text::as_str));
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
         w.bool(self.plated);
@@ -1068,12 +1084,11 @@ impl Codec for TimelineSpec {
         let height = pick8(HEIGHTS, r)?;
         let gaps = r.list(Gap::decode)?;
         let legend = r.list(Entry::decode)?;
-        let empty = Text::new(r.str()?).map_err(|_| CodecError::BadText)?;
-        let why = r.opt(Reader::str)?;
+        let empty = Text::new(r.str()?).ok();
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let plated = r.bool()?;
-        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, why, placed, hidden, plated })
+        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, placed, hidden, plated })
     }
 }
 

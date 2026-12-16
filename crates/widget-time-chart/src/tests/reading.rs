@@ -81,14 +81,14 @@ fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_head_
     let hover = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let exact = head(known(12));
     let base = draw(&kit, &exact, None, &hover, 600.0, 240.0);
-    for v in [Value::partial(Fixed::integer(12), reason("2 states unread"), Bound::Partial), at_least(12)] {
+    for (v, plain) in [(Value::partial(Fixed::integer(12), reason("2 states unread"), Bound::Partial), true), (at_least(12), false)] {
         let m = head(v);
         let d = draw(&kit, &m, None, &hover, 600.0, 240.0);
         let r = read(&m, &d.layout);
         for fact in ["end label", "head"] {
             assert!(has(&r, "A", fact, Shown::Exact), "{fact} in {r:?}");
         }
-        assert_eq!(words(&d), words(&base), "a partial head draws as the exact one");
+        assert_eq!(words(&d) == words(&base), plain, "a partial head draws as the exact one; a lower bound draws its plus");
     }
 
     let gapped = |gap: bool| {
@@ -216,7 +216,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
         scene.reconcile(build, Fades::NONE);
         let r = read(&m, &l);
         let series = scene.semantics().into_iter().find(|n| n.role == Role::Series && n.name == "German Reich").and_then(|n| n.value).map(|v| v.spoken).unwrap_or_default();
-        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t, None).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("picture not available")))).unwrap_or(false);
+        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t, None).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded))).unwrap_or(false);
         (has(&r, "GER", "flag", Shown::Missing), series.contains("GER picture not available"), picture(ChartTarget::Label(RowKey::from("GER"))), has(&r, "m1", "icon", Shown::Missing), picture(ChartTarget::Marker(RowKey::from("m1"))))
     };
     assert_eq!(named(&kit.cx()), (true, false, false, true, false), "art with no picture is reported in the reading and never said in the series node or a tooltip");
@@ -255,7 +255,7 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     b.line("T", who("Trucks", 1)).reading(H1936, known(2));
     let m = b.build().unwrap().into_model();
     let (_, entries, _) = draw(&kit, &m, None, &ChartState::default(), 800.0, 300.0).layout.legend.unwrap();
-    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["Name Not Recorded", "Trucks"], "a series the recording does not name keeps a named key, never a dash");
+    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), [widget_core::missing::BLANK_VALUE, "Trucks"], "a series the recording does not name keeps its key, drawn as a dash");
     let (n, hits) = one_folded.expect("some series count folds exactly one series");
     assert!(hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "a legend folding a single series still offers +1 More");
     assert_eq!(hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count(), n - 1, "and lists every other series");
@@ -312,7 +312,7 @@ fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_
     assert_eq!(fact(0).as_deref(), Some("Arvenia"));
     assert_eq!(rows[1], ("States held".to_owned(), TipValue::Figure("5".into()), true), "a point's fact follows it, indented: {rows:?}");
     assert_eq!(rows[2].0, "Belmark");
-    assert!(rows[3].0 == "States held" && matches!(rows[3].1, TipValue::NotRecorded(_)) && rows[3].2, "an unread fact is a dash: {rows:?}");
+    assert!(rows[3].0 == "States held" && matches!(rows[3].1, TipValue::NotRecorded) && rows[3].2, "an unread fact is a dash: {rows:?}");
     assert_eq!(rows[4].0, "Corvo");
     assert_eq!(rows.len(), 6, "a fact that does not apply at the hour is no line: {rows:?}");
     assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("31".into()), false)), "a hover-only line closes the hover: {rows:?}");
@@ -331,4 +331,22 @@ fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_
     assert!(rows.contains(&("Divisions".to_owned(), TipValue::Figure("9".into()), true)), "a step may bring a new fact label: {rows:?}");
     assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("33".into()), false)), "{rows:?}");
     assert_eq!(TimeChartDelta::from_bytes(&m.diff(&next).to_bytes()).unwrap(), m.diff(&next), "the facts' delta round-trips");
+}
+
+#[test]
+fn an_hour_hover_gives_a_lines_facts_from_the_exact_read_when_the_window_is_summarised() {
+    let kit = Kit::new();
+    let line = |facts: bool| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Produced", Format::Integer);
+        b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 50, known(20))]);
+        if facts {
+            b.line_fact("A", "Zq-3", Format::Integer, [(H1936, known(4)), (H1936 + 50, known(6))]);
+        }
+        b.build().unwrap().into_model()
+    };
+    let (summarised, exact) = (line(false), line(true));
+    let state = ChartState { hover: Some(H1936 + 60), ..ChartState::default() }.read(H1936 + 60, Ok(exact));
+    let d = draw(&kit, &summarised, None, &state, 700.0, 300.0);
+    let rows = facts_of(&crate::tooltip(&summarised, &d.layout, &ChartTarget::Hour(H1936 + 60)).unwrap().rows);
+    assert!(rows.contains(&("Zq-3".to_owned(), TipValue::Figure("6".into()), true)), "a line's facts come from the exact read of the hovered hour, which a summarised window no longer holds: {rows:?}");
 }

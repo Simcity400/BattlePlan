@@ -29,7 +29,7 @@ pub struct Spec {
 }
 
 pub fn keeps_its_hour(endpoint: &str) -> bool {
-    [battle::LAND, battle::NAVAL, battle::SINKING, game::EVENT, game::DIVISION].contains(&endpoint)
+    [battle::LAND, battle::NAVAL, battle::SINKING, game::EVENT, game::DIVISION, game::DESIGNER].contains(&endpoint)
 }
 
 pub const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];
@@ -102,7 +102,13 @@ pub fn layers<'a>(
 
 pub enum Pane<'a> {
     Rows(scene_render::WidgetId, app_base::draw_pass::PixelClip),
-    Layered { widget: scene_render::WidgetId, clip: app_base::draw_pass::PixelClip, body: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>, front: Option<(scene_render::WidgetId, app_base::draw_pass::PixelClip)> },
+    Layered {
+        widget: scene_render::WidgetId,
+        clip: app_base::draw_pass::PixelClip,
+        body: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
+        front: Option<(scene_render::WidgetId, app_base::draw_pass::PixelClip)>,
+        top: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
+    },
     Battle {
         widget: scene_render::WidgetId,
         clip: app_base::draw_pass::PixelClip,
@@ -138,13 +144,16 @@ pub fn stacked<'a>(
                     layers.push(Layer::Sprite { pass, clip: Some(clip) });
                 }
             }
-            Pane::Layered { widget, clip, body, front } => {
+            Pane::Layered { widget, clip, body, front, top } => {
                 layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) });
                 if let Some((pass, clip)) = body {
                     layers.push(Layer::Sprite { pass, clip: Some(clip) });
                 }
                 if let Some((front, clip)) = front {
                     layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![front]), clip: Some(clip) });
+                }
+                if let Some((pass, clip)) = top {
+                    layers.push(Layer::Sprite { pass, clip: Some(clip) });
                 }
             }
         }

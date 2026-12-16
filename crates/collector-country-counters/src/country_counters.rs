@@ -1521,7 +1521,7 @@ mod tests {
             co_put32(
                 &mut bytes,
                 subject + crelation::TYPE_ID,
-                csubject_relation::TYPE_VALUE,
+                engine_executable::fixed_tokens::FixedToken::SubjectRelation.id(),
             );
             co_put32(&mut bytes, subject + crelation::FIRST_COUNTRY, first);
             co_put32(&mut bytes, subject + crelation::SECOND_COUNTRY, 0);
@@ -1545,7 +1545,7 @@ mod tests {
             assert_eq!(
                 rows[0].zero_subject,
                 Recorded::Value(Some(replay_data::rows::ZeroSubjectInputs {
-                    relation_type: Some(csubject_relation::TYPE_VALUE),
+                    relation_type: Some(engine_executable::fixed_tokens::FixedToken::SubjectRelation.id()),
                     parties: Some(expected),
                 }))
             );

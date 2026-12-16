@@ -65,7 +65,7 @@ fn fixture(count: u32) -> World {
     for first in (1..count).step_by(2) {
         let relation = world.alloc(0x1b0);
         world.u64(relation, super::super::VTABLE_RVA.0 as u64);
-        world.u32(relation + crelation::TYPE_ID, super::super::TYPE);
+        world.u32(relation + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         world.u32(relation + crelation::FIRST_COUNTRY, first);
         world.u32(relation + crelation::SECOND_COUNTRY, first + 1);
         world.put(relation + crelation::RETIRED, &[3]);
@@ -505,7 +505,7 @@ fn retired_viewpoint_counterparts_keep_scores_when_native_sides_can_reach_them()
     }
     let relation = w.alloc(0x1b0);
     w.u64(relation, super::super::VTABLE_RVA.0 as u64);
-    w.u32(relation + crelation::TYPE_ID, super::super::TYPE);
+    w.u32(relation + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
     w.u32(relation + crelation::FIRST_COUNTRY, 1);
     w.u32(relation + crelation::SECOND_COUNTRY, 3);
     w.put(relation + crelation::RETIRED, &[1]);
@@ -574,7 +574,7 @@ fn a_flush_partway_through_a_country_keeps_its_later_pages_previous_rows() {
     fn war(w: &mut World) -> usize {
         let relation = w.alloc(0x1b0);
         w.u64(relation, super::super::VTABLE_RVA.0 as u64);
-        w.u32(relation + crelation::TYPE_ID, super::super::TYPE);
+        w.u32(relation + crelation::TYPE_ID, engine_sites::FixedToken::WarRelation.id());
         w.u32(relation + crelation::FIRST_COUNTRY, 1);
         w.u32(relation + crelation::SECOND_COUNTRY, 2);
         relation

@@ -24,9 +24,6 @@ pub const READS: [views::Read; 7] = [
     views::Read { dataset: &crate::government_changes::GOVERNMENT_CHANGES, params: &[] },
 ];
 
-pub const ENEMY_CAPITULATION: &str = "Enemy capitulation markers are not drawn because the recording keeps the sides only of the recording player's own wars";
-pub const WARS: &str = "War start and capitulation markers are not drawn because the recording keeps only the recording player's own wars";
-pub const REFUSED: [&str; 2] = [ENEMY_CAPITULATION, WARS];
 
 pub const LAW_ADOPTED: &str = "Law adopted";
 pub const ADVISOR_APPOINTED: &str = "Advisor appointed";
@@ -189,8 +186,8 @@ impl Chosen {
 
 type Band = (i32, Option<i32>, Darkness, Arc<str>);
 
-fn whole(first: i32, why: &Arc<str>) -> Band {
-    (first, None, Darkness::Blind, Arc::clone(why))
+fn whole(first: i32, why: &str) -> Band {
+    (first, None, Darkness::Blind, Arc::from(why))
 }
 
 fn reason(text: &str) -> widget_data::value::Reason {
@@ -242,9 +239,6 @@ fn idea_slot(key: u64) -> u64 {
 pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> MarkerSet {
     let first = slice.window.first;
     let Some(chosen) = Chosen::of(options, beside, first, hour) else { return MarkerSet::default() };
-    for refused in REFUSED {
-        widget_data::missing::met(refused, None, None);
-    }
     let mut out = Vec::new();
     let mut gaps: Vec<Band> = Vec::new();
     if let Some(runs) = runs_of(beside, &FACTION_HISTORY, first, hour, Some(&mut gaps)) {
@@ -252,8 +246,8 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     if let Some(runs) = runs_of(beside, &IDEAS, first, hour, Some(&mut gaps)) {
         let unnamed = match beside.of(&NAMES) {
-            Some(Side::Without(why)) => Some(why),
-            Some(Side::Read(state)) => state.missing.as_ref(),
+            Some(Side::Without(why)) => Some(&**why),
+            Some(Side::Read(state)) => state.missing.as_deref(),
             None => None,
         };
         if let Some(why) = unnamed {

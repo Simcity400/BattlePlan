@@ -1,17 +1,17 @@
 use crate::key_name_products::KeyNamesExt as _;
-use content_reader_script::equipment_stats::{category_mask, STAT_COUNT, stat_index, stat_metadata, FORBIDDEN_RELIABILITY_SCALED_STATS};
+use content_reader_script::equipment_stats::{category_mask, BUILD_COST_IC_STAT, STAT_COUNT, stat_index, stat_metadata, FORBIDDEN_RELIABILITY_SCALED_STATS};
 
 mod design;
 mod families;
 mod rework;
 mod validity;
 pub use families::{CategoryFamilies, ModularDesigner, category_families, modular_categories};
-pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleValidity};
+pub use validity::{Assignment, CountKey, ModuleCountLimit, ModuleProblem, ModuleValidity};
 mod groups;
 pub use design::{
-    Amount, ModuleConversion, ModuleDesign, ModuleXpRules, ResourcePool, StatComponents,
-    StatContribution, StatGroup, StatValue, UpgradeCurrency, UpgradeDesign, UpgradeXpRules,
-    module_save_xp,
+    Amount, ComposedStats, DesignParts, MissionGroup, MissionTerm, ModularPlane, ModuleConversion, ModuleDesign,
+    ModuleXpRules, ResourcePool, StatComponents, StatContribution, StatGroup, StatSource, StatValue, UpgradeCurrency,
+    UpgradeDesign, UpgradeXpRules, finished_stat, module_save_xp, ranked_lines, ranked_sources,
 };
 
 pub use groups::{GROUPS_DIRECTORY, Group, Groups};
@@ -27,6 +27,7 @@ use content_reader_parser::{crt::{Scanned, scan_i32}, fixed5::script_fixed5, par
 use content_reader_script::{key_names::KeyNames, native::{self, Field, Kind, Shape}};
 
 pub const DIRECTORY: &str = "common/units/equipment/";
+const MINIMUM_BUILD_COST: i64 = 10_000;
 
 pub fn files(layers: &ResolvedLayers) -> io::Result<Vec<content_reader_layers::script_files::ScriptPath>> {
     let mut files = Vec::new();
@@ -107,12 +108,14 @@ pub fn equipment_pool_roster(database: &Database) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-pub fn mission_mask(name: &[u8]) -> u32 {
+pub fn mission_mask(name: &[u8]) -> Result<u32, String> {
     let name = c_string(name);
-    engine_executable::executable_tables::required(engine_executable::executable_tables::auxiliary_part(|tables| &tables.equipment_missions))
+    engine_executable::executable_tables::auxiliary_part(|tables| &tables.equipment_missions)
+        .map_err(|withheld| format!("The game's air missions are not known: {withheld}"))?
         .iter()
         .find(|(known, _)| known.as_bytes().eq_ignore_ascii_case(name))
-        .map_or(0, |(_, mask)| *mask)
+        .map(|(_, mask)| *mask)
+        .ok_or_else(|| format!("{} is not an air mission of this game build", String::from_utf8_lossy(name)))
 }
 
 fn single_value_field(keyword: &[u8]) -> bool {
@@ -571,6 +574,11 @@ impl Equipment {
             .map(|(_, index, why)| (*index, why.as_str()))
     }
 
+    fn floor_build_cost(&mut self) {
+        let cost = &mut self.stats[BUILD_COST_IC_STAT];
+        *cost = (*cost).max(MINIMUM_BUILD_COST);
+    }
+
     fn new(name: Vec<u8>, at: usize) -> Self {
         Self {
             name,
@@ -629,6 +637,7 @@ struct Duplicate {
     no_slots: bool,
     category: u64,
     sprite: Vec<u8>,
+    air_map_icon_frame: Option<i32>,
     operations: Vec<(usize, Operation, i64)>,
 }
 
@@ -772,6 +781,20 @@ impl Database {
 
     pub fn shared_complete(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
         let database = Self::shared(layers)?;
+        match &database.lost {
+            Some(lost) => Err(content_reader_parser::fields::invalid(format!(
+                "the equipment database cannot be followed past {lost}"
+            ))),
+            None => Ok(database),
+        }
+    }
+
+    pub fn for_aircraft_catalogue(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+        use content_reader_script::key_names::Point;
+        let names = layers.key_names()?;
+        let database = layers.product("aircraft catalogue equipment", 1, &[], |layers| {
+            Self::load_with_names(layers, &names.at(Point::BeforeBuildings))
+        })?;
         match &database.lost {
             Some(lost) => Err(content_reader_parser::fields::invalid(format!(
                 "the equipment database cannot be followed past {lost}"
@@ -1312,6 +1335,7 @@ impl Database {
                 entry.value = 0;
             }
         }
+        self.equipment[at].floor_build_cost();
         for alias in &self.equipment[at].aliases {
             self.by_name.insert(alias.clone(), at);
         }
@@ -1437,6 +1461,7 @@ impl Database {
                         no_slots: false,
                         category: 0,
                         sprite: Vec::new(),
+                        air_map_icon_frame: None,
                         operations: Vec::new(),
                     });
                     definitions.len() - 1
@@ -1534,6 +1559,9 @@ impl Database {
             if !definition.sprite.is_empty() {
                 copy.sprite.clone_from(&definition.sprite);
             }
+            if let Some(frame) = definition.air_map_icon_frame {
+                copy.air_map_icon_frame = frame;
+            }
             copy.duplicate = true;
             for &(stat, operation, value) in &definition.operations {
                 let current = copy.stats[stat];
@@ -1543,6 +1571,7 @@ impl Database {
                     Operation::Multiply => current.wrapping_mul(value) / 100_000,
                 };
             }
+            copy.floor_build_cost();
             self.equipment[clone] = copy;
             clones.insert(original, clone);
         }
@@ -1746,6 +1775,11 @@ fn read_duplicate(definition: &mut Duplicate, fields: &[Item]) {
             b"type" => definition.category = category_list(&field.value, field.quoted()),
             b"sprite" => {
                 definition.sprite = field.value.read_string().unwrap_or(b"{").to_vec();
+            }
+            b"air_map_icon_frame" => {
+                if let Some(Scanned::Stored(frame)) = field.value.scalar().map(scan_i32) {
+                    definition.air_map_icon_frame = Some(frame);
+                }
             }
             b"for_each" => {
                 for entry in field.value.items().unwrap_or_default() {

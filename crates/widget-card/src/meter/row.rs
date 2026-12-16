@@ -47,6 +47,7 @@ pub struct Columns {
     pub joined: bool,
     pub names: FlagSet,
     pub chip_names: FlagSet,
+    pub open: bool,
 }
 
 const JOIN: &str = " \u{b7} ";
@@ -126,8 +127,7 @@ pub fn name_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.meter;
     facts.pair.or(facts.name).map_or(0.0, |n| {
         let f = text_of(n, "Name");
-        let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-        cx.text.width(&f.drawn, &cx.ty(st.name_font)) + dot
+        cx.text.width(&f.drawn, &cx.ty(st.name_font))
     })
 }
 
@@ -160,7 +160,7 @@ impl Columns {
             crate::meter::model::Height::Regular if sub => st.sub_row_height,
             crate::meter::model::Height::Regular => st.row_height,
         };
-        Columns { media, pair, owner, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named }
+        Columns { media, pair, owner, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named, open: false }
     }
 }
 
@@ -182,6 +182,25 @@ pub enum Field {
 }
 
 impl Field {
+    pub fn of(&self) -> widget_core::tooltip::Of {
+        use widget_core::tooltip::Of;
+        match self {
+            Field::Name => Of::name(),
+            Field::Sub => Of::sub(),
+            Field::Value => Of::field(widget_models::meter::facts::FACT_VALUE),
+            Field::Fill => Of::field(widget_models::meter::facts::FACT_FILL),
+            Field::Note => Of::field(widget_models::meter::facts::FACT_NOTE),
+            Field::Tick(k) => Of::field("threshold").part(k.to_string()),
+            Field::Pair => Of::field("pair"),
+            Field::Art => Of::field("art"),
+            Field::PairArt => Of::field("pair art"),
+            Field::Title => Of::field("title"),
+            Field::Count => Of::field("count"),
+            Field::Caption => Of::field("caption"),
+            Field::Chip => Of::field("chip"),
+        }
+    }
+
     pub fn name(&self) -> String {
         match self {
             Field::Name => "name".into(),
@@ -205,7 +224,6 @@ impl Field {
 pub enum Mark {
     Track { rect: Rect, radius: f32, ink: Color },
     Fill { rect: Tween<Rect>, radius: f32, ink: Color },
-    Partial { rect: Rect, ink: Color },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32, alone: bool },
@@ -225,7 +243,7 @@ pub struct Row {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<Arc<str>>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 impl Row {
@@ -247,14 +265,13 @@ struct Pen<'a, 'b> {
     height: f32,
     marks: Vec<Mark>,
     names: FlagSet,
-    said: Vec<String>,
+    said: widget_core::tooltip::Seen,
 }
 
 pub fn name_room(t: &TextValue, width: f32, cx: &Ctx<'_>) -> (String, f32) {
-    let st = &cx.styles.meter;
+    let _ = cx;
     let f = text_of(t, "Name");
-    let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-    (f.drawn, (width - dot).max(0.0))
+    (f.drawn, width.max(0.0))
 }
 
 pub fn names_fit(named: impl IntoIterator<Item = (String, f32)>, cx: &Ctx<'_>) -> FlagSet {
@@ -295,21 +312,14 @@ impl Pen<'_, '_> {
         let st = &self.cx.styles.meter;
         let f = text_of(t, label);
         let ink = if f.look.is_missing() { self.cx.ink(st.missing_ink) } else { ink };
-        let partial = f.reason.is_some() && !f.look.is_missing();
-        let dot = if partial { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-        let shaped = self.cx.fit_name(&f.drawn, font, (width - dot).max(0.0), flag, self.names);
+        let shaped = self.cx.fit_name(&f.drawn, font, width.max(0.0), flag, self.names);
         if !shaped.truncated && !shaped.glyphs.is_empty() {
-            self.said.push(f.drawn.clone());
+            self.said.shows(field.of(), f.drawn.clone());
         }
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
-        if partial {
-            let d = st.partial_dot;
-            let rect = Rect::from_size((end + st.partial_dot_gap).round(), (f32::midpoint(self.height, -d) + dy).round(), d, d);
-            self.marks.push(Mark::Partial { rect, ink: self.cx.ink(st.partial_mark) });
-        }
         self.shows(field, Shown::of(f.look));
-        end + dot
+        end
     }
 }
 
@@ -317,7 +327,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let st = &cx.styles.meter;
     let height = columns.height;
     let mid = f32::midpoint(height, 0.0);
-    let mut pen = Pen { cx, height, marks: Vec::new(), names: columns.names, said: Vec::new() };
+    let mut pen = Pen { cx, height, marks: Vec::new(), names: columns.names, said: widget_core::tooltip::Seen::new() };
     let mut unshown_names = Vec::new();
     let (x0, x1) = span;
     let mut x = x0;
@@ -362,9 +372,10 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let text_x1 = figure_x1;
     let track_x0 = x + columns.name + st.name_gap;
     let track_x1 = (figure_x0 - st.figure_gap).max(track_x0);
-    let ty = (mid - f32::midpoint(st.track_height, 0.0)).round();
-    let track = Rect::new(track_x0, ty, track_x1, ty + st.track_height);
-    let radius = st.track_radius.min(f32::midpoint(st.track_height, 0.0));
+    let thick = if columns.open { st.track_open_height } else { st.track_height };
+    let ty = (mid - f32::midpoint(thick, 0.0)).round();
+    let track = Rect::new(track_x0, ty, track_x1, ty + thick);
+    let radius = st.track_radius.min(f32::midpoint(thick, 0.0));
     let width = track.width();
     let along = |f: f64| track_x0 + width * f as f32;
 
@@ -386,7 +397,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         let tail = facts.note.zip(facts.short_note).filter(|_| columns.joined).map(|((label, _), s)| (text_of(s, label), cx.shape(&format!("{JOIN}{}", text_of(s, label).drawn), st.note_font, None)));
         let end = match tail {
             Some((f, t)) => {
-                pen.said.push(f.drawn.clone());
+                pen.said.shows(Field::Note.of(), f.drawn.clone());
                 let x = text_x1 - t.width;
                 pen.text(x, 0.0, t, cx.ink(st.note_ink));
                 pen.shows(Field::Note, Shown::of(f.look));
@@ -395,7 +406,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             None => text_x1,
         };
         let text = cx.shape(&printed.drawn, st.figure_font, None);
-        pen.said.push(printed.drawn.clone());
+        pen.said.shows(Field::Value.of(), printed.drawn.clone());
         let left = end - text.width;
         pen.text(left, 0.0, text, cx.ink(st.figure_ink));
         match fraction(&facts.fill) {
@@ -404,7 +415,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
                 let shown = fill_shown(&facts.fill);
                 let moving = next.filter(|n| fill_shown(&n.fill) == shown);
                 let then = moving.and_then(|n| fraction(&n.fill)).unwrap_or(now);
-                let bar = |f: f64| Rect::new(track_x0, ty, along(f), ty + st.track_height);
+                let bar = |f: f64| Rect::new(track_x0, ty, along(f), ty + thick);
                 let fill = Tween::new(bar(now), bar(then));
                 pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(st.track) });
                 pen.marks.push(Mark::Fill { rect: fill, radius, ink: cx.ink(st.fill) });
@@ -431,7 +442,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         }
         if spec.ends {
             for at in [track_x0, track_x1] {
-                pen.rule(Tween::from(at.round()), (ty - st.end_overhang, ty + st.track_height + st.end_overhang), st.threshold_tick_width, cx.ink(st.end_rule));
+                pen.rule(Tween::from(at.round()), (ty - st.end_overhang, ty + thick + st.end_overhang), st.threshold_tick_width, cx.ink(st.end_rule));
             }
         }
     }
@@ -444,7 +455,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         let whole = || cx.fit_entire(&f.drawn, st.note_font, room).map(|t| (f.drawn.clone(), t));
         let fitted = if columns.short { short().or_else(whole) } else { whole().or_else(short) };
         if let Some((said, shaped)) = fitted {
-            pen.said.push(said);
+            pen.said.shows(Field::Note.of(), said);
             let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
             let left = x1 - shaped.width;
             pen.text(left, 0.0, shaped, ink);
@@ -490,7 +501,7 @@ pub fn chip_width(target: Option<&TextValue>, said: Option<(&str, &TextValue)>, 
 
 pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), columns: &Columns, spec: &MeterSpec, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
-    let mut pen = Pen { cx, height: columns.height, marks: Vec::new(), names: columns.chip_names, said: Vec::new() };
+    let mut pen = Pen { cx, height: columns.height, marks: Vec::new(), names: columns.chip_names, said: widget_core::tooltip::Seen::new() };
     let mut unshown_names = Vec::new();
     let radius = if spec.media == Media::Picture { st.art_radius } else { widget_core::art::flag_radius(cx) };
     let media_room = if columns.media.0 > 0.0 { columns.media.0 + st.media_gap } else { 0.0 };
@@ -534,7 +545,7 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
 
 pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Option<bool>, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
-    let mut pen = Pen { cx, height, marks: Vec::new(), names: FlagSet::Named, said: Vec::new() };
+    let mut pen = Pen { cx, height, marks: Vec::new(), names: FlagSet::Named, said: widget_core::tooltip::Seen::new() };
     let (x0, x1) = span;
     let top_gap = (height - st.section_height - st.section_after).max(0.0);
     let dy = f32::midpoint(top_gap, -st.section_after);
@@ -581,7 +592,6 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Opti
                 }
             }
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
-            Mark::Partial { rect, ink } => widget_core::paint::partial_cue(out, k, *rect, *ink, cx),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius, alone: true } => widget_core::art::art_alone(out, k, *rect, a, *radius, cx),
             Mark::Art { rect, art: a, radius, alone: false } => art(out, k, *rect, a, *radius, cx),

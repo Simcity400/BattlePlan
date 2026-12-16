@@ -1,5 +1,5 @@
 
-use super::{Report, TokenNames, complete, invalid, required_country_tag};
+use super::{Report, TokenNames, complete, invalid, required_country_tag, FixedToken, is_fixed};
 use content_reader_military::leader_traits::LeaderTraits;
 use content_reader_parser::parser::c_string;
 use content_reader_save::characters as saved;
@@ -1108,6 +1108,8 @@ fn compare_leaders(
     );
     report.limitation("the unit leader save writer and the army leader save writer omit the active formation reference. The army writer's optional formation token reads a distinct reference. Saved group membership cannot certify the exact active reference used by ability late-join and communications gates; a matched-hour native comparison remains necessary",
         "UnitLeaders.formation_reference");
+    report.limitation("the army leader writer writes the command power an army paid for its headquarters only while its deployed flag is set, under a token whose save key this reader does not map, and writes nothing for an army still deploying; the value the division designer's Save label sums needs a matched-hour native comparison",
+        "UnitLeaders.deployment_command_power");
     Ok(unrepresented)
 }
 
@@ -1138,7 +1140,10 @@ fn compare_traits(
             continue;
         };
         count += 1;
-        if row.token_id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN as i32 {
+        let formatter = u32::try_from(row.token_id).map_or(Ok(false), |id| is_fixed(tokens, id, FixedToken::Fixed15Formatter));
+        if let Err(why) = formatter {
+            report.limitation(why, format!("leader trait {key:?}.token"));
+        } else if formatter == Ok(true) {
             formatted_tokens.push(key);
         } else {
             trait_token_value(

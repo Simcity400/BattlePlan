@@ -1110,7 +1110,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.footInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.footLinkInk", ink: Ink::Role(ColourRole::AccentInk), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.footFigureInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
-        Pairing { name: "frame.footDotMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.railMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "dateChip.playheadInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
         Pairing { name: "dateChip.hoverInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0)])], opacity: 1.0 },
@@ -1173,7 +1172,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "breakdown.tertiaryInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "breakdown.otherMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "breakdown.trackGround", ink: Ink::Role(ColourRole::DataTrack), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
-        Pairing { name: "breakdown.warnMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "breakdown.leftMark", ink: Ink::Role(ColourRole::Negative), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "breakdown.rightMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "breakdown.goodInk", ink: Ink::Role(ColourRole::TextPositive), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -1181,14 +1179,10 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "heatMatrix.selectedEdgeMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatMatrix.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
-        Pairing { name: "heatMatrix.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.emptyMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.ownMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
-        Pairing { name: "heatMatrix.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatLanes.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "heatLanes.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "meter.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.track", ink: Ink::Role(ColourRole::DataTrack), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.thresholdTick", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.fill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -1221,7 +1215,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "flow.totalMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "flow.ribbonMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "flow.litEdgeMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
-        Pairing { name: "card.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "card.chevronInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.battleWordInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.battleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -1247,7 +1240,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "card.waitingMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.doneMark", ink: Ink::Role(ColourRole::Positive), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.endedMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "upgrades.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.ownedFill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.quietInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -2466,6 +2458,7 @@ pub const BUILT_IN_THEMES: [BuiltInTheme; 15] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameStyle {
+    pub companion_ratio: f32,
     pub header_height: f32,
     pub header_pad_left: f32,
     pub header_pad_right: f32,
@@ -2549,6 +2542,12 @@ pub struct FrameStyle {
     pub tile_width: f32,
     pub tile_height: f32,
     pub zoom_kept_count: u32,
+    pub grow_most_ratio: f32,
+    pub grow_type_ratio: f32,
+    pub grow_list_ratio: f32,
+    pub grow_chart_ratio: f32,
+    pub grow_step_ratio: f32,
+    pub relayout_count: u32,
     pub plot_least: f32,
     pub time_plot_least: f32,
     pub named_plot_least: f32,
@@ -2600,15 +2599,11 @@ pub struct FrameStyle {
     pub foot_gap: f32,
     pub foot_slot_gap: f32,
     pub foot_word_gap: f32,
-    pub foot_dot_size: f32,
-    pub partial_cue_stroke: f32,
-    pub partial_cue_size: f32,
     pub foot_font: TypeRole,
     pub foot_figure_font: TypeRole,
     pub foot_ink: ColourRole,
     pub foot_link_ink: ColourRole,
     pub foot_figure_ink: ColourRole,
-    pub foot_dot_mark: ColourRole,
     pub rail_width: f32,
     pub rail_gap: f32,
     pub rail_min_length: f32,
@@ -2630,6 +2625,7 @@ pub enum FrameControlsOrder {
 
 impl FrameStyle {
     pub(crate) const DESIGN: Self = Self {
+        companion_ratio: 0.33333334,
         header_height: 44.0,
         header_pad_left: 14.0,
         header_pad_right: 8.0,
@@ -2713,6 +2709,12 @@ impl FrameStyle {
         tile_width: 560.0,
         tile_height: 280.0,
         zoom_kept_count: 3,
+        grow_most_ratio: 2.4,
+        grow_type_ratio: 2.0,
+        grow_list_ratio: 1.4,
+        grow_chart_ratio: 1.3,
+        grow_step_ratio: 0.05,
+        relayout_count: 4,
         plot_least: 48.0,
         time_plot_least: 96.0,
         named_plot_least: 120.0,
@@ -2764,15 +2766,11 @@ impl FrameStyle {
         foot_gap: 2.0,
         foot_slot_gap: 6.0,
         foot_word_gap: 4.0,
-        foot_dot_size: 9.0,
-        partial_cue_stroke: 1.0,
-        partial_cue_size: 9.0,
         foot_font: TypeRole::Label,
         foot_figure_font: TypeRole::LabelFigure,
         foot_ink: ColourRole::TextSecondary,
         foot_link_ink: ColourRole::AccentInk,
         foot_figure_ink: ColourRole::TextPrimary,
-        foot_dot_mark: ColourRole::Warning,
         rail_width: 3.0,
         rail_gap: 5.0,
         rail_min_length: 16.0,
@@ -2787,6 +2785,7 @@ impl FrameStyle {
 
     fn at(d: &Self, scale: Scale) -> Self {
         Self {
+            companion_ratio: d.companion_ratio,
             header_height: scale.px(d.header_height * control_density()),
             header_pad_left: scale.px(d.header_pad_left),
             header_pad_right: scale.px(d.header_pad_right),
@@ -2870,6 +2869,12 @@ impl FrameStyle {
             tile_width: scale.px(d.tile_width),
             tile_height: scale.px(d.tile_height),
             zoom_kept_count: d.zoom_kept_count,
+            grow_most_ratio: d.grow_most_ratio,
+            grow_type_ratio: d.grow_type_ratio,
+            grow_list_ratio: d.grow_list_ratio,
+            grow_chart_ratio: d.grow_chart_ratio,
+            grow_step_ratio: d.grow_step_ratio,
+            relayout_count: d.relayout_count,
             plot_least: scale.px(d.plot_least),
             time_plot_least: scale.px(d.time_plot_least),
             named_plot_least: scale.px(d.named_plot_least),
@@ -2921,15 +2926,11 @@ impl FrameStyle {
             foot_gap: scale.px(d.foot_gap),
             foot_slot_gap: scale.px(d.foot_slot_gap),
             foot_word_gap: scale.px(d.foot_word_gap),
-            foot_dot_size: scale.px(d.foot_dot_size),
-            partial_cue_stroke: scale.px(d.partial_cue_stroke),
-            partial_cue_size: scale.px(d.partial_cue_size),
             foot_font: d.foot_font,
             foot_figure_font: d.foot_figure_font,
             foot_ink: d.foot_ink,
             foot_link_ink: d.foot_link_ink,
             foot_figure_ink: d.foot_figure_ink,
-            foot_dot_mark: d.foot_dot_mark,
             rail_width: scale.px(d.rail_width),
             rail_gap: scale.px(d.rail_gap),
             rail_min_length: scale.px(d.rail_min_length),
@@ -2944,8 +2945,9 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "statePageRatio", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "chipLiftedInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "artPlate", "artPlatePad", "artPlateRadius", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "tileWidth", "tileHeight", "zoomKeptCount", "plotLeast", "timePlotLeast", "namedPlotLeast", "namedTimePlotLeast", "plotLeastRatio", "columnMaxWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "partialCueStroke", "partialCueSize", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "railWidth", "railGap", "railMinLength", "railTrack", "railMark", "showIcon", "showHeaderRule", "showLivePulse", "showRestingChipPlate", "controlsOrder"])?;
+        let t = r.family("frame", &["companionRatio", "headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "statePageRatio", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "chipLiftedInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "artPlate", "artPlatePad", "artPlateRadius", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "tileWidth", "tileHeight", "zoomKeptCount", "growMostRatio", "growTypeRatio", "growListRatio", "growChartRatio", "growStepRatio", "relayoutCount", "plotLeast", "timePlotLeast", "namedPlotLeast", "namedTimePlotLeast", "plotLeastRatio", "columnMaxWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "railWidth", "railGap", "railMinLength", "railTrack", "railMark", "showIcon", "showHeaderRule", "showLivePulse", "showRestingChipPlate", "controlsOrder"])?;
         Ok(Self {
+            companion_ratio: t.real("companionRatio")?,
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
             header_pad_right: t.real("headerPadRight")?,
@@ -3029,6 +3031,12 @@ impl FrameStyle {
             tile_width: t.real("tileWidth")?,
             tile_height: t.real("tileHeight")?,
             zoom_kept_count: t.whole("zoomKeptCount")?,
+            grow_most_ratio: t.real("growMostRatio")?,
+            grow_type_ratio: t.real("growTypeRatio")?,
+            grow_list_ratio: t.real("growListRatio")?,
+            grow_chart_ratio: t.real("growChartRatio")?,
+            grow_step_ratio: t.real("growStepRatio")?,
+            relayout_count: t.whole("relayoutCount")?,
             plot_least: t.real("plotLeast")?,
             time_plot_least: t.real("timePlotLeast")?,
             named_plot_least: t.real("namedPlotLeast")?,
@@ -3080,15 +3088,11 @@ impl FrameStyle {
             foot_gap: t.real("footGap")?,
             foot_slot_gap: t.real("footSlotGap")?,
             foot_word_gap: t.real("footWordGap")?,
-            foot_dot_size: t.real("footDotSize")?,
-            partial_cue_stroke: t.real("partialCueStroke")?,
-            partial_cue_size: t.real("partialCueSize")?,
             foot_font: t.role("footFont", &TypeRole::ALL, TypeRole::name)?,
             foot_figure_font: t.role("footFigureFont", &TypeRole::ALL, TypeRole::name)?,
             foot_ink: t.colour("footInk")?,
             foot_link_ink: t.colour("footLinkInk")?,
             foot_figure_ink: t.colour("footFigureInk")?,
-            foot_dot_mark: t.colour("footDotMark")?,
             rail_width: t.real("railWidth")?,
             rail_gap: t.real("railGap")?,
             rail_min_length: t.real("railMinLength")?,
@@ -3397,6 +3401,8 @@ impl MissingStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TableStyle {
+    pub name_lines_count: u32,
+    pub status_reach_ratio: f32,
     pub row_height: ByDensity,
     pub column_head_height: f32,
     pub subject_head_height: f32,
@@ -3465,10 +3471,10 @@ pub struct TableStyle {
     pub share_track_width: f32,
     pub share_figure_slot: f32,
     pub two_way_slot: f32,
-    pub two_way_bar_height: f32,
     pub track_width: f32,
     pub track_min_width: f32,
     pub track_height: f32,
+    pub track_open_height: f32,
     pub bar_gap: f32,
     pub shaded_height: f32,
     pub shaded_min_opacity: f32,
@@ -3539,6 +3545,8 @@ pub struct TableStyle {
 
 impl TableStyle {
     pub(crate) const DESIGN: Self = Self {
+        name_lines_count: 2,
+        status_reach_ratio: 0.9,
         row_height: ByDensity { compact: 22.0, normal: 24.0, comfortable: 32.0 },
         column_head_height: 30.0,
         subject_head_height: 100.0,
@@ -3607,10 +3615,10 @@ impl TableStyle {
         share_track_width: 56.0,
         share_figure_slot: 52.0,
         two_way_slot: 72.0,
-        two_way_bar_height: 12.0,
         track_width: 56.0,
         track_min_width: 24.0,
         track_height: 4.0,
+        track_open_height: 8.0,
         bar_gap: 8.0,
         shaded_height: 18.0,
         shaded_min_opacity: 0.18,
@@ -3681,6 +3689,8 @@ impl TableStyle {
 
     fn at(d: &Self, scale: Scale) -> Self {
         Self {
+            name_lines_count: d.name_lines_count,
+            status_reach_ratio: d.status_reach_ratio,
             row_height: d.row_height.at(scale),
             column_head_height: scale.px(d.column_head_height),
             subject_head_height: scale.px(d.subject_head_height),
@@ -3749,10 +3759,10 @@ impl TableStyle {
             share_track_width: scale.px(d.share_track_width),
             share_figure_slot: scale.px(d.share_figure_slot),
             two_way_slot: scale.px(d.two_way_slot),
-            two_way_bar_height: scale.px(d.two_way_bar_height),
             track_width: scale.px(d.track_width),
             track_min_width: scale.px(d.track_min_width),
             track_height: scale.px(d.track_height),
+            track_open_height: scale.px(d.track_open_height),
             bar_gap: scale.px(d.bar_gap),
             shaded_height: scale.px(d.shaded_height),
             shaded_min_opacity: d.shaded_min_opacity,
@@ -3823,8 +3833,10 @@ impl TableStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarMinWidth", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackMinWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarMark", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
+        let t = r.family("table", &["nameLinesCount", "statusReachRatio", "rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarMinWidth", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "trackWidth", "trackMinWidth", "trackHeight", "trackOpenHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarMark", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
         Ok(Self {
+            name_lines_count: t.whole("nameLinesCount")?,
+            status_reach_ratio: t.real("statusReachRatio")?,
             row_height: t.density("rowHeight")?,
             column_head_height: t.real("columnHeadHeight")?,
             subject_head_height: t.real("subjectHeadHeight")?,
@@ -3893,10 +3905,10 @@ impl TableStyle {
             share_track_width: t.real("shareTrackWidth")?,
             share_figure_slot: t.real("shareFigureSlot")?,
             two_way_slot: t.real("twoWaySlot")?,
-            two_way_bar_height: t.real("twoWayBarHeight")?,
             track_width: t.real("trackWidth")?,
             track_min_width: t.real("trackMinWidth")?,
             track_height: t.real("trackHeight")?,
+            track_open_height: t.real("trackOpenHeight")?,
             bar_gap: t.real("barGap")?,
             shaded_height: t.real("shadedHeight")?,
             shaded_min_opacity: t.real("shadedMinOpacity")?,
@@ -4641,8 +4653,6 @@ pub struct BarsStyle {
     pub grid: ColourRole,
     pub net_baseline: ColourRole,
     pub paired_divider: ColourRole,
-    pub info_height: f32,
-    pub info_font: TypeRole,
     pub value_placement: BarsValuePlacement,
     pub show_rank_cues: bool,
     pub show_row_rules: bool,
@@ -4779,8 +4789,6 @@ impl BarsStyle {
         grid: ColourRole::Grid,
         net_baseline: ColourRole::Axis,
         paired_divider: ColourRole::Axis,
-        info_height: 20.0,
-        info_font: TypeRole::Micro,
         value_placement: BarsValuePlacement::Auto,
         show_rank_cues: true,
         show_row_rules: true,
@@ -4905,8 +4913,6 @@ impl BarsStyle {
             grid: d.grid,
             net_baseline: d.net_baseline,
             paired_divider: d.paired_divider,
-            info_height: scale.px(d.info_height),
-            info_font: d.info_font,
             value_placement: d.value_placement,
             show_rank_cues: d.show_rank_cues,
             show_row_rules: d.show_row_rules,
@@ -4915,7 +4921,7 @@ impl BarsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankCueSize", "flagW", "flagH", "flagGap", "pairGap", "valueGap", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftRadius", "padBottom", "captionHeight", "axisHeight", "axisMinRowsCount", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "trackMaxWidth", "minBar", "barRadiusCapRatio", "valueInsidePad", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareBarHeight", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "otherPartMark", "stackedBarHeight", "stackedReadoutMinWidth", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "columnsBelow", "shortBelow", "pairedBarHeight", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedPlotLeast", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedOutline", "splitNarrowBelow", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitValueInset", "stackedPairNarrowBelow", "stackedPairBarHeight", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netBarHeight", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netGap", "artSize", "netArtSize", "nameSampleCount", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needTint", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont", "valuePlacement", "showRankCues", "showRowRules", "showBaseline"])?;
+        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankCueSize", "flagW", "flagH", "flagGap", "pairGap", "valueGap", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftRadius", "padBottom", "captionHeight", "axisHeight", "axisMinRowsCount", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "trackMaxWidth", "minBar", "barRadiusCapRatio", "valueInsidePad", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareBarHeight", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "otherPartMark", "stackedBarHeight", "stackedReadoutMinWidth", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "columnsBelow", "shortBelow", "pairedBarHeight", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedPlotLeast", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedOutline", "splitNarrowBelow", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitValueInset", "stackedPairNarrowBelow", "stackedPairBarHeight", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netBarHeight", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netGap", "artSize", "netArtSize", "nameSampleCount", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needTint", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "valuePlacement", "showRankCues", "showRowRules", "showBaseline"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -5033,8 +5039,6 @@ impl BarsStyle {
             grid: t.colour("grid")?,
             net_baseline: t.colour("netBaseline")?,
             paired_divider: t.colour("pairedDivider")?,
-            info_height: t.real("infoHeight")?,
-            info_font: t.role("infoFont", &TypeRole::ALL, TypeRole::name)?,
             value_placement: t.keyword("valuePlacement", &[("auto", BarsValuePlacement::Auto), ("outside", BarsValuePlacement::Outside), ("inside", BarsValuePlacement::Inside)])?,
             show_rank_cues: t.flag("showRankCues")?,
             show_row_rules: t.flag("showRowRules")?,
@@ -5073,7 +5077,6 @@ pub struct BreakdownStyle {
     pub units_gap: f32,
     pub name_min: f32,
     pub dot_size: f32,
-    pub dot_gap: f32,
     pub name_font: TypeRole,
     pub open_name_font: TypeRole,
     pub value_font: TypeRole,
@@ -5146,7 +5149,6 @@ pub struct BreakdownStyle {
     pub other_mark: ColourRole,
     pub track_ground: ColourRole,
     pub rule: ColourRole,
-    pub warn_mark: ColourRole,
     pub left_mark: ColourRole,
     pub right_mark: ColourRole,
     pub good_ink: ColourRole,
@@ -5185,7 +5187,6 @@ impl BreakdownStyle {
         units_gap: 10.0,
         name_min: 48.0,
         dot_size: 6.0,
-        dot_gap: 5.0,
         name_font: TypeRole::Body,
         open_name_font: TypeRole::BodyStrong,
         value_font: TypeRole::DataStrong,
@@ -5258,7 +5259,6 @@ impl BreakdownStyle {
         other_mark: ColourRole::TextTertiary,
         track_ground: ColourRole::DataTrack,
         rule: ColourRole::Hairline,
-        warn_mark: ColourRole::Warning,
         left_mark: ColourRole::Negative,
         right_mark: ColourRole::Accent,
         good_ink: ColourRole::TextPositive,
@@ -5297,7 +5297,6 @@ impl BreakdownStyle {
             units_gap: scale.px(d.units_gap),
             name_min: scale.px(d.name_min),
             dot_size: scale.px(d.dot_size),
-            dot_gap: scale.px(d.dot_gap),
             name_font: d.name_font,
             open_name_font: d.open_name_font,
             value_font: d.value_font,
@@ -5370,7 +5369,6 @@ impl BreakdownStyle {
             other_mark: d.other_mark,
             track_ground: d.track_ground,
             rule: d.rule,
-            warn_mark: d.warn_mark,
             left_mark: d.left_mark,
             right_mark: d.right_mark,
             good_ink: d.good_ink,
@@ -5381,7 +5379,7 @@ impl BreakdownStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("breakdown", &["wideMin", "listMaxWidth", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "ringOneRatio", "holeFillRatio", "holeNameDropRatio", "holeNameLineCount", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
+        let t = r.family("breakdown", &["wideMin", "listMaxWidth", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringGrowMax", "ringHeightRatio", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "ringOneRatio", "holeFillRatio", "holeNameDropRatio", "holeNameLineCount", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             list_max_width: t.real("listMaxWidth")?,
@@ -5411,7 +5409,6 @@ impl BreakdownStyle {
             units_gap: t.real("unitsGap")?,
             name_min: t.real("nameMin")?,
             dot_size: t.real("dotSize")?,
-            dot_gap: t.real("dotGap")?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             open_name_font: t.role("openNameFont", &TypeRole::ALL, TypeRole::name)?,
             value_font: t.role("valueFont", &TypeRole::ALL, TypeRole::name)?,
@@ -5484,7 +5481,6 @@ impl BreakdownStyle {
             other_mark: t.colour("otherMark")?,
             track_ground: t.colour("trackGround")?,
             rule: t.colour("rule")?,
-            warn_mark: t.colour("warnMark")?,
             left_mark: t.colour("leftMark")?,
             right_mark: t.colour("rightMark")?,
             good_ink: t.colour("goodInk")?,
@@ -5530,7 +5526,6 @@ pub struct HeatMatrixStyle {
     pub cell_text_min_width: f32,
     pub cell_text_min_height: f32,
     pub cell_font_min_height: f32,
-    pub hover_mark_opacity: f32,
     pub name_font: TypeRole,
     pub head_font: TypeRole,
     pub cell_font: TypeRole,
@@ -5545,12 +5540,10 @@ pub struct HeatMatrixStyle {
     pub muted_ink: ColourRole,
     pub fill_ink_dark: ColourRole,
     pub fill_ink_light: ColourRole,
-    pub hover_mark: ColourRole,
     pub track_ground: ColourRole,
     pub empty_mark: ColourRole,
     pub blank_ground: ColourRole,
     pub own_mark: ColourRole,
-    pub partial_mark: ColourRole,
 }
 
 impl HeatMatrixStyle {
@@ -5588,7 +5581,6 @@ impl HeatMatrixStyle {
         cell_text_min_width: 12.0,
         cell_text_min_height: 10.0,
         cell_font_min_height: 20.0,
-        hover_mark_opacity: 1.0,
         name_font: TypeRole::Ui,
         head_font: TypeRole::Key,
         cell_font: TypeRole::LabelStrong,
@@ -5603,12 +5595,10 @@ impl HeatMatrixStyle {
         muted_ink: ColourRole::TextSecondary,
         fill_ink_dark: ColourRole::FillInkDark,
         fill_ink_light: ColourRole::FillInkLight,
-        hover_mark: ColourRole::TextPrimary,
         track_ground: ColourRole::BarTrack,
         empty_mark: ColourRole::TextTertiary,
         blank_ground: ColourRole::Grid,
         own_mark: ColourRole::TextTertiary,
-        partial_mark: ColourRole::Warning,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -5646,7 +5636,6 @@ impl HeatMatrixStyle {
             cell_text_min_width: scale.px(d.cell_text_min_width),
             cell_text_min_height: scale.px(d.cell_text_min_height),
             cell_font_min_height: scale.px(d.cell_font_min_height),
-            hover_mark_opacity: d.hover_mark_opacity,
             name_font: d.name_font,
             head_font: d.head_font,
             cell_font: d.cell_font,
@@ -5661,17 +5650,15 @@ impl HeatMatrixStyle {
             muted_ink: d.muted_ink,
             fill_ink_dark: d.fill_ink_dark,
             fill_ink_light: d.fill_ink_light,
-            hover_mark: d.hover_mark,
             track_ground: d.track_ground,
             empty_mark: d.empty_mark,
             blank_ground: d.blank_ground,
             own_mark: d.own_mark,
-            partial_mark: d.partial_mark,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "squareLeastCount", "rampMidWidth", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "marginRule", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "blankGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "squareLeastCount", "rampMidWidth", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "marginRule", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "trackGround", "emptyMark", "blankGround", "ownMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5706,7 +5693,6 @@ impl HeatMatrixStyle {
             cell_text_min_width: t.real("cellTextMinWidth")?,
             cell_text_min_height: t.real("cellTextMinHeight")?,
             cell_font_min_height: t.real("cellFontMinHeight")?,
-            hover_mark_opacity: t.real("hoverMarkOpacity")?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             head_font: t.role("headFont", &TypeRole::ALL, TypeRole::name)?,
             cell_font: t.role("cellFont", &TypeRole::ALL, TypeRole::name)?,
@@ -5721,12 +5707,10 @@ impl HeatMatrixStyle {
             muted_ink: t.colour("mutedInk")?,
             fill_ink_dark: t.colour("fillInkDark")?,
             fill_ink_light: t.colour("fillInkLight")?,
-            hover_mark: t.colour("hoverMark")?,
             track_ground: t.colour("trackGround")?,
             empty_mark: t.colour("emptyMark")?,
             blank_ground: t.colour("blankGround")?,
             own_mark: t.colour("ownMark")?,
-            partial_mark: t.colour("partialMark")?,
         })
     }
 }
@@ -5756,7 +5740,6 @@ pub struct HeatLanesStyle {
     pub playhead_width: f32,
     pub hover_stroke: f32,
     pub legend_step_width: f32,
-    pub hover_mark_opacity: f32,
     pub score_column: f32,
     pub score_column_gap: f32,
     pub score_min: f32,
@@ -5766,7 +5749,6 @@ pub struct HeatLanesStyle {
     pub hover_band: ColourRole,
     pub name_ink: ColourRole,
     pub muted_ink: ColourRole,
-    pub hover_mark: ColourRole,
     pub track_ground: ColourRole,
     pub axis_rule: ColourRole,
     pub grid_rule: ColourRole,
@@ -5797,7 +5779,6 @@ impl HeatLanesStyle {
         playhead_width: 1.0,
         hover_stroke: 1.5,
         legend_step_width: 14.0,
-        hover_mark_opacity: 1.0,
         score_column: 3.0,
         score_column_gap: 1.0,
         score_min: 48.0,
@@ -5807,7 +5788,6 @@ impl HeatLanesStyle {
         hover_band: ColourRole::RowHover,
         name_ink: ColourRole::TextPrimary,
         muted_ink: ColourRole::TextSecondary,
-        hover_mark: ColourRole::TextPrimary,
         track_ground: ColourRole::BarTrack,
         axis_rule: ColourRole::Hairline,
         grid_rule: ColourRole::Grid,
@@ -5838,7 +5818,6 @@ impl HeatLanesStyle {
             playhead_width: scale.px(d.playhead_width),
             hover_stroke: scale.px(d.hover_stroke),
             legend_step_width: scale.px(d.legend_step_width),
-            hover_mark_opacity: d.hover_mark_opacity,
             score_column: scale.px(d.score_column),
             score_column_gap: scale.px(d.score_column_gap),
             score_min: scale.px(d.score_min),
@@ -5848,7 +5827,6 @@ impl HeatLanesStyle {
             hover_band: d.hover_band,
             name_ink: d.name_ink,
             muted_ink: d.muted_ink,
-            hover_mark: d.hover_mark,
             track_ground: d.track_ground,
             axis_rule: d.axis_rule,
             grid_rule: d.grid_rule,
@@ -5856,7 +5834,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "trackInset", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "tipLaneCount", "crosshair", "playheadRule", "hoverBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "trackInset", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "scoreColumn", "scoreColumnGap", "scoreMin", "tipLaneCount", "crosshair", "playheadRule", "hoverBand", "nameInk", "mutedInk", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5881,7 +5859,6 @@ impl HeatLanesStyle {
             playhead_width: t.real("playheadWidth")?,
             hover_stroke: t.real("hoverStroke")?,
             legend_step_width: t.real("legendStepWidth")?,
-            hover_mark_opacity: t.real("hoverMarkOpacity")?,
             score_column: t.real("scoreColumn")?,
             score_column_gap: t.real("scoreColumnGap")?,
             score_min: t.real("scoreMin")?,
@@ -5891,7 +5868,6 @@ impl HeatLanesStyle {
             hover_band: t.colour("hoverBand")?,
             name_ink: t.colour("nameInk")?,
             muted_ink: t.colour("mutedInk")?,
-            hover_mark: t.colour("hoverMark")?,
             track_ground: t.colour("trackGround")?,
             axis_rule: t.colour("axisRule")?,
             grid_rule: t.colour("gridRule")?,
@@ -5919,6 +5895,7 @@ pub struct MeterStyle {
     pub media_gap: f32,
     pub pair_gap: f32,
     pub track_height: f32,
+    pub track_open_height: f32,
     pub track_radius: f32,
     pub figure_width: f32,
     pub figure_gap: f32,
@@ -5934,9 +5911,6 @@ pub struct MeterStyle {
     pub chip_date_min_width: f32,
     pub chip_gap: f32,
     pub chevron_size: f32,
-    pub partial_dot: f32,
-    pub partial_dot_gap: f32,
-    pub partial_mark: ColourRole,
     pub fold_gap: f32,
     pub chevron_ink: ColourRole,
     pub fold_motion: MotionRole,
@@ -5981,6 +5955,7 @@ impl MeterStyle {
         media_gap: 10.0,
         pair_gap: 5.0,
         track_height: 6.0,
+        track_open_height: 12.0,
         track_radius: 2.0,
         figure_width: 52.0,
         figure_gap: 10.0,
@@ -5996,9 +5971,6 @@ impl MeterStyle {
         chip_date_min_width: 380.0,
         chip_gap: 14.0,
         chevron_size: 14.0,
-        partial_dot: 6.0,
-        partial_dot_gap: 5.0,
-        partial_mark: ColourRole::Warning,
         fold_gap: 6.0,
         chevron_ink: ColourRole::TextTertiary,
         fold_motion: MotionRole::Fold,
@@ -6043,6 +6015,7 @@ impl MeterStyle {
             media_gap: scale.px(d.media_gap),
             pair_gap: scale.px(d.pair_gap),
             track_height: scale.px(d.track_height),
+            track_open_height: scale.px(d.track_open_height),
             track_radius: scale.px(d.track_radius),
             figure_width: scale.px(d.figure_width),
             figure_gap: scale.px(d.figure_gap),
@@ -6058,9 +6031,6 @@ impl MeterStyle {
             chip_date_min_width: scale.px(d.chip_date_min_width),
             chip_gap: scale.px(d.chip_gap),
             chevron_size: scale.px(d.chevron_size),
-            partial_dot: scale.px(d.partial_dot),
-            partial_dot_gap: scale.px(d.partial_dot_gap),
-            partial_mark: d.partial_mark,
             fold_gap: scale.px(d.fold_gap),
             chevron_ink: d.chevron_ink,
             fold_motion: d.fold_motion,
@@ -6087,7 +6057,7 @@ impl MeterStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "partialDot", "partialDotGap", "partialMark", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
+        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackOpenHeight", "trackRadius", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
@@ -6107,6 +6077,7 @@ impl MeterStyle {
             media_gap: t.real("mediaGap")?,
             pair_gap: t.real("pairGap")?,
             track_height: t.real("trackHeight")?,
+            track_open_height: t.real("trackOpenHeight")?,
             track_radius: t.real("trackRadius")?,
             figure_width: t.real("figureWidth")?,
             figure_gap: t.real("figureGap")?,
@@ -6122,9 +6093,6 @@ impl MeterStyle {
             chip_date_min_width: t.real("chipDateMinWidth")?,
             chip_gap: t.real("chipGap")?,
             chevron_size: t.real("chevronSize")?,
-            partial_dot: t.real("partialDot")?,
-            partial_dot_gap: t.real("partialDotGap")?,
-            partial_mark: t.colour("partialMark")?,
             fold_gap: t.real("foldGap")?,
             chevron_ink: t.colour("chevronInk")?,
             fold_motion: t.role("foldMotion", &MotionRole::ALL, MotionRole::name)?,
@@ -6649,6 +6617,8 @@ impl FlowStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardStyle {
+    pub hero_rows_count: u32,
+    pub hero_split_least_count: u32,
     pub pad_x: f32,
     pub pad_top: f32,
     pub pad_bottom: f32,
@@ -6706,9 +6676,6 @@ pub struct CardStyle {
     pub figure_min_width: f32,
     pub state_width: f32,
     pub state_dot: f32,
-    pub partial_dot: f32,
-    pub partial_dot_gap: f32,
-    pub partial_mark: ColourRole,
     pub badge_centre_x_ratio: f32,
     pub badge_centre_y_ratio: f32,
     pub state_gap: f32,
@@ -6819,6 +6786,8 @@ pub struct CardStyle {
 
 impl CardStyle {
     pub(crate) const DESIGN: Self = Self {
+        hero_rows_count: 2,
+        hero_split_least_count: 4,
         pad_x: 2.0,
         pad_top: 3.0,
         pad_bottom: 8.0,
@@ -6876,9 +6845,6 @@ impl CardStyle {
         figure_min_width: 56.0,
         state_width: 107.0,
         state_dot: 7.0,
-        partial_dot: 6.0,
-        partial_dot_gap: 5.0,
-        partial_mark: ColourRole::Warning,
         badge_centre_x_ratio: 0.5,
         badge_centre_y_ratio: 0.367,
         state_gap: 8.0,
@@ -6989,6 +6955,8 @@ impl CardStyle {
 
     fn at(d: &Self, scale: Scale) -> Self {
         Self {
+            hero_rows_count: d.hero_rows_count,
+            hero_split_least_count: d.hero_split_least_count,
             pad_x: scale.px(d.pad_x),
             pad_top: scale.px(d.pad_top),
             pad_bottom: scale.px(d.pad_bottom),
@@ -7046,9 +7014,6 @@ impl CardStyle {
             figure_min_width: scale.px(d.figure_min_width),
             state_width: scale.px(d.state_width),
             state_dot: scale.px(d.state_dot),
-            partial_dot: scale.px(d.partial_dot),
-            partial_dot_gap: scale.px(d.partial_dot_gap),
-            partial_mark: d.partial_mark,
             badge_centre_x_ratio: d.badge_centre_x_ratio,
             badge_centre_y_ratio: d.badge_centre_y_ratio,
             state_gap: scale.px(d.state_gap),
@@ -7159,8 +7124,10 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "noteMaxLinesCount", "notePadBottom", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "twoColumnMin", "columnGap", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["heroRowsCount", "heroSplitLeastCount", "padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "noteMaxLinesCount", "notePadBottom", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "twoColumnMin", "columnGap", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
+            hero_rows_count: t.whole("heroRowsCount")?,
+            hero_split_least_count: t.whole("heroSplitLeastCount")?,
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
             pad_bottom: t.real("padBottom")?,
@@ -7218,9 +7185,6 @@ impl CardStyle {
             figure_min_width: t.real("figureMinWidth")?,
             state_width: t.real("stateWidth")?,
             state_dot: t.real("stateDot")?,
-            partial_dot: t.real("partialDot")?,
-            partial_dot_gap: t.real("partialDotGap")?,
-            partial_mark: t.colour("partialMark")?,
             badge_centre_x_ratio: t.real("badgeCentreXRatio")?,
             badge_centre_y_ratio: t.real("badgeCentreYRatio")?,
             state_gap: t.real("stateGap")?,
@@ -7333,6 +7297,8 @@ impl CardStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UpgradesStyle {
+    pub owned_badge_overhang_ratio: f32,
+    pub owned_check_inset_ratio: f32,
     pub pad_x: f32,
     pub wide_min: f32,
     pub standard_min: f32,
@@ -7381,9 +7347,6 @@ pub struct UpgradesStyle {
     pub waking_grey_ratio: f32,
     pub waking_opacity: f32,
     pub missing_opacity: f32,
-    pub partial_dot: f32,
-    pub partial_dot_gap: f32,
-    pub partial_mark: ColourRole,
     pub lead_font: TypeRole,
     pub sub_font: TypeRole,
     pub figure_font: TypeRole,
@@ -7415,6 +7378,8 @@ pub struct UpgradesStyle {
 
 impl UpgradesStyle {
     pub(crate) const DESIGN: Self = Self {
+        owned_badge_overhang_ratio: 0.2,
+        owned_check_inset_ratio: 0.2,
         pad_x: 4.0,
         wide_min: 600.0,
         standard_min: 330.0,
@@ -7463,9 +7428,6 @@ impl UpgradesStyle {
         waking_grey_ratio: 0.55,
         waking_opacity: 0.82,
         missing_opacity: 0.5,
-        partial_dot: 6.0,
-        partial_dot_gap: 5.0,
-        partial_mark: ColourRole::Warning,
         lead_font: TypeRole::BodyStrong,
         sub_font: TypeRole::Label,
         figure_font: TypeRole::DataStrong,
@@ -7497,6 +7459,8 @@ impl UpgradesStyle {
 
     fn at(d: &Self, scale: Scale) -> Self {
         Self {
+            owned_badge_overhang_ratio: d.owned_badge_overhang_ratio,
+            owned_check_inset_ratio: d.owned_check_inset_ratio,
             pad_x: scale.px(d.pad_x),
             wide_min: scale.px(d.wide_min),
             standard_min: scale.px(d.standard_min),
@@ -7545,9 +7509,6 @@ impl UpgradesStyle {
             waking_grey_ratio: d.waking_grey_ratio,
             waking_opacity: d.waking_opacity,
             missing_opacity: d.missing_opacity,
-            partial_dot: scale.px(d.partial_dot),
-            partial_dot_gap: scale.px(d.partial_dot_gap),
-            partial_mark: d.partial_mark,
             lead_font: d.lead_font,
             sub_font: d.sub_font,
             figure_font: d.figure_font,
@@ -7579,8 +7540,10 @@ impl UpgradesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "levelHeight", "ownedBadge", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "levelFont", "hoverBand", "rowDivider", "ringTrack", "ownedFill", "fillInkDark", "fillInkLight", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill"])?;
+        let t = r.family("upgrades", &["ownedBadgeOverhangRatio", "ownedCheckInsetRatio", "padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "levelHeight", "ownedBadge", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "levelFont", "hoverBand", "rowDivider", "ringTrack", "ownedFill", "fillInkDark", "fillInkLight", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill"])?;
         Ok(Self {
+            owned_badge_overhang_ratio: t.real("ownedBadgeOverhangRatio")?,
+            owned_check_inset_ratio: t.real("ownedCheckInsetRatio")?,
             pad_x: t.real("padX")?,
             wide_min: t.real("wideMin")?,
             standard_min: t.real("standardMin")?,
@@ -7629,9 +7592,6 @@ impl UpgradesStyle {
             waking_grey_ratio: t.real("wakingGreyRatio")?,
             waking_opacity: t.real("wakingOpacity")?,
             missing_opacity: t.real("missingOpacity")?,
-            partial_dot: t.real("partialDot")?,
-            partial_dot_gap: t.real("partialDotGap")?,
-            partial_mark: t.colour("partialMark")?,
             lead_font: t.role("leadFont", &TypeRole::ALL, TypeRole::name)?,
             sub_font: t.role("subFont", &TypeRole::ALL, TypeRole::name)?,
             figure_font: t.role("figureFont", &TypeRole::ALL, TypeRole::name)?,
@@ -7665,6 +7625,11 @@ impl UpgradesStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetailsStyle {
+    pub title_lines_count: u32,
+    pub sub_lines_count: u32,
+    pub label_lines_count: u32,
+    pub label_above_lines_count: u32,
+    pub value_lines_count: u32,
     pub pane_width: f32,
     pub pane_least_width: f32,
     pub pane_least_height: f32,
@@ -7698,6 +7663,11 @@ pub struct DetailsStyle {
 
 impl DetailsStyle {
     pub(crate) const DESIGN: Self = Self {
+        title_lines_count: 3,
+        sub_lines_count: 2,
+        label_lines_count: 3,
+        label_above_lines_count: 2,
+        value_lines_count: 4,
         pane_width: 360.0,
         pane_least_width: 280.0,
         pane_least_height: 140.0,
@@ -7731,6 +7701,11 @@ impl DetailsStyle {
 
     fn at(d: &Self, scale: Scale) -> Self {
         Self {
+            title_lines_count: d.title_lines_count,
+            sub_lines_count: d.sub_lines_count,
+            label_lines_count: d.label_lines_count,
+            label_above_lines_count: d.label_above_lines_count,
+            value_lines_count: d.value_lines_count,
             pane_width: scale.px(d.pane_width),
             pane_least_width: scale.px(d.pane_least_width),
             pane_least_height: scale.px(d.pane_least_height),
@@ -7764,8 +7739,13 @@ impl DetailsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("details", &["paneWidth", "paneLeastWidth", "paneLeastHeight", "paneLeastLinesCount", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
+        let t = r.family("details", &["titleLinesCount", "subLinesCount", "labelLinesCount", "labelAboveLinesCount", "valueLinesCount", "paneWidth", "paneLeastWidth", "paneLeastHeight", "paneLeastLinesCount", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
         Ok(Self {
+            title_lines_count: t.whole("titleLinesCount")?,
+            sub_lines_count: t.whole("subLinesCount")?,
+            label_lines_count: t.whole("labelLinesCount")?,
+            label_above_lines_count: t.whole("labelAboveLinesCount")?,
+            value_lines_count: t.whole("valueLinesCount")?,
             pane_width: t.real("paneWidth")?,
             pane_least_width: t.real("paneLeastWidth")?,
             pane_least_height: t.real("paneLeastHeight")?,
@@ -8618,8 +8598,14 @@ pub struct ChromeStyle {
     pub settings_theme_orb_edge_light_opacity: f32,
     pub settings_theme_orb_edge_dark_opacity: f32,
     pub settings_theme_card_pad: f32,
-    pub backdrop_image_veil_min_opacity: f32,
-    pub backdrop_image_veil_max_opacity: f32,
+    pub settings_import_width: f32,
+    pub settings_import_drop_height: f32,
+    pub builder_thumb_width: f32,
+    pub builder_thumb_height: f32,
+    pub icon_picker_width: f32,
+    pub icon_picker_cell_size: f32,
+    pub icon_picker_glyph_size: f32,
+    pub icon_picker_grid_height: f32,
     pub settings_selected_stroke: f32,
     pub settings_select_width: f32,
     pub settings_path_width: f32,
@@ -9134,12 +9120,12 @@ impl ChromeStyle {
         calendar_dot_size: 4.0,
         calendar_dot_inset: 3.0,
         aircraft_popover_width: 420.0,
-        aircraft_row_height: 60.0,
+        aircraft_row_height: 43.0,
         aircraft_trigger_fallback_width: 140.0,
-        aircraft_tile_width: 38.0,
-        aircraft_tile_height: 32.0,
-        aircraft_flag_width: 36.0,
-        aircraft_flag_height: 24.0,
+        aircraft_tile_width: 30.0,
+        aircraft_tile_height: 22.0,
+        aircraft_flag_width: 27.0,
+        aircraft_flag_height: 18.0,
         aircraft_status_dot_radius: 3.0,
         detail_row_height: 24.0,
         icon_arc_steps_count: 16,
@@ -9531,8 +9517,14 @@ impl ChromeStyle {
         settings_theme_orb_edge_light_opacity: 0.16,
         settings_theme_orb_edge_dark_opacity: 0.28,
         settings_theme_card_pad: 8.0,
-        backdrop_image_veil_min_opacity: 0.45,
-        backdrop_image_veil_max_opacity: 0.85,
+        settings_import_width: 360.0,
+        settings_import_drop_height: 96.0,
+        builder_thumb_width: 96.0,
+        builder_thumb_height: 60.0,
+        icon_picker_width: 336.0,
+        icon_picker_cell_size: 36.0,
+        icon_picker_glyph_size: 18.0,
+        icon_picker_grid_height: 216.0,
         settings_selected_stroke: 2.0,
         settings_select_width: 196.0,
         settings_path_width: 504.0,
@@ -10437,8 +10429,14 @@ impl ChromeStyle {
             settings_theme_orb_edge_light_opacity: d.settings_theme_orb_edge_light_opacity,
             settings_theme_orb_edge_dark_opacity: d.settings_theme_orb_edge_dark_opacity,
             settings_theme_card_pad: scale.px(d.settings_theme_card_pad),
-            backdrop_image_veil_min_opacity: d.backdrop_image_veil_min_opacity,
-            backdrop_image_veil_max_opacity: d.backdrop_image_veil_max_opacity,
+            settings_import_width: scale.px(d.settings_import_width),
+            settings_import_drop_height: scale.px(d.settings_import_drop_height),
+            builder_thumb_width: scale.px(d.builder_thumb_width),
+            builder_thumb_height: scale.px(d.builder_thumb_height),
+            icon_picker_width: scale.px(d.icon_picker_width),
+            icon_picker_cell_size: scale.px(d.icon_picker_cell_size),
+            icon_picker_glyph_size: scale.px(d.icon_picker_glyph_size),
+            icon_picker_grid_height: scale.px(d.icon_picker_grid_height),
             settings_selected_stroke: scale.px(d.settings_selected_stroke),
             settings_select_width: scale.px(d.settings_select_width),
             settings_path_width: scale.px(d.settings_path_width),
@@ -10526,7 +10524,7 @@ impl ChromeStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("chrome", &["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "pillHeight", "pillPadX", "headerFlagWidth", "headerFlagHeight", "minContentWidth", "pagePadX", "emptyPagePadY", "modalWidth", "modalPadX", "modalPadY", "exportDialogWidth", "exportDialogHeight", "exportHeadHeight", "exportFootHeight", "exportFormWidth", "exportPreviewMinWidth", "exportPreviewPad", "exportGroupGap", "exportRowMinHeight", "exportDateWidth", "exportNumberWidth", "exportProgressHeight", "menuWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "tooltipMinWidth", "tooltipRuleAbove", "tooltipRuleBelow", "tooltipRowsCount", "tooltipListCount", "tooltipValueLinesCount", "scrollBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "headerHeight", "headerGap", "sidebarPad", "navRowPadX", "navRowGap", "navActionGlyphSize", "navChevronSize", "keycapHeight", "keycapMenuHeight", "keycapMinWidth", "keycapMenuMinWidth", "keycapPadX", "keycapGap", "keycapAlternativeGap", "keycapFieldWidth", "exportPanKeyRatio", "keycapFont", "keycapMenuFont", "keycapArrowFont", "campaignRowHeight", "campaignFlagWidth", "campaignFlagHeight", "campaignDotSize", "gearSize", "gearGlyphSize", "railWidth", "railStep", "railStepLarge", "railFocusStroke", "peekEdge", "peekCloseMs", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dotSize", "dotOpacity", "editLineOpacity", "dashLength", "dashGap", "resizeMarkSize", "resizeMarkStroke", "resizeMarkRadius", "resizeMarkInset", "resizeMarkOpacity", "editButtonGap", "dirtyDotSize", "disabledOpacity", "buttonHoverOpacity", "buttonPressOpacity", "controlRadius", "chipRadius", "overlayRadius", "overlayHotEdge", "widgetReturnDelayMs", "overlayTopGap", "overlayRevealMargin", "overlayHideMs", "overlayPlateWidth", "overlayScrubberWidth", "overlayKnobSize", "overlayKnobHeldSize", "overlayKnobHaloOpacity", "overlayDrop", "mapSpinnerBox", "mapOpeningDrop", "mapNoticeInset", "mapNoticeHeightRatio", "mapNoticeRadius", "mapNoticePad", "mapNoticeListReserve", "mapNoticeListMinHeight", "mapHudMinScaleRatio", "mapHudBottom", "mapHudStackGap", "mapHudPillTextMinWidth", "mapHudDotRadius", "mapHudCardTwoColumnMinWidth", "mapHudCardPad", "mapHudCardColumnGap", "mapHudCardRowGap", "mapHudCardRowHeight", "mapHudCardKeyColumn", "mapHudCardLabelColumn", "mapHudCardMaxWidth", "mapHudCardEdge", "mapHudCardMinWidth", "mapHudCardHeadHeight", "mapHudCardHeadGap", "mapHudCardRadius", "mapHudCardMetricGap", "mapHudCardTitleGap", "mapHudCardDotSlot", "mapHudCardDotDrop", "mapHudCardSubtitleMinWidth", "mapHudCardColumnsCount", "mapHudKeyHeight", "mapHudKeyPadX", "mapHudKeyMinWidth", "mapHudKeyRadius", "mapHudKeyGap", "mapHudNoteLead", "mapHudNoteGap", "mapHudLabelGap", "mapExportBannerTextSize", "mapExportBannerPadX", "mapExportBannerPadY", "mapExportDateTextSize", "mapExportDatePadX", "mapExportDatePadY", "mapExportDateMargin", "mapExportDateBelowBanner", "mapExportPlateRadius", "mapExportCutTextSize", "mapExportCutPadX", "mapExportCutPadY", "mapExportCutMinLeft", "mapExportCutBottom", "mapExportCardWidthRatio", "mapExportCardMinWidth", "mapExportCardHeadingTextSize", "mapExportCardDatesTextSize", "mapExportCardDetailTextSize", "mapExportCardGap", "mapExportCardMinTop", "mapExportCardMinLeft", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "pillFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "navFont", "navDetailFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "menuControlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "menuControlBand", "menuSelectedBand", "rangeBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayEdge", "overlayHighlight", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "warningMark", "warningInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "guideLine", "focusLine", "dotBand", "editHoverLine", "placeholderBand", "popoverGap", "popoverEdge", "popoverPad", "popoverCompactPad", "popoverHeadingHeight", "popoverActionSize", "popoverSmallIconSize", "popoverIconSlot", "popoverInOffset", "modalInOffset", "popoverMinSize", "popoverInitialExtent", "popoverInlineViewCount", "campaignSearchFromCount", "timePopoverWidth", "widgetMenuMinWidth", "widgetCountriesWidth", "widgetSettingsWidth", "widgetMenuPad", "widgetMenuRowHeight", "widgetMenuRowPadX", "widgetMenuRowPadY", "widgetMenuRowGap", "widgetMenuIconSize", "widgetSettingsRowHeight", "widgetSliderWidth", "widgetControlHeight", "widgetControlPadX", "widgetTabHeight", "widgetTabPadX", "widgetTabTrackPad", "widgetHeadingHeight", "widgetActionSize", "subPopoverMaxHeight", "subPopoverScrollHeight", "menuPad", "menuItemGap", "menuRowMinHeight", "menuRowPadX", "menuRowPadY", "menuRowGap", "menuIconSize", "menuSeparatorPadY", "menuSeparatorInsetX", "confirmWidth", "textTooltipPadX", "textTooltipPadY", "textTooltipCompactPadY", "textTooltipMinWidth", "textTooltipMaxWidth", "textTooltipEdge", "textTooltipFadeMs", "toastMs", "toastEdge", "chevronIconSize", "catalogueMinWidth", "catalogueMaxWidth", "catalogueMinHeight", "catalogueMaxHeight", "catalogueInset", "catalogueRadius", "catalogueSideWidth", "catalogueSidePadX", "catalogueSidePadY", "catalogueSideBelow", "catalogueSearchHeight", "catalogueSearchPadX", "catalogueSearchGap", "catalogueSearchMarginBottom", "catalogueSearchIconSize", "catalogueSearchHalo", "catalogueClearSize", "catalogueClearGlyphSize", "catalogueRailRowHeight", "catalogueRailPadX", "catalogueRailGap", "catalogueRailIconSize", "catalogueHeadHeight", "catalogueHeadPadLeft", "catalogueHeadPadRight", "catalogueCrumbGap", "catalogueCrumbIconSize", "catalogueCloseSize", "catalogueCloseGlyphSize", "catalogueListWidth", "catalogueListPadLeft", "catalogueListPadRight", "catalogueListPadY", "catalogueCardGap", "catalogueCardMinHeight", "catalogueCardPadLeft", "catalogueCardPadRight", "catalogueCardPadY", "catalogueCardInnerGap", "catalogueCardTextGap", "catalogueCardSubGap", "catalogueCardSelectedStroke", "catalogueGlyphTileSize", "catalogueGlyphSize", "catalogueQuickAddSize", "catalogueQuickAddGlyphSize", "catalogueHeadingPadX", "catalogueHeadingPadBottom", "catalogueMarkPadX", "catalogueMarkRadius", "catalogueDetailsPad", "catalogueDetailsGap", "catalogueDetailsBelow", "catalogueSectionGap", "catalogueTitleGap", "cataloguePreviewRatio", "cataloguePreviewMaxRatio", "cataloguePreviewGlyphSize", "catalogueReadyHeight", "catalogueReadyPadX", "catalogueReadyGlyphSize", "catalogueSwitchGap", "catalogueSwitchWidth", "catalogueSwitchGlyphSize", "catalogueGalleryPad", "catalogueGalleryGapX", "catalogueGalleryGapY", "catalogueTileGap", "catalogueTileMinWidth", "catalogueAddedMs", "catalogueCardViewsCount", "catalogueRevealMs", "catalogueRevealStroke", "catalogueMarkInk", "speedValueFont", "speedUnitFont", "flagRadius", "pickerPad", "pickerListMaxHeight", "pickerMultiListMaxHeight", "pickerSplitListMaxHeight", "pickerFollowListMaxHeight", "pickerRowHeight", "pickerRowPadX", "pickerRowGap", "pickerRowFlagWidth", "pickerRowFlagHeight", "pickerChosenRowHeight", "pickerChosenFlagWidth", "pickerChosenFlagHeight", "pickerChosenPadX", "pickerChosenGap", "pickerRemoveSize", "pickerShownRowsCount", "pickerSearchInset", "pickerSearchMarginBottom", "pickerIconSize", "pickerHatchPitch", "pickerHatchStroke", "pickerEmptyPadY", "countryTooltipNamesCount", "recordingDetailsNamesCount", "recordingDetailsNamesLinesCount", "calendarWidth", "calendarPad", "calendarSectionGap", "calendarNavHeight", "calendarNavGap", "calendarNavIconSize", "calendarColumnsCount", "calendarGridColumnsCount", "calendarDayHeight", "calendarDayGap", "calendarDotSize", "calendarDotInset", "aircraftPopoverWidth", "aircraftRowHeight", "aircraftTriggerFallbackWidth", "aircraftTileWidth", "aircraftTileHeight", "aircraftFlagWidth", "aircraftFlagHeight", "aircraftStatusDotRadius", "detailRowHeight", "iconArcStepsCount", "settingsMaxWidth", "settingsPadBottom", "settingsNarrowBelow", "settingsNarrowPadX", "settingsBlockGap", "settingsRowMinHeight", "settingsRowPadX", "settingsRowPadY", "settingsHintMaxWidth", "settingsSliderWidth", "settingsReadoutWidth", "switchWidth", "switchHeight", "switchKnobSize", "switchKnobInset", "switchKnobTint", "switchBand", "switchOnBand", "switchLine", "menuSwitchBand", "menuSwitchLine", "searchFlashMs", "emptyIconTileSize", "emptyIconSize", "emptyDetailMaxWidth", "emptyRiseMs", "emptyRiseOffset", "emptyTitleFont", "battleChartLineWidth", "battleChartHatchPitch", "battleDetailRowHeight", "battleSectionGap", "battleTransportHeight", "battleKnobRadius", "battleGapBandHalf", "battleRetryWidth", "battleRetryHeight", "battleScrollStep", "battlePaneLandWidth", "battlePaneNavalWidth", "battleNarrowWidth", "battleNarrowRatio", "battleWindowMargin", "battleLandWidth", "battleLandHeight", "battleNavalWidth", "battleNavalHeight", "battleRailHeight", "battlePlayWidth", "battleDateWidth", "battlePanePadX", "battlePanePadTop", "battlePanePadBottom", "battleFlagWidth", "battleFlagHeight", "battleMarkSize", "battleDotSize", "battleHeroFont", "battleHeroHeight", "battleSplitHeight", "battleSplitLabelWidth", "battleRowHeight", "battleRowFont", "battleRowLabelWidth", "battleFoldHeight", "battleFoldFont", "battleChevronSize", "battlePlotHeight", "battleAxisWidth", "battleListRowHeight", "battleHullWidth", "battleHullHeight", "battleHullLargeWidth", "battleHullLargeHeight", "battleLaneIconSize", "battleLaneWideWidth", "battleBarHeight", "battleTileHeight", "battleTileGap", "battleCardWidth", "battleTrackGap", "battleNarrowDateRatio", "battleArrivalTopRatio", "battleArrivalBottomRatio", "battleArrivalMinRatio", "battleArrivalWidth", "battleTacticBarWidth", "battleWeatherDaysCount", "battleLegendGap", "battleMarkRadius", "battleSourceValueWidth", "battleShipRightWidth", "battleListNameTopRatio", "battleListNameRatio", "battleListSubRatio", "battleListBarRatio", "battleCardIconGap", "battleFlagsCount", "battleHeroRoomRatio", "battleSplitRadius", "battleProgressFillOpacity", "battleEquipmentShadeOpacity", "battleLegendColumnsCount", "dossierPad", "dossierPadTop", "dossierColumnGap", "dossierPortraitWidth", "dossierPortraitHeight", "dossierFlagWidth", "dossierFlagHeight", "dossierLevelWidth", "dossierLevelHeight", "dossierLevelFaceRatio", "dossierSkillIconWidth", "dossierSkillIconHeight", "dossierSkillGap", "dossierWordGap", "dossierNameHeight", "dossierRowHeight", "dossierBandHeight", "dossierFoldHeight", "dossierFoldPad", "dossierFactHeight", "dossierTileWidth", "dossierTileHeight", "dossierTileRowGap", "dossierTraitIconWidth", "dossierTraitIconHeight", "dossierIconGap", "dossierNameRatio", "dossierBarHeight", "dossierScrollStep", "dossierRetryWidth", "dossierRetryHeight", "sidePadLeft", "sidePadRight", "sidePadBottom", "sideBrandTileSize", "sideBrandTileRadius", "sideBrandGap", "sideBrandPadLeft", "sideCampaignGap", "sideCampaignFlagWidth", "sideCampaignFlagHeight", "sideCampaignTitleLinesCount", "sideTitleGap", "sideHeadGap", "sideNavGap", "sideSepMarginX", "sideSepMarginY", "navParentHeight", "navChildHeight", "navParentIconSize", "navChildIconSize", "navItemPadLeft", "navItemPadRight", "navItemGap", "navItemRadius", "shellJoinRadius", "navChildIndent", "navChildrenPadTop", "navChildrenPadBottom", "sideChevSize", "libAddSize", "libAddGlyphSize", "libAddRadius", "libRowHeight", "libRowPadLeft", "libRowPadRight", "libRowGap", "libRowRadius", "libPadTop", "libListGap", "libKeptRowsCount", "libSearchHeight", "libSearchGap", "sideFlagWidth", "sideFlagHeight", "sideFootPadTop", "barPadLeft", "barPadRight", "barRowHeight", "barLeftGap", "barGhostSize", "barGhostRadius", "barGhostGlyphSize", "barChipHeight", "barChipPadLeft", "barChipPadRight", "barChipGap", "barChipRadius", "barChipMaxWidth", "barJoinedHeight", "barJoinedPad", "barPlaySize", "barPlayGlyphSize", "barSepHeight", "barSepMarginLeft", "barSpeedHeight", "barSpeedPadLeft", "barSpeedPadRight", "barSpeedGap", "barSpeedMinWidth", "barSpeedRadius", "lineZoomGap", "lineZoomButtonSize", "barIconSize", "lineZoomLabelMinWidth", "lineZoomGlyphSize", "lineZoomPadLeft", "lineTransportPadRight", "sliderTrackHeight", "sliderThumbSize", "speedStepWidth", "speedStepHeight", "speedStepRadius", "speedStepColumn", "speedGroupPadX", "speedGroupHeight", "speedColumnRadius", "speedPlayGap", "speedRateGap", "speedUnitGap", "speedDotSize", "speedDotRing", "speedPreviewOpacity", "speedPressScaleRatio", "barStubGap", "captionWidth", "captionHeight", "captionGlyphSize", "captionResizeEdge", "trayHeaderHeight", "lineHeight", "lineBaseY", "lineLabelY", "linePad", "lineTrackHeight", "lineGapHeight", "lineGapClear", "lineHatchPitch", "lineHatchStroke", "lineHatchRadius", "lineKnobWidth", "lineKnobHeight", "lineKnobTop", "lineKnobRadius", "lineKnobInset", "lineTickInset", "lineMinorTick", "lineMidTick", "lineMajorTick", "lineTickWidth", "lineMajorTickWidth", "lineLabelSpacing", "lineStripHeight", "lineStripInset", "lineStripMinWidth", "lineStripRadius", "lineHeadWidth", "lineHeadReach", "lineDateGap", "lineTipGap", "lineTipPadX", "lineMarkWidth", "lineLoadDotSize", "lineLoadDotRise", "lineGhostWidth", "lineEditOpacity", "barRingSize", "barRingStroke", "shellNarrowBelow", "noticesPopoverWidth", "recordingDetailsWidth", "speedMenuWidth", "countryMenuWidth", "lineMinorPlayedOpacity", "lineMinorOpacity", "lineMidPlayedOpacity", "lineMidOpacity", "lineMajorPlayedOpacity", "lineMajorOpacity", "lineGapTickOpacity", "linePlayedOpacity", "lineYearOpacity", "lineEdgeRatio", "lineStripFadeRatio", "lineZoomInRatio", "lineZoomOutRatio", "lineLabelReachRatio", "lineZoomMinHoursCount", "sideGlowMs", "wheelGestureMs", "pageTurnHoldMs", "sideBrandFont", "sideCampaignFont", "sideCaptionFont", "navParentFont", "navParentCurrentFont", "navChildFont", "navChildCurrentFont", "sideTallyFont", "barChipFont", "lineTickFont", "lineTickMajorFont", "lineDayFont", "lineYearFont", "shellInk", "shellQuietInk", "shellFaintInk", "shellRule", "shellTrack", "shellHoverGround", "sideHoverBand", "shellPressGround", "shellHatch", "shellAccentTint", "shellCloseGround", "shellCloseTint", "shellPillGround", "speedStepTrack", "speedStepOnMark", "speedDotMark", "shellTintBand", "shellTintInk", "lineLoadDotInk", "scrimLightBand", "shellFocusTint", "historyTrackWidth", "historyRowHeight", "historyTrackThin", "historyTrackThick", "historyYearsHeight", "historySharedBand", "historyMainBand", "historyOwnBand", "historyForkBand", "lineEaseRatio", "lineSnapRatio", "lineFollowAheadRatio", "lineFollowBehindRatio", "lineWheelSpan", "settingsModalMaxWidth", "settingsModalMaxHeight", "settingsModalMargin", "settingsModalFillBelow", "settingsModalHeaderHeight", "settingsModalHeaderPadX", "modalElevation", "tooltipElevation", "settingsNavWidth", "settingsNavCompactWidth", "settingsNavPad", "settingsSectionHeadHeight", "settingsTileHeight", "settingsTileGap", "settingsTilePad", "settingsWireSideRatio", "settingsWireInsetRatio", "settingsWireBarHeight", "settingsWireGap", "settingsThemeColumnsCount", "settingsQualityColumnsCount", "settingsThemeCardMinWidth", "settingsThemeOrbSize", "settingsThemeOrbSlotSize", "settingsThemeOrbGap", "settingsThemeOrbBadgeSize", "settingsThemeOrbRingStroke", "settingsThemeOrbBaseRatio", "settingsThemeOrbRim", "settingsThemeOrbBlur", "settingsThemeOrbGlowReach", "settingsThemeOrbGlowInsetX", "settingsThemeOrbGlowInsetY", "settingsThemeOrbGlowMiddle", "settingsThemeOrbGlowMiddleLight", "settingsThemeOrbGlowMiddleDark", "settingsThemeOrbTintOpacity", "settingsThemeOrbTintReach", "settingsThemeOrbTintInset", "settingsThemeOrbShadowDrop", "settingsThemeOrbShadowBlur", "settingsThemeOrbShadowLightOpacity", "settingsThemeOrbShadowDarkOpacity", "settingsThemeOrbEdgeLightOpacity", "settingsThemeOrbEdgeDarkOpacity", "settingsThemeCardPad", "backdropImageVeilMinOpacity", "backdropImageVeilMaxOpacity", "settingsSelectedStroke", "settingsSelectWidth", "settingsPathWidth", "builderWidth", "builderMinWidth", "builderMinHeight", "builderMargin", "builderHeaderHeight", "builderPadX", "builderLabelWidth", "builderSwatchSize", "builderHexWidth", "builderPickerPlaneHeight", "builderHueHeight", "builderPickerKnobSize", "builderChipHeight", "builderMinimisedWidth", "builderSectionGap", "builderRowHeight", "settingsRowTightHeight", "settingsNavCompactBelow", "settingsThemeColumnsCompactCount", "settingsFrameLimitWidth", "segmentHeight", "segmentTrackPad", "rowLabelFont", "widgetRowLabelFont", "exportCropHandleSize", "exportCropHandleHit", "exportTileGlyphRatio", "exportTemplateGlyphRatio", "exportTemplateMinSide", "exportTemplateFillOpacity", "exportCornerGridRatio", "exportCornerCellRatio", "exportHandleInsetRatio", "exportSmallScaleRatio", "exportBandHeight", "exportBandOpacity", "exportDiamondRatio", "exportSnapRatio", "exportThumbWidth", "exportThumbHeight", "settingsPartsInset", "settingsReportMaxHeight", "settingsReportFadeHeight", "settingsGroupBand", "settingsGroupLightOpacity", "settingsGroupDarkOpacity", "settingsBodyBand", "settingsBodyOpacity", "spotlightDimBand", "spotlightDimOpacity", "spotlightPad", "spotlightRadiusMin", "spotlightRadiusMax", "spotlightGlowBlur", "spotlightGlowFillOpacity", "spotlightGlowMixRatio", "spotlightGlowStroke", "spotlightGlowOpacity", "spotlightGlowTint", "spotlightWhiteTint", "inspectHoverDelayMs", "inspectFillOpacity", "inspectMixRatio", "inspectStroke", "inspectRingStroke", "inspectRingOpacity", "inspectGlowBlur", "inspectGlowOpacity", "inspectLabelGap", "inspectFlipBelow", "usageRefreshMs", "builderTabHeight", "builderTabStroke", "builderAlphaHexWidth", "builderPickerGap", "showSideBrandTile", "showSideRule", "showMenuSeparators", "showTimelineStrip", "tooltipAlign"])?;
+        let t = r.family("chrome", &["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "pillHeight", "pillPadX", "headerFlagWidth", "headerFlagHeight", "minContentWidth", "pagePadX", "emptyPagePadY", "modalWidth", "modalPadX", "modalPadY", "exportDialogWidth", "exportDialogHeight", "exportHeadHeight", "exportFootHeight", "exportFormWidth", "exportPreviewMinWidth", "exportPreviewPad", "exportGroupGap", "exportRowMinHeight", "exportDateWidth", "exportNumberWidth", "exportProgressHeight", "menuWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "tooltipMinWidth", "tooltipRuleAbove", "tooltipRuleBelow", "tooltipRowsCount", "tooltipListCount", "tooltipValueLinesCount", "scrollBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "headerHeight", "headerGap", "sidebarPad", "navRowPadX", "navRowGap", "navActionGlyphSize", "navChevronSize", "keycapHeight", "keycapMenuHeight", "keycapMinWidth", "keycapMenuMinWidth", "keycapPadX", "keycapGap", "keycapAlternativeGap", "keycapFieldWidth", "exportPanKeyRatio", "keycapFont", "keycapMenuFont", "keycapArrowFont", "campaignRowHeight", "campaignFlagWidth", "campaignFlagHeight", "campaignDotSize", "gearSize", "gearGlyphSize", "railWidth", "railStep", "railStepLarge", "railFocusStroke", "peekEdge", "peekCloseMs", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dotSize", "dotOpacity", "editLineOpacity", "dashLength", "dashGap", "resizeMarkSize", "resizeMarkStroke", "resizeMarkRadius", "resizeMarkInset", "resizeMarkOpacity", "editButtonGap", "dirtyDotSize", "disabledOpacity", "buttonHoverOpacity", "buttonPressOpacity", "controlRadius", "chipRadius", "overlayRadius", "overlayHotEdge", "widgetReturnDelayMs", "overlayTopGap", "overlayRevealMargin", "overlayHideMs", "overlayPlateWidth", "overlayScrubberWidth", "overlayKnobSize", "overlayKnobHeldSize", "overlayKnobHaloOpacity", "overlayDrop", "mapSpinnerBox", "mapOpeningDrop", "mapNoticeInset", "mapNoticeHeightRatio", "mapNoticeRadius", "mapNoticePad", "mapNoticeListReserve", "mapNoticeListMinHeight", "mapHudMinScaleRatio", "mapHudBottom", "mapHudStackGap", "mapHudPillTextMinWidth", "mapHudDotRadius", "mapHudCardTwoColumnMinWidth", "mapHudCardPad", "mapHudCardColumnGap", "mapHudCardRowGap", "mapHudCardRowHeight", "mapHudCardKeyColumn", "mapHudCardLabelColumn", "mapHudCardMaxWidth", "mapHudCardEdge", "mapHudCardMinWidth", "mapHudCardHeadHeight", "mapHudCardHeadGap", "mapHudCardRadius", "mapHudCardMetricGap", "mapHudCardTitleGap", "mapHudCardDotSlot", "mapHudCardDotDrop", "mapHudCardSubtitleMinWidth", "mapHudCardColumnsCount", "mapHudKeyHeight", "mapHudKeyPadX", "mapHudKeyMinWidth", "mapHudKeyRadius", "mapHudKeyGap", "mapHudNoteLead", "mapHudNoteGap", "mapHudLabelGap", "mapExportBannerTextSize", "mapExportBannerPadX", "mapExportBannerPadY", "mapExportDateTextSize", "mapExportDatePadX", "mapExportDatePadY", "mapExportDateMargin", "mapExportDateBelowBanner", "mapExportPlateRadius", "mapExportCutTextSize", "mapExportCutPadX", "mapExportCutPadY", "mapExportCutMinLeft", "mapExportCutBottom", "mapExportCardWidthRatio", "mapExportCardMinWidth", "mapExportCardHeadingTextSize", "mapExportCardDatesTextSize", "mapExportCardDetailTextSize", "mapExportCardGap", "mapExportCardMinTop", "mapExportCardMinLeft", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "pillFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "navFont", "navDetailFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "menuControlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "menuControlBand", "menuSelectedBand", "rangeBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayEdge", "overlayHighlight", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "warningMark", "warningInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "guideLine", "focusLine", "dotBand", "editHoverLine", "placeholderBand", "popoverGap", "popoverEdge", "popoverPad", "popoverCompactPad", "popoverHeadingHeight", "popoverActionSize", "popoverSmallIconSize", "popoverIconSlot", "popoverInOffset", "modalInOffset", "popoverMinSize", "popoverInitialExtent", "popoverInlineViewCount", "campaignSearchFromCount", "timePopoverWidth", "widgetMenuMinWidth", "widgetCountriesWidth", "widgetSettingsWidth", "widgetMenuPad", "widgetMenuRowHeight", "widgetMenuRowPadX", "widgetMenuRowPadY", "widgetMenuRowGap", "widgetMenuIconSize", "widgetSettingsRowHeight", "widgetSliderWidth", "widgetControlHeight", "widgetControlPadX", "widgetTabHeight", "widgetTabPadX", "widgetTabTrackPad", "widgetHeadingHeight", "widgetActionSize", "subPopoverMaxHeight", "subPopoverScrollHeight", "menuPad", "menuItemGap", "menuRowMinHeight", "menuRowPadX", "menuRowPadY", "menuRowGap", "menuIconSize", "menuSeparatorPadY", "menuSeparatorInsetX", "confirmWidth", "textTooltipPadX", "textTooltipPadY", "textTooltipCompactPadY", "textTooltipMinWidth", "textTooltipMaxWidth", "textTooltipEdge", "textTooltipFadeMs", "toastMs", "toastEdge", "chevronIconSize", "catalogueMinWidth", "catalogueMaxWidth", "catalogueMinHeight", "catalogueMaxHeight", "catalogueInset", "catalogueRadius", "catalogueSideWidth", "catalogueSidePadX", "catalogueSidePadY", "catalogueSideBelow", "catalogueSearchHeight", "catalogueSearchPadX", "catalogueSearchGap", "catalogueSearchMarginBottom", "catalogueSearchIconSize", "catalogueSearchHalo", "catalogueClearSize", "catalogueClearGlyphSize", "catalogueRailRowHeight", "catalogueRailPadX", "catalogueRailGap", "catalogueRailIconSize", "catalogueHeadHeight", "catalogueHeadPadLeft", "catalogueHeadPadRight", "catalogueCrumbGap", "catalogueCrumbIconSize", "catalogueCloseSize", "catalogueCloseGlyphSize", "catalogueListWidth", "catalogueListPadLeft", "catalogueListPadRight", "catalogueListPadY", "catalogueCardGap", "catalogueCardMinHeight", "catalogueCardPadLeft", "catalogueCardPadRight", "catalogueCardPadY", "catalogueCardInnerGap", "catalogueCardTextGap", "catalogueCardSubGap", "catalogueCardSelectedStroke", "catalogueGlyphTileSize", "catalogueGlyphSize", "catalogueQuickAddSize", "catalogueQuickAddGlyphSize", "catalogueHeadingPadX", "catalogueHeadingPadBottom", "catalogueMarkPadX", "catalogueMarkRadius", "catalogueDetailsPad", "catalogueDetailsGap", "catalogueDetailsBelow", "catalogueSectionGap", "catalogueTitleGap", "cataloguePreviewRatio", "cataloguePreviewMaxRatio", "cataloguePreviewGlyphSize", "catalogueReadyHeight", "catalogueReadyPadX", "catalogueReadyGlyphSize", "catalogueSwitchGap", "catalogueSwitchWidth", "catalogueSwitchGlyphSize", "catalogueGalleryPad", "catalogueGalleryGapX", "catalogueGalleryGapY", "catalogueTileGap", "catalogueTileMinWidth", "catalogueAddedMs", "catalogueCardViewsCount", "catalogueRevealMs", "catalogueRevealStroke", "catalogueMarkInk", "speedValueFont", "speedUnitFont", "flagRadius", "pickerPad", "pickerListMaxHeight", "pickerMultiListMaxHeight", "pickerSplitListMaxHeight", "pickerFollowListMaxHeight", "pickerRowHeight", "pickerRowPadX", "pickerRowGap", "pickerRowFlagWidth", "pickerRowFlagHeight", "pickerChosenRowHeight", "pickerChosenFlagWidth", "pickerChosenFlagHeight", "pickerChosenPadX", "pickerChosenGap", "pickerRemoveSize", "pickerShownRowsCount", "pickerSearchInset", "pickerSearchMarginBottom", "pickerIconSize", "pickerHatchPitch", "pickerHatchStroke", "pickerEmptyPadY", "countryTooltipNamesCount", "recordingDetailsNamesCount", "recordingDetailsNamesLinesCount", "calendarWidth", "calendarPad", "calendarSectionGap", "calendarNavHeight", "calendarNavGap", "calendarNavIconSize", "calendarColumnsCount", "calendarGridColumnsCount", "calendarDayHeight", "calendarDayGap", "calendarDotSize", "calendarDotInset", "aircraftPopoverWidth", "aircraftRowHeight", "aircraftTriggerFallbackWidth", "aircraftTileWidth", "aircraftTileHeight", "aircraftFlagWidth", "aircraftFlagHeight", "aircraftStatusDotRadius", "detailRowHeight", "iconArcStepsCount", "settingsMaxWidth", "settingsPadBottom", "settingsNarrowBelow", "settingsNarrowPadX", "settingsBlockGap", "settingsRowMinHeight", "settingsRowPadX", "settingsRowPadY", "settingsHintMaxWidth", "settingsSliderWidth", "settingsReadoutWidth", "switchWidth", "switchHeight", "switchKnobSize", "switchKnobInset", "switchKnobTint", "switchBand", "switchOnBand", "switchLine", "menuSwitchBand", "menuSwitchLine", "searchFlashMs", "emptyIconTileSize", "emptyIconSize", "emptyDetailMaxWidth", "emptyRiseMs", "emptyRiseOffset", "emptyTitleFont", "battleChartLineWidth", "battleChartHatchPitch", "battleDetailRowHeight", "battleSectionGap", "battleTransportHeight", "battleKnobRadius", "battleGapBandHalf", "battleRetryWidth", "battleRetryHeight", "battleScrollStep", "battlePaneLandWidth", "battlePaneNavalWidth", "battleNarrowWidth", "battleNarrowRatio", "battleWindowMargin", "battleLandWidth", "battleLandHeight", "battleNavalWidth", "battleNavalHeight", "battleRailHeight", "battlePlayWidth", "battleDateWidth", "battlePanePadX", "battlePanePadTop", "battlePanePadBottom", "battleFlagWidth", "battleFlagHeight", "battleMarkSize", "battleDotSize", "battleHeroFont", "battleHeroHeight", "battleSplitHeight", "battleSplitLabelWidth", "battleRowHeight", "battleRowFont", "battleRowLabelWidth", "battleFoldHeight", "battleFoldFont", "battleChevronSize", "battlePlotHeight", "battleAxisWidth", "battleListRowHeight", "battleHullWidth", "battleHullHeight", "battleHullLargeWidth", "battleHullLargeHeight", "battleLaneIconSize", "battleLaneWideWidth", "battleBarHeight", "battleTileHeight", "battleTileGap", "battleCardWidth", "battleTrackGap", "battleNarrowDateRatio", "battleArrivalTopRatio", "battleArrivalBottomRatio", "battleArrivalMinRatio", "battleArrivalWidth", "battleTacticBarWidth", "battleWeatherDaysCount", "battleLegendGap", "battleMarkRadius", "battleSourceValueWidth", "battleShipRightWidth", "battleListNameTopRatio", "battleListNameRatio", "battleListSubRatio", "battleListBarRatio", "battleCardIconGap", "battleFlagsCount", "battleHeroRoomRatio", "battleSplitRadius", "battleProgressFillOpacity", "battleEquipmentShadeOpacity", "battleLegendColumnsCount", "dossierPad", "dossierPadTop", "dossierColumnGap", "dossierPortraitWidth", "dossierPortraitHeight", "dossierFlagWidth", "dossierFlagHeight", "dossierLevelWidth", "dossierLevelHeight", "dossierLevelFaceRatio", "dossierSkillIconWidth", "dossierSkillIconHeight", "dossierSkillGap", "dossierWordGap", "dossierNameHeight", "dossierRowHeight", "dossierBandHeight", "dossierFoldHeight", "dossierFoldPad", "dossierFactHeight", "dossierTileWidth", "dossierTileHeight", "dossierTileRowGap", "dossierTraitIconWidth", "dossierTraitIconHeight", "dossierIconGap", "dossierNameRatio", "dossierBarHeight", "dossierScrollStep", "dossierRetryWidth", "dossierRetryHeight", "sidePadLeft", "sidePadRight", "sidePadBottom", "sideBrandTileSize", "sideBrandTileRadius", "sideBrandGap", "sideBrandPadLeft", "sideCampaignGap", "sideCampaignFlagWidth", "sideCampaignFlagHeight", "sideCampaignTitleLinesCount", "sideTitleGap", "sideHeadGap", "sideNavGap", "sideSepMarginX", "sideSepMarginY", "navParentHeight", "navChildHeight", "navParentIconSize", "navChildIconSize", "navItemPadLeft", "navItemPadRight", "navItemGap", "navItemRadius", "shellJoinRadius", "navChildIndent", "navChildrenPadTop", "navChildrenPadBottom", "sideChevSize", "libAddSize", "libAddGlyphSize", "libAddRadius", "libRowHeight", "libRowPadLeft", "libRowPadRight", "libRowGap", "libRowRadius", "libPadTop", "libListGap", "libKeptRowsCount", "libSearchHeight", "libSearchGap", "sideFlagWidth", "sideFlagHeight", "sideFootPadTop", "barPadLeft", "barPadRight", "barRowHeight", "barLeftGap", "barGhostSize", "barGhostRadius", "barGhostGlyphSize", "barChipHeight", "barChipPadLeft", "barChipPadRight", "barChipGap", "barChipRadius", "barChipMaxWidth", "barJoinedHeight", "barJoinedPad", "barPlaySize", "barPlayGlyphSize", "barSepHeight", "barSepMarginLeft", "barSpeedHeight", "barSpeedPadLeft", "barSpeedPadRight", "barSpeedGap", "barSpeedMinWidth", "barSpeedRadius", "lineZoomGap", "lineZoomButtonSize", "barIconSize", "lineZoomLabelMinWidth", "lineZoomGlyphSize", "lineZoomPadLeft", "lineTransportPadRight", "sliderTrackHeight", "sliderThumbSize", "speedStepWidth", "speedStepHeight", "speedStepRadius", "speedStepColumn", "speedGroupPadX", "speedGroupHeight", "speedColumnRadius", "speedPlayGap", "speedRateGap", "speedUnitGap", "speedDotSize", "speedDotRing", "speedPreviewOpacity", "speedPressScaleRatio", "barStubGap", "captionWidth", "captionHeight", "captionGlyphSize", "captionResizeEdge", "trayHeaderHeight", "lineHeight", "lineBaseY", "lineLabelY", "linePad", "lineTrackHeight", "lineGapHeight", "lineGapClear", "lineHatchPitch", "lineHatchStroke", "lineHatchRadius", "lineKnobWidth", "lineKnobHeight", "lineKnobTop", "lineKnobRadius", "lineKnobInset", "lineTickInset", "lineMinorTick", "lineMidTick", "lineMajorTick", "lineTickWidth", "lineMajorTickWidth", "lineLabelSpacing", "lineStripHeight", "lineStripInset", "lineStripMinWidth", "lineStripRadius", "lineHeadWidth", "lineHeadReach", "lineDateGap", "lineTipGap", "lineTipPadX", "lineMarkWidth", "lineLoadDotSize", "lineLoadDotRise", "lineGhostWidth", "lineEditOpacity", "barRingSize", "barRingStroke", "shellNarrowBelow", "noticesPopoverWidth", "recordingDetailsWidth", "speedMenuWidth", "countryMenuWidth", "lineMinorPlayedOpacity", "lineMinorOpacity", "lineMidPlayedOpacity", "lineMidOpacity", "lineMajorPlayedOpacity", "lineMajorOpacity", "lineGapTickOpacity", "linePlayedOpacity", "lineYearOpacity", "lineEdgeRatio", "lineStripFadeRatio", "lineZoomInRatio", "lineZoomOutRatio", "lineLabelReachRatio", "lineZoomMinHoursCount", "sideGlowMs", "wheelGestureMs", "pageTurnHoldMs", "sideBrandFont", "sideCampaignFont", "sideCaptionFont", "navParentFont", "navParentCurrentFont", "navChildFont", "navChildCurrentFont", "sideTallyFont", "barChipFont", "lineTickFont", "lineTickMajorFont", "lineDayFont", "lineYearFont", "shellInk", "shellQuietInk", "shellFaintInk", "shellRule", "shellTrack", "shellHoverGround", "sideHoverBand", "shellPressGround", "shellHatch", "shellAccentTint", "shellCloseGround", "shellCloseTint", "shellPillGround", "speedStepTrack", "speedStepOnMark", "speedDotMark", "shellTintBand", "shellTintInk", "lineLoadDotInk", "scrimLightBand", "shellFocusTint", "historyTrackWidth", "historyRowHeight", "historyTrackThin", "historyTrackThick", "historyYearsHeight", "historySharedBand", "historyMainBand", "historyOwnBand", "historyForkBand", "lineEaseRatio", "lineSnapRatio", "lineFollowAheadRatio", "lineFollowBehindRatio", "lineWheelSpan", "settingsModalMaxWidth", "settingsModalMaxHeight", "settingsModalMargin", "settingsModalFillBelow", "settingsModalHeaderHeight", "settingsModalHeaderPadX", "modalElevation", "tooltipElevation", "settingsNavWidth", "settingsNavCompactWidth", "settingsNavPad", "settingsSectionHeadHeight", "settingsTileHeight", "settingsTileGap", "settingsTilePad", "settingsWireSideRatio", "settingsWireInsetRatio", "settingsWireBarHeight", "settingsWireGap", "settingsThemeColumnsCount", "settingsQualityColumnsCount", "settingsThemeCardMinWidth", "settingsThemeOrbSize", "settingsThemeOrbSlotSize", "settingsThemeOrbGap", "settingsThemeOrbBadgeSize", "settingsThemeOrbRingStroke", "settingsThemeOrbBaseRatio", "settingsThemeOrbRim", "settingsThemeOrbBlur", "settingsThemeOrbGlowReach", "settingsThemeOrbGlowInsetX", "settingsThemeOrbGlowInsetY", "settingsThemeOrbGlowMiddle", "settingsThemeOrbGlowMiddleLight", "settingsThemeOrbGlowMiddleDark", "settingsThemeOrbTintOpacity", "settingsThemeOrbTintReach", "settingsThemeOrbTintInset", "settingsThemeOrbShadowDrop", "settingsThemeOrbShadowBlur", "settingsThemeOrbShadowLightOpacity", "settingsThemeOrbShadowDarkOpacity", "settingsThemeOrbEdgeLightOpacity", "settingsThemeOrbEdgeDarkOpacity", "settingsThemeCardPad", "settingsImportWidth", "settingsImportDropHeight", "builderThumbWidth", "builderThumbHeight", "iconPickerWidth", "iconPickerCellSize", "iconPickerGlyphSize", "iconPickerGridHeight", "settingsSelectedStroke", "settingsSelectWidth", "settingsPathWidth", "builderWidth", "builderMinWidth", "builderMinHeight", "builderMargin", "builderHeaderHeight", "builderPadX", "builderLabelWidth", "builderSwatchSize", "builderHexWidth", "builderPickerPlaneHeight", "builderHueHeight", "builderPickerKnobSize", "builderChipHeight", "builderMinimisedWidth", "builderSectionGap", "builderRowHeight", "settingsRowTightHeight", "settingsNavCompactBelow", "settingsThemeColumnsCompactCount", "settingsFrameLimitWidth", "segmentHeight", "segmentTrackPad", "rowLabelFont", "widgetRowLabelFont", "exportCropHandleSize", "exportCropHandleHit", "exportTileGlyphRatio", "exportTemplateGlyphRatio", "exportTemplateMinSide", "exportTemplateFillOpacity", "exportCornerGridRatio", "exportCornerCellRatio", "exportHandleInsetRatio", "exportSmallScaleRatio", "exportBandHeight", "exportBandOpacity", "exportDiamondRatio", "exportSnapRatio", "exportThumbWidth", "exportThumbHeight", "settingsPartsInset", "settingsReportMaxHeight", "settingsReportFadeHeight", "settingsGroupBand", "settingsGroupLightOpacity", "settingsGroupDarkOpacity", "settingsBodyBand", "settingsBodyOpacity", "spotlightDimBand", "spotlightDimOpacity", "spotlightPad", "spotlightRadiusMin", "spotlightRadiusMax", "spotlightGlowBlur", "spotlightGlowFillOpacity", "spotlightGlowMixRatio", "spotlightGlowStroke", "spotlightGlowOpacity", "spotlightGlowTint", "spotlightWhiteTint", "inspectHoverDelayMs", "inspectFillOpacity", "inspectMixRatio", "inspectStroke", "inspectRingStroke", "inspectRingOpacity", "inspectGlowBlur", "inspectGlowOpacity", "inspectLabelGap", "inspectFlipBelow", "usageRefreshMs", "builderTabHeight", "builderTabStroke", "builderAlphaHexWidth", "builderPickerGap", "showSideBrandTile", "showSideRule", "showMenuSeparators", "showTimelineStrip", "tooltipAlign"])?;
         Ok(Self {
             button_height: t.real("buttonHeight")?,
             button_small_height: t.real("buttonSmallHeight")?,
@@ -11345,8 +11343,14 @@ impl ChromeStyle {
             settings_theme_orb_edge_light_opacity: t.real("settingsThemeOrbEdgeLightOpacity")?,
             settings_theme_orb_edge_dark_opacity: t.real("settingsThemeOrbEdgeDarkOpacity")?,
             settings_theme_card_pad: t.real("settingsThemeCardPad")?,
-            backdrop_image_veil_min_opacity: t.real("backdropImageVeilMinOpacity")?,
-            backdrop_image_veil_max_opacity: t.real("backdropImageVeilMaxOpacity")?,
+            settings_import_width: t.real("settingsImportWidth")?,
+            settings_import_drop_height: t.real("settingsImportDropHeight")?,
+            builder_thumb_width: t.real("builderThumbWidth")?,
+            builder_thumb_height: t.real("builderThumbHeight")?,
+            icon_picker_width: t.real("iconPickerWidth")?,
+            icon_picker_cell_size: t.real("iconPickerCellSize")?,
+            icon_picker_glyph_size: t.real("iconPickerGlyphSize")?,
+            icon_picker_grid_height: t.real("iconPickerGridHeight")?,
             settings_selected_stroke: t.real("settingsSelectedStroke")?,
             settings_select_width: t.real("settingsSelectWidth")?,
             settings_path_width: t.real("settingsPathWidth")?,

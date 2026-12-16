@@ -24,7 +24,6 @@ const STATE_MAXIMUM: usize = 0x2b8;
 const PROVINCE_MAXIMUM: usize = 0x2bc;
 const SHARES_SLOTS: usize = 0x2c0;
 const GROUP: usize = 0x2c4;
-const NO_GROUP: u32 = 0x165;
 const EXCLUSIVE: usize = 0x2c8;
 const ENABLE_TECHNOLOGIES: usize = 0x1ec;
 const FORT_WEIGHTS: [usize; 2] = [0x304, 0x308];
@@ -189,7 +188,7 @@ fn grouped(memory: &impl Memory, base: usize, status: usize, definition: usize, 
         total = total.wrapping_add(i32::from(field::<i16>(memory, building, cbuilding::LEVEL)?)).wrapping_add(i32::from(queued));
         Ok(())
     };
-    if group == NO_GROUP {
+    if group == engine_sites::fixed(engine_sites::FixedToken::NullDefinition) {
         if let Some(building) = building(memory, base, status, definition)? { add(building)?; }
     } else {
         visit_buildings(memory, base, status, |building, other| {
@@ -378,7 +377,7 @@ impl<'a, M: Memory> Hour<'a, M> {
     }
 
     pub fn proves(&self) -> bool {
-        self.plan.exclusive.is_empty() && !self.plan.shares_slots && (self.plan.state_maximum <= 0 || self.plan.group == NO_GROUP)
+        self.plan.exclusive.is_empty() && !self.plan.shares_slots && (self.plan.state_maximum <= 0 || self.plan.group == engine_sites::fixed(engine_sites::FixedToken::NullDefinition))
     }
 
     fn countries(&mut self) -> Result<&ccountry::Reader<'a, M>, &'static str> {
@@ -520,7 +519,7 @@ impl<'a, M: Memory> Hour<'a, M> {
             if blocked { return Ok(proof(Infrastructure { building_type: plan.token, level, maximum: 0 })); }
         }
         if plan.state_maximum > 0 {
-            let used = if plan.group == NO_GROUP {
+            let used = if plan.group == engine_sites::fixed(engine_sites::FixedToken::NullDefinition) {
                 level.wrapping_add(i32::from(queued))
             } else {
                 let mut used = grouped(memory, base, status, plan.definition, plan.group)?;

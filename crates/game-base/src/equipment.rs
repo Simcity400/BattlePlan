@@ -42,6 +42,7 @@ pub struct VariantBonusSource {
     pub idea_token: Option<u32>,
     pub stats: Vec<VariantStatEntry>,
     pub terrain_attrition: Vec<i64>,
+    pub trait_name: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

@@ -9,7 +9,7 @@ use native_production::month_totals::{self, MONTH_TOTALS};
 use native_production::months::{self, CONVERTED, DATASET, MONTHS, NEW, REFIT, REPAIR, UNRECORDED};
 use native_production::months_view::{DOCKYARD_MONTHS, FACTORY_MONTHS};
 use replay_data::rows::{
-    CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow, ProductionTotalRow, Recorded, TableId, TagNameRow,
+    CampaignRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow, ProductionTotalRow, Recorded, TableId, TagNameRow,
     VariantDefinitionRow,
 };
 use timeline::Span;
@@ -253,19 +253,32 @@ fn totals_campaign() -> Campaign {
 }
 
 fn totals_campaign_counting_from(since: i32) -> Campaign {
+    totals_campaign_started(since, None)
+}
+
+fn totals_campaign_started(since: i32, start: Option<i32>) -> Campaign {
+    totals_campaign_read(since, start.map(|start| move |_: i32| Some(Some(start))), false)
+}
+
+fn totals_campaign_read(since: i32, campaign_row: Option<impl Fn(i32) -> Option<Option<i32>>>, quiet: bool) -> Campaign {
     let recording = recording(4, |s, ordinal| {
         let h = ordinal as i32;
+        match campaign_row.as_ref().map(|row| row(h)) {
+            Some(Some(start)) => snapshot(s, TableId::Campaign, &[CampaignRow { id: b"campaign".to_vec(), start: start.into() }]),
+            Some(None) => snapshot::<CampaignRow>(s, TableId::Campaign, &[]),
+            None => {}
+        }
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
         snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air), variant(TANK, EquipmentDomain::Land)]);
         if h != TOTALS_DARK {
-            let spent = i64::from(h + 1) * 1_000;
+            let spent = if quiet { 1_000 } else { i64::from(h + 1) * 1_000 };
             snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent), line(KRR, FIGHTER, OutputPurpose::New, 2 * spent), line(KRR, TANK, OutputPurpose::New, 3 * spent)]);
         }
         snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
         snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
-        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }]);
+        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(if quiet { 0 } else { 240_000 }), ..Default::default() }]);
     });
     Campaign { recording, stretches: TOTALS_STRETCHES.to_vec(), span: Span::new(735, 2190).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
 }
@@ -342,6 +355,17 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
         assert!(unknown(&states[&2175], &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")), "a stretch after a gap still cannot vouch for its month");
     }
 
+    for define in [None, Some(0)] {
+        let facts = Facts { definitions: Arc::new(define.map_or_else(dataset::definitions::Definitions::default, started_at)), ..Facts::default() };
+        let campaign = Campaign { facts, ..totals_campaign_started(735, Some(735)) };
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+        assert_eq!(ic(&states[&1420], &format!("s0/m{jan}/")), Some(0), "define {define:?}: a recording that began at the campaign's own start date, a bookmark after NGame.START_DATE, missed no hour of its first month: {:?}", amount(&states[&1420], &format!("s0/m{jan}/")));
+    }
+    let facts = Facts { definitions: Arc::new(started_at(735)), ..Facts::default() };
+    let campaign = Campaign { facts, ..totals_campaign_started(735, Some(0)) };
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+    assert!(partial(amount(&states[&1420], &format!("s0/m{jan}/"))).is_some(), "a campaign the game says began before the recording leaves the first month counted from the recording's first hour, whatever the define says");
+
     assert_eq!(ic(closed, &format!("s0/m{mar}/new")), Some(5_000), "the month in progress holds its running value");
     assert_eq!(ic(closed, &format!("s0/m{mar}/repair")), Some(50_000));
     assert_eq!(ic(&states[&1430], &format!("s0/m{mar}/new")), Some(15_000));
@@ -364,6 +388,23 @@ fn production_spending_month_totals_holds_the_bakes_property_its_handover_and_it
     for scope in ["dockyards", "air"] {
         let instance = totals_instance(scope);
         dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
+    }
+    let row = |h: i32| match h {
+        ..=736 => Some(Some(735)),
+        737..=739 => None,
+        _ => Some(Some(0)),
+    };
+    let started = Campaign { stretches: vec![(0, 735, 750)], span: Span::new(735, 750).unwrap(), ..totals_campaign_read(735, Some(row), true) };
+    let jan = month_index(0);
+    let states = dataset_fixtures::states(&started, registration, &totals_instance("dockyards"));
+    assert_eq!(ic(&states[&739], &format!("s0/m{jan}/")), Some(0), "a recording that began at the campaign's own start, read before the Campaign row was gone, missed no hour of its first month: {:?}", amount(&states[&739], &format!("s0/m{jan}/")));
+    assert!(
+        matches!(amount(&states[&740], &format!("s0/m{jan}/")), Some(widget_data::Value::Partial { .. })),
+        "a start that comes back before the recording began counts the first month only from the recording's first hour, at once, while spending and repairs hold still: {:?}",
+        amount(&states[&740], &format!("s0/m{jan}/"))
+    );
+    for scope in ["dockyards", "air"] {
+        dataset_fixtures::hands_over(&started, registration, &totals_instance(scope)).unwrap_or_else(|why| panic!("{scope}: {why}"));
     }
 }
 
@@ -464,7 +505,8 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     unread.push(RowKey::from("unread"), cells).unwrap();
     let unread_sides = [holders.clone(), Side::Read(Arc::new(State::new(unread)))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
-    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some((widget_data::body::STATE_NOT_RECORDED, Some(why))), "a country whose only months were not read says Not Recorded with the month's own reason");
+    let _ = why;
+    assert_eq!(model.spec().empty.as_ref().map(|e| e.label()), Some(widget_data::missing::BLANK_VALUE), "a country whose only months were not read shows a dash, never Not Recorded and never a reason");
 
     let mut quiet = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     for month in [jan, feb] {
@@ -479,9 +521,9 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let quiet_sides = [holders.clone(), Side::Read(Arc::new(State::new(quiet)))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, air.clone()), &slice, &Beside::new(FACTORY_MONTHS.beside(), &quiet_sides), hour).unwrap();
     assert_eq!((model.keys().count(), model.spec().months.and_then(|m| m.quiet)), (0, Some((jan, feb))), "a country whose every month was read as zero draws no part and tells the chart its months were read, so its Total is a real zero, never Not Recorded");
-    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some(("No Military Factory Spending", Some("Korr Republic spent no military factory output in these months"))), "and its empty state says what the recording establishes, naming the country");
+    assert_eq!(model.spec().empty.as_ref().map(|e| e.label()), Some("No Military Factory Spending"), "and its empty state says what the recording establishes");
 
-    let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
+    let without = [holders, Side::Without("production.spending-month-totals is not in this recording".into())];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);
     assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err(), Some(views::not_recorded("production.spending-month-totals is not in this recording")), "a recording made before the month totals refuses the chart by name");
 }
@@ -512,7 +554,7 @@ fn a_months_spending_carries_across_an_adjacent_load() {
     let jan = month_index(0);
     let key = |part| part_key(0, part);
     let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(10));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(10));
     assert_eq!(running.at(19, key(NEW)), Held::AtLeast(20_000, Arc::from(first_hour.as_str())), "the month so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows");
     assert_eq!(running.at(19, key(REFIT)), Held::AtLeast(5_000, Arc::from(first_hour.as_str())), "a part only the earlier run spent on keeps its spending, as the same lower bound");
     assert_eq!(running.at(19, key(REPAIR)), Held::Value(200_000), "repairs, summed from the rate the run reads again, miss nothing");

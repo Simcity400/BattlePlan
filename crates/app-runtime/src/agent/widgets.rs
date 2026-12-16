@@ -626,18 +626,18 @@ struct History {
 
 fn history(path: &Path, branch: Option<u64>) -> Result<History, Failure> {
     use replay::campaign::recorded::{Recorded, Threads, Views};
-    let recorded = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| data::open_failure(path, &error.to_string()))?;
+    let recorded = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
-    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
     let id = match branch {
         Some(branch) => branch,
-        None => data::reader::main_of(&reader.branches().runs, &lines).ok_or_else(|| data::open_failure(path, "it holds no history"))?,
+        None => data::reader::main_of(&reader.branches().runs, &lines).ok_or_else(|| data::open_failure(path, "it holds no history", data::Unopened::Unreadable))?,
     };
     let line = lines.iter().find(|(held, _)| *held == id).map(|(_, line)| line).ok_or_else(|| Failure::usage("branch.unknown", format!("{} holds no history {id}.", path.display())).hint("`recording branches` lists them."))?;
     let (first, last) = match (line.stretches.first(), line.stretches.last()) {
         (Some(first), Some(last)) => (first.first, last.last),
-        _ => return Err(data::open_failure(path, "its history holds no hours")),
+        _ => return Err(data::open_failure(path, "its history holds no hours", data::Unopened::Unreadable)),
     };
     Ok(History { branch: id, first, last, stale: matches!(recorded.views, Views::Stale { .. }) })
 }
@@ -650,14 +650,14 @@ fn pages_of(only_pages: &[String], only_widgets: &[String]) -> Result<Vec<(PageI
         .iter()
         .map(|page| PageInfo {
             id: page.id.0.clone(),
-            title: page.label.clone(),
+            title: catalogue.page_label(page).to_owned(),
             widgets: page
                 .layout()
                 .placements
                 .iter()
                 .map(|placement| WidgetInfo {
                     placement: placement.id.0,
-                    title: placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.view.clone()),
+                    title: catalogue.title(placement).into_owned(),
                     kind: placement.view.kind.clone(),
                     view: placement.view.view.clone(),
                 })
@@ -778,7 +778,7 @@ impl Seed {
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
         let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
-        let (recording, reader) = crate::io::open_watched_immediate(pictured, &Default::default(), || Ok(())).map_err(|why| data::open_failure(pictured, &why))?;
+        let (recording, reader) = crate::io::open_watched_immediate(pictured, &Default::default(), || Ok(())).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
         let reader = Arc::new(reader);
         viewer_runtime::parallel::name_shared_pool();
         let instance = viewer::embed::instance();
@@ -951,7 +951,6 @@ fn run_page_group(
             base_others.push(at);
         }
     }
-    // Keep current scheme when entering compact: if an alternate scheme ran just before, run it first.
     if let Some(&last_other) = base_others.last() {
         let active = jobs[last_other].plan.scheme;
         compacts.sort_by_key(|&at| usize::from(jobs[at].plan.scheme != active));
@@ -1280,7 +1279,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     let began = Instant::now();
     let asked = asked(request)?;
     let history = history(&asked.recording, asked.branch)?;
-    let span = timeline::Span::new(history.first, history.last).ok_or_else(|| data::open_failure(&asked.recording, "its history holds no hours"))?;
+    let span = timeline::Span::new(history.first, history.last).ok_or_else(|| data::open_failure(&asked.recording, "its history holds no hours", data::Unopened::Unreadable))?;
     let hour = asked.hour.unwrap_or((history.last - PLAYBACK_ROOM).max(history.first));
     for hour in std::iter::once(hour).chain(asked.also.iter().copied()) {
         if !(history.first..=history.last).contains(&hour) {
@@ -1300,7 +1299,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         let copy = folder.join(asked.recording.file_name().unwrap_or_else(|| "recording.battleplan".as_ref()));
         (ctx.progress)(json!({ "what": "rebuilding", "reason": "the recording's analytics are stale for this build" }));
         let options = recorder_forms::rebuild::RebuildOptions { cancel: Some(Arc::clone(ctx.cancel)), ..Default::default() };
-        replay::campaign::recorded::rebuild_forms_file(&asked.recording, &copy, &options).map_err(|error| if ctx.cancel.load(Ordering::Acquire) { super::cancelled() } else { data::open_failure(&asked.recording, &error.to_string()) })?;
+        replay::campaign::recorded::rebuild_forms_file(&asked.recording, &copy, &options).map_err(|error| if ctx.cancel.load(Ordering::Acquire) { super::cancelled() } else { data::open_failure(&asked.recording, &error.to_string(), data::Unopened::of(&error)) })?;
         warnings.push(Warning::new("widgets.rebuiltCopy", "The recording's analytics were stale for this build, so a rebuilt copy in the agent folder was pictured; the recording itself is untouched."));
         guard.push(folder.clone());
         copy
@@ -1346,7 +1345,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         "unpicturedTotal": total,
     }));
     reply.warnings.extend(warnings);
-    if files == 0 && let Some(failure) = sessions_failure(&done) {
+    if files == 0 && let Some(failure) = sessions_failure(&done, started.load(Ordering::Relaxed) == 0) {
         return Err(failure);
     }
     drop(seed);
@@ -1354,9 +1353,9 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     Ok(reply)
 }
 
-fn sessions_failure(done: &[Done]) -> Option<Failure> {
+fn sessions_failure(done: &[Done], none_started: bool) -> Option<Failure> {
     let why = done.iter().find_map(|done| done.error.clone())?;
-    Some(Failure::failed(if why.starts_with("no headless session could start") { "session.failedToStart" } else { "widgets.failed" }, format!("Nothing was pictured: {why}")))
+    Some(Failure::failed(if none_started { "session.failedToStart" } else { "widgets.failed" }, format!("Nothing was pictured: {why}")))
 }
 
 #[cfg(test)]

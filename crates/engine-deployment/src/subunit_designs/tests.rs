@@ -29,6 +29,12 @@ impl Fixture {
         self.put(at + cequipment_type::TOKEN, &token.to_le_bytes());
         self.0[at + cequipment_type::ACTIVE] = 1;
     }
+    fn adjuster(&mut self, at: usize, [attack, defence, movement]: [i64; 3]) {
+        self.word(at, definition::UNIT_ADJUSTER_VTABLE_RVA.0 as u64);
+        self.put(at + definition::UNIT_ADJUSTER_ATTACK, &attack.to_le_bytes());
+        self.put(at + definition::UNIT_ADJUSTER_DEFENCE, &defence.to_le_bytes());
+        self.put(at + definition::UNIT_ADJUSTER_MOVEMENT, &movement.to_le_bytes());
+    }
     fn definition(&mut self, at: usize, token: u32) {
         self.word(at, definition::VTABLE_RVA.0 as u64);
         self.put(at + definition::TOKEN, &token.to_le_bytes());
@@ -49,6 +55,11 @@ const ESSENTIALS: usize = 0x6500;
 const CATEGORIES: usize = 0x6600;
 const MULTS: usize = 0x6700;
 const MULT_STATS: usize = 0x6800;
+const NEED_GROUPS: usize = 0x6900;
+const NEEDS: usize = 0x6a00;
+const TERRAIN: usize = 0x6b00;
+
+const ADJUSTED: [[i64; 3]; 7] = [[-10_000, 0, 0], [0, 15_000, 0], [-20_000, 0, -5_000], [-30_000, -1, 0], [0, 0, -40_000], [5_000, 6_000, 7_000], [-8_000, 0, 1]];
 
 fn fixture() -> Fixture {
     let mut memory = Fixture(vec![0; 0x7000]);
@@ -92,6 +103,22 @@ fn fixture() -> Fixture {
     memory.0[MULTS + unit_bonuses::GRANT_ADD] = 1;
     memory.put(MULT_STATS, &0x3c_u32.to_le_bytes());
     memory.put(MULT_STATS + unit_bonuses::GRANT_STAT_AMOUNT, &4_000_i64.to_le_bytes());
+    memory.0[CLONE + definition::UNLOCKED] = 1;
+    memory.put(GLOBAL_DEFINITION + definition::DESIGN_COST_MODIFIER, &0x2a7_u32.to_le_bytes());
+    memory.put(CLONE + definition::DESIGN_COST_MODIFIER, &0x2a7_u32.to_le_bytes());
+    for (at, offset) in definition::DESIGNER_ADJUSTERS.into_iter().enumerate() {
+        memory.adjuster(CLONE + offset, ADJUSTED[at]);
+    }
+    memory.array(CLONE + definition::MOVEMENT_TERRAIN_ADJUSTERS, TERRAIN, 2);
+    memory.adjuster(TERRAIN, ADJUSTED[5]);
+    memory.adjuster(TERRAIN + definition::UNIT_ADJUSTER_STRIDE, ADJUSTED[6]);
+    memory.array(CLONE + definition::MODULE_NEEDS, NEED_GROUPS, 2);
+    memory.array(NEED_GROUPS, NEEDS, 2);
+    memory.array(NEED_GROUPS + definition::MODULE_NEED_GROUP_STRIDE, NEEDS + 2 * definition::MODULE_NEED_STRIDE, 1);
+    for (at, (token, amount)) in [(0x400_u32, 1_i32), (0x401, 2), (0x402, 1)].into_iter().enumerate() {
+        memory.put(NEEDS + at * definition::MODULE_NEED_STRIDE, &token.to_le_bytes());
+        memory.put(NEEDS + at * definition::MODULE_NEED_STRIDE + 4, &amount.to_le_bytes());
+    }
     memory
 }
 
@@ -103,6 +130,7 @@ struct Captured {
     tokens: Vec<u32>,
     grants: Vec<Grant>,
     grant_stats: Vec<Stat>,
+    module_needs: Vec<ModuleNeed>,
 }
 
 fn capture(memory: &Fixture) -> (Walk, Captured) {
@@ -118,6 +146,7 @@ fn capture(memory: &Fixture) -> (Walk, Captured) {
             &mut captured.tokens,
             &mut captured.grants,
             &mut captured.grant_stats,
+            &mut captured.module_needs,
         ),
     );
     (walk, captured)
@@ -145,10 +174,23 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
     assert_eq!(captured.grant_stats[grant.stats.start], Stat { selector: 0x3c, value_raw: 4_000 });
     let weight = LocalRequirement { archetype_token: 0x100, amount_raw: 300_000 };
     assert_eq!(captured.requirements[clone.weights.start..clone.weights.start + clone.weights.len], [weight, weight], "each needed and essential archetype's fill weight, in order");
+    assert_eq!((global.ordinal, global.unlocked, global.module_needs.len), (1, 0, 0), "a global definition is listed at its database index");
+    assert_eq!((clone.ordinal, clone.unlocked), (0, 1), "a clone is listed at its place in the country's own list, with its unlocked byte");
+    assert_eq!((global.cost_modifier, clone.cost_modifier), (0x2a7, 0x2a7), "every definition names the country modifier that scales its designer edit cost");
+    let needs = |captured: &Captured, row: Row| captured.module_needs[row.module_needs.start..row.module_needs.start + row.module_needs.len].to_vec();
+    let expected = vec![
+        ModuleNeed { group: 0, token: 0x400, amount: 1 },
+        ModuleNeed { group: 0, token: 0x401, amount: 2 },
+        ModuleNeed { group: 1, token: 0x402, amount: 1 },
+    ];
+    assert_eq!(needs(&captured, clone), expected, "every module need in group order, each with its group");
+    let adjusters = |captured: &Captured, row: Row| row.adjusters.map(|span| captured.values[span.start..span.start + span.len].to_vec());
+    assert_eq!(adjusters(&captured, clone), Some(ADJUSTED.concat()), "the night, fort, river, amphibious and snow adjusters, then each terrain's, as attack, defence and movement");
+    assert_eq!(global.adjusters, None, "a definition whose adjusters do not verify keeps every other fact and holds no adjusters");
     engine_sites::with_postern_1_20_2(|| {
         let mut expanded = fixture();
         let first = CLONE + definition::MAXIMUM_SPEED;
-        expanded.0.copy_within(first..CLONE + definition::DESIGN_SPAN, first + 8);
+        expanded.0.copy_within(first..CLONE + definition::DESIGNER_SPAN, first + 8);
         expanded.word(first, 333);
         expanded.word(INFANTRY_EQUIPMENT + cequipment_type::FILL_WEIGHT + 8, 333_000);
         expanded.put(MULT_STATS, &63_u32.to_le_bytes());
@@ -162,7 +204,16 @@ fn globals_then_every_clone_keep_the_whole_stat_block_and_designer_inputs() {
         assert_eq!(updated.requirements[row.weights.start].amount_raw, 333_000);
         assert_eq!(row.group, clone.group);
         assert_eq!(row.affects_speed, clone.affects_speed);
+        assert_eq!(row.unlocked, clone.unlocked);
+        assert_eq!(row.cost_modifier, clone.cost_modifier, "the edit cost key moves with the inserted stat");
+        assert_eq!(needs(&updated, row), expected);
+        assert_eq!(adjusters(&updated, row), Some(ADJUSTED.concat()), "the adjusters move with the inserted stat");
     });
+    let mut unreadable = fixture();
+    unreadable.array(CLONE + definition::MOVEMENT_TERRAIN_ADJUSTERS, 0x7000 - definition::UNIT_ADJUSTER_STRIDE, 2);
+    let (walk, captured) = capture(&unreadable);
+    assert_eq!((walk.outcome, captured.rows[1].adjusters), (Outcome::Rows { len: 2 }, None), "an unreadable terrain adjuster leaves the row's adjusters unrecorded");
+    assert_eq!(walk.written, walk.required, "and takes back the values it had counted");
 }
 
 #[test]
@@ -184,6 +235,7 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
         tokens: &full.tokens,
         grants: &full.grants,
         grant_stats: &full.grant_stats,
+        module_needs: &full.module_needs,
     };
     let held_country = HeldDesigns {
         rows: &full.rows[1..2],
@@ -192,6 +244,7 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
         tokens: &full.tokens,
         grants: &full.grants,
         grant_stats: &full.grant_stats,
+        module_needs: &full.module_needs,
     };
     let mut carried = Captured::default();
     let mut visited_read = None;
@@ -206,6 +259,7 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
             &mut carried.tokens,
             &mut carried.grants,
             &mut carried.grant_stats,
+            &mut carried.module_needs,
         ),
         Some(held_globals),
         |range| assert_eq!(range, 0..1),
@@ -220,4 +274,5 @@ fn walk_selected_carry_and_confirm_match_full_walk_bit_for_bit() {
     assert_eq!(&carried.tokens[..carried_walk.written.tokens], &full.tokens[..full_walk.written.tokens]);
     assert_eq!(&carried.grants[..carried_walk.written.grants], &full.grants[..full_walk.written.grants]);
     assert_eq!(&carried.grant_stats[..carried_walk.written.grant_stats], &full.grant_stats[..full_walk.written.grant_stats]);
+    assert_eq!(&carried.module_needs[..carried_walk.written.module_needs], &full.module_needs[..full_walk.written.module_needs]);
 }

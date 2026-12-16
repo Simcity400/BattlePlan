@@ -171,8 +171,7 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.counted(page.total, "Battle", "Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, COUNTRY.name, beside, page, str::to_owned, crate::mines_view::EVERY_COUNTRY);
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }
@@ -185,9 +184,9 @@ pub static NAVAL_BATTLES: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[COUNTRY],
+    options: &[views::log::SEARCH, COUNTRY],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -234,7 +233,7 @@ mod tests {
         let ic = Cell::Value(Value::known(Fixed::from_i64(350_000, FIXED5).unwrap()));
         let page = Page {
             hour: 10,
-            ask: Ask { offset: 0, limit: 10, filter: None },
+            ask: Ask { offset: 0, limit: 10, filter: None, sift: Default::default() },
             total: 1,
             bounded: false,
             gaps: Vec::new(),

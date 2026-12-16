@@ -57,7 +57,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("intelligence.raids", Shape::Total, Carry::None),
     ("intelligence.decryption", Shape::Points, Carry::None),
     ("intelligence.agency-upgrades", Shape::Points, Carry::None),
-    ("air.aces", Shape::Points, Carry::Local),
+    ("air.aces", Shape::Points, Carry::None),
     ("air.bombing", Shape::Total, Carry::None),
     ("naval.losses", Shape::Points, Carry::None),
     ("air.losses", Shape::Points, Carry::None),
@@ -169,7 +169,7 @@ impl Encode for Rest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attrs {
     columns: Vec<Column>,
-    missing: Option<Arc<str>>,
+    missing: Option<widget_data::missing::Missing>,
     population: Population,
 }
 

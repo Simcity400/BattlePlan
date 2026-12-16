@@ -105,7 +105,8 @@ fn export(event: ExportEvent) -> Act {
 
 pub use app_base::export_meta::{crumbs, file_name, job_of};
 
-pub use app_state::export::{clock, grouped, read_clock};
+pub use app_state::export::{clock, read_clock};
+pub use widget_core::format::grouped;
 
 pub fn refused_title(why: &str) -> &'static str {
     match why {
@@ -159,7 +160,7 @@ pub fn fraction(progress: &Progress) -> Option<f32> {
 
 pub fn chip_text(progress: &Progress) -> String {
     match progress.phase {
-        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}%", app_state::export::done_percent(progress.frame, progress.frames)),
+        Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}", widget_core::format::percent_text(app_state::export::done_percent(progress.frame, progress.frames))),
         _ => EXPORTING.to_owned(),
     }
 }
@@ -886,10 +887,10 @@ mod tests {
 
     #[test]
     fn figures_read_the_way_the_dialog_shows_them() {
-        assert_eq!(grouped(53_991), "53,991");
-        assert_eq!(grouped(64_784), "64,784");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000_000), "1,000,000");
+        assert_eq!(grouped(53_991_u32), "53,991");
+        assert_eq!(grouped(64_784_u32), "64,784");
+        assert_eq!(grouped(999_u32), "999");
+        assert_eq!(grouped(1_000_000_u32), "1,000,000");
         assert_eq!(clock(900.0), "15:00");
         assert_eq!(clock(61.4), "1:01");
         assert_eq!(read_clock("15:00"), Some(900.0));
@@ -1042,21 +1043,22 @@ mod tests {
     #[test]
     fn the_header_and_file_name_use_the_pages_label_never_its_id() {
         let pages = app_state::pages::Pages::new(crate::catalogue::build(), None);
-        let page = pages.document().pages.iter().find(|page| page.id.0 != page.label).expect("a built-in page whose id differs from its label");
+        let page = pages.document().pages.iter().find(|page| page.id.0 != pages.label(page)).expect("a built-in page whose id differs from its label");
+        let label = pages.label(page).to_owned();
         let extent = playback_clock::Extent { first: 0, last: 500 };
         let job = Job { recording: app_state::session::RecordingId("r".into()), branch: 0, extent, target: Target::Page(page.id.clone()), config: ExportConfig::new(extent), destination: None, framed: app_state::export::Framed::default() };
-        assert_eq!(crumbs(&pages, &job), vec![page.label.clone()]);
-        assert_eq!(file_name(&pages, &job), format!("{}.mp4", page.label));
+        assert_eq!(crumbs(&pages, &job), vec![label.clone()]);
+        assert_eq!(file_name(&pages, &job), format!("{label}.mp4"));
         let placement = page.layouts.iter().find(|layout| layout.id == page.current).and_then(|layout| layout.placements.first()).expect("a widget on the page");
         let widget = Job { target: Target::Widget(page.id.clone(), placement.id), ..job.clone() };
         let shown = crumbs(&pages, &widget);
         assert_eq!(shown.len(), 1, "{shown:?}: a widget's crumb goes from Export straight to its title");
         assert!(!shown.contains(&page.id.0), "{shown:?} names the raw id");
-        assert!(file_name(&pages, &widget).starts_with(&format!("{} - ", page.label)));
+        assert!(file_name(&pages, &widget).starts_with(&format!("{label} - ")));
         let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None };
         let drilled = Job { framed: app_state::export::Framed { drill: Some(drill), ..widget.framed.clone() }, ..widget };
         assert_eq!(crumbs(&pages, &drilled), vec!["Land Spending".to_owned()], "a drilled widget's export is named by its drilled title");
-        assert_eq!(file_name(&pages, &drilled), format!("{} - Land Spending.mp4", page.label));
+        assert_eq!(file_name(&pages, &drilled), format!("{label} - Land Spending.mp4"));
         assert_eq!(crumbs(&pages, &Job { target: Target::Map, ..job }), vec![crate::catalogue::MAP_TITLE.to_owned()]);
     }
 

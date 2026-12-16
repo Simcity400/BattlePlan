@@ -85,7 +85,6 @@ pub struct Part {
     pub key: String,
     pub who: Who,
     pub value: Value,
-    pub note: Option<String>,
     pub title: Option<String>,
     pub count: Option<Value>,
     pub qualify: Vec<String>,
@@ -95,16 +94,11 @@ pub struct Part {
 
 impl Part {
     pub fn new(key: impl Into<String>, who: Who, value: Value) -> Self {
-        Self { key: key.into(), who, value, note: None, title: None, count: None, qualify: Vec::new(), rest: false, children: Vec::new() }
+        Self { key: key.into(), who, value, title: None, count: None, qualify: Vec::new(), rest: false, children: Vec::new() }
     }
 
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
-        self
-    }
-
-    pub fn note(mut self, note: impl Into<String>) -> Self {
-        self.note = Some(note.into());
         self
     }
 
@@ -126,23 +120,20 @@ pub struct Parts {
     pub format: Format,
     pub whole: Value,
     pub whole_row: Option<usize>,
-    pub unsplit: Option<String>,
     pub parts: Vec<Part>,
     pub details: Vec<(Option<String>, Detail)>,
-    pub since: Option<(String, String)>,
     pub count_label: Option<(&'static str, Option<&'static str>)>,
     pub empty: Option<String>,
-    pub why: Option<String>,
     pub holds: Vec<widget_data::OptionHold>,
 }
 
 impl Parts {
     pub fn new(format: Format, whole: Value) -> Self {
-        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None, why: None, holds: Vec::new() }
+        Self { format, whole, whole_row: None, parts: Vec::new(), details: Vec::new(), count_label: None, empty: None, holds: Vec::new() }
     }
 
     pub fn unrecorded(format: Format, why: &str) -> Self {
-        Self { unsplit: Some(why.to_owned()), ..Self::new(format, Value::NotRecorded(reason(why))) }
+        Self::new(format, Value::NotRecorded(reason(why)))
     }
 
     pub fn walk_mut(&mut self, mut f: impl FnMut(&mut Part, usize)) {
@@ -154,7 +145,6 @@ impl Parts {
 
 const NO_WHOLE: &str = "The recording holds no whole for this country at this hour.";
 const NOT_PARTS: &str = "The dataset is not a parts table";
-pub const PARTS_NOT_RECORDED: &str = "Parts Not Recorded";
 pub const NOTHING: &str = "Nothing Yet";
 
 fn text(t: &Table, row: usize, column: usize) -> Option<&str> {
@@ -171,17 +161,12 @@ fn tag_of(owner: &str) -> &str {
 struct Columns {
     name: usize,
     value: usize,
-    composition: usize,
     paint: Option<usize>,
     art: Option<usize>,
 }
 
 fn value_of(t: &Table, cols: &Columns, row: usize, fallback: &str) -> Value {
     t.cell(row, cols.value).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
-}
-
-fn why_of(t: &Table, cols: &Columns, row: usize) -> Option<String> {
-    text(t, row, cols.composition).filter(|w| !w.is_empty()).map(str::to_owned)
 }
 
 fn who_of(t: &Table, cols: &Columns, row: usize, fallback: &str) -> Who {
@@ -210,18 +195,40 @@ fn collect(t: &Table, cols: &Columns, fallback: &str, by_parent: &HashMap<String
         }
         let path = format!("{parent_path}/{key}");
         let children = collect(t, cols, fallback, by_parent, visited, &path);
-        let mut part = Part::new(key, who_of(t, cols, row, fallback), value_of(t, cols, row, fallback)).children(children);
-        part.note = why_of(t, cols, row);
+        let part = Part::new(key, who_of(t, cols, row, fallback), value_of(t, cols, row, fallback)).children(children);
         out.push(part);
     }
     out
 }
 
+pub fn since<'a>(end: &'a State, start: Option<&State>) -> std::borrow::Cow<'a, State> {
+    let Some(start) = start.filter(|start| start.missing.is_none()) else { return std::borrow::Cow::Borrowed(end) };
+    let (Some(at), Some(from)) = (end.table.column(VALUE), start.table.column(VALUE)) else { return std::borrow::Cow::Borrowed(end) };
+    let part = end.table.column(PART.key);
+    let mut out = Table::new(end.table.columns().to_vec());
+    for (row, held) in end.table.rows().iter().enumerate() {
+        let mut cells = held.cells.clone();
+        let spent = match (start.table.position(&held.key).and_then(|s| start.table.cell(s, from).value()), end.table.cell(row, at).value()) {
+            (Some(was), Some(now)) => now.difference(was).ok(),
+            _ => None,
+        };
+        if let Some(spent) = spent {
+            let whole = part.is_none_or(|c| text(&end.table, row, c).is_none());
+            if spent.exact().is_some_and(|v| v == widget_data::Fixed::ZERO) && !whole {
+                continue;
+            }
+            cells.make_mut()[at] = Cell::Value(spent);
+        }
+        let _ = out.push(held.key.clone(), cells);
+    }
+    std::borrow::Cow::Owned(State { table: out, missing: end.missing.clone(), population: end.population.clone() })
+}
+
 pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crate::Blocked> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
-    let (owner, part, parent, name, value, composition) = (column(OWNER.key).map_err(crate::not_recorded)?, column(PART.key).map_err(crate::not_recorded)?, column(PARENT.key).map_err(crate::not_recorded)?, column(NAME.key).map_err(crate::not_recorded)?, column(VALUE).map_err(crate::not_recorded)?, column(dataset::COMPOSITION.key).map_err(crate::not_recorded)?);
-    let cols = Columns { name, value, composition, paint: t.column(PAINT.key), art: t.column(ART.key) };
+    let (owner, part, parent, name, value) = (column(OWNER.key).map_err(crate::not_recorded)?, column(PART.key).map_err(crate::not_recorded)?, column(PARENT.key).map_err(crate::not_recorded)?, column(NAME.key).map_err(crate::not_recorded)?, column(VALUE).map_err(crate::not_recorded)?);
+    let cols = Columns { name, value, paint: t.column(PAINT.key), art: t.column(ART.key) };
     let (rows, whole_missing, fallback): (Vec<usize>, &str, &str) = match look.scope {
         Scope::Country { none, .. } => {
             let tag = options.country(COUNTRY.name).ok_or_else(crate::common::choose_country)?;
@@ -244,7 +251,6 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crat
     let format = t.columns().get(cols.value).map_or(Format::Integer, |c| c.format.clone());
     let whole_row = rows.iter().copied().find(|&i| text(t, i, part).is_none());
     let whole = whole_row.map_or_else(|| Value::NotRecorded(reason(whole_missing)), |i| value_of(t, &cols, i, fallback));
-    let unsplit = whole_row.and_then(|i| why_of(t, &cols, i));
     let mut tops: Vec<(usize, &str)> = Vec::new();
     let mut by_parent: HashMap<String, Vec<(usize, &str)>> = HashMap::new();
     for &i in &rows {
@@ -262,11 +268,10 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crat
             continue;
         }
         let children = collect(t, &cols, fallback, &by_parent, &mut visited, key);
-        let mut part = Part::new(key, who_of(t, &cols, row, fallback), value_of(t, &cols, row, fallback)).children(children);
-        part.note = why_of(t, &cols, row);
+        let part = Part::new(key, who_of(t, &cols, row, fallback), value_of(t, &cols, row, fallback)).children(children);
         parts.push(part);
     }
-    Ok(Parts { whole_row, unsplit, parts, ..Parts::new(format, whole) })
+    Ok(Parts { whole_row, parts, ..Parts::new(format, whole) })
 }
 
 fn part_tag(key: &str) -> Option<&str> {
@@ -291,9 +296,6 @@ fn emit(b: &mut BreakdownBuilder, parent: Option<&str>, mut part: Part, colours:
     };
     if let Some(tag) = tag {
         row = row.country(tag);
-    }
-    if let Some(note) = part.note.as_deref() {
-        row = row.note(note);
     }
     if let Some(title) = part.title.as_deref() {
         row = row.title(title);
@@ -332,37 +334,19 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
             b.per_unit(per);
         }
     }
-    if let Some((date, why)) = &parts.since {
-        b.since(date, why);
-    }
-    match (&parts.empty, &parts.why) {
-        (Some(e), Some(why)) => {
-            b.empty_because(e, why);
-        }
-        (Some(e), None) => {
-            b.empty(e);
-        }
-        _ => {}
+    if let Some(e) = &parts.empty {
+        b.empty(e);
     }
     let zero = parts.whole.is_nothing();
     if zero && parts.parts.is_empty() && parts.empty.is_none() {
-        let said = widget_data::body::nothing(look.nothing, [&parts.whole]);
-        let said = match (&parts.why, said.why()) {
-            (Some(why), None) => widget_data::body::Empty::because(said.label(), why),
-            _ => said,
-        };
-        b.empty_state(said);
+        b.empty_state(widget_data::body::nothing(look.nothing, [&parts.whole]));
     }
-    let unsplit = parts.unsplit.filter(|_| parts.parts.is_empty() && parts.whole.measured().is_some() && !zero);
     b.whole(parts.whole);
     for (under, d) in parts.details {
         b.detail(under.as_deref(), d);
     }
     for hold in parts.holds {
         b.hold(hold);
-    }
-    if let Some(why) = unsplit {
-        b.part("~unsplit", Who::plain(PARTS_NOT_RECORDED), Value::NotRecorded(reason(&why)));
     }
     for top in parts.parts {
         emit(&mut b, None, top, options.country_colours());

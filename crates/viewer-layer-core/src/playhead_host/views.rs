@@ -645,8 +645,7 @@ pub fn over(mask: u64, columns: usize) -> u64 {
 
 
 fn make_threads() -> usize {
-    std::thread::available_parallelism()
-        .map_or(4, |n| n.get().clamp(4, 8))
+    (job_priority::usable_processors() / 2).clamp(1, 8)
 }
 
 const MAKE_THREAD: &str = "map views: making";
@@ -2225,6 +2224,7 @@ fn make_next(shared: &Shared, order: &mut Vec<(u128, u32)>) -> bool {
 }
 
 fn make_views(shared: &Shared) {
+    viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Worker);
     let mut order: Vec<(u128, u32)> = Vec::new();
     loop {
         while make_next(shared, &mut order) {}

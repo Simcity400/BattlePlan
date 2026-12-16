@@ -88,6 +88,9 @@ pub trait Model: Sized {
 
     fn admits(&self, delta: &Self::Delta) -> Result<(), Refusal>;
 
+    fn summary(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

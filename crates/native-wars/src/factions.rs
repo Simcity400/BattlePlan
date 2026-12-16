@@ -48,8 +48,7 @@ pub fn text(key: &str) -> Cell {
 pub fn unplaced(count: usize) -> Population {
     let refused = match count {
         0 => None,
-        1 => Some(reason("1 faction member is not shown: the recording gives no country link or holder for it at this hour")),
-        n => Some(reason(&format!("{n} faction members are not shown: the recording gives no country link or holder for them at this hour"))),
+        n => Some(reason(&format!("{} not shown: the recording gives no country link or holder for {} at this hour", widget_data::format::counted(n, "faction member is", "faction members are"), widget_data::format::plural(n, "it", "them")))),
     };
     Population { refused, unplaced: 0, breakdown: None }
 }
@@ -113,10 +112,11 @@ impl Factions {
         name
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -261,7 +261,7 @@ pub fn labels(members: &State) -> Arc<State> {
     let t = &members.table;
     let mut out = Table::new(vec![Column::new(NAME.key, NAME.label)]);
     if let Some(why) = &members.missing {
-        return Arc::new(State::with_missing(out, Arc::clone(why)));
+        return Arc::new(State::with_missing(out, why.clone()));
     }
     let (faction, name) = (t.column(FACTION.key), t.column(FACTION_NAME.key));
     let mut seen: BTreeMap<String, Cell> = BTreeMap::new();

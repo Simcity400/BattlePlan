@@ -7,6 +7,7 @@ use views::common::COUNTRY;
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Side, Slice, Stepping, View};
 use widget_models::card::{ArtShape, CardBuilder, CardModel, HeroLook, ItemLook, named};
 use widget_data::date::format_day;
+use widget_data::format::grouped_signed;
 use widget_data::model::{Cell, Darkness, Paint, RowKey, Valid};
 use widget_data::value::Reason;
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Tone, Value};
@@ -206,22 +207,10 @@ fn country_name(labels: Option<&State>, tag: &str) -> Option<String> {
     t.cell(row, t.column(NAME.key)?).text().and_then(TextValue::text).map(|name| name.as_str().to_owned())
 }
 
-fn grouped(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (k, ch) in digits.chars().enumerate() {
-        if k > 0 && (digits.len() - k) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    if n < 0 { format!("{}{out}", widget_data::format::MINUS) } else { out }
-}
-
 fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&COMMANDER_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -234,7 +223,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (at(ATTACK.key).map_err(views::not_recorded)?, at(DEFENSE.key).map_err(views::not_recorded)?, at(THIRD.key).map_err(views::not_recorded)?, at(FOURTH.key).map_err(views::not_recorded)?, at(EXPERIENCE.key).map_err(views::not_recorded)?, at(REQUIRED.key).map_err(views::not_recorded)?, at(FOUGHT.key).map_err(views::not_recorded)?, at(WON.key).map_err(views::not_recorded)?, at(LOST.key).map_err(views::not_recorded)?);
     let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key).map_err(views::not_recorded)?, at(DATE_HOUR.key).map_err(views::not_recorded)?, at(TRAITS_STATUS.key).map_err(views::not_recorded)?, at(TRAINING_STATUS.key).map_err(views::not_recorded)?);
     let Some(row) = t.position(&RowKey::from(picked.key.as_str())) else {
-        return Err(views::choices::not_here(&COMMANDER_OPTION, NOT_SERVING));
+        return Err(views::choices::not_here(&COMMANDER_OPTION));
     };
     let (leaders, trait_table, skill_table, labels) = (read(beside, &LEADERS), read(beside, &TRAIT_VALUES), read(beside, &SKILL_VALUES), read(beside, views::series::LABELS.dataset));
     let category = t.column(CATEGORY.key).and_then(|c| whole_i64(t.cell(row, c)));
@@ -257,7 +246,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (None, _) => rank,
     };
     let battles = match (whole_i64(t.cell(row, fought_c)), whole_i64(t.cell(row, won_c)), whole_i64(t.cell(row, lost_c))) {
-        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped(f), grouped(w), grouped(l), j = widget_models::card::SUB_JOIN)),
+        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped_signed(f), grouped_signed(w), grouped_signed(l), j = widget_models::card::SUB_JOIN)),
         _ => TextValue::NotRecorded(cell_value(t.cell(row, fought_c), "Battle counts were not recorded").reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"))),
     };
     let xp = xp_whole_value(&cell_value(t.cell(row, xp_c), "Commander experience was not recorded"));
@@ -278,8 +267,8 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     }
 
     let experience_text = match (xp.measured().and_then(|f| i64::try_from(f.trunc()).ok()), req.measured().and_then(|f| i64::try_from(f.trunc()).ok())) {
-        (Some(x), Some(r)) => known_text(&format!("{} / {}", grouped(x), grouped(r))),
-        (Some(x), None) => known_text(&grouped(x)),
+        (Some(x), Some(r)) => known_text(&format!("{} / {}", grouped_signed(x), grouped_signed(r))),
+        (Some(x), None) => known_text(&grouped_signed(x)),
         _ => TextValue::NotRecorded(xp.reason().cloned().unwrap_or_else(|| reason("Commander experience was not recorded"))),
     };
     {
@@ -482,7 +471,7 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
     let standing = [rank, skill].into_iter().flatten().collect::<Vec<_>>().join(" \u{00b7} ");
     let battles = match (number(FOUGHT.key), number(WON.key), number(LOST.key)) {
         (Some(f), Some(w), Some(l)) => {
-            let rate = decided_share(w, l).map_or_else(|| "no results".to_owned(), |pct| format!("{pct}%"));
+            let rate = decided_share(w, l).map_or_else(|| "no results".to_owned(), widget_data::format::percent_text);
             Some(known_text(&format!("{f} fought \u{00b7} {w} won \u{00b7} {l} lost \u{00b7} {} {UNRESOLVED} \u{00b7} {rate}", (f - w - l).max(0))))
         }
         _ => at(FOUGHT.key).and_then(Cell::value).and_then(Value::reason).map(|why| TextValue::NotRecorded(why.clone())),
@@ -493,7 +482,7 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
             .filter(|&r| known_str(t.cell(r, parent)) == Some(key) && known_str(t.cell(r, kind)) == Some(ROW_TRAINING))
             .map(|r| {
                 let progress = match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
-                    (Some(x), Some(q)) if q > 0 => known_text(&format!("{}%", ((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64)),
+                    (Some(x), Some(q)) if q > 0 => known_text(&widget_data::format::percent_text(((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64)),
                     _ => TextValue::NotRecorded(dataset::rows::reason("Training experience was not recorded")),
                 };
                 (cell_text(t.cell(r, name), UNNAMED_TRAIT), progress)
@@ -525,7 +514,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     }
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&COMMANDER_OPTION, &why)),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&COMMANDER_OPTION)),
     };
     let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key)).map_err(views::not_recorded)?;
     let first = slice.window.first;
@@ -600,7 +589,8 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     if !career.training.is_empty() {
         let _ = b.group(TRAINING_LANE, known_text("Training")).opens(false);
         for (at, (name, progress)) in career.training.iter().enumerate() {
-            let _ = b.lane(&training_key(at), name.clone()).note(progress.clone()).within(TRAINING_LANE);
+            let _ = progress;
+            let _ = b.lane(&training_key(at), name.clone()).within(TRAINING_LANE);
         }
     }
     if entries.is_empty() {
@@ -663,8 +653,8 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
             && model.lanes.cell(pos, L::Icon.at()) == &portrait.map_or(Cell::Empty, Cell::Art)
             && model.lanes.cell(pos, L::Sub.at()) == &sub.map_or(Cell::Empty, Cell::Text)
             && model.lanes.cell(pos, L::Outcome.at()) == &career.battles.map_or(Cell::Empty, Cell::Text)
-    }) && career.training.iter().enumerate().all(|(at, (name, progress))| {
-        model.lanes.position(&RowKey::from(training_key(at).as_str())).is_some_and(|pos| model.lanes.cell(pos, L::Name.at()) == &Cell::Text(name.clone()) && model.lanes.cell(pos, L::Note.at()) == &Cell::Text(progress.clone()))
+    }) && career.training.iter().enumerate().all(|(at, (name, _))| {
+        model.lanes.position(&RowKey::from(training_key(at).as_str())).is_some_and(|pos| model.lanes.cell(pos, L::Name.at()) == &Cell::Text(name.clone()))
     }) && model.lanes.position(&RowKey::from(training_key(career.training.len()).as_str())).is_none();
     let has_open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
     let quiet = same_heading

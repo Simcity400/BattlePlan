@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset_fixtures::{states};
@@ -193,7 +193,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert_eq!(cell(t5, "QRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Southvale").unwrap())));
 
     assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing damage is")));
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(6));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(6));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
         Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().starts_with(&in_part)
@@ -260,7 +260,7 @@ fn bombing_after_a_load_at_the_parents_last_hour_says_it_may_miss_what_was_done_
 }
 
 #[test]
-fn bombing_handed_the_parents_reading_of_the_load_hour_counts_it_and_may_miss_only_the_pause() {
+fn bombing_handed_the_parents_reading_of_the_load_hour_counts_it_and_misses_nothing() {
     let recorded = dataset::testing::recording_runs(&[(0, 3), (2, 3)], |synthetic, run, ordinal| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID), holder("MNN", 1, 1, MNN_ID)]);
@@ -297,11 +297,10 @@ fn bombing_handed_the_parents_reading_of_the_load_hour_counts_it_and_may_miss_on
     next.import(&records).expect("the new run's fold takes the hand-over");
     next.joined(dataset::fold::Seam { last: 2, first: 2, handed: 2 });
     fed(&mut next, 1, 2..=4);
-    let paused = format!("Anything done while the game was paused at the load on {} was not recorded", format_day(2));
     assert_eq!(
         cell(next.shown(), "KRR#0", parts::VALUE),
-        &Cell::Value(Value::partial(Fixed::new(30_000_000, 7).unwrap(), dataset::rows::reason(&paused), Bound::AtLeast)),
-        "handed the parent's reading of the hour of the load, the run counts its damage, and the bound names only the pause"
+        &Cell::Value(Value::known(Fixed::new(30_000_000, 7).unwrap())),
+        "handed the parent's reading of the hour of the load, the run counts its damage; the game runs no hour while paused at the load, so nothing is missed there"
     );
 }
 
@@ -319,6 +318,60 @@ fn two_building_ids_spelled_alike_are_one_building_row() {
     assert_eq!(airstrips, 1, "the two ids are one building row");
     let grown = measured(t5, "QRR#0/building:zq_airstrip").checked_sub(measured(&taken[&4], "KRR#0/building:zq_airstrip")).unwrap();
     assert_eq!(grown, Fixed::new(5_000_000, 7).unwrap(), "both ids' damage sums on the one row");
+}
+
+#[test]
+fn a_building_spelled_in_one_countrys_bombing_keys_every_countrys_row_for_it_whatever_else_the_hour_shows_again() {
+    let recorded = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"PQQ".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID), holder("MNN", 1, 1, MNN_ID), holder("PQQ", 2, 2, PQQ_ID)]);
+        snapshot(
+            synthetic,
+            TableId::CountryLinks,
+            &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }, CountryLinkRow { id: PQQ_ID, canonical_slot: 2 }],
+        );
+        let mut tokens = vec![LexicalTokenRow { token: 9, literal: b"zq_airstrip".to_vec() }];
+        match hour {
+            0 => {}
+            1 => tokens.push(LexicalTokenRow { token: 11, literal: b"zq_bunker".to_vec() }),
+            _ => tokens.push(LexicalTokenRow { token: 11, literal: b"zq_vault".to_vec() }),
+        }
+        snapshot(synthetic, TableId::LexicalTokens, &tokens);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 42, custom_name: b"Northvale".to_vec(), ..Default::default() }]);
+        let rows = match hour {
+            0 => vec![event(1, 0, Some(MNN_ID), KRR_ID, 42, 11, BuildingBombingDamageCause::AirMission, 5_000_000)],
+            1 => vec![event(2, 1, Some(MNN_ID), PQQ_ID, 42, 11, BuildingBombingDamageCause::AirMission, 2_000_000)],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
+    });
+    let mut campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&bombing::DATASET);
+    let instance = BOMBING.instance(BOMBING.defaults());
+    let keys = |state: &State| state.table.rows().iter().map(|row| row.key.as_str().to_owned()).collect::<BTreeSet<String>>();
+
+    let plain = states(&campaign, reg, &instance);
+    let first = keys(&plain[&0]);
+    assert!(first.contains("KRR#0/building:11"), "a building the lexical tokens do not spell yet is keyed by its id: {first:?}");
+    let learned = keys(&plain[&1]);
+    assert!(
+        learned.contains("KRR#0/building:zq_bunker") && learned.contains("KRR#0/building:zq_bunker/state:42") && !learned.contains("KRR#0/building:11"),
+        "spelled in the hour PQQ's bombing first names it, the building is keyed by its spelling for KRR, bombed before, too: {learned:?}"
+    );
+    assert!(learned.contains("PQQ#2/building:zq_bunker"), "{learned:?}");
+    let respelled = keys(&plain[&2]);
+    assert!(
+        respelled.contains("KRR#0/building:zq_vault") && respelled.contains("PQQ#2/building:zq_vault") && !respelled.iter().any(|key| key.contains("zq_bunker")),
+        "spelled anew with no bombing in the hour, the building is keyed by its new spelling for every country: {respelled:?}"
+    );
+
+    let mut identities = (*campaign.facts.identities).clone();
+    identities.push("MNN", 1, Identity { name: TextValue::Known(Text::new("Mennish Union").unwrap()), paint: Paint::Series(1), art: None });
+    campaign.facts.identities = Arc::new(identities);
+    let renamed = states(&campaign, reg, &instance);
+    for hour in 0..=2 {
+        assert_eq!(keys(&renamed[&hour]), keys(&plain[&hour]), "at hour {hour}, a part's key does not depend on whether a country's rename had the fold show every row again");
+    }
 }
 
 #[test]

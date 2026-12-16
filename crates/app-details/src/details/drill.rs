@@ -50,7 +50,7 @@ fn known(value: &Value) -> Option<Fixed> {
 pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
     let side = match state {
         Ok(state) => Side::Read(state),
-        Err(why_not) => Side::Without(Arc::from(why_not)),
+        Err(why_not) => Side::Without(why_not.into()),
     };
     let read = views::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
     Labels::of(&Beside::new(std::slice::from_ref(&read), std::slice::from_ref(&side)))
@@ -86,5 +86,5 @@ pub(super) fn int_at(table: &Table, row: usize, key: &str) -> Option<i64> {
 }
 
 pub(super) fn country_name(labels: &Labels, slot: u32) -> String {
-    label_text(Some(&labels.who(u64::from(slot)).0), crate::missing::DASH)
+    label_text(Some(&labels.who(u64::from(slot)).0), crate::missing::BLANK_VALUE)
 }

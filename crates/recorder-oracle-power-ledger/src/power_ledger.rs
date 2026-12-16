@@ -422,7 +422,7 @@ mod tests {
                 countries.push(CountryRow { id: 103, canonical_slot: 8, tag: b"FRA".to_vec(), border_land_doctrine_level: Recorded::Value(None), ..Default::default() });
                 links.push(CountryLinkRow { id: 103, canonical_slot: 8 });
             }
-            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec() }]));
+            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec(), start: Default::default() }]));
             tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![ClockRow { hour, seed: 7, ..Default::default() }]));
             tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(countries));
             tables[TableId::CountryLinks.index()] = TableView::Complete(TableRows::CountryLinks(links));
@@ -524,7 +524,7 @@ mod tests {
         let mut encoder = FrameEncoder::new();
         for hour in 0..=last {
             let mut tables: [TableView; TABLE_COUNT] = std::array::from_fn(|_| TableView::Unavailable { reason: "outside oracle fixture".into() });
-            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec() }]));
+            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec(), start: Default::default() }]));
             tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![ClockRow { hour, seed: 7, ..Default::default() }]));
             fill(hour, &mut tables);
             let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
@@ -627,7 +627,7 @@ mod tests {
         let mut encoder = FrameEncoder::new();
         for hour in 0..=48 {
             let mut tables: [TableView; TABLE_COUNT] = std::array::from_fn(|_| TableView::Unavailable { reason: "outside oracle fixture".into() });
-            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec() }]));
+            tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: b"campaign".to_vec(), start: Default::default() }]));
             tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![ClockRow { hour, seed: 7, ..Default::default() }]));
             tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(vec![CountryRow { id: 101, canonical_slot: 7, tag: b"GER".to_vec(), border_land_doctrine_level: Recorded::Value(None), ..Default::default() }]));
             tables[TableId::CountryLinks.index()] = TableView::Complete(TableRows::CountryLinks(vec![CountryLinkRow { id: 101, canonical_slot: 7 }]));

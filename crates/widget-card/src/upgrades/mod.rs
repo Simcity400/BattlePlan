@@ -95,7 +95,7 @@ impl Family for Upgrades {
     }
 
     fn resting(model: &UpgradesModel, layout: &UpgradesLayout, _: &UpgradesState) -> Option<UpgradesTarget> {
-        [UpgradesTarget::Lead, UpgradesTarget::Latest].into_iter().find(|target| tooltip(model, layout, target).is_some())
+        [UpgradesTarget::Lead, UpgradesTarget::Latest].into_iter().find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -130,7 +130,7 @@ fn date(value: &Value) -> TipValue {
     };
     let day = widget_core::date::format_day(hour);
     match value {
-        Value::Partial { reason, .. } => TipValue::Partial { figure: format!("By {day}"), reason: reason.clone() },
+        Value::Partial { .. } => TipValue::Figure(day),
         _ => TipValue::Figure(day),
     }
 }
@@ -138,7 +138,7 @@ fn date(value: &Value) -> TipValue {
 fn level_rows(upgrade: &Upgrade) -> Vec<TipRow> {
     let levels = match &upgrade.held {
         Held::Levels(levels) => levels,
-        Held::NotRecorded(why) => return vec![TipRow::new(LEVEL, TipValue::NotRecorded(why.clone()))],
+        Held::NotRecorded(_) => return vec![TipRow::new(LEVEL, TipValue::NotRecorded)],
     };
     if upgrade.levels <= 1 {
         return match levels.first() {
@@ -190,9 +190,6 @@ fn upgrade_tip(model: &UpgradesModel, branch: &Branch, upgrade: &Upgrade, anchor
     if created {
         rows.extend(work_rows(upgrade));
     }
-    if let Some(why) = &model.tree.0.lead.work {
-        rows.push(TipRow { divider: !rows.is_empty(), ..TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())) });
-    }
     Tooltip::new(words(&upgrade.name), Some(model.hour), rows, anchor).art(upgrade.art.clone()).sub(Some(sub(branch, upgrade, created))).shown_at(model.hour)
 }
 
@@ -201,30 +198,28 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
     let lead = &tree.lead;
     match target {
         UpgradesTarget::Lead => {
-            let mut rows: Vec<TipRow> = lead.status.iter().map(|s| TipRow::new("Agency", TipValue::of(&marks::text_of(s)))).collect();
+            let mut rows: Vec<TipRow> = lead.status.iter().map(|s| TipRow::new("Agency", TipValue::of(&marks::text_of(s))).about(widget_core::tooltip::Of::field(marks::FACT_STATUS))).collect();
             for f in &lead.figures {
                 let printed = marks::printed(&f.value, &f.format);
                 let value = match f.of.as_ref().map(|of| marks::printed(of, &f.format)) {
                     Some(of) if !printed.look.is_missing() && !of.look.is_missing() => TipValue::Figure(format!("{} / {}", printed.drawn, of.drawn)),
                     _ => TipValue::of(&printed),
                 };
-                rows.push(TipRow::new(f.label.to_string(), value));
+                rows.push(TipRow::new(f.label.to_string(), value).about(widget_core::tooltip::Of::field(marks::FACT_FIGURE).part(f.label.to_string())));
             }
             if let Ok(branches) = &tree.branches {
                 let (held, of) = marks::all_totals(branches);
                 let held = marks::count(&held);
-                rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }));
+                rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }).about(widget_core::tooltip::Of::field(marks::FACT_UPGRADES)));
             }
-            if let Some(why) = &lead.work {
-                rows.push(TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())));
-            }
-            Some(Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour))
+            let tip = Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour);
+            Some(tip.beyond(&l.lead_text.said))
         }
         UpgradesTarget::Latest => {
             let at = l.latest?;
             let branch = tree.branches.as_ref().ok()?.get(at.branch)?;
             let upgrade = branch.upgrades.get(at.upgrade)?;
-            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)))
+            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)).beyond(&l.lead_text.said))
         }
         UpgradesTarget::Branch(key) => {
             let branches = tree.branches.as_ref().ok()?;

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use widget_data::format::{RationalOptions, format_rational_nearest};
+use widget_data::format::format_ratio_padded;
 use widget_data::value::{Direction, Reason};
 use widget_data::Value;
 
@@ -8,7 +8,6 @@ pub const RATIO: &str = "Ratio";
 pub const UNDIVIDED: &str = "The left figure is zero, so there is nothing to divide by.";
 pub const TOO_LARGE: &str = "The figures are too large to divide.";
 const DIVIDED_BY: &str = "\u{f7}";
-const PLACES_UP_TO: i128 = 1_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ratio {
@@ -54,14 +53,6 @@ pub fn named(left: &str, right: &str) -> String {
     format!("{right} {DIVIDED_BY} {left}")
 }
 
-fn padded(text: &str, decimals: u8) -> String {
-    let held = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-    match usize::from(decimals).saturating_sub(held) {
-        0 => text.to_owned(),
-        more => format!("{text}{}{}", if held == 0 { "." } else { "" }, "0".repeat(more)),
-    }
-}
-
 impl Ratio {
     pub fn of(left: &Value, right: &Value) -> Ratio {
         if left.is_below_zero() {
@@ -85,15 +76,10 @@ impl Ratio {
     }
 
     pub fn text(&self, decimals: u8) -> String {
-        let options = RationalOptions { max_decimals: decimals, ..RationalOptions::default() };
         match (self, self.figure()) {
-            (_, Some(ratio)) => match format_rational_nearest(ratio.numerator(), ratio.denominator(), options) {
-                Ok(text) if !text.starts_with('<') && ratio.numerator() < ratio.denominator().saturating_mul(PLACES_UP_TO) => padded(&text, decimals),
-                Ok(text) => text,
-                Err(_) => widget_data::missing::DASH.to_owned(),
-            },
-            (Ratio::Undivided, None) => widget_data::format::NOT_APPLICABLE_LABEL.to_owned(),
-            (_, None) => widget_data::missing::DASH.to_owned(),
+            (_, Some(ratio)) => format_ratio_padded(ratio.numerator(), ratio.denominator(), decimals).unwrap_or_else(|_| widget_data::missing::BLANK_VALUE.to_owned()),
+            (Ratio::Undivided, None) => widget_data::missing::BLANK_VALUE.to_owned(),
+            (_, None) => widget_data::missing::BLANK_VALUE.to_owned(),
         }
     }
 

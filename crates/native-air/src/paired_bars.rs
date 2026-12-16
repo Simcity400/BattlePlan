@@ -11,6 +11,7 @@ use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::body::{Empty, NOTHING_RANKED};
 use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
+use widget_models::bars::model::incomplete;
 
 const NOT_A_VALUE: &str = "This figure was not recorded";
 const NO_NAME: &str = "This recording does not hold this name";
@@ -38,14 +39,6 @@ enum Pick {
 struct Chosen {
     picks: Vec<Pick>,
     followed: Option<RowKey>,
-}
-
-fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 {
-        format!("The ranking is incomplete: 1 contender is {why}.")
-    } else {
-        format!("The ranking is incomplete: {n} contenders are {why}.")
-    }
 }
 
 fn holders(table: &Table, key: &RowKey, qualified: &mut Option<HashMap<Arc<str>, Vec<usize>>>) -> Vec<usize> {
@@ -169,19 +162,8 @@ fn order(options: &Options, table: &Table, cols @ [rank_col, _]: [usize; 2], nam
     if top.is_some() && !ranks_zero(Direction::Descending, picks.iter().map(|p| measure_of(table, rank_col, &fallback, p))) {
         empty = keep_places(&mut picks, NOTHING_RANKED, |p| followed.as_ref() == Some(key_of(table, p)), |p| Place::of(sides(table, cols, &fallback, p)));
     }
-    let Some(top) = top.map(|t| t as usize).filter(|&t| t > 0 && t < picks.len()) else {
-        picks.sort_by(cmp);
-        return (picks, empty);
-    };
-    let followed = followed.and_then(|f| picks.iter().find(|p| *key_of(table, p) == f).cloned());
-    picks.select_nth_unstable_by(top - 1, cmp);
-    let (head, _) = picks.split_at_mut(top);
-    head.sort_by(cmp);
-    picks.truncate(top);
-    if let Some(f) = followed.filter(|f| !picks.iter().any(|p| key_of(table, p) == key_of(table, f))) {
-        picks.push(f);
-    }
-    (picks, None)
+    picks.sort_by(cmp);
+    (picks, empty)
 }
 
 fn unread(table: &Table, col: usize, picks: &[Pick]) -> usize {
@@ -268,12 +250,12 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
     if let Some(label) = rank_label {
         let foot = match options.count(TOP.name).filter(|_| options.countries(COUNTRIES.name).is_empty()) {
             Some(n) => {
-                builder.counted_of(n, n);
+                builder.top(n);
                 widget_models::bars::top_by(n, label)
             }
             None => widget_models::bars::chosen_by(label),
         };
-        builder.foot(&format!("{foot} \u{b7} {}", spec.unit));
+        builder.foot([foot, widget_data::frame::Phrase::said(spec.unit)]);
     }
     builder.unit(spec.unit);
     if let Some(why) = &unranked {

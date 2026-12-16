@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::rows::count;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_intelligence::coverage::{self, COVERAGE};
 use native_intelligence::coverage_view;
@@ -179,7 +179,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         assert!(matches!(side(key, "trailing"), Some(Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == "No Agency"), "{key} has no agency to count operatives for");
     }
     let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
-    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
+    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), (String::new(), 1), "a country with no agency has no operatives to count: its row is blank, never a word or that its operatives were not recorded");
     assert_eq!(said("KRR#0").speech(), "Active 3 of 5", "a spy still counts its active operatives");
     assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Active"), "the margin counts every active operative, home and abroad, so it is never read as the cells' sum");
     assert_eq!(model.spec.0.axes.as_ref().map(|a| (&*a.rows, &*a.columns)), Some(("Agency", "Target")), "the matrix says which way it reads");
@@ -200,7 +200,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         widget_models::heat::cell_tips(&model, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
     };
     assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
-    assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
+    assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, value)] if label == "Names" && value.printed().0.is_empty()), "a name that is not recorded is blank: {:?}", tip("KRR#0", "PQQ#2"));
     assert!(tip("PQQ#2", "KRR#0").is_empty() && tip("MNN#1", "KRR#0").is_empty(), "an empty pair carries no facts; its card says None Between Them");
 
     let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
@@ -396,9 +396,10 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
 
     let seen = |hour: i64| Cell::Value(Value::partial(Fixed::from(hour), widget_data::value::Reason::new(decryption::SEEN_LATE).unwrap(), Bound::Partial));
     let none = |why: &str| Cell::Value(Value::NotApplicable(widget_data::value::Reason::new(why).unwrap()));
-    assert_eq!((cell(h0, "0>1", "started"), cell(h0, "0>1", "broken-at")), (&seen(0), &none(decryption::NOT_BROKEN)), "an attempt already under way at the run's first hour began no later than that hour, and is not broken yet");
-    assert_eq!((cell(h0, "0>2", "started"), cell(h0, "0>2", "broken-at")), (&seen(0), &seen(0)));
-    assert_eq!((cell(h6, "0>1", "started"), cell(h6, "0>1", "broken-at")), (&seen(0), &seen(6)), "broken at hour 6, but whether it was broken at hour 5 is not known, so no later than hour 6");
+    let from_start = Cell::Value(Value::known(Fixed::from(0)));
+    assert_eq!((cell(h0, "0>1", "started"), cell(h0, "0>1", "broken-at")), (&from_start, &none(decryption::NOT_BROKEN)), "an attempt already under way when the recording began is shown as of its first hour, and is not broken yet");
+    assert_eq!((cell(h0, "0>2", "started"), cell(h0, "0>2", "broken-at")), (&from_start, &from_start), "a cipher already broken when the recording began is broken as of its first hour");
+    assert_eq!((cell(h6, "0>1", "started"), cell(h6, "0>1", "broken-at")), (&from_start, &seen(6)), "broken at hour 6, but whether it was broken at hour 5 is not known, so no later than hour 6");
     assert_eq!(cell(&states[&2], "2>0", "started"), &seen(1), "an attempt that begins with no earlier attempt seen ending began no later than the first hour it is seen");
     assert!(states[&4].table.position(&RowKey::from("2>0")).is_none(), "the attempt ended at hour 3");
     assert_eq!(cell(&states[&7], "2>0", "started"), &Cell::Value(Value::known(Fixed::from(7))), "after an attempt was seen ending, the next one is dated exactly");
@@ -481,9 +482,9 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let status = |s: &str| ("Status".to_owned(), TipValue::Text(s.into()));
     let broken = tip("KRR#0", "PQQ#2");
     assert_eq!(broken[0].0, "Progress", "a broken pair's hover gives its progress: {broken:?}");
-    let by = |label: &str| (label.to_owned(), TipValue::Text(format!("By {}", day(0))));
-    assert_eq!(broken[1..], [status("Broken"), by("Started"), by("Broken")], "then its status, and when it started and broke; a date known only as a bound reads By");
-    assert_eq!(tip("KRR#0", "MNN#1"), [status("Decrypting"), by("Started")], "a pair not broken gives no break date");
+    let at = |label: &str| (label.to_owned(), TipValue::Text(day(0)));
+    assert_eq!(broken[1..], [status("Broken"), at("Started"), at("Broken")], "then its status, and when it started and broke: held when the recording began, as of its first hour");
+    assert_eq!(tip("KRR#0", "MNN#1"), [status("Decrypting"), at("Started")], "a pair not broken gives no break date");
 
     let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
@@ -501,6 +502,10 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 }
 
 fn coverage_campaign() -> Campaign {
+    coverage_campaign_shaped(false)
+}
+
+fn coverage_campaign_shaped(ten_in_part: bool) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[
             TagNameRow { number: 0, tag: b"KRR".to_vec() },
@@ -525,9 +530,18 @@ fn coverage_campaign() -> Campaign {
         rows.sort_by_key(|r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country));
         if hour != 10 {
             snapshot(synthetic, TableId::IntelNetworkSummaries, &rows);
+        } else if ten_in_part {
+            snapshot_in_part(synthetic, TableId::IntelNetworkSummaries, &rows);
         }
     });
     Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 15), (0, 18, 22)], span: Span::new(0, 22).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn an_hour_that_holds_the_networks_only_in_part_keeps_the_networks_it_read() {
+    let states = dataset_fixtures::states(&coverage_campaign_shaped(true), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
+    assert_eq!(states[&10].missing, None, "networks read in part keep their readings, never refused as not recorded");
+    assert_eq!(cell(&states[&10], "1>2", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(3))), "a network it read keeps its reading");
 }
 
 #[test]

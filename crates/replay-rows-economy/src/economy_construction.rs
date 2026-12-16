@@ -73,12 +73,22 @@ pub struct ConstructionLineOutputRow {
     pub target_country: Recorded<Option<u32>>,
     pub route_first: Recorded<Option<u32>>,
     pub route_last: Recorded<Option<u32>>,
+    pub built_levels: Recorded<Option<i64>>,
+    pub repaired_levels: Recorded<Option<i64>>,
 }
 typed_codec!(ConstructionLineOutputRow, 64, |row| row.line as u128, |key| Self { line: key as u64, ..Default::default() },
  { 0 => (railway): Bool, 1 => (construction_raw): I64, 2 => (repair_raw): I64, 3 => (bank_raw): I64, 4 => (instant_raw): I64, 5 => (carry_raw): I64, 6 => (ticks): I32, 7 => (since_hour): I32, 8 => (observed_since_creation): Bool, 9 => (linked): Bool, 10 => (ended): Bool, 11 => (exact): Bool, 12 => (repair_ticks): I32, 13 => (completion): Opaque, 14 => (count_reset): I64,
- 15 => (country): OptionalU32, 16 => (building_type): OptionalU32, 17 => (target_flags): OptionalU32, 18 => (target_location): OptionalU32, 19 => (target_state): OptionalU32, 20 => (target_country): OptionalU32, 21 => (route_first): OptionalU32, 22 => (route_last): OptionalU32 }, |row| {
+ 15 => (country): OptionalU32, 16 => (building_type): OptionalU32, 17 => (target_flags): OptionalU32, 18 => (target_location): OptionalU32, 19 => (target_state): OptionalU32, 20 => (target_country): OptionalU32, 21 => (route_first): OptionalU32, 22 => (route_last): OptionalU32,
+ 23 => (built_levels): OptionalI64, 24 => (repaired_levels): OptionalI64 }, |row| {
     if row.railway && matches!(row.count_reset, Recorded::Value(count) if count != 0) {
         return Err(invalid("railway output cannot contain a building count reset"));
+    }
+    let counted = |cell: &Recorded<Option<i64>>| matches!(cell, Recorded::Value(Some(_)));
+    if row.railway && (counted(&row.built_levels) || counted(&row.repaired_levels)) {
+        return Err(invalid("railway output cannot contain building level counts"));
+    }
+    if [&row.built_levels, &row.repaired_levels].into_iter().any(|cell| matches!(cell, Recorded::Value(Some(count)) if *count < 0)) {
+        return Err(invalid("construction level counts cannot be negative"));
     }
     if let Recorded::Value(Some(completion)) = row.completion
         && (!row.ended || completion.hour < row.since_hour || (completion.cancelled && !row.railway))
@@ -595,6 +605,9 @@ pub struct DesignCountryModifierRow {
     pub value: Option<i64>,
     pub failure: u8,
 }
+impl DesignCountryModifierRow {
+    pub const BRIGADE_HEIGHT: u32 = engine_reference_values::modifier_keys::DIVISION_BRIGADE_HEIGHT;
+}
 typed_codec!(DesignCountryModifierRow, 64,
 |row| (row.country as u128) << 32 | row.modifier as u128,
 |key| Self { country: (key >> 32) as u32, modifier: key as u32, ..Default::default() },
@@ -682,6 +695,10 @@ pub fn variant_bonus_snapshot_id(source: &VariantBonusSource) -> u64 {
     digest.word(source.terrain_attrition.len() as u64);
     for value in &source.terrain_attrition {
         digest.word(*value as u64);
+    }
+    if let Some(name) = &source.trait_name {
+        digest.word(name.len() as u64);
+        digest.bytes(name);
     }
     digest.0.max(1)
 }
@@ -1179,5 +1196,20 @@ mod design_contract_tests {
                 assert!(row.check_key_fields().is_err());
             }
         }
+        row.design.stats.resize(78, 0);
+        row.cost_modifier = Recorded::Value(0x2a7);
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's edit cost key rides its own trailing column");
+        row.cost_modifier = Recorded::NotRecorded;
+        assert_eq!(row.not_recorded_fields() & (1 << 2), 1 << 2, "a recording made before the column reads the key as not recorded");
+        row.cost_modifier = Recorded::Value(0x2a7);
+        let adjuster = |attack, movement| SubunitAdjuster { attack, defence: -1, movement };
+        row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(-10_000, 0); SubunitAdjusters::FIXED], terrain: vec![adjuster(5_000, -20_000), adjuster(0, 0)] });
+        let delta = row.delta(None).unwrap().unwrap();
+        assert_eq!(SubunitDesignRow::apply_delta(&delta, None).unwrap(), row, "the sub-unit's own adjusters, country bonuses included, ride their own trailing column");
+        row.adjusters = Recorded::Value(SubunitAdjusters { fixed: vec![adjuster(0, 0); 4], terrain: Vec::new() });
+        assert!(row.check_key_fields().is_err(), "every sub-unit has all five fixed adjusters");
+        row.adjusters = Recorded::NotRecorded;
+        assert_eq!(row.not_recorded_fields() & (1 << 3), 1 << 3, "a recording made before the column reads the adjusters as not recorded");
     }
 }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
@@ -19,6 +19,7 @@ use crate::raid_log::{
 const READS: &[Read] = &[Read { dataset: &RAID_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Raids";
+pub const EMPTY_UNFILTERED: &str = "No Raids";
 const NOT_TEXT: &str = "Not recorded";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -31,7 +32,7 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
-        _ => TextValue::NotRecorded(reason(NOT_TEXT)),
+        _ => TextValue::NotRecorded(label(NOT_TEXT)),
     }
 }
 
@@ -79,11 +80,9 @@ fn preparation_text(cells: &[Cell]) -> TextValue {
                 let h = hours.trunc();
                 let formatted = if h >= 24 {
                     let days = h / 24;
-                    let unit = if days == 1 { "day" } else { "days" };
-                    format!("{days} {unit} {suffix}")
+                    format!("{} {suffix}", widget_data::format::counted(days, "day", "days"))
                 } else {
-                    let unit = if h == 1 { "hour" } else { "hours" };
-                    format!("{h} {unit} {suffix}")
+                    format!("{} {suffix}", widget_data::format::counted(h, "hour", "hours"))
                 };
                 Text::new(formatted).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known)
             }
@@ -100,12 +99,11 @@ fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
 }
 
 const SINCE: &str = "Since";
-const SINCE_HINT: &str = "The day the raid reached its status: first seen, ended or no longer seen";
 
-pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn raid_log_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", SINCE).hint(SINCE_HINT).id();
+    let date = t.date("date", SINCE).id();
     let parties = t.flags("parties", "Raider And Target").led().keep().id();
     let raid = t.text("raid", "Raid").id();
     let state = t.status("status", "Status").keep().id();
@@ -137,8 +135,7 @@ pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     t.counted(page.total, "Raid", "Raids");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No raid involves {name}"), "No raid has been launched");
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED);
     }
     t.build().map_err(views::not_built)
 }
@@ -151,7 +148,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[views::log::SEARCH, CHOSEN],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: raid_log_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: raid_log_table, filter, sift: views::log::searched })),
 };

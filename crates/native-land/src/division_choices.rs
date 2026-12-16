@@ -100,7 +100,7 @@ pub static DIVISION_CHOICES: Choices = Choices {
     unset: Unset::Lead(most_decorated_of),
 };
 
-pub const NO_DIVISIONS: &str = "This country has no divisions at this hour.";
+pub const NO_DIVISIONS: &str = "This country has no divisions at this hour";
 
 pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
     if let Some(why) = &state.missing {
@@ -112,7 +112,7 @@ pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result
     let wanted = base(country);
     let own: Vec<usize> = (0..t.len()).filter(|&row| matches!(t.cell(row, country_c), Cell::Text(TextValue::Known(tag)) if base(tag.as_str()) == wanted)).collect();
     if own.is_empty() {
-        return Ok(Followed::Absent(NO_DIVISIONS.to_owned()));
+        return Ok(Followed::Absent(widget_data::body::Why::sentence(NO_DIVISIONS)));
     }
     let whole = |row: usize, column: Option<usize>| column.and_then(|c| t.cell(row, c).value().and_then(Value::measured)).map(|figure| figure.trunc());
     let (serving_c, record_c) = (t.column(SERVING.key), t.column(RECORD.key));
@@ -886,7 +886,7 @@ impl DivisionChoices {
             None => division_name::ArmyName::Resolved(Err(if status.complete() {
                 "The division's status was not read at this hour".to_owned()
             } else {
-                status.refused("The division's status is")
+                (status.refused("The division's status is")).to_string()
             })),
         };
         let army_key = army.key();
@@ -899,7 +899,7 @@ impl DivisionChoices {
         let experience_raw = match status_slot {
             Some(slot) => status.number(self.status[2], slot).ok_or_else(|| EXPERIENCE_MISSING.to_owned()),
             None if status.complete() => Err(EXPERIENCE_MISSING.to_owned()),
-            None => Err(status.refused("The division's experience is")),
+            None => (Err(status.refused("The division's experience is"))).map_err(String::from),
         };
         let manpower_read = match land_inputs.find(u128::from(id)).filter(|&slot| land_inputs.witnessed(slot)) {
             Some(slot) => match land_inputs.opaque::<Vec<DivisionManpowerContributor>>(self.manpower, slot) {
@@ -908,7 +908,7 @@ impl DivisionChoices {
                 None => Err(MANPOWER_MISSING.to_owned()),
             },
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
-            None => Err(land_inputs.refused("The division's manpower is")),
+            None => (Err(land_inputs.refused("The division's manpower is"))).map_err(String::from),
         };
         let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
         let level_key = match &level {
@@ -968,10 +968,11 @@ impl DivisionChoices {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -1108,7 +1109,7 @@ impl Fold for DivisionChoices {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!divisions.complete()).then(|| divisions.refused("Divisions are")));
         if let Some(why) = why {
             if !self.refused || divisions.moved || holders.moved {

@@ -69,14 +69,14 @@ mod tests {
     fn cells_follow_the_closed_set_of_forms() {
         let defs = registry::defs();
         let cell = json!({ "$ref": "#/$defs/Cell" });
-        for good in [json!(12.5), json!("Spain"), json!(null), json!({ "partial": 3, "reason": 0 }), json!({ "notRecorded": 1 })] {
+        for good in [json!(12.5), json!("Spain"), json!(null), json!({ "partial": 3, "reason": 0 }), json!({ "notRecorded": 1 }), json!(["Bf 109 E", { "notRecorded": 0 }])] {
             assert!(check(&good, &cell, &defs).is_ok(), "{good}");
         }
-        for bad in [json!({ "value": 3, "state": "recorded" }), json!([1])] {
+        for bad in [json!({ "value": 3, "state": "recorded" }), json!([1]), json!([["nested"]])] {
             assert!(check(&bad, &cell, &defs).is_err(), "{bad}");
         }
         let envelope = json!({ "$ref": "#/$defs/Envelope" });
-        assert!(check(&json!({ "schemaVersion": 1, "ok": false, "command": "x", "error": { "code": "a", "class": "usage", "message": "m" } }), &envelope, &defs).is_ok());
-        assert!(check(&json!({ "schemaVersion": 1, "ok": false, "command": "x", "error": { "code": "a", "class": "oops", "message": "m" } }), &envelope, &defs).is_err(), "error classes are closed");
+        assert!(check(&json!({ "schemaVersion": 2, "ok": false, "command": "x", "error": { "code": "a", "class": "usage", "message": "m" } }), &envelope, &defs).is_ok());
+        assert!(check(&json!({ "schemaVersion": 2, "ok": false, "command": "x", "error": { "code": "a", "class": "oops", "message": "m" } }), &envelope, &defs).is_err(), "error classes are closed");
     }
 }

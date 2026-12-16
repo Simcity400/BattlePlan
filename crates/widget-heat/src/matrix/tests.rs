@@ -11,7 +11,7 @@ use widget_core::{Art, Family, Fixed, Format, Panel, Shown, Target, Value};
 use crate::matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget};
 use crate::scale::{Category, Scale};
 use crate::kit_tests::{Kit, at_least, draw, known, partial, reason, records, unread};
-use crate::{Entry, HeatMatrix, Head, MatrixBuilder, MatrixModel};
+use crate::{Entry, HeatMatrix, Head, MatrixBuilder, MatrixModel, Span};
 
 fn head(name: &str, i: usize) -> Head {
     Head::named(name).art(Art::new(format!("flag:{i}"), name.chars().take(3).collect::<String>()))
@@ -44,7 +44,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     assert_eq!(shown(&d.layout, "GER", "FRA"), Some(Shown::Missing));
     assert_eq!(shown(&d.layout, "GER", "ENG"), Some(Shown::Exact), "a word cell is a known state");
     let tip = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("FRA"))).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::NotRecorded("Opinions not recorded".into()));
+    assert_eq!(tip.rows[0].value, TipValue::NotRecorded);
     assert_eq!(tip.title, "German Reich → France");
     let words = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("ENG"))).unwrap();
     assert_eq!(words.rows[0].value, TipValue::Text("No relation".into()));
@@ -59,7 +59,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     }
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
-    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded"));
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some(widget_core::missing::BLANK_VALUE));
 }
 
 #[test]
@@ -136,6 +136,10 @@ fn a_diverging_midpoint_sits_exactly_at_the_middle_of_the_ramp() {
     assert_eq!((c.span.low.clone(), c.span.high.clone()), (known(10), known(90)), "the data range is symmetric about the midpoint");
     assert_eq!(c.span.position(Fixed::integer(90)), Some(1.0));
     assert_eq!(c.span.position(Fixed::integer(10)), Some(0.0));
+    let reversed = Span { reversed: true, ..c.span };
+    assert_eq!((reversed.position(Fixed::integer(90)), reversed.position(Fixed::integer(10)), reversed.position(Fixed::integer(50))), (Some(0.0), Some(1.0), Some(f32::midpoint(0.0, 1.0))), "a reversed ramp, as temperature takes it, draws the high end where the low end was");
+    let key = crate::legend::ramp_key(&reversed, &Format::Integer, None);
+    assert!(key.reversed, "and its key draws the gradient the same way round");
 }
 
 #[test]
@@ -157,12 +161,14 @@ fn every_missing_state_a_cell_can_report_draws_a_different_scene_and_a_partial_o
     for v in [partial(40), at_least(40)] {
         let (other, s) = scene(&one(Entry::value(v.clone())));
         assert_eq!(s, Some(Shown::Exact), "{v:?}");
-        assert_ne!(other, exact, "{v:?} draws an exact 40 with its partial dot");
+        if matches!(v, Value::Partial { bound: widget_core::Bound::Partial, .. }) {
+            assert_eq!(other, exact, "{v:?} draws exactly as a known 40, with no mark");
+        }
         let d = draw::<HeatMatrix>(&kit, &one(Entry::value(v.clone())), None, &MatrixState::default(), body(400.0, 200.0));
         let cell = &d.layout.visible[0].cells[0];
         let fill = |l: &CellLook| if let CellLook::Ramp { t } = l { Some(t.from) } else { None };
         let plain = draw::<HeatMatrix>(&kit, &one(Entry::value(known(40))), None, &MatrixState::default(), body(400.0, 200.0));
-        assert_eq!((fill(&cell.look), cell.partial), (fill(&plain.layout.visible[0].cells[0].look), true), "{v:?} keeps the exact colour and marks its corner");
+        assert_eq!((fill(&cell.look), cell.partial), (fill(&plain.layout.visible[0].cells[0].look), true), "{v:?} keeps the exact colour");
     }
     for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("Outside the selected group")), Shown::Withheld)] {
         let (other, s) = scene(&one(Entry::value(v.clone())));
@@ -183,9 +189,9 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is a quiet empty cell, never the lowest colour, and a pair the reading does not apply to draws no cell at all");
     assert_eq!(cells[1].look, CellLook::Missing);
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
-    assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
+    assert!(d.layout.legend.states.iter().all(|e| !e.label.contains("Not Recorded") && !e.label.contains("not recorded")), "a missing cell is not keyed as Not Recorded");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
-    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground))), Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark)))), "none and not applicable are each keyed in their own words: the empty cell, and the outline of a cell not drawn");
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground))), None), "none is keyed in its own word, and a pair that does not apply has no key");
     for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
         let tokens = scene_style::Tokens::resolve(&scene_style::Theme::built_in(mode), scene_style::Scale::ONE);
         let st = scene_style::FamilyStyles::at(scene_style::Scale::ONE).heat_matrix;
@@ -248,15 +254,15 @@ fn margin_preserves_cap_bound() {
     let (exact, exact_shown, _) = read(&full);
     assert_eq!(exact_shown, Some(Shown::Exact));
     let rows = crate::matrix::facts::row(&full, 0).tip_rows();
-    assert_eq!(rows, [widget_core::tooltip::TipRow::new("Spies", TipValue::Figure("3 / 8".into()))]);
+    assert_eq!(rows, [widget_core::tooltip::TipRow::new("Spies", TipValue::Figure("3 / 8".into())).about(widget_core::tooltip::Of::field(widget_models::heat::matrix_facts::FACT_CELL))]);
     let bound = with_cap(at_least(8));
     let (bounded, shown, spoken) = read(&bound);
-    assert_eq!(spoken.1, "3 / 8");
+    assert_eq!(spoken.1, "3 / 8+", "a lower-bound cap prints its plus");
     assert!(!spoken.2.contains("at least"), "speech says the plain figure: {}", spoken.2);
-    assert_eq!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound draws plain");
-    assert_eq!(bounded, exact, "and draws what the exact figure draws");
+    assert_eq!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound is a figure");
+    assert_ne!(bounded, exact, "and draws its plus");
     let rows = crate::matrix::facts::row(&bound, 0).tip_rows();
-    assert!(rows.iter().any(|r| r.label == "Maximum" && matches!(r.value, TipValue::Partial { .. })), "the cap keeps its bound in the tooltip's typed state: {rows:?}");
+    assert!(rows.iter().all(|r| r.value.printed().0.ends_with('+')), "the cap's hover is its figure and a plus: {rows:?}");
 }
 
 #[test]
@@ -305,7 +311,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
         b.column(&key, flag.clone());
         let row = b.row(&key, flag).absent(Entry::value(known(1)));
         if i == 0 {
-            row.trailing(widget_core::TextValue::NotApplicable(reason("No Agency")));
+            row.trailing(widget_core::TextValue::NotApplicable(Reason::label("No Agency").unwrap()));
         } else {
             row.margin(known(3)).cap(known(4));
         }
@@ -317,11 +323,11 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     assert_eq!(l.columns.len(), 11, "the default selection plus a followed country fits without scrolling");
     let margin = l.geo.margin.unwrap();
     let text = &l.visible[0].margin.as_ref().unwrap().text.as_ref().unwrap().1;
-    assert_eq!(glyphs(text), "N/A");
+    assert_eq!(glyphs(text), "", "a count that does not apply is blank");
     assert_eq!(l.margin_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Operatives"), "the count column is headed in words");
     let row = Point::new(margin.x1 - cx.styles.heat_matrix.head_gap, margin.y0 + f32::midpoint(0.0, l.geo.ch));
     let _ = p.pointer_move(&cx, row);
-    assert_eq!(p.tooltip().unwrap().rows[0].value.printed().0, "No Agency");
+    assert_eq!(p.tooltip().unwrap().rows[0].value.printed().0, "");
 }
 
 #[test]
@@ -344,7 +350,7 @@ fn a_total_beside_a_matrix_of_some_countries_shows_what_the_rest_of_the_world_ho
     assert_eq!(d.layout.rest_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Others"));
     assert_eq!((rest(&d.layout, "USA").as_deref(), rest(&d.layout, "GER").as_deref(), rest(&d.layout, "SPA").as_deref()), (Some("0"), Some("10"), Some("30")), "each row's cells and Others add up to its total, a pair the reading does not apply to holding none");
     let gaps = draw::<HeatMatrix>(&kit, &model(30, true), None, &MatrixState::default(), body(700.0, 300.0));
-    assert_eq!(rest(&gaps.layout, "GER").as_deref(), Some(widget_core::missing::DASH), "a row with an unread cell cannot say what the rest holds");
+    assert_eq!(rest(&gaps.layout, "GER").as_deref(), Some(widget_core::missing::BLANK_VALUE), "a row with an unread cell cannot say what the rest holds");
     let whole = draw::<HeatMatrix>(&kit, &model(0, false), None, &MatrixState { ..MatrixState::default() }, body(700.0, 300.0));
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     b.total("Total", Format::Integer, "Others");
@@ -887,14 +893,14 @@ fn the_legend_never_drops_what_explains_a_mark() {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
         let placed = &d.layout.legend_marks;
         let swatches: Vec<Sample> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { look, .. } = k { Some(*look) } else { None }).collect();
-        assert_eq!(swatches.first(), Some(&Sample::Missing), "at {w}: the missing state comes first: {swatches:?}");
+        assert!(!swatches.contains(&Sample::Missing), "at {w}: the missing state is not keyed: {swatches:?}");
         let rows = d.layout.geo.legend.map(|(r, _)| (r.height() / kit.styles.legend.row_height).round() as usize);
         assert!(rows.is_some_and(|r| (1..=2).contains(&r)), "at {w}: the legend takes at most two rows: {rows:?}");
         if !placed.ramp {
             assert!(HeatMatrix::drawn(&m, &d.layout).iter().all(|x| &*x.subject != "legend"), "a ramp not drawn is not reported");
         }
         if w >= 1200.0 {
-            assert!(placed.ramp && swatches.len() == 2, "wide: the state, ramp and the word all fit: {swatches:?}");
+            assert!(placed.ramp && swatches.len() == 1, "wide: the ramp and the word fit, with no missing key: {swatches:?}");
         }
     }
     for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
@@ -904,9 +910,7 @@ fn the_legend_never_drops_what_explains_a_mark() {
         let at = |r: Rect| fine.contains(&[r.x0, r.y0, r.x1, r.y1]);
         let missing = d.layout.visible.iter().flat_map(|p| &p.cells).find(|c| c.look == CellLook::Missing).expect("the unread cell");
         assert!(at(missing.rect), "{mode:?}: a missing cell is hatched, so it never reads as a low value");
-        let key = d.layout.legend_marks.marks.iter().find_map(|k| if let Mark::Swatch { rect, look: Sample::Missing, .. } = k { Some(*rect) } else { None }).expect("the missing key");
-        assert!(at(key), "{mode:?}: the missing key shows the same hatch as the cell it keys");
-        assert_eq!(fine.len(), 2, "{mode:?}: only the missing cell and its key are hatched");
+        assert_eq!(fine.len(), 1, "{mode:?}: only the missing cell is hatched, and nothing keys it");
     }
     let cx = kit.cx();
     let ground = cx.ink(cx.styles.missing.hatch_ground);
@@ -1127,13 +1131,13 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     assert_eq!(full.title, "GER \u{2192} ENG");
     assert_eq!((full.rows[0].label.as_str(), &full.rows[0].value), ("GER \u{2192} ENG", &TipValue::Figure("2".into())), "the cell's own value leads under its pair: {:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{:?}", full.rows);
-    assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", full.rows);
+    assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded)), "an unread fact is a dash: {:?}", full.rows);
     let empty = tip("FRA", "ENG").rows;
     assert!(matches!(&empty[..], [r] if r.label == "FRA \u{2192} ENG" && r.value == TipValue::Text(crate::matrix::facts::NONE.into())), "a pair known to hold none says None under its directed pair and nothing else: {empty:?}");
     let apart = tip("FRA", "GER").rows;
-    assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
+    assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
     let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
-    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE.to_owned(), crate::matrix::facts::NOT_APPLICABLE.to_owned()), "and speech tells the two apart, saying the key's words");
+    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE.to_owned(), String::new()), "and speech says None for the one and nothing for the other");
     assert!(crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("GER"))).is_none(), "a country's cell with itself has nothing to add, so it shows no card");
     let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     wrong.column("A", Head::named("A"));
@@ -1286,7 +1290,7 @@ fn a_cell_with_parts_drills_into_its_parts_and_escape_comes_back() {
     let drill = p.drill().expect("the pair drills");
     assert_eq!(drill.title("Trade Flows"), "GER#1 \u{2192} ITA#2 Trade");
     assert_eq!(drill.path("Trade Flows"), "Trade Flows \u{203a} GER#1 \u{2192} ITA#2");
-    assert_eq!(p.drilled_root().map(|r| r.0), Some(vec!["r:GER#1".to_owned(), "c:ITA#2".to_owned()]), "the added widget's root is the pair, by ids");
+    assert_eq!(p.drilled_root().map(|r| r.0), Some(vec!["r:GER#1".to_owned(), "c:ITA#2".to_owned(), "n:GER#1 \u{2192} ITA#2".to_owned()]), "the added widget's root is the pair, by ids, and names it for its title");
     let d = p.layout().unwrap().drilled.as_ref().expect("the parts");
     let names: Vec<String> = d.layout.entries.iter().map(|e| e.name.clone()).collect();
     assert!(names.first().is_some_and(|n| n.starts_with("Coal")) && names.iter().any(|n| n.starts_with("Steel")), "largest part first: {names:?}");
@@ -1351,14 +1355,14 @@ fn hovering_a_cell_lights_its_row_and_column_and_gives_its_card() {
     assert_eq!(tip.title, "GER#1 \u{2192} SOV#3");
     assert_eq!(tip.art.as_ref().map(|a| a.short.as_ref()), Some("GER"));
     assert_eq!(tip.pair_art.as_ref().map(|a| a.short.as_ref()), Some("SOV"));
-    let lit = p.scene().painted_bounds(scene_marks::Key::of(("heat-matrix", "hover-band")).child("head-lit")).map(|(r, _)| r);
-    assert!(lit.is_some_and(|r| r.x0 >= cell.x0 - 1.0 && r.x1 <= cell.x1 + 1.0 && r.y1 <= p.layout().unwrap().geo.grid.y0), "the column's head lights over its own column: {lit:?} for {cell:?}");
     let grid = p.layout().unwrap().geo.grid;
-    let rule = |part: &'static str, side: &'static str| p.scene().painted_bounds(scene_marks::Key::of(("heat-matrix", part, side))).map(|(r, _)| r);
-    let edges = [rule("lit-column", "left"), rule("lit-column", "right")];
-    assert!(edges.iter().all(|r| r.is_some_and(|r| r.x0 >= cell.x0 - 1.0 && r.x1 <= cell.x1 + 1.0 && r.height() > cell.height() * 2.0)), "the lit column is ruled down both edges over its filled cells, so it reads on a full matrix: {edges:?} for {cell:?} in {grid:?}");
-    let edges = [rule("lit-row", "top"), rule("lit-row", "bottom")];
-    assert!(edges.iter().all(|r| r.is_some_and(|r| r.y0 >= cell.y0 - 1.0 && r.y1 <= cell.y1 + 1.0 && r.width() > cell.width() * 2.0)), "and the lit row along both edges alike: {edges:?}");
+    let band = |part: &'static str| p.scene().painted_bounds(scene_marks::Key::of(("heat-matrix", part))).map(|(r, _)| r);
+    let column = band("lit-column");
+    assert!(column.is_some_and(|r| (r.x0 - cell.x0).abs() <= 1.0 && (r.x1 - cell.x1).abs() <= 1.0 && r.height() > cell.height() * 2.0), "the lit column carries the hover band down over its filled cells, so it reads on a full matrix: {column:?} for {cell:?} in {grid:?}");
+    let row = band("lit-row");
+    assert!(row.is_some_and(|r| (r.y0 - cell.y0).abs() <= 1.0 && (r.y1 - cell.y1).abs() <= 1.0 && r.width() > cell.width() * 2.0), "and the lit row along its cells alike: {row:?}");
+    let white = [scene_marks::Key::of(("heat-matrix", "hover-band")).child("head-lit"), scene_marks::Key::of(("heat-matrix", "outline")), scene_marks::Key::of(("heat-matrix", "lit-column", "left")), scene_marks::Key::of(("heat-matrix", "lit-row", "top"))];
+    assert!(white.iter().all(|k| p.scene().painted_bounds(*k).is_none()), "the hover is the shared grey band alone, with no white rule, bar or outline");
 
     let followed = big_following(6, Some("C0002"));
     let p = panel_of(followed, (900.0, 420.0), &cx);
@@ -1526,7 +1530,7 @@ fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together(
     assert_eq!(totals, ["6,570,000", "768", "572"], "a wide matrix gives its Total the room to read in full");
     let (totals, .., a_c, b_c) = printed_at(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]), 300.0);
     assert_eq!(totals, ["6.57M", "768", "572"], "a Total too wide for its column turns the whole column compact");
-    assert_eq!((a_c.as_str(), b_c.as_str()), ("5.23M", "239K"), "a cell column too narrow for one figure is compact throughout");
+    assert_eq!((a_c.as_str(), b_c.as_str()), ("5.2M", "239.0K"), "a cell column too narrow for one figure is compact throughout, each cell keeping its own suffix and the cells sharing one count of decimals");
 }
 
 #[test]
@@ -1691,4 +1695,25 @@ fn a_flag_that_stands_alone_names_its_country_when_its_picture_fails() {
     unnamed.set_names(false);
     unnamed.rebuild(&kit.cx(), Fades::NONE);
     assert!(unnamed.scene().painted_bounds(row_tag).is_some(), "a row whose flag stands alone needs its tag too");
+}
+
+#[test]
+fn a_cells_card_flags_both_countries_of_the_reverse_direction() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).unit("Casualties"));
+    let keys = ["GER#1", "SOV#3"];
+    for (i, k) in keys.iter().enumerate() {
+        b.column(k, head(k, i).short(&k[..3]));
+    }
+    for (i, k) in keys.iter().enumerate() {
+        let to = keys[1 - i];
+        let _ = b.row(k, head(k, i).short(&k[..3])).cell(to, Entry::value(known(10))).fact_value(to, &format!("{to} \u{2192} {k}"), known(7), Format::Integer);
+    }
+    let model = b.build().unwrap();
+    let p = panel_of(model.clone(), (900.0, 420.0), &cx);
+    let tip = crate::matrix::family::tooltip(&model, p.layout().unwrap(), &MatrixTarget::Cell(RowKey::from("GER#1"), "SOV#3".into())).unwrap();
+    let back = tip.rows.iter().find(|r| r.label == "SOV#3 \u{2192} GER#1").expect("the card says the reverse direction");
+    let short = |a: &Option<widget_core::Art>| a.as_ref().map(|a| a.short.to_string());
+    assert_eq!((short(&back.art), short(&back.pair_art)), (Some("SOV".to_owned()), Some("GER".to_owned())), "the reverse direction names its countries with their flags, as the title does");
 }

@@ -250,6 +250,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: Some(summary.into()),
         country: None,
         views: None,
@@ -262,7 +263,6 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
         short: None,
         counted: None,
         campaign: None,

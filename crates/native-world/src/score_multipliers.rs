@@ -1,4 +1,3 @@
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -70,10 +69,11 @@ impl Multipliers {
         Self { shown: Shown::new(columns), fields: FIELDS.map(|f| fold::column(TableId::GameScoreMultipliers, f)), refused: false }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }

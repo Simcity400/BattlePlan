@@ -1418,17 +1418,56 @@ impl Element {
         out
     }
 
-    pub fn subtree_refusals(&self) -> Vec<&Refusal> {
-        let mut out: Vec<&Refusal> = Vec::new();
-        let mut stack = vec![self];
-        while let Some(element) = stack.pop() {
-            for refusal in &element.refusals {
-                if !out.contains(&refusal) {
-                    out.push(refusal);
+    fn push_subtree_refusals<'a>(&'a self, out: &mut Vec<&'a Refusal>) {
+        for refusal in &self.refusals {
+            if !out.contains(&refusal) {
+                out.push(refusal);
+            }
+        }
+        match &self.fields {
+            Fields::Container(container) => {
+                for bg in &container.backgrounds {
+                    bg.push_subtree_refusals(out);
                 }
             }
-            stack.extend(element.nested().into_iter().rev());
+            Fields::Grid(grid) => {
+                if let Some(bg) = grid.background.as_deref() {
+                    bg.push_subtree_refusals(out);
+                }
+            }
+            Fields::ExtendedScrollbar(bar) => {
+                for part in [
+                    bar.background.as_deref(),
+                    bar.track.as_deref(),
+                    bar.slider.as_deref(),
+                    bar.increase_button.as_deref(),
+                    bar.decrease_button.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    part.push_subtree_refusals(out);
+                }
+            }
+            Fields::DropDown(drop_down) => {
+                if let Some(button) = drop_down.expand_button.as_deref() {
+                    button.push_subtree_refusals(out);
+                }
+                if let Some(window) = drop_down.expanded_window.as_deref() {
+                    window.push_subtree_refusals(out);
+                }
+                drop_down.inner.push_subtree_refusals(out);
+            }
+            _ => {}
         }
+        for child in &self.children {
+            child.push_subtree_refusals(out);
+        }
+    }
+
+    pub fn subtree_refusals(&self) -> Vec<&Refusal> {
+        let mut out: Vec<&Refusal> = Vec::new();
+        self.push_subtree_refusals(&mut out);
         out
     }
 

@@ -325,7 +325,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &BTreeMap::new() },
+        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &BTreeMap::new(), labels: &BTreeMap::new() },
     );
     let tab = root.find(native::Kind::Button, "plain_tab").unwrap().path.clone();
     assert!(regions.iter().all(|region| region.path != tab), "a control with no tooltip and no action has no region");
@@ -336,16 +336,17 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &views },
+        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &BTreeMap::new(), views: &views, labels: &BTreeMap::new() },
     );
     let tab_region = with_view.iter().find(|region| region.path == tab).expect("a tab's action keeps its region without a tooltip");
     assert_eq!((tab_region.view.as_deref(), tab_region.tooltip.is_none()), (Some("history"), true));
     let close = regions.iter().find(|region| region.close).unwrap();
     assert_eq!(close.rect, [90.0, 4.0, 20.0, 10.0]);
     assert_eq!(
-        close.tooltip.as_ref().map(|tip| tip.title.as_str()),
+        close.tooltip.as_ref().map(|tip| strip_markup(&tip.title)).as_deref(),
         Some("Close window")
     );
+    assert!(close.tooltip.as_ref().is_some_and(|tip| tip.title.contains("\u{11}YClose\u{11}!")), "a tooltip keeps the game's colour codes, as the game's text layout draws them");
 
     let disabled = regions
         .iter()
@@ -355,8 +356,9 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
     assert!(!disabled.close);
     assert_eq!(disabled.rect, [10.0, 30.0, 20.0, 10.0]);
     let tip = disabled.tooltip.as_ref().unwrap();
-    assert_eq!(tip.title, "Disabled in replay");
-    assert_eq!(tip.body.as_deref(), Some("Delayed detail"));
+    assert_eq!(strip_markup(&tip.title), "Disabled in replay");
+    assert_eq!(tip.body.as_deref().map(strip_markup).as_deref(), Some("Delayed detail"));
+    assert!(tip.title.contains("\u{11}RDisabled\u{11}!") && tip.body.as_deref().is_some_and(|body| body.contains("\u{11}Gdetail\u{11}!")));
 
     assert!(
         !regions.iter().any(|region| region.path.ends_with("ghost_icon")),
@@ -389,7 +391,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &ghost_tips, views: &BTreeMap::new() },
+        &RegionActions { close_paths: &["close_button", "ghost_close"], tooltips: &ghost_tips, views: &BTreeMap::new(), labels: &BTreeMap::new() },
     );
     for name in ["ghost_icon", "ghost_close"] {
         let ghost = explained
@@ -447,7 +449,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
         [0.0, 0.0],
         &alpha_resources,
         &localisation,
-        &RegionActions { close_paths: &["close_button"], tooltips: &BTreeMap::new(), views: &BTreeMap::new() },
+        &RegionActions { close_paths: &["close_button"], tooltips: &BTreeMap::new(), views: &BTreeMap::new(), labels: &BTreeMap::new() },
     );
     let alpha_close = alpha_regions.iter().find(|region| region.close).unwrap();
     let mask = alpha_close.alpha_mask.as_ref().unwrap();
@@ -1274,6 +1276,7 @@ fn a_decoded_hour_is_reused_for_the_same_source_revision_branch_hour_and_tables_
 #[test]
 fn sub_window_regions_take_their_place_in_paint_order() {
     let region = |path: &str| GameWindowRegion {
+        label: None,
         path: path.to_owned(),
         rect: [0.0, 0.0, 1.0, 1.0],
         clip: None,
@@ -1281,6 +1284,8 @@ fn sub_window_regions_take_their_place_in_paint_order() {
         close: false,
         passthrough: false,
         view: None,
+        preview: None,
+        modified_views: Vec::new(),
         tooltip: None,
         alpha_mask: None,
         scroll: None,
@@ -1290,9 +1295,18 @@ fn sub_window_regions_take_their_place_in_paint_order() {
         &parts,
         vec![region("root.backdrop"), region("root.close_button")],
         vec![(2, vec![region("sub.slot")]), (9, vec![region("sub.top")])],
+        &[],
     );
     let paths: Vec<&str> = ordered.iter().map(|region| region.path.as_str()).collect();
     assert_eq!(paths, ["root.backdrop", "sub.slot", "root.close_button", "sub.top"]);
+    let covered = paint_ordered_regions(
+        &parts,
+        vec![region("root.backdrop"), region("root.close_button")],
+        vec![(2, vec![region("sub.slot")]), (9, vec![region("sub.top")])],
+        &[(3, [0.0, 0.0, 100.0, 100.0])],
+    );
+    let paths: Vec<&str> = covered.iter().map(|region| region.path.as_str()).collect();
+    assert_eq!(paths, ["root.close_button", "sub.top"], "a window drawn over others takes the clicks and hovers of what it covers");
 }
 
 #[test]
@@ -1585,10 +1599,10 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
 #[test]
 fn a_window_withholds_each_typed_missing_reason_once_under_its_data_and_never_its_art() {
     let tip = |title: &str, body: Option<&str>, missing: &[&str]| GameWindowTooltip { title: title.to_owned(), body: body.map(str::to_owned), detail: None, missing: missing.iter().map(|why| (*why).to_owned()).collect() };
-    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
+    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { label: None, path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, preview: None, modified_views: Vec::new(), tooltip: Some(tooltip), alpha_mask: None, scroll: None };
     let regions = vec![
         region("funds", tip("Funds", Some("12"), &["funds are unavailable at this hour"])),
-        region("trait", tip(DASH, None, &["the trait's visibility cannot be evaluated"])),
+        region("trait", tip(BLANK_VALUE, None, &["the trait's visibility cannot be evaluated"])),
         region("again", tip("Funds", None, &["funds are unavailable at this hour"])),
         region("cost", tip("Cost", Some("40"), &[])),
     ];
@@ -1810,6 +1824,8 @@ fn a_native_effect_lays_over_the_ground_as_its_bitmap_through_a_panel_and_on_the
             text: Vec::new(),
             placeholders: Vec::new(),
             withheld: Vec::new(),
+            tooltip: Err("no tooltip art in this test".to_owned()),
+            tooltip_defines: Err("no tooltip defines in this test".to_owned()),
         });
         let mut panel = Panel::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm, composition).unwrap();
         let ground = [200, 60, 30, 255];
@@ -2173,6 +2189,8 @@ fn the_event_window_draws_the_recorded_mod_stacks_own_layout_and_refuses_a_stack
     fs::create_dir_all(mods.join("gfx/fonts")).unwrap();
     fs::write(mods.join("interface/mod_fonts.gfx"), br#"bitmapfonts = { bitmapfont = { name = "fixture_font" path = "gfx/fonts/fixture" } }"#).unwrap();
     fs::write(mods.join("gfx/fonts/fixture.tga"), make_tga_rgba8(2, 2, &[255; 16])).unwrap();
+    fs::create_dir_all(mods.join("localisation/english")).unwrap();
+    fs::write(mods.join("localisation/english/mod_event_l_english.yml"), "\u{feff}l_english:\n BUTTON_OK:0 \"Understood\"\n".as_bytes()).unwrap();
     fs::write(mods.join("gfx/fonts/fixture.fnt"), b"info face=\"fixture\" size=4
 common lineHeight=4 base=3 scaleW=2 scaleH=2 pages=1
 page id=0 file=\"fixture.tga\"
@@ -2193,7 +2211,7 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
         seen: Vec::new(),
     };
     let service = Service::default();
-    let compose = |layers: &ResolvedLayers| {
+    let compose = |layers: &ResolvedLayers, shown: &event_window::Shown| {
         let content = Arc::new(content_reader_layers::content::ResolvedContent { layers: layers.clone(), stats: Default::default(), changed: Vec::new(), notes: Vec::new() });
         let resolve = content_reader_layers::ResolveOptions { game_dir: base.clone(), user_dir: fixture.root_dir.join("user"), cache_dir: fixture.root_dir.join("cache") };
         let art = facts::Art::resolve(facts::Recorded { source_id: "a campaign", revision: "one", content, resolve, mods: &[], language: "english".to_owned() }, &[], &AtomicBool::new(false)).unwrap();
@@ -2201,13 +2219,38 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
         let facts = facts::Facts::new(asked, None, shown.clone(), Vec::new());
         facts::Window::compose(&event_window::EVENT, &service, &art, &facts, &facts::View { scale: 1.0, ..facts::View::default() }, &AtomicBool::new(false))
     };
-    let drawn = compose(&modded).expect("the mod's own event window composes");
+    let drawn = compose(&modded, &shown).expect("the mod's own event window composes");
     let said = |path: &str| drawn.text.iter().find(|text| text.path == path).map(|text| (text.value.clone(), text.missing.clone()));
     assert_eq!(said("top_Window/Title"), Some((Some("Front of Steel".to_owned()), None)));
     assert_eq!(said("midsection/Description"), Some((None, Some("The window's description was not recorded".to_owned()))), "a part the recording lacks is named, never guessed");
     assert_eq!(drawn.text.iter().filter(|text| text.path.starts_with("option:")).count(), 2, "every recorded option is laid into the mod's option grid");
     assert!(drawn.text.iter().any(|text| text.label == "Chosen option" && text.value.as_deref() == Some("Fall back")), "the chosen option is marked");
     assert_eq!(drawn.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).count(), 2, "every option closes the window, as choosing one does in the game");
-    let refused = compose(&vanilla).err().expect("a stack without an event window is refused");
+    let refused = compose(&vanilla, &shown).err().expect("a stack without an event window is refused");
     assert!(matches!(&refused, GameWindowError::Refused(_)) && refused.to_string().contains(event_window::COUNTRY_WINDOW), "{refused}");
+    let unrecorded = event_window::Shown { options: Vec::new(), options_note: None, ..shown };
+    let fallback = compose(&modded, &unrecorded).expect("an event with no recorded option composes");
+    let closes: Vec<_> = fallback.regions.iter().filter(|region| region.close && region.path.starts_with("option:")).collect();
+    assert_eq!(closes.len(), 1, "the game gives an event with no option its one fallback option button, which closes the window");
+    assert!(fallback.text.iter().any(|text| text.path == "option:0" && text.value.as_deref() == Some("Understood")), "the fallback option reads BUTTON_OK through the recorded stack: {:?}", fallback.text);
+    assert!(
+        fallback.text.iter().any(|text| text.label == "Options" && text.missing.as_deref() == Some(event_window::NO_OPTIONS)),
+        "that no option is recorded is still named"
+    );
+    assert!(
+        fallback.regions.iter().any(|region| region.path.starts_with("option:0/") && region.tooltip.as_ref().is_some_and(|tip| tip.missing == [event_window::NO_OPTIONS])),
+        "hovering the fallback option names why it stands in"
+    );
+}
+
+#[test]
+fn a_game_window_tooltip_keeps_the_games_screen_margins_on_the_whole_screen_not_its_window() {
+    let tip = Tip { batch: Batch::default(), size: [100, 40] };
+    let screen = [1000.0, 800.0];
+    let margins = [10, 20, 30, 40];
+    assert_eq!(tip.placed(screen, Some([200.0, 100.0]), [0.0; 4], margins), [221.0, 124.0], "a hovered tooltip sits at the game's pointer offset");
+    assert_eq!(tip.placed(screen, Some([860.0, 100.0]), [0.0; 4], margins), [740.0, 124.0], "past the right margin it flips by its width and the game's gap");
+    assert_eq!(tip.placed(screen, Some([-50.0, -30.0]), [0.0; 4], margins), [10.0, 20.0], "it never starts inside the left and top margins");
+    assert_eq!(tip.placed(screen, None, [300.0, 710.0, 50.0, 20.0], margins), [300.0, 670.0], "a focused tooltip under its region lifts above it past the bottom margin");
+    assert_eq!(tip.placed([2000.0, 1600.0], Some([860.0, 100.0]), [0.0; 4], margins), [881.0, 124.0], "on a larger screen the same pointer keeps the pointer offset");
 }

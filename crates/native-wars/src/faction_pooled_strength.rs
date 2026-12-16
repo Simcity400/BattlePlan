@@ -34,10 +34,8 @@ pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<C
 
 pub(crate) fn no_pool(hour: i32, label: &str, said: &str, why: Option<&str>) -> Result<Valid<BarsModel>, views::Blocked> {
     let mut b = BarsBuilder::race(hour, label, Format::Integer);
-    match why {
-        Some(why) => b.empty_because(said, why),
-        None => b.empty(said),
-    };
+    let _ = why;
+    b.empty(said);
     b.build().map_err(views::not_built)
 }
 
@@ -89,7 +87,7 @@ fn share_note(part: &Value, whole: Option<Fixed>) -> Option<Readout> {
     let part_num = part.measured()?;
     let pct = (part_num.approx_f64() / whole.approx_f64() * 1_000.0).round() / 10.0;
     let primary = format_value(part, &Format::Integer, &FormatOptions::default()).ok()?.drawn;
-    Some(Readout { primary: known_text(&primary), note: Some(known_text(&format!("{pct}%"))), shortfall: None })
+    Some(Readout { primary: known_text(&primary), note: Some(known_text(&widget_data::format::percent_text(pct))), shortfall: None })
 }
 
 struct PoolSpec {
@@ -146,7 +144,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
             .as_ref()
             .and_then(|v| format_value(v, &Format::Integer, &FormatOptions::default()).ok())
             .map(|f| format!("{} manpower", f.drawn)),
-        RESOURCE_POOL => Some(format!("{} {}", rows.len(), if rows.len() == 1 { "resource" } else { "resources" })),
+        RESOURCE_POOL => Some(widget_data::format::counted(rows.len(), "resource", "resources")),
         _ => None,
     };
     for (key, row_who, row_val) in rows {
@@ -164,7 +162,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
 fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
     pool(state, &faction, &spec, hour)
@@ -173,7 +171,7 @@ fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     let spec = PoolSpec {
         wanted: RESOURCE_POOL,

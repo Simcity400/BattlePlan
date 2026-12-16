@@ -1155,7 +1155,7 @@ fn state_pools_and_modifiers_compare_names_order_and_scopes() {
 fn resource_inputs_compare_origins_and_infrastructure_levels() {
     let saved = saved_pack(
         br#"countries={ITA={resources={origin={country="ITA" state=2} origin={country="ITA" state=4}}}} provinces={}
-        states={2={buildings={infra={level=5 healthy_levels=3 partial_health=0}}} 3={} 4={}}"#,
+        states={2={buildings={infrastructure={level=5 healthy_levels=3 partial_health=0}}} 3={} 4={}}"#,
     );
     let italy = CountryRow {
         id: 5,
@@ -1164,8 +1164,8 @@ fn resource_inputs_compare_origins_and_infrastructure_levels() {
     };
     let links = BTreeMap::from([(5_u32, &italy)]);
     let names = BTreeMap::from([(
-        engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN,
-        &b"infra"[..],
+        FixedToken::StateInfrastructureBuilding.id(),
+        &b"infrastructure"[..],
     )]);
     let states: Vec<_> = [2, 3, 4]
         .map(|id| replay_data::rows::StateRow {
@@ -1214,8 +1214,8 @@ fn resource_inputs_compare_null_controller_without_a_country_join() {
         ..Default::default()
     }];
     let names = BTreeMap::from([(
-        engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN,
-        b"infra".as_slice(),
+        FixedToken::StateInfrastructureBuilding.id(),
+        b"infrastructure".as_slice(),
     )]);
     let mut row = replay_data::rows::StateResourceInputRow {
         state: 2,

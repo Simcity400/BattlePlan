@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column};
-use widget_data::missing::DASH;
+use widget_data::missing::BLANK_VALUE;
 use widget_data::{Format, NumberFormat, Reason};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
@@ -154,7 +154,7 @@ macro_rules! factory_columns {
             ART,
             TAG,
             $(
-                ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(BLANK_VALUE).unit("Factories"),
                 ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label("Available").unit("Factories"),
                 ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label("Damaged").unit("Factories"),
             )*
@@ -165,7 +165,7 @@ macro_rules! factory_columns {
                 ColumnSpec::new(concat!($pair, ".available"), CellKind::Value, "Factories of the two groups available").label("Factories").unit("Factories"),
             )*
             $(
-                ColumnSpec::new(concat!($group, ".intact"), CellKind::Value, "Factories of the group built and not damaged: built less damaged").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".intact"), CellKind::Value, "Factories of the group built and not damaged: built less damaged").label(BLANK_VALUE).unit("Factories"),
             )*
             ColumnSpec::new("all.damaged", CellKind::Value, "Factories of every group damaged").label("Damaged").unit("Factories"),
             ColumnSpec::new("all.intact", CellKind::Value, "Factories of every group built and not damaged").label("Undamaged").unit("Factories"),
@@ -181,7 +181,7 @@ macro_rules! factory_columns {
             )*
             ColumnSpec::new("all.received", CellKind::Value, "Factories of every group received from subjects and from other countries").label("Received").unit("Factories"),
             $(
-                ColumnSpec::new(concat!($group, ".own-available"), CellKind::Value, "The group's available factories less those it received: its part of the available count beside the Received part").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".own-available"), CellKind::Value, "The group's available factories less those it received: its part of the available count beside the Received part").label(BLANK_VALUE).unit("Factories"),
             )*
             $(
                 ColumnSpec::new(concat!($group, ".from-subjects"), CellKind::Value, "Factories of the group received from subjects, counted in its built count").label("From Subjects").unit("Factories"),
@@ -331,22 +331,22 @@ fn group_label(buildings: &[FactoryBuilding], counts: fn(&FactoryBuilding) -> bo
     let named: Vec<String> = buildings
         .iter()
         .filter(|building| counts(building))
-        .map(|building| names.text(&building.name_key).text().map_or_else(|| DASH.to_owned(), |name| name.as_str().to_owned()))
+        .map(|building| names.text(&building.name_key).text().map_or_else(|| BLANK_VALUE.to_owned(), |name| name.as_str().to_owned()))
         .collect();
-    if named.is_empty() { Arc::from(DASH) } else { Arc::from(named.join(" \u{b7} ")) }
+    if named.is_empty() { Arc::from(BLANK_VALUE) } else { Arc::from(named.join(" \u{b7} ")) }
 }
 
 fn labelled(names: &Names, definitions: &Definitions) -> Vec<Column> {
     let groups: [fn(&FactoryBuilding) -> bool; 3] = [|b| b.military_production, |b| b.naval_production, |b| b.general_production];
     let labels: [Arc<str>; 3] = match definitions.factory_buildings() {
         Ok(buildings) => groups.map(|counts| group_label(&buildings, counts, names)),
-        Err(_) => std::array::from_fn(|_| Arc::from(DASH)),
+        Err(_) => std::array::from_fn(|_| Arc::from(BLANK_VALUE)),
     };
     let mut columns = columns(&FACTORIES);
     for column in &mut columns {
         if let Some((at, mode)) = FACTORY_GROUPS.iter().enumerate().find_map(|(at, group)| column.key.strip_prefix(group).filter(|mode| mode.starts_with('.')).map(|mode| (at, mode))) {
             column.label = match mode {
-                ".damaged" if *labels[at] != *DASH => Arc::from(format!("Damaged {}", labels[at])),
+                ".damaged" if *labels[at] != *BLANK_VALUE => Arc::from(format!("Damaged {}", labels[at])),
                 ".received" => Arc::clone(&column.label),
                 own if FACTORY_FLOWS.iter().chain(&CIVILIAN_USES).chain(&[OWN_BUILT]).any(|part| own.strip_prefix('.') == Some(part)) => Arc::clone(&column.label),
                 _ => Arc::clone(&labels[at]),
@@ -514,14 +514,14 @@ impl Fold for Factories {
                 touched.extend(holding.slots_of_id(id));
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| table.refused("Factories are")));
+        let why = holding.refused().cloned().or_else(|| (!table.complete()).then(|| table.refused("Factories are")));
         if let Some(why) = why {
-            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
+            let dark: Arc<str> = if table.complete() { Arc::from(&*why) } else { Arc::from(&*table.refusal()) };
             self.series.dark(crate::stream::Dark::Blind(dark));
             if !self.refused || table.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(why));
                 self.refused = true;
                 self.unplaced = None;
             }
@@ -568,7 +568,7 @@ impl Fold for Factories {
         *self = Factories::new(std::mem::take(&mut self.columns));
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(why.into()));
         self.shown = shown;
         self.refused = true;
     }

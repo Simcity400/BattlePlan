@@ -174,3 +174,35 @@ fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
         assert_eq!([shown(83_433_332, 1), shown(225_581_212, 2), shown(9_955_902, 5), shown(20, 0)], ["8,343,333", "2,255,812", "99.55", "20"], "{column} uses the same precision as the balance at each magnitude");
     }
 }
+
+#[test]
+fn lend_lease_view_filters_the_chosen_countries_by_the_side_the_direction_names() {
+    use std::sync::Arc;
+    use crate::lend_lease_view::DIRECTION;
+    use views::{OptionValue, Side};
+    let campaign = campaign();
+    let states = states(&campaign, &DATASET);
+    let Program::Stamped(views::Stamped::Table(program)) = LEND_LEASE_VIEW.program else { panic!("lend-lease is a table view") };
+    let countries = super::states(&campaign, &dataset::countries::DATASET);
+    let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
+    let beside = Beside::new(LEND_LEASE_VIEW.beside(), &sides);
+    let state = at(&states, 0);
+    let rows = |tag: &str, direction: &str| {
+        let options = LEND_LEASE_VIEW.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)])), (DIRECTION.name.to_owned(), OptionValue::Choice(Arc::from(direction)))]).unwrap();
+        let model = program(&options, state, &state.population, &beside, 0).unwrap();
+        let mut keys: Vec<String> = (0..model.rows().len()).map(|row| model.rows().key(row).as_str().to_owned()).collect();
+        keys.sort();
+        (keys, model.spec().empty.as_ref().map(|empty| empty.message.to_string()))
+    };
+    let menn_sends = [format!("{}:{ORIGIN}", key(MNN, 0x31)), format!("{}:{OWN_NAME}", key(MNN, 0x31))];
+    let menn_receives = [format!("{}:{SUFFIXED}", key(KRR, 0x30)), format!("{}:fuel", key(KRR, 0x30))];
+    let sorted = |mut keys: Vec<String>| {
+        keys.sort();
+        keys
+    };
+    assert_eq!(rows("MNN", "sent").0, sorted(menn_sends.to_vec()), "Sent keeps what the chosen country gives");
+    assert_eq!(rows("MNN#1", "received").0, sorted(menn_receives.to_vec()), "Received keeps what it is given, matched by the receiver the recording names");
+    assert_eq!(rows("MNN", "both").0, sorted(menn_sends.iter().chain(&menn_receives).cloned().collect()));
+    assert_eq!(rows("ZZZ", "sent"), (Vec::new(), Some("No Lend-Lease Sent".to_owned())), "the empty title names the direction");
+    assert_eq!(rows("ZZZ", "received").1.as_deref(), Some("No Lend-Lease Received"));
+}

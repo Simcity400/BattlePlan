@@ -307,11 +307,6 @@ fn row(l: &MatrixLayout, p: &PlacedRow, followed: bool, c: &Clips, cx: &Ctx<'_>,
             _ => {}
         }
         out.area(target, cell.rect);
-        if cell.partial {
-            let d = st.own_dot;
-            let dot = Rect::from_size((cell.rect.x1 - d - st.cell_gap).round(), (cell.rect.y0 + st.cell_gap).round(), d, d);
-            widget_core::paint::partial_cue(out, ck.child("partial"), dot, cx.ink(st.partial_mark), cx);
-        }
         if let Some((tx, text, ink)) = &cell.label {
             out.b.text(ck.child("label"), Point::new(*tx, baseline(cell.rect.y0, cell.rect.height(), text)), text, *ink);
         }
@@ -377,12 +372,8 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
             out.b.rect(k.child("across"), Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), &RectStyle::fill(colour).radius(radius));
         }
         if let Some(x) = x {
-            enter(out, "cells", c.cells);
-            out.b.rect(k.child("down"), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &RectStyle::fill(colour));
             enter(out, "cols", c.cols);
             out.b.rect(k.child("top"), Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
-            let (half, lit) = (f32::midpoint(st.cell_gap, 0.0), cx.ink(st.hover_mark).with_alpha(st.hover_mark_opacity));
-            out.b.rect(k.child("head-lit"), Rect::new(x + half, g.grid.y0 - st.hover_stroke - half, x + g.cw - half, g.grid.y0 - half), &RectStyle::fill(lit));
         }
     }
     leave(out);
@@ -391,33 +382,22 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
 fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
-    let radius = cell_radius(cx);
     let half = f32::midpoint(st.cell_gap, 0.0);
     let cell_rect = |row: &widget_core::model::RowKey, column: &str| {
         let (y, x) = (row_y(model, l, row)?, col_x(model, l, column)?);
         Some(Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half))
     };
-    let ink = cx.ink(st.hover_mark).with_alpha(st.hover_mark_opacity);
     if let Some(t) = state.list.hover.as_ref().or(state.list.focus.as_ref().filter(|_| state.list.keyboard)).filter(|_| !state.dragging()) {
-        let w = st.hover_stroke;
+        let band = RectStyle::fill(cx.ink(st.hover_band));
         let (y, x) = lit(model, l, t);
         if let Some(x) = x {
             enter(out, "cells", c.cells);
-            let (y0, y1) = (l.scroll_y, l.scroll_y + g.grid.height());
-            out.b.rect(Key::of(("heat-matrix", "lit-column", "left")), Rect::new(x + half, y0, x + half + w, y1), &RectStyle::fill(ink));
-            out.b.rect(Key::of(("heat-matrix", "lit-column", "right")), Rect::new(x + g.cw - half - w, y0, x + g.cw - half, y1), &RectStyle::fill(ink));
+            out.b.rect(Key::of(("heat-matrix", "lit-column")), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &band);
         }
         if let Some(y) = y {
             enter(out, "heads", c.cells);
-            out.b.rect(Key::of(("heat-matrix", "lit-row", "top")), Rect::new(c.cells.x0, y + half, c.cells.x1, y + half + w), &RectStyle::fill(ink));
-            out.b.rect(Key::of(("heat-matrix", "lit-row", "bottom")), Rect::new(c.cells.x0, y + g.ch - half - w, c.cells.x1, y + g.ch - half), &RectStyle::fill(ink));
+            out.b.rect(Key::of(("heat-matrix", "lit-row")), Rect::new(c.cells.x0, y, c.cells.x1, y + g.ch), &band);
         }
-    }
-    if let Some(MatrixTarget::Cell(row, column)) = &state.list.hover
-        && let Some(r) = cell_rect(row, column)
-    {
-        enter(out, "cells", c.cells);
-        out.b.rect(Key::of(("heat-matrix", "outline")), r, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(st.hover_stroke, ink));
     }
     if state.list.keyboard
         && let Some(t) = &state.list.focus

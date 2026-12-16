@@ -1,6 +1,7 @@
 .github/dependabot.yml our GitHub configuration
 .github/actionlint.yaml our GitHub configuration
 .github/workflows/ci.yml our CI workflows
+.github/workflows/discord-github-feed.yml our Discord commit feed workflow
 .github/workflows/release-candidate.yml our CI workflows
 .github/workflows/release.yml our CI workflows
 .github/workflows/rust-cache.yml our CI workflows
@@ -17,6 +18,7 @@ packaging/windows/assets/icon.svg the desktop app's icons, drawn for BattlePlan 
 crates/recorder-app/icons/icon.ico the recorder tray app's icons, drawn for BattlePlan
 crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for BattlePlan
 packaging/windows/assets/icon.ico the Windows desktop app and installer icon, drawn for BattlePlan (#9)
+packaging/windows/assets/setup.bmp original synthetic contour lines generated for the Windows setup header
 packaging/windows/assets/nightly.ico the Windows Nightly desktop app and installer icon, drawn for BattlePlan (#9)
 packaging/windows/assets/dev.ico the amber development variant of the BattlePlan desktop icon
 packaging/linux/battleplan.png the desktop app's icon, drawn for BattlePlan, copied from the old bundle (#9)

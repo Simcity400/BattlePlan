@@ -52,6 +52,10 @@ pub struct RecorderSettings {
     pub record_every_campaign: bool,
     #[serde(default = "enabled")]
     pub auto_save: bool,
+    #[serde(default)]
+    pub show_after_save: bool,
+    #[serde(default = "enabled")]
+    pub first_save_seen: bool,
     #[serde(default = "enabled")]
     pub start_with_replay: bool,
     #[serde(default)]
@@ -90,7 +94,9 @@ impl Default for RecorderSettings {
         Self {
             record_every_campaign: true,
             auto_save: true,
-            start_with_replay: true,
+            show_after_save: false,
+            first_save_seen: false,
+            start_with_replay: false,
             campaigns: BTreeMap::new(),
             chosen_names: Vec::new(),
         }
@@ -201,6 +207,16 @@ pub struct Held<'a> {
 }
 
 impl Held<'_> {
+    pub fn show_saved(&self) -> io::Result<bool> {
+        let mut settings = RecorderSettings::load_from(self.path)?;
+        if settings.first_save_seen {
+            return Ok(settings.show_after_save);
+        }
+        settings.first_save_seen = true;
+        drop(settings.write_under(self.receipt, self.path)?.logged("First saved replay"));
+        Ok(true)
+    }
+
     pub fn update<T>(&self, change: impl FnOnce(&mut RecorderSettings) -> T) -> io::Result<crate::exit::Applied<RecorderSettings, T>> {
         let mut settings = RecorderSettings::load_from(self.path)?;
         let result = change(&mut settings);
@@ -269,7 +285,17 @@ mod tests {
         let root = scratch("located");
         let folder = root.join(platform::Layout::CURRENT.app_folder()).join("recorder");
         fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.json");
+        let reveal = || RecorderSettings::hold_at(&path, |held| held.show_saved()).unwrap();
+        assert!(reveal());
+        assert!(!reveal(), "a second game exit stays quiet across restarts");
+        assert!(!RecorderSettings::load_from(&path).unwrap().show_after_save);
+        drop(RecorderSettings::update_at(&path, |settings| settings.show_after_save = true).unwrap());
+        assert!(reveal() && reveal());
+        drop(RecorderSettings::update_at(&path, |settings| settings.show_after_save = false).unwrap());
+        assert!(!reveal(), "turning the switch off never resets the first save");
         fs::write(folder.join("settings.json"), r#"{"autoSave":false}"#).unwrap();
+        assert!(!reveal(), "upgrading an existing profile stays quiet");
         let loaded = RecorderSettings::load_in(&platform::Folders::under(&root, &root));
         fs::remove_dir_all(&root).unwrap();
         assert!(!loaded.unwrap().auto_save, "the settings in the located folder were read");

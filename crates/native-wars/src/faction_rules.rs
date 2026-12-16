@@ -16,7 +16,7 @@ use crate::faction_pools::reject_scripted;
 use crate::factions::{FACTION, columns, key, link, text};
 
 pub const SECTION: ColumnSpec = ColumnSpec::new("section", CellKind::Text, "Which section of the card the row belongs to: rule or upgrade");
-pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::Text, "Where the upgrade comes from: Shared doctrine, Shared programme, Faction minimum, or member upgrade group");
+pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::List, "Where the upgrade comes from, in parts: Shared doctrine, Shared programme, Faction minimum and its upgrade group, or the member and its upgrade group");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour when the rule or upgrade began, or why when it began is not recorded").label("Since");
 
 pub const RULE_SECTION: &str = "rule";
@@ -24,12 +24,11 @@ pub const UPGRADE_SECTION: &str = "upgrade";
 pub const RULES_STATUS_KEY: &str = "status/rules";
 pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
 
-pub const SINCE_BEFORE: &str = "Held when the recording began, and the game keeps no date for when a faction rule or upgrade began";
 pub const SINCE_UNRECORDED: &str = "It began in hours that were not recorded, so when is not recorded";
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
-    version: 3,
+    version: 4,
     title: "Faction upgrades and rules",
     shape: Shape::Table,
     key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
@@ -37,7 +36,7 @@ pub static FACTION_RULES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A rule or upgrade's start date is carried across a load that missed no hours; one held at the game's first hour, NGame.START_DATE, began then; one held at a later branch start or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
+    missing: "A rule or upgrade's start date is carried across a load that missed no hours and across a gap it is held on both sides of; one held when the branch's tables are first read is held since that hour, the campaign's start or the recording's; one first seen after a gap or an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -81,7 +80,6 @@ const STATUS_UPGRADES_ID: KeyId = (0, 0, 2, 0, 0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SinceState {
     Known(i32),
-    BeforeRecording,
     UnrecordedStretch,
 }
 
@@ -89,7 +87,6 @@ impl SinceState {
     fn cell(self) -> Cell {
         match self {
             Self::Known(hour) => Cell::Value(Value::known(Fixed::from(hour))),
-            Self::BeforeRecording => Cell::Value(Value::NotRecorded(reason(SINCE_BEFORE))),
             Self::UnrecordedStretch => Cell::Value(Value::NotRecorded(reason(SINCE_UNRECORDED))),
         }
     }
@@ -158,7 +155,6 @@ fn put_tracked(tracked: &(TrackVal, SinceState), w: &mut Writer) {
             w.u8(0);
             w.i64(i64::from(hour));
         }
-        SinceState::BeforeRecording => w.u8(1),
         SinceState::UnrecordedStretch => w.u8(2),
     }
 }
@@ -171,7 +167,6 @@ fn tracked_of(r: &mut Reader<'_>) -> Result<(TrackVal, SinceState), CodecError> 
     };
     let since = match r.u8()? {
         0 => SinceState::Known(hour_of(r)?),
-        1 => SinceState::BeforeRecording,
         2 => SinceState::UnrecordedStretch,
         tag => return Err(CodecError::BadTag(tag)),
     };
@@ -229,7 +224,7 @@ pub struct FactionRules {
     refused: bool,
     told: Scalars,
     keyed: Keyed,
-    game_start: Option<i32>,
+    opening: bool,
     used_tokens: HashSet<u32>,
     used_projects: HashSet<u128>,
     used_pp: HashSet<u128>,
@@ -357,17 +352,34 @@ fn member_label(key: &NameKey, name_of: impl FnOnce(&str) -> TextValue) -> Optio
     })
 }
 
+const SHARED_PROGRAMME: &str = "Shared programme";
+const SHARED_DOCTRINE: &str = "Shared doctrine";
+const FACTION_MINIMUM: &str = "Faction minimum";
+const BLANK_PART: &str = "This part of the subtitle is blank in the recording";
+
+fn parts<const N: usize>(labels: [LabelPart; N]) -> Cell {
+    Cell::List(
+        labels
+            .into_iter()
+            .map(|label| match label {
+                LabelPart::Known(said) => Text::new(said).map_or_else(|_| TextValue::NotRecorded(reason(BLANK_PART)), TextValue::Known),
+                LabelPart::Degraded(said, why) => match Text::new(said) {
+                    Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+                    Err(_) => TextValue::NotRecorded(why),
+                },
+                LabelPart::Pending(why) => TextValue::Pending(why),
+            })
+            .collect(),
+    )
+}
+
 fn subtitle_cell(names: &Names, definitions: &Definitions, name_of: impl FnOnce(&str) -> TextValue, key: &NameKey) -> Option<Cell> {
     Some(match key.list() {
         [NameKey::Code(SUB_NONE)] => Cell::Empty,
-        [NameKey::Code(SUB_PROGRAMME)] => text("Shared programme"),
-        [NameKey::Code(SUB_DOCTRINE)] => text("Shared doctrine"),
-        [NameKey::Code(SUB_MINIMUM), group] => FactionRules::subtitle("Faction minimum", None, group_label(names, definitions, group.spelled()?)),
-        [NameKey::Code(SUB_MEMBER), member, group] => match member_label(member, name_of)? {
-            LabelPart::Known(label) => FactionRules::subtitle(&label, None, group_label(names, definitions, group.spelled()?)),
-            LabelPart::Degraded(label, why) => FactionRules::subtitle(&label, Some(&why), group_label(names, definitions, group.spelled()?)),
-            LabelPart::Pending(why) => Cell::Text(TextValue::Pending(why)),
-        },
+        [NameKey::Code(SUB_PROGRAMME)] => parts([LabelPart::Known(SHARED_PROGRAMME.to_owned())]),
+        [NameKey::Code(SUB_DOCTRINE)] => parts([LabelPart::Known(SHARED_DOCTRINE.to_owned())]),
+        [NameKey::Code(SUB_MINIMUM), group] => parts([LabelPart::Known(FACTION_MINIMUM.to_owned()), group_label(names, definitions, group.spelled()?)]),
+        [NameKey::Code(SUB_MEMBER), member, group] => parts([member_label(member, name_of)?, group_label(names, definitions, group.spelled()?)]),
         _ => return None,
     })
 }
@@ -426,7 +438,7 @@ impl FactionRules {
             refused: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
-            game_start: facts.definitions.game_start().ok(),
+            opening: true,
             used_tokens: HashSet::new(),
             used_projects: HashSet::new(),
             used_pp: HashSet::new(),
@@ -450,7 +462,7 @@ impl FactionRules {
 
     fn reset(&mut self) {
         self.lexicon.forget();
-        self.tracked.clear();
+        self.opening = false;
         self.prev_rules = false;
         self.prev_doctrines = false;
         self.prev_programmes = false;
@@ -482,21 +494,6 @@ impl FactionRules {
         self.used_tokens.insert(group);
         let found = self.lexicon.spelling(tokens, group);
         Spelled::of(&found, group).key()
-    }
-
-    fn subtitle(left: &str, left_why: Option<&Reason>, group: LabelPart) -> Cell {
-        let (right, right_why) = match group {
-            LabelPart::Known(s) => (s, None),
-            LabelPart::Degraded(s, why) => (s, Some(why)),
-            LabelPart::Pending(why) => return Cell::Text(TextValue::Pending(why)),
-        };
-        let joined = format!("{left} \u{00b7} {right}");
-        match (Text::new(joined), left_why.cloned().or(right_why)) {
-            (Ok(text), None) => Cell::Text(TextValue::Known(text)),
-            (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: why, bound: Bound::Partial }),
-            (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(why)),
-            (Err(_), None) => Cell::Empty,
-        }
     }
 
     fn programme_name(&mut self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue, NameKey)> {
@@ -553,16 +550,15 @@ impl FactionRules {
     fn since_for(&self, key: &TrackKey, val: &TrackVal, prev_complete: bool, fresh: bool, hour: i32) -> SinceState {
         match self.tracked.get(key) {
             Some((old, since)) if old == val => *since,
-            _ if prev_complete => SinceState::Known(hour),
-            _ if fresh && self.game_start.is_some_and(|start| hour <= start) => SinceState::Known(hour),
-            _ if fresh => SinceState::BeforeRecording,
+            _ if prev_complete || (fresh && self.opening) => SinceState::Known(hour),
             _ => SinceState::UnrecordedStretch,
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -691,7 +687,7 @@ impl Fold for FactionRules {
                 let fk = key(faction);
                 rows.insert(
                     (2, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
+                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_PROGRAMME.to_owned())]), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
                 );
             }
         }
@@ -789,7 +785,7 @@ impl Fold for FactionRules {
                 let (name, name_key) = self.spelled_name(&tokens_in, token, DOCTRINE);
                 rows.insert(
                     (5, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
+                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), parts([LabelPart::Known(SHARED_DOCTRINE.to_owned())]), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
                 );
             }
         }
@@ -810,6 +806,7 @@ impl Fold for FactionRules {
         self.prev_programmes = prog_full;
         self.prev_minimums = min_ok;
         self.prev_members = members_ok;
+        self.opening = false;
 
         let gone: Vec<KeyId> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
         for id in gone {
@@ -890,6 +887,7 @@ impl Fold for FactionRules {
         self.used_links.clear();
         self.used_accounts.clear();
         self.used_ready = false;
+        self.opening = false;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.tracked.import(TRACKED_PART, records, tracked_of)?;

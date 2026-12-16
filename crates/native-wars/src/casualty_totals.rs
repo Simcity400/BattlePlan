@@ -44,7 +44,7 @@ pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
 
 pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",
-    version: 2,
+    version: 3,
     title: "Casualties by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total",
@@ -52,7 +52,7 @@ pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a held country with no war relation took, dealt and took from unknown attackers zero, as the game counts casualties only on war relations, or at least zero once the branch has missed or not read an hour; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
+    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a held country with no war relation took, dealt and took from unknown attackers zero, as the game counts casualties only on war relations, or at least zero once the branch has missed hours in a gap; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
 };
 
 pub const FIELDS: [&str; 4] = ["dealt", "taken", "unknown", "partial"];
@@ -125,12 +125,12 @@ pub fn one_record<T>(records: &[(u128, Vec<u8>)], part: u8, what: &str, take: im
     handover::read(what, bytes, take)
 }
 
-pub fn put_why(why: &Option<String>, w: &mut Writer) {
-    w.opt(why, |w, why| w.str(why));
+pub fn put_why(why: &Option<widget_data::missing::Missing>, w: &mut Writer) {
+    dataset::put_missing(w, why.as_ref());
 }
 
-pub fn why_of(r: &mut Reader<'_>) -> Result<Option<String>, CodecError> {
-    r.opt(|r| Ok(r.str()?.to_string()))
+pub fn why_of(r: &mut Reader<'_>) -> Result<Option<widget_data::missing::Missing>, CodecError> {
+    dataset::take_missing(r)
 }
 
 fn put_tag(tag: &Arc<str>, w: &mut Writer) {
@@ -586,7 +586,7 @@ pub struct CasualtyTotals {
     totals: Totals,
     unknown: Kept<Identity, Unknown>,
     emitted: HashMap<Identity, u64>,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     gapped: bool,
     seen: u64,
     told: Scalars,
@@ -621,17 +621,17 @@ impl CasualtyTotals {
         })
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.lives.dark();
-        self.gapped = true;
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown.clear();
         self.emitted.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refused = Some(why.clone());
     }
 
     fn carry_unknown(&mut self) {
@@ -725,7 +725,7 @@ impl Fold for CasualtyTotals {
         let reload = input.whole || input.moved || recovering;
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!lifetimes.complete()).then(|| lifetimes.refused("Casualties are")))
             .or_else(|| (!input.complete()).then(|| input.refused("Casualties are")));
         if let Some(why) = why {

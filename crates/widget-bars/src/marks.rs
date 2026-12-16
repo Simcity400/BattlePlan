@@ -76,9 +76,6 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
         node = node.name(named.join(", "));
     }
     out.node(node);
-    if let (Some((rect, _)), Some(line)) = (&l.info, &spec.info) {
-        out.node(Node::new(Key::of(("bars", "info")), Role::Label, *rect).name(line.to_string()));
-    }
     let offset = l.rows_top - l.scroll;
     let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom);
     let (y0, y1) = widget_core::list::beside_held(l.visible.iter().find(|p| p.held).map(|p| (offset + p.top, p.height)), (l.rows_top, rows_bottom));
@@ -179,10 +176,6 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         }
     }
 
-    if let Some((rect, text)) = &l.info {
-        out.b.text(Key::of(("bars", "info")), Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, muted);
-    }
-
     if let Some(ticks) = &l.ticks {
         let a = l.axes[0];
         let ty = ticks.top;
@@ -243,11 +236,17 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
 fn head_cue(l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let (Some(h), Some(BarTarget::Head(hovered))) = (l.head_rect, &state.list.hover) else { return };
     let band = Rect::new(h.x0, (h.y1 - cx.styles.bars.head_height).max(h.y0), h.x1, h.y1);
-    for (k, head) in l.heads.iter().enumerate().filter(|(_, head)| head.head == Some(*hovered)) {
-        if let Some((x, d)) = head.cue {
-            widget_core::paint::sort_cue(out, Key::of(("bars", "head cue", k)), Point::new(x, f32::midpoint(band.y0, band.y1)), d == Direction::Descending, cx);
-        }
+    let y = f32::midpoint(band.y0, band.y1);
+    let cues: Vec<(usize, f32, bool)> = l.heads.iter().enumerate().filter(|(_, head)| head.head == Some(*hovered)).filter_map(|(k, head)| head.cue.map(|(x, d)| (k, x, d == Direction::Descending))).collect();
+    if cues.is_empty() {
+        return;
     }
+    let stamp = drawn_stamp((y.to_bits(), cues.iter().map(|&(k, x, down)| (k, x.to_bits(), down)).collect::<Vec<_>>()));
+    out.group(Key::of(("bars", "head cue")), stamp, |out| {
+        for &(k, x, down) in &cues {
+            widget_core::paint::sort_cue(out, Key::of(("bars", "head cue", k)), Point::new(x, y), down, cx);
+        }
+    });
 }
 
 fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>) {

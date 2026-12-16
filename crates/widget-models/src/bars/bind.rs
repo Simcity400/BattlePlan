@@ -52,7 +52,6 @@ pub struct Bind {
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
-    pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
     pub readout_note: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
@@ -95,7 +94,6 @@ impl Bind {
             only: None,
             detail: None,
             facts: Vec::new(),
-            info: None,
             readout: None,
             readout_note: None,
             readout_header: None,
@@ -152,12 +150,12 @@ impl Bind {
     }
 }
 
-pub fn top_by(n: u32, measure: &str) -> String {
-    format!("Top {n} By {measure}")
+pub fn top_by(n: u32, measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Top(n)), measure)
 }
 
-pub fn chosen_by(measure: &str) -> String {
-    format!("Chosen Countries By {measure}")
+pub fn chosen_by(measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Chosen), measure)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,7 +350,11 @@ fn shown<'a>(table: &'a Table, measure: usize, beside: &'a [usize], missing: &'a
     std::iter::once(measure).chain(beside.iter().copied()).map(move |column| measure_of(table, column, missing, pick))
 }
 
-fn order(bind: &Bind, table: &Table, (measure, beside, signed): (usize, &[usize], bool), name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> Vec<Pick> {
+fn order(bind: &Bind, table: &Table, columns: (usize, &[usize], bool), name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> Vec<Pick> {
+    placed(bind, table, columns, name, chosen, nothing).0
+}
+
+fn placed(bind: &Bind, table: &Table, (measure, beside, signed): (usize, &[usize], bool), name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> (Vec<Pick>, usize) {
     let missing = Value::NotApplicable(Reason::new(NOT_A_VALUE).expect("fixed reason"));
     let cmp = |a: &Pick, b: &Pick| {
         compare_shown((shown(table, measure, beside, &missing, a), name_of(table, name, a), key_of(table, a)), (shown(table, measure, beside, &missing, b), name_of(table, name, b), key_of(table, b)), bind.direction)
@@ -362,6 +364,7 @@ fn order(bind: &Bind, table: &Table, (measure, beside, signed): (usize, &[usize]
         *nothing = keep_places(&mut order, widget_data::body::NOTHING_RANKED, |p| followed.as_ref() == Some(key_of(table, p)), |p| Place::of(shown(table, measure, beside, &missing, p)));
     }
     order.sort_by(cmp);
+    let held = order.len();
     if let Some(top) = bind.top.map(|t| t as usize).filter(|_| bind.only.is_none() && !signed) {
         let mut at = 0;
         order.retain(|p| {
@@ -369,7 +372,7 @@ fn order(bind: &Bind, table: &Table, (measure, beside, signed): (usize, &[usize]
             at <= top || followed.as_ref() == Some(key_of(table, p)) || !shown(table, measure, beside, &missing, p).any(Value::is_below_zero)
         });
     }
-    order
+    (order, held)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -481,7 +484,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let declared = declared_parts(table, &columns, &bind.hatched);
             let split = matches!(bind.measure, Measure::RaceParts { .. });
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
-            b.empty_because(&format!("No {label}"), &format!("No country has any {} at this date", label.to_lowercase()));
+            b.empty(&format!("No {label}"));
             if split && columns.is_empty() {
                 b.unsplit(population.breakdown.as_ref().map_or(NO_PARTS, Reason::as_str));
             }
@@ -503,8 +506,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if unranked.is_none() && open > 0 {
                 unranked = Some(super::model::incomplete(open, super::model::LOWER_BOUND));
             }
-            let of = chosen.picks.len();
-            let picks = order(bind, table, (v, need.as_slice(), false), name, chosen, &mut nothing);
+            let (picks, of) = placed(bind, table, (v, need.as_slice(), false), name, chosen, &mut nothing);
             if let Some(top) = bind.top.filter(|&t| t > 0 && (t as usize) < of && bind.only.is_none()) {
                 b.counted_of(top, u32::try_from(of).unwrap_or(u32::MAX));
             }
@@ -564,11 +566,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 }
                 (None, false) => {}
             }
-            let of = chosen.picks.len();
+            let (picks, of) = placed(bind, table, (w, &[], true), name, chosen, &mut nothing);
             if let Some(top) = bind.top.filter(|&t| t > 0 && (t as usize) < of && bind.only.is_none()) {
                 b.counted_of(top, u32::try_from(of).unwrap_or(u32::MAX));
             }
-            for pick in order(bind, table, (w, &[], true), name, chosen, &mut nothing) {
+            for pick in picks {
                 let i = match pick {
                     Pick::Row(i) => i,
                     Pick::Missing { key, value } => {
@@ -606,7 +608,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                     b.ordered_by(Head::Left);
                 }
                 if bind.only.is_some() || bind.top.is_none() {
-                    b.foot(&chosen_by(left));
+                    b.foot([chosen_by(left)]);
                 }
             }
             for pick in order(bind, table, (l, &[r], false), name, chosen, &mut nothing) {
@@ -717,9 +719,6 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 builder.fact_of(&row.key, &spec.label, cell.clone(), &spec.format);
             }
         }
-    }
-    if let Some(line) = &bind.info {
-        builder.info(line);
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
     model.spec.0.top = bind.top.filter(|&t| t > 0 && bind.only.is_none());

@@ -9,7 +9,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::model::Paint;
 use widget_core::series::{Dealt, SeriesColours};
-use widget_core::missing::{NOT_RECORDED, PART_NOT_RECORDED, RECORDING_GAP};
+use widget_core::body::STATE_NOT_RECORDED;
 use widget_core::paint::{Pattern, Swatch, draw_swatch, missing_cell_hatch, ramp_id};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
@@ -17,7 +17,7 @@ use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
-pub const IDLE: &str = widget_core::format::NOT_APPLICABLE_LABEL;
+pub const IDLE: &str = widget_core::missing::BLANK_VALUE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
@@ -47,6 +47,7 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RampKey {
     pub ramp: Ramp,
+    pub reversed: bool,
     pub low: (String, Look),
     pub high: (String, Look),
 }
@@ -120,27 +121,19 @@ pub fn compact_text(v: &Value, format: &Format) -> (String, Look) {
 
 pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> RampKey {
     match ends {
-        Some((low, high)) => RampKey { ramp: span.ramp, low: (low.to_owned(), Look::Figure), high: (high.to_owned(), Look::Figure) },
-        None => RampKey { ramp: span.ramp, low: compact_text(&span.low, format), high: compact_text(&span.high, format) },
+        Some((low, high)) => RampKey { ramp: span.ramp, reversed: span.reversed, low: (low.to_owned(), Look::Figure), high: (high.to_owned(), Look::Figure) },
+        None => RampKey { ramp: span.ramp, reversed: span.reversed, low: compact_text(&span.low, format), high: compact_text(&span.high, format) },
     }
 }
 
 pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
-    if idle {
-        entries.push(Entry::key(IDLE, Sample::Outline(Color::TRANSPARENT)));
-    }
-    if seen.missing {
-        entries.push(Entry::key(NOT_RECORDED, Sample::Missing));
-    }
+    let _ = idle;
     if seen.unaccounted {
         entries.push(Entry::key(NOT_ACCOUNTED, Sample::Unaccounted));
     }
     if seen.gap {
-        entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
-    }
-    if seen.read_in_part {
-        entries.push(Entry::key(PART_NOT_RECORDED, Sample::Hatch));
+        entries.push(Entry::key(STATE_NOT_RECORDED, Sample::Hatch));
     }
     entries
 }
@@ -166,7 +159,7 @@ impl Legend {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
-    Ramp { rect: Rect, ramp: Ramp, radius: f32 },
+    Ramp { rect: Rect, ramp: Ramp, reversed: bool, radius: f32 },
     Swatch { rect: Rect, look: Sample },
     Text { origin: Point, text: ShapedText, ink: Color },
     Strike { from: (f32, f32), y: f32, ink: Color },
@@ -362,7 +355,7 @@ impl Pen<'_, '_> {
                 x += l.swatch_gap;
                 let bw = ramp_bar_width(k.ramp, self.step, self.cx);
                 let middle = band.0 + f32::midpoint(band.1, 0.0);
-                self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, radius: self.radius });
+                self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, reversed: k.reversed, radius: self.radius });
                 x += bw + l.swatch_gap;
                 self.text(x, band, &high_label(k, unit), right - x, self.ink)
             }
@@ -474,9 +467,12 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
     for (i, m) in marks.iter().enumerate() {
         let k = key.child(i);
         match m {
-            Mark::Ramp { rect, ramp: Ramp::Status, radius: r } => status_bar(out, k, *rect, *r, cx),
-            Mark::Ramp { rect, ramp, radius: r } => {
-                let steps = cx.tokens.ramp(kind_of(*ramp)).steps();
+            Mark::Ramp { rect, ramp: Ramp::Status, radius: r, .. } => status_bar(out, k, *rect, *r, cx),
+            Mark::Ramp { rect, ramp, reversed, radius: r } => {
+                let mut steps = cx.tokens.ramp(kind_of(*ramp)).steps().to_vec();
+                if *reversed {
+                    steps.reverse();
+                }
                 let segs = steps.len().saturating_sub(1);
                 if segs == 0 {
                     continue;

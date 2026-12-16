@@ -9,6 +9,7 @@ impl Glyphs for Mono {
             ' ' => 4,
             '.' => 3,
             ch if (' '..='~').contains(&ch) => 7,
+            ch if ('\u{3000}'..='\u{9fff}').contains(&ch) => 14,
             _ => return None,
         };
         Some(Glyph {
@@ -104,6 +105,8 @@ fn lines_break_as_the_game_breaks_them() {
     bordered.border = [2, 0];
     assert_eq!(laid("ab cd", bordered).1, vec![14, 14]);
     assert_eq!(laid("AV\nx", limits(100)), ("AV\nx".into(), vec![12, 7]));
+    assert_eq!(laid("日本語の文章", limits(43)), ("日本語\nの文章".into(), vec![42, 42]));
+    assert_eq!(laid("ab 日本語の文章", limits(43)), ("ab \n日本語\nの文章".into(), vec![14, 42, 42]));
 }
 
 #[test]

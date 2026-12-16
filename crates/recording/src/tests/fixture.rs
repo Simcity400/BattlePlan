@@ -511,7 +511,7 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
             .into_iter()
             .map(|form| (form, generate_table(&mut seeds_rng, plan.first, plan.last, &Shape { kinds: &TOTAL_KINDS, keys: 2, owner: None, truncatable: false, plain: true, tiny: false, churn: 20 })))
             .collect();
-        let parent = plan.parent.map(|(run, hour, carried)| Parent { run: RunId(run), hour, evidence: Evidence::Process, carried });
+        let parent = plan.parent.map(|(run, hour, carried)| Parent { run: RunId(run), hour, evidence: Evidence::Process, carried, rereads: false });
         let candidates = parent.iter().map(|parent| Parent { carried: false, ..parent.clone() }).collect();
         let years = ((plan.last - plan.first) / YEAR + 1) as u32;
         let mut tables = vec![

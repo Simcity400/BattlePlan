@@ -84,6 +84,7 @@ pub struct Presentation {
     pub title: Option<String>,
     pub short: Option<String>,
     pub icon: Option<widget_core::Art>,
+    pub icon_ink: Option<scene_marks::Color>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub measure: Option<String>,
@@ -96,7 +97,6 @@ pub struct Presentation {
     pub exported: Option<widget_core::Exported>,
     pub expand: Option<widget_core::Expand>,
     pub expand_key: Option<String>,
-    pub expand_note: Option<String>,
     pub counted: Option<widget_core::frame::Scope>,
     pub campaign: Option<String>,
     pub root: Vec<String>,
@@ -142,7 +142,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, short: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
+        Self { title: None, short: None, icon: None, icon_ink: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 
@@ -170,6 +170,16 @@ pub trait Hosted: Send {
     }
 
     fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
+
+    fn grown(&self) -> f32 {
+        1.0
+    }
+
+    fn follow_grow(&mut self, _grow: Option<f32>) {}
+
+    fn says_nothing(&self) -> bool {
+        false
+    }
 
     fn rows_in(&self) -> Option<u32> {
         None

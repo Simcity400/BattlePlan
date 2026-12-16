@@ -14,12 +14,9 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct UpdatingRecording {
-    pub quantity: String,
-    pub hover: Option<String>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SaveUpgrade {
     pub progress: Option<f32>,
-    pub waiting: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -216,6 +213,7 @@ pub enum AircraftAction {
     Close,
     Query(String),
     Origin(Option<OriginFilter>),
+    IncludeInstalled(bool),
     Retry,
     VisibleTags(Vec<String>),
 }
@@ -224,6 +222,7 @@ pub struct AircraftView<'a> {
     pub open: bool,
     pub query: &'a str,
     pub origin: Option<&'a OriginFilter>,
+    pub include_installed: bool,
     pub catalogue: Option<&'a CatalogueIndex>,
     pub loading: bool,
     pub failed: Option<&'a str>,
@@ -359,12 +358,14 @@ pub enum Act {
     RetryMap,
     RetryCountries,
     PickFolder(Folder),
-    PickRecording,
+    PickRecording { replace_failed: Option<Role> },
+    UpdateAndReopen(Role),
     #[cfg(windows)]
     OpenRecorder,
     DetectFolders,
     PickTheme,
-    PickImage,
+    PickImage(app_state::files::ImageUse),
+    ForgetImage(String),
     PickExport(app_state::settings::Theme),
     ListFonts,
     PickEncoder,

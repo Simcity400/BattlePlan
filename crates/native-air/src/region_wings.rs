@@ -68,7 +68,7 @@ impl Fold for RegionWings {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(table.refused("Air wings by region are"))));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(table.refused("Air wings by region are"))));
             }
             return;
         }
@@ -94,7 +94,7 @@ impl Fold for RegionWings {
         self.shown.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

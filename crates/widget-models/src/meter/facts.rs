@@ -1,7 +1,11 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_data::format::{FormatOptions, Percent, format_share_value, format_text};
+pub const FACT_VALUE: &str = "value";
+pub const FACT_FILL: &str = "fill";
+pub const FACT_NOTE: &str = "note";
+
+use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::value::{Bound, Reason};
@@ -291,7 +295,7 @@ impl Facts<'_> {
         let m = self.max.text();
         let max_drawn = set(&self.max);
         let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
-        Printed { drawn: format!("{} / {max_drawn}", set(&self.value)), spoken, shown }
+        Printed { drawn: widget_data::missing::slashed(&set(&self.value), &max_drawn), spoken, shown }
     }
 
     pub fn fill_text(&self) -> Option<Formatted> {
@@ -338,24 +342,17 @@ impl Facts<'_> {
     }
 
     fn full_track(&self) -> bool {
-        let whole = match self.value.format() {
-            Format::Share => Fixed::integer(1),
-            Format::Progress | Format::RecordedPercent(_) | Format::WholePercent | Format::Percent2 => Fixed::integer(100),
-            Format::Number(n) if n.percent == Percent::Fraction => Fixed::integer(1),
-            Format::Number(n) if n.percent == Percent::Points => Fixed::integer(100),
-            _ => return false,
-        };
+        let Some(whole) = self.value.format().full() else { return false };
         self.max.value().exact() == Some(whole)
     }
 
     fn reading_rows(&self) -> Vec<TipRow> {
-        let value = TipRow::of(self.value.label, self.value.text());
+        let value = TipRow::of(self.value.label, self.value.text()).about(widget_data::tooltip::Of::field(FACT_VALUE));
         let max = self.max.text();
-        if self.figure == Figure::OfMax && !max.look.is_missing() && max.reason.is_none() {
+        if self.figure == Figure::OfMax && self.max.value().exact().is_some() {
             let of = |figure: String| format!("{figure} / {}", max.unabbreviated);
             let joined = match value.value {
                 TipValue::Figure(f) => TipValue::Figure(of(f)),
-                TipValue::Partial { figure, reason } => TipValue::Partial { figure: of(figure), reason },
                 other => other,
             };
             return vec![TipRow { value: joined, ..value }];
@@ -373,19 +370,21 @@ impl Facts<'_> {
             None => self.reading_rows(),
         };
         if let Some(f) = self.fill_text().filter(|_| self.chip.is_none()) {
-            rows.push(TipRow::of(FILL, &f));
+            rows.push(TipRow::of(FILL, &f).about(widget_data::tooltip::Of::field(FACT_FILL)));
         }
         for t in self.ticks.iter().filter(|_| self.chip.is_none()) {
             let row = TipRow::of(t.named(), t.at.text());
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
                 (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone() },
                 (_, other) => other,
             };
             rows.push(TipRow { value, ..row });
         }
-        for (label, n) in self.note.into_iter().chain(self.facts.iter().copied()) {
+        if let Some((label, n)) = self.note {
+            rows.push(text_row(label, n).about(widget_data::tooltip::Of::field(FACT_NOTE)));
+        }
+        for &(label, n) in &self.facts {
             rows.push(text_row(label, n));
         }
         rows
@@ -394,7 +393,7 @@ impl Facts<'_> {
 
 fn text_row(label: &str, n: &TextValue) -> TipRow {
     TipRow::new(label, match n.text() {
-        Some(text) if matches!(n, TextValue::Known(_)) => TipValue::Text(text.as_str().to_owned()),
+        Some(text) => TipValue::Text(text.as_str().to_owned()),
         _ => TipValue::of(&text_of(n, label)),
     })
 }

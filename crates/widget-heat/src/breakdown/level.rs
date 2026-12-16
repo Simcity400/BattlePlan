@@ -19,6 +19,7 @@ pub struct Rules {
     pub open_parts: usize,
     pub other: scene_style::Srgb8,
     pub every: bool,
+    pub whole: bool,
 }
 
 impl Rules {
@@ -32,6 +33,7 @@ impl Rules {
             open_parts: st.open_parts_count as usize,
             other: tokens.colour(st.other_mark).srgb,
             every: false,
+            whole: false,
         }
     }
 
@@ -48,12 +50,11 @@ pub fn shades(base: Colour, rules: Rules, tokens: &scene_style::Tokens) -> Vec<s
         Colour::Other => rules.other,
         Colour::Hatch => return Vec::new(),
     };
-    tokens.marks.steps(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
+    tokens.marks.steps_beside(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
 }
 
 pub const OTHER: &str = "Other";
 pub const UNACCOUNTED: &str = "Not Accounted For";
-pub const UNACCOUNTED_REASON: &str = "No recorded part accounts for this much of the whole.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
@@ -194,12 +195,16 @@ pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
     !tree.kids[end].is_empty() || has_detail(m, end)
 }
 
-pub fn lone(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
+pub fn sole(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
     let t = &m.rows;
     match tree.kids[i].as_slice() {
-        &[k] if kind_of(t, i) == Kind::Part && kind_of(t, k) == Kind::Part && value_of(t, k) == value_of(t, i) && !has_detail(m, i) => Some(k),
+        &[k] if kind_of(t, i) == Kind::Part && kind_of(t, k) == Kind::Part && value_of(t, k) == value_of(t, i) => Some(k),
         _ => None,
     }
+}
+
+pub fn lone(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
+    sole(m, tree, i).filter(|_| !has_detail(m, i))
 }
 
 pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
@@ -262,7 +267,7 @@ pub fn spread(named: usize, steps: usize) -> Vec<u8> {
         _ if steps == 0 => None,
         0 | 1 => Some(i),
         _ if named >= steps => Some(i % steps),
-        _ => Some((i * (steps - 1) * 2 + (named - 1)) / ((named - 1) * 2)),
+        _ => Some(((i * (steps - 1)) as f64 / (named - 1) as f64).round() as usize),
     };
     (0..named).map_while(|i| pick(i).and_then(|s| u8::try_from(s).ok())).collect()
 }
@@ -559,16 +564,20 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
         let s = share(amount(&value_of(t, i)), base);
         let was = memory.opened.contains(&t.rows()[i].key);
-        tree.kids[i].len() >= rules.open_parts && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes)) && steps_of(colour_at(i)) >= rules.open_parts
+        tree.kids[i].len() >= rules.open_parts && sole(m, tree, i).is_none() && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes)) && steps_of(colour_at(i)) >= rules.open_parts
     });
     let open_cut = dominant.map(|d| {
         let kids = &tree.kids[d];
-        split(t, kids, named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts)))
+        split(t, kids, if rules.whole { kids.len() } else { named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts)) })
     });
 
     let mut parts: Vec<Shown> = Vec::with_capacity(level_parts);
     for &i in &cut.shown {
         parts.push(row_shown(m, tree, i, base, colour_of(t, i, &held)));
+    }
+    let uncoloured: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| p.colour == Colour::Other).map(|(n, _)| n).collect();
+    for (n, step) in uncoloured.iter().zip(spread(uncoloured.len(), steps_of(Colour::Other))) {
+        parts[*n].shade = Some(Shade { base: Colour::Other, step });
     }
     if !cut.other.is_empty() {
         parts.push(other_shown(t, &cut.other, base, parent_key, from + cut.shown.len()));
@@ -590,9 +599,10 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
             _ => {
                 let end = chain_end(m, tree, i);
-                let kids = &tree.kids[end];
+                let kids: &[usize] = if sole(m, tree, end).is_some() { &[] } else { &tree.kids[end] };
                 let steps = if kids.is_empty() { 0 } else { steps_of(snapshot.colour) };
-                p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, named_past_other(t, kids, steps)), steps);
+                let keep = if rules.whole { kids.len() } else { named_past_other(t, kids, steps) };
+                p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, keep), steps);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
             }
         }
@@ -603,9 +613,9 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         distinguish(t, &mut p.own);
         let Some(mut at) = p.row else { continue };
         let mut said = vec![plain_name(t, at)];
-        while let Some(k) = lone(m, tree, at) {
+        while let Some(k) = sole(m, tree, at) {
             at = k;
-            let Some(kid) = name_of(t, k).filter(|n| crate::breakdown::facts::unnamed(n).is_none()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
+            let Some(kid) = name_of(t, k).filter(|n| n.text().is_some()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
             if !said.contains(&kid) {
                 p.name = format!("{} \u{b7} {kid}", p.name);
                 p.full = format!("{} \u{b7} {kid}", p.full);

@@ -154,6 +154,7 @@ impl HeldSource {
 struct Inputs {
     sources: BTreeMap<Role, HeldSource>,
     widgets: app_state::widget_defaults::WidgetDefaults,
+    icons: BTreeMap<String, app_state::settings::IconStyle>,
     editing: bool,
     expanded: Option<PlacementId>,
     cut: Option<PlacementId>,
@@ -164,6 +165,7 @@ struct Inputs {
 pub(crate) struct Shown<'a> {
     pub placements: &'a [Placement],
     pub widgets: &'a app_state::widget_defaults::WidgetDefaults,
+    pub icons: &'a BTreeMap<String, app_state::settings::IconStyle>,
     pub page: &'a PageId,
     pub recording: &'a RecordingId,
     pub country_colours: Option<&'a views::CountryColours>,
@@ -245,8 +247,6 @@ pub struct Dashboard {
     solo: Option<Solo>,
     read: Option<widget_core::page_read::PageRead>,
     note: Option<widget_core::page_read::PageNote>,
-    bar_occupied: bool,
-    updating_by_role: BTreeMap<Role, usize>,
 }
 
 #[derive(Default)]
@@ -329,7 +329,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), short: presentation.short.clone().filter(|_| presentation.title.is_none()), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), short: presentation.short.clone().filter(|_| presentation.title.is_none()), icon: presentation.icon.clone(), icon_ink: presentation.icon_ink, editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_footers(presentation.footers);
@@ -380,7 +380,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     let extent = part.flatten().map_or(content.extent, |index| content.compared[index].extent);
     let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, extent.last))));
     let elsewhere = matches!(part, Some(None));
-    let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
+    let titled = |view: &dashboard_engine::Placement| presentation.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {
         let unsupported = why == app_state::layout::UNSUPPORTED_TIME;
         let mut panel = alone(&title, &presentation, why, rect);
@@ -391,7 +391,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     };
     match (built, content.unavailable.get(&placement.id)) {
         _ if crate::catalogue::is_map(&placement.view) => {
-            let title = placement.title.clone().unwrap_or_else(|| crate::catalogue::MAP_TITLE.to_owned());
+            let title = presentation.title.clone().unwrap_or_else(|| crate::catalogue::MAP_TITLE.to_owned());
             if !map_tile(content, placement) {
                 return lone(title, ASSIGNED.to_owned());
             }
@@ -406,10 +406,10 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             }
             (title, Resolved::Alone(Box::new(panel)))
         }
-        (Some((view, _)), _) if elsewhere => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
-        (Some((view, _)), Some(why)) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
+        (Some((view, _)), _) if elsewhere => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
+        (Some((view, _)), Some(why)) => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
         (Some((view, _)), None) if content.waiting.contains(&placement.id) => {
-            let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+            let title = presentation.title.clone().unwrap_or_else(|| view.title.to_owned());
             let panel = held(&title, &presentation, Body::Loading { label: widget_core::body::LoadingLabel::Reading, label_shown: false }, rect);
             (title, Resolved::Alone(Box::new(panel)))
         }
@@ -423,8 +423,8 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             let time = time_bind(placement.time, presentation.exported.map(|_| extent.last));
             (titled(&built), Resolved::Engine(Box::new((built, presentation, time))))
         }
-        (Some((view, Err(why))), None) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
-        (None, _) => lone(placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
+        (Some((view, Err(why))), None) => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
+        (None, _) => lone(presentation.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
     }
 }
 
@@ -756,6 +756,7 @@ impl Dashboard {
         let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
         content.placements == shown.placements
             && inputs.widgets == *shown.widgets
+            && inputs.icons == *shown.icons
             && content.page == *shown.page
             && content.recording == *shown.recording
             && content.country_colours.as_ref() == shown.country_colours
@@ -795,6 +796,7 @@ impl Dashboard {
         self.inputs = Some(Inputs {
             sources: shown.sources.iter().map(|(&role, source)| (role, HeldSource::new(source))).collect(),
             widgets: shown.widgets.clone(),
+            icons: shown.icons.clone(),
             editing: shown.editing,
             expanded: shown.expanded,
             cut: shown.cut,
@@ -1195,6 +1197,15 @@ impl Dashboard {
         }
     }
 
+    pub fn skipped(&mut self, generation: u64, requests: &[Request]) {
+        let part = self.parts.iter_mut().find(|part| part.generation == generation).map(|part| &mut part.page);
+        if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation).or(part) {
+            for request in requests {
+                page.skipped(request);
+            }
+        }
+    }
+
     pub fn offer(&mut self) {
         for (generation, deliveries) in std::mem::take(&mut self.waiting) {
             let part = self.parts.iter_mut().find(|part| part.generation == generation).map(|part| &mut part.page);
@@ -1393,20 +1404,9 @@ impl Dashboard {
         failed.map_or(Ok(()), |(at, error)| Err(undrawn(&self.widgets[at].title, &error)))
     }
 
-    pub fn set_bar_occupied(&mut self, occupied: bool) {
-        self.bar_occupied = occupied;
-    }
-
-    pub fn updating_tiles(&self, role: Role) -> usize {
-        self.updating_by_role.get(&role).copied().unwrap_or(0)
-    }
-
     fn hush(&mut self) -> bool {
         use widget_core::page_read::{Read, Waiting};
         let mut waiting: Vec<(usize, Waiting)> = Vec::new();
-        let mut updating_counts: BTreeMap<u32, usize> = BTreeMap::new();
-        let mut updating_by_role: BTreeMap<Role, usize> = BTreeMap::new();
-        let mut updating_tiles: Vec<(usize, u32)> = Vec::new();
         for (at, widget) in self.widgets.iter().enumerate().filter(|(_, widget)| !is_preview(widget.placement) && !widget.excluded && !widget.hidden) {
             let track = match widget.drawn {
                 Drawn::Engine(_) => 0,
@@ -1414,27 +1414,20 @@ impl Dashboard {
                 Drawn::Alone(_) => continue,
             };
             let Some(hosted) = self.hosted(at) else { continue };
-            if matches!(hosted.body(), Body::UpdatingAnalytics { .. }) {
-                *updating_counts.entry(track).or_default() += 1;
-                if let Some(role) = self.campaign_of(at) {
-                    *updating_by_role.entry(role).or_default() += 1;
-                }
-                updating_tiles.push((at, track));
-            } else if let Some(hour) = hosted.awaits() {
+            if !matches!(hosted.body(), Body::UpdatingAnalytics { .. }) && let Some(hour) = hosted.awaits() {
                 waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
             }
         }
-        self.updating_by_role = updating_by_role;
         let waits: Vec<Waiting> = waiting.iter().map(|(_, wait)| *wait).collect();
-        (self.read, self.note) = widget_core::page_read::settle(self.read.take(), &waits, self.bar_occupied);
+        (self.read, self.note) = widget_core::page_read::settle(self.read.take(), &waits, false);
         let mut flipped_updating = false;
         for at in 0..self.widgets.len() {
-            let reading_quiet = self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read)));
-            let updating_quiet = updating_tiles.iter().find(|(held, _)| *held == at).is_some_and(|(_, track)| updating_counts.get(track).copied().unwrap_or(0) >= 2);
-            let quiet = reading_quiet || updating_quiet;
-            let was_updating_quiet = match self.hosted(at).map(|hosted| hosted.body()) {
-                Some(Body::UpdatingAnalytics { quiet, .. }) => Some(*quiet),
-                _ => None,
+            let quiet = match self.hosted(at).map(|hosted| hosted.body()) {
+                Some(Body::UpdatingAnalytics { quiet, .. }) => {
+                    flipped_updating |= !quiet;
+                    true
+                }
+                _ => self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read))),
             };
             let drawn = match self.widgets[at].drawn {
                 Drawn::Engine(index) => Drawn::Engine(index),
@@ -1443,9 +1436,6 @@ impl Dashboard {
             };
             if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &drawn) {
                 page.quiet(index, quiet);
-                if was_updating_quiet.is_some_and(|was| was != quiet) {
-                    flipped_updating = true;
-                }
             }
         }
         flipped_updating
@@ -1707,6 +1697,17 @@ impl Dashboard {
         if let Some(hosted) = self.hosted_of_mut(placement) {
             hosted.set_plate(plate);
         }
+    }
+
+    pub fn share_grow(&mut self, from: PlacementId, to: PlacementId) {
+        let grow = self.widgets.iter().position(|widget| widget.placement == from).and_then(|at| self.hosted(at)).map(|hosted| hosted.grown());
+        if let Some(hosted) = self.hosted_of_mut(to) {
+            hosted.follow_grow(grow);
+        }
+    }
+
+    pub fn says_nothing(&self, placement: PlacementId) -> bool {
+        self.widgets.iter().position(|widget| widget.placement == placement).and_then(|at| self.hosted(at)).is_some_and(|hosted| hosted.says_nothing())
     }
 
     pub fn rows_in(&self, placement: PlacementId) -> Option<u32> {
@@ -2222,7 +2223,6 @@ mod tests {
         let cx0 = Ctx::new(&tokens0, &styles0, &*text, 0);
         dashboard.measure(&cx0);
 
-        // Measure a detached projection at 1.0x on page A first to establish baseline sizes.
         let mut table = widget_core::model::Table::new(vec![
             widget_core::model::Column::new("name", "name"),
             widget_core::model::Column::new("paint", "paint"),
@@ -2247,7 +2247,6 @@ mod tests {
         let max_at_1x = text.sizes.lock().unwrap().iter().copied().map(f32::from_bits).fold(0.0_f32, f32::max);
         assert!(max_at_1x > 0.0, "baseline 1.0x detached projection measures text");
 
-        // Park A, switch to B, change scale to 1.5x at revision 1 so dashboard.measure caches revision 1.
         let parked_a = dashboard.page.take().unwrap();
         let mut page_b = page(make_placement(), 1_000);
         dashboard.engage(&mut page_b);
@@ -2259,12 +2258,10 @@ mod tests {
         let cx1 = Ctx::new(&tokens1, &styles1, &*text, 1);
         dashboard.measure(&cx1);
 
-        // Restore parked A and rebind its measurement closure; dashboard.measure(&cx1) is now a no-op.
         dashboard.page = Some(parked_a);
         dashboard.rebind_measure();
         dashboard.measure(&cx1);
 
-        // Queue a new detached projection on restored A and verify it measures at the 1.5x scale.
         let clock1 = Clock { position: 200.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
         let restored = dashboard.page.as_mut().unwrap();
         restored.set_budget(0);

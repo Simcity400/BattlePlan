@@ -82,11 +82,11 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], through: i32,
 
 fn faction_labels(beside: &Beside<'_>) -> (Labels, BTreeMap<u64, Vec<(i32, TextValue)>>, Option<Arc<str>>) {
     match beside.of(&FACTION_NAMES) {
-        Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.clone()),
+        Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.as_ref().map(Arc::from)),
         Some(Side::Without(why)) => (
-            Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
+            Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), why.clone()))),
             BTreeMap::new(),
-            Some(Arc::clone(why)),
+            Some(Arc::from(why)),
         ),
         None => (
             Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
@@ -195,7 +195,7 @@ fn leader_of(members: &[MemberLane]) -> Option<(TextValue, Option<widget_data::A
     members.iter().filter_map(|lane| Some((leads(&lane)?, lane))).max_by_key(|(last, _)| *last).map(|(_, lane)| (lane.name.clone(), lane.art.clone()))
 }
 
-fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, TextValue> {
+fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, (TextValue, i32, Option<i32>)> {
     let named = |lane: &MemberLane| lane.name.text().map(|text| text.as_str().to_owned());
     let shared = |lane: &MemberLane| {
         members.iter().any(|other| other.key != lane.key && (other.slot == lane.slot || (named(other).is_some() && named(other) == named(lane))))
@@ -204,18 +204,18 @@ fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, TextVa
         .iter()
         .filter(|lane| shared(lane))
         .map(|lane| {
-            let span = if lane.ongoing {
-                format!("Since {}", widget_data::date::format_day(lane.first))
+            let (span, last) = if lane.ongoing {
+                (format!("Since {}", widget_data::date::format_day(lane.first)), None)
             } else {
                 let last = lane.runs.iter().map(|run| run.end.unwrap_or(through).max(run.start)).max().unwrap_or(lane.first);
-                widget_data::date::format_date_range(lane.first, last)
+                (widget_data::date::format_date_range(lane.first, last), Some(last))
             };
-            (lane.key.clone(), TextValue::Known(Text::new(span).expect("a date span")))
+            (lane.key.clone(), (TextValue::Known(Text::new(span).expect("a date span")), lane.first, last))
         })
         .collect()
 }
 
-fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
+fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, (TextValue, Option<i32>)> {
     let named = |entry: &FactionEntry| entry.name.text().map(|text| text.as_str().to_owned());
     let mut by_name: BTreeMap<String, Vec<&FactionEntry>> = BTreeMap::new();
     for entry in factions {
@@ -229,11 +229,11 @@ fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
         let leaders: BTreeSet<Option<String>> = same.iter().map(|entry| leader(entry)).collect();
         let distinct = leaders.len() == same.len();
         for entry in same {
-            let said = match leader(entry).filter(|_| distinct) {
-                Some(leader) => format!("Led by {leader}"),
-                None => format!("Founded {}", widget_data::date::format_day(entry.first)),
+            let (said, day) = match leader(entry).filter(|_| distinct) {
+                Some(leader) => (format!("Led by {leader}"), None),
+                None => (format!("Founded {}", widget_data::date::format_day(entry.first)), Some(entry.first)),
             };
-            out.insert(entry.id, TextValue::Known(Text::new(said).expect("a short line")));
+            out.insert(entry.id, (TextValue::Known(Text::new(said).expect("a short line")), day));
         }
     }
     out
@@ -404,14 +404,17 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let former = entry.members.iter().filter(|member| !member.ongoing).count();
         let status = match (entry.ongoing, former) {
             (false, _) => "Dissolved".to_owned(),
-            (true, 0) => format!("{active_count} {}", if active_count == 1 { "Member" } else { "Members" }),
+            (true, 0) => widget_data::format::counted(active_count, "Member", "Members"),
             (true, _) => format!("{active_count} Current \u{b7} {former} Former"),
         };
-        let sub = match apart.get(&entry.id).and_then(TextValue::text) {
-            Some(apart) => format!("{} \u{00b7} {status}", apart.as_str()),
-            None => status,
+        let (sub, founded) = match apart.get(&entry.id).and_then(|(said, day)| Some((said.text()?, *day))) {
+            Some((apart, day)) => (format!("{} \u{00b7} {status}", apart.as_str()), day),
+            None => (status, None),
         };
-        let group = b.group(&fac_key, fac_name.clone()).sub(TextValue::Known(Text::new(sub).expect("a short line"))).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        let mut group = b.group(&fac_key, fac_name.clone()).sub(TextValue::Known(Text::new(sub).expect("a short line"))).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        if let Some(day) = founded {
+            group = group.sub_days(day, None);
+        }
         if let Some(art) = entry.leader.as_ref().and_then(|(_, art)| art.clone()) {
             group.flag(art);
         }
@@ -449,8 +452,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
             let mut lane = b.lane(&lane_key, member.name).within(&fac_key).blank(TextValue::Known(Text::new(NOT_MEMBER).expect("a fixed state"))).detail(DETAIL, &fac_subject);
-            if let Some(span) = spans.get(&member.key) {
-                lane = lane.sub(span.clone());
+            if let Some((span, first, last)) = spans.get(&member.key) {
+                lane = lane.sub(span.clone()).sub_days(*first, *last);
             }
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);

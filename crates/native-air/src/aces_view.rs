@@ -21,34 +21,50 @@ fn withheld(population: &Population) -> Option<String> {
     let why = population.refused.as_ref().map(|r| r.as_str().to_owned());
     match (why, population.unplaced) {
         (_, 0) => None,
-        (Some(why), 1) => Some(format!("{why} (1 ace).")),
-        (Some(why), n) => Some(format!("{why} ({n} aces).")),
-        (None, 1) => Some("1 ace is not placed.".to_owned()),
-        (None, n) => Some(format!("{n} aces are not placed.")),
+        (Some(why), n) => Some(format!("{why} ({}).", widget_data::format::counted(n, "ace", "aces"))),
+        (None, n) => Some(format!("{} not placed.", widget_data::format::counted(n, "ace is", "aces are"))),
     }
 }
 
 pub const AIRCRAFT_LISTED: usize = 3;
 pub const EVERY_COUNTRY: &str = "Every Country";
 const AIRCRAFT_SPLIT: &str = " \u{b7} ";
+const NO_AIRCRAFT: &str = "None";
 
-pub fn aircraft_list(planes: &TextValue) -> TextValue {
-    let Some(text) = planes.text() else { return planes.clone() };
+pub fn aircraft_list(planes: &[TextValue]) -> TextValue {
+    if planes.is_empty() {
+        return known(NO_AIRCRAFT);
+    }
     let mut kinds: Vec<(&str, usize)> = Vec::new();
-    for name in text.as_str().split(AIRCRAFT_SPLIT) {
+    let (mut partial, mut missing): (Option<&Reason>, Option<&Reason>) = (None, None);
+    for plane in planes {
+        let name = match plane {
+            TextValue::Known(text) => text.as_str(),
+            TextValue::Partial { text, reason, .. } => {
+                partial.get_or_insert(reason);
+                text.as_str()
+            }
+            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                missing.get_or_insert(reason);
+                continue;
+            }
+        };
         match kinds.iter_mut().find(|(seen, _)| *seen == name) {
             Some((_, n)) => *n += 1,
             None => kinds.push((name, 1)),
         }
     }
+    if kinds.is_empty() {
+        return TextValue::NotRecorded(missing.cloned().unwrap_or_else(|| reason(ABSENT)));
+    }
     let mut said: Vec<String> = kinds.iter().take(AIRCRAFT_LISTED).map(|&(name, n)| if n > 1 { format!("{name} \u{d7}{n}") } else { name.to_owned() }).collect();
     if kinds.len() > AIRCRAFT_LISTED {
         said.push(format!("+{} More", kinds.len() - AIRCRAFT_LISTED));
     }
-    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return planes.clone() };
-    match planes {
-        TextValue::Partial { reason, bound, .. } => TextValue::Partial { text: listed, reason: reason.clone(), bound: *bound },
-        _ => TextValue::Known(listed),
+    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return TextValue::NotRecorded(reason(ABSENT)) };
+    match missing.or(partial) {
+        Some(why) => TextValue::Partial { text: listed, reason: why.clone(), bound: widget_data::Bound::Partial },
+        None => TextValue::Known(listed),
     }
 }
 
@@ -70,7 +86,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-pub fn aces_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [
@@ -125,13 +141,13 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         if let Cell::Art(art) = t.cell(row, flag) {
             flagged = flagged.art(art.clone());
         }
-        let planes = aircraft_list(&text_cell(t, row, aircraft));
+        let planes = t.cell(row, aircraft).list().map_or_else(|| TextValue::NotRecorded(reason(ABSENT)), aircraft_list);
         let wing_who = Who::new(text_cell(t, row, wing));
         let since_val = t.cell(row, since).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
 
         let mut tips = Vec::with_capacity(5);
         if let Some(nickname) = nickname {
-            tips.push(TipLine::text("Nickname", known(&nickname)));
+            tips.push(TipLine::text("Nickname", known(&nickname)).of_note("ace"));
         }
         tips.push(TipLine::text("Aircraft", planes));
         let day = |value: Option<&Value>| match value.and_then(Value::measured).and_then(|hour| i32::try_from(hour.trunc()).ok()) {
@@ -157,12 +173,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
             r.country(owner);
         }
     }
-    let why = match chosen {
-        [] => Some(EVERY_COUNTRY.to_owned()),
-        tags => views::series::Labels::of(beside).names_of(tags),
-    }
-    .filter(|_| withheld(population).is_none());
-    b.empty("No Air Aces", why.as_deref());
+    b.empty("No Air Aces");
     b.build().map_err(views::not_built)
 }
 

@@ -4,7 +4,7 @@ use widget_data::model::Table;
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Format, NumberFormat, TextValue, Value};
 
-use super::drill::{SHOWN, country_name, int_at, label_text, labels_of, slot_of, text_at, value_at, why};
+use super::drill::{SHOWN, country_name, int_at, label_text, labels_of, slot_of, text_at, value_at};
 use super::reader::Source;
 
 pub const TITLE: &str = "Navy";
@@ -35,6 +35,7 @@ pub const COUNTED_LABEL: &str = "Composition Count";
 pub const PROGRESS_LABEL: &str = "refit progress";
 pub const LINE_TARGET_LABEL: &str = "Last Recorded Target";
 pub const COST_LABEL: &str = "Refit Cost";
+pub const COST_READ_LABEL: &str = "Cost Read";
 pub const DOCKYARDS_LABEL: &str = "Dockyard Allocation";
 pub const PORT_PREFIX: &str = "Repair Port";
 pub const ASSIGNED_LABEL: &str = "Assigned Dockyards";
@@ -50,8 +51,15 @@ fn indented(label: impl Into<String>, value: TipValue) -> TipRow {
     TipRow { indent: true, ..TipRow::new(label, value) }
 }
 
+fn read_hour(value: &Value) -> TipValue {
+    match value.measured().and_then(|hour| i32::try_from(hour.trunc()).ok()) {
+        Some(hour) => TipValue::Text(widget_data::date::format_date_time(hour)),
+        None => shown(value, Format::Date, None),
+    }
+}
+
 fn shown(value: &Value, format: Format, unit: Option<&str>) -> TipValue {
-    format_value(value, &format, &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(unit))
+    format_value(value, &format, &SHOWN).map_or_else(|_| TipValue::NotRecorded, |formatted| TipValue::of(&formatted).unit(unit))
 }
 
 pub fn count(value: &Value) -> TipValue {
@@ -67,15 +75,23 @@ pub fn switch(value: &Value) -> TipValue {
         Value::Zero => TipValue::Text(OFF.to_owned()),
         Value::Known(known) if known.get().is_zero() => TipValue::Text(OFF.to_owned()),
         Value::Known(_) => TipValue::Text(ON.to_owned()),
-        _ => TipValue::NotRecorded(why(NO_ROW)),
+        other => unread(other.reason()),
     }
 }
 
 pub fn text(value: Option<&TextValue>) -> TipValue {
     match value {
         Some(TextValue::Known(text) | TextValue::Partial { text, .. }) => TipValue::Text(text.as_str().to_owned()),
-        _ => TipValue::NotRecorded(why(NO_ROW)),
+        Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => unread(Some(why)),
+        None => TipValue::NotRecorded,
     }
+}
+
+fn unread(why: Option<&widget_data::Reason>) -> TipValue {
+    if let Some(why) = why {
+        widget_data::missing::met_reason(why, None);
+    }
+    TipValue::NotRecorded
 }
 
 fn written(value: Option<&TextValue>) -> bool {
@@ -88,23 +104,27 @@ fn hull(table: &Table, row: usize) -> TipValue {
         _ => None,
     };
     match (figure(m::HULL), figure(m::MAXIMUM)) {
-        (Some(hull), maximum) => TipValue::Figure(format!("{hull} / {} HP", maximum.as_deref().unwrap_or(crate::missing::DASH))),
-        (None, _) => TipValue::NotRecorded(why(NO_ROW)),
+        (Some(hull), Some(maximum)) => TipValue::Figure(format!("{hull} / {maximum} HP")),
+        (Some(hull), None) => TipValue::Figure(format!("{hull} HP")),
+        (None, _) => TipValue::NotRecorded,
     }
 }
 
 fn collection(table: &Table, country: usize, key: &str, label: &str, rows: &mut Vec<TipRow>) -> bool {
     match value_at(table, country, key) {
         Value::Known(_) | Value::Zero => true,
-        _ => {
-            rows.push(TipRow::new(label, TipValue::NotRecorded(why(NO_ROW))));
+        other => {
+            if let Some(why) = other.reason() {
+                crate::missing::met(label, why.as_str(), None);
+            }
+            rows.push(TipRow::new(label, TipValue::NotRecorded));
             false
         }
     }
 }
 
 fn name(table: &Table, row: usize) -> String {
-    label_text(text_at(table, row, dataset::NAME.key).as_ref(), crate::missing::DASH)
+    label_text(text_at(table, row, dataset::NAME.key).as_ref(), crate::missing::BLANK_VALUE)
 }
 
 pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, String> {
@@ -155,14 +175,14 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
                 }
             }
             for detachment in under(task, m::DETACHMENT) {
-                let position = int_at(table, detachment, m::POSITION).map_or_else(|| crate::missing::DASH.to_owned(), |n| n.to_string());
+                let position = int_at(table, detachment, m::POSITION).map_or_else(|| crate::missing::BLANK_VALUE.to_owned(), |n| n.to_string());
                 rows.push(indented(format!("{DETACHMENT_LABEL} {position}"), TipValue::Text(name(table, detachment))));
             }
             for (kind, label) in [(m::INTENDED, INTENDED_LABEL), (m::COUNTED, COUNTED_LABEL)] {
                 for entry in under(task, kind) {
                     let figure = |key: &str| match count(&value_at(table, entry, key)) {
                         TipValue::Figure(figure) => figure,
-                        _ => crate::missing::DASH.to_owned(),
+                        _ => crate::missing::BLANK_VALUE.to_owned(),
                     };
                     let value = format!("{} (role preference {}; design preference {})", figure(m::SHIPS), figure(m::ROLE), figure(m::PREFERENCE));
                     rows.push(indented(format!("{label}: {}", name(table, entry)), TipValue::Figure(value)));
@@ -172,6 +192,7 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
                 rows.push(indented(format!("{} {PROGRESS_LABEL}", name(table, ship)), fixed(&value_at(table, ship, m::PROGRESS), "IC")));
                 rows.push(indented(LINE_TARGET_LABEL, text(text_at(table, ship, m::DESIGN).as_ref())));
                 rows.push(indented(COST_LABEL, fixed(&value_at(table, ship, m::COST), "IC")));
+                rows.push(indented(COST_READ_LABEL, read_hour(&value_at(table, ship, m::COST_READ))));
                 rows.push(indented(DOCKYARDS_LABEL, shown(&value_at(table, ship, m::USED), Format::Integer, Some("dockyards"))));
             }
         }
@@ -183,11 +204,12 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
             rows.push(indented(ASSIGNED_LABEL, count(&value_at(table, port, m::USED))));
             let queued: Vec<usize> = under(port, m::QUEUED).collect();
             for &ship in &queued {
-                let position = int_at(table, ship, m::POSITION).map_or_else(|| crate::missing::DASH.to_owned(), |n| n.to_string());
+                let position = int_at(table, ship, m::POSITION).map_or_else(|| crate::missing::BLANK_VALUE.to_owned(), |n| n.to_string());
                 rows.push(indented(format!("{position}. {}", name(table, ship)), hull(table, ship)));
             }
             if !queued.is_empty() {
-                rows.push(indented(ETA_LABEL, TipValue::NotRecorded(why(REPAIR_RATE))));
+                crate::missing::met(ETA_LABEL, REPAIR_RATE, Some(hour));
+                rows.push(indented(ETA_LABEL, TipValue::NotRecorded));
             }
         }
     }
@@ -247,8 +269,8 @@ mod tests {
 
     fn expected(slot: u32, hour: i32) -> Vec<(String, String)> {
         let read = navy_inputs(hour);
-        let dash = crate::missing::DASH;
-        let unread = widget_data::tooltip::State::NotRecorded.words();
+        let dash = crate::missing::BLANK_VALUE;
+        let unread = crate::missing::BLANK_VALUE;
         let [t1, t2, t3] = NAVY_TASK_FORCES;
         let ships = |task: u64| read.ships.iter().filter(|ship| ship.task_force == task).count() as i64;
         if slot == 8 {
@@ -291,7 +313,7 @@ mod tests {
             row(REFIT_LABEL, "Zed Class"),
             row(AFTER_LABEL, m::NONE),
         ];
-        if game_model::naval_management::composition_chosen(first.composition_token) {
+        if game_model::naval_management::composition_chosen(first.composition_token, engine_executable::fixed_tokens::FixedToken::Unselected.id()) {
             out.push(row(TEMPLATE_LABEL, "Screening Line"));
         }
         out.extend([
@@ -302,6 +324,7 @@ mod tests {
             row(&format!("Zed Dauntless {PROGRESS_LABEL}"), format!("{} IC", exact(read.refit_progress[0].progress_raw))),
             row(LINE_TARGET_LABEL, "Zed Refit"),
             row(COST_LABEL, format!("{} IC", exact(line.cost_raw))),
+            row(COST_READ_LABEL, widget_data::date::format_date_time(navy_read_at(TableId::ProductionLines, hour))),
             row(DOCKYARDS_LABEL, format!("{} dockyards", whole(i64::from(line.active_factories)))),
             row("Detached Group", ""),
             row(SHIPS_LABEL, format!("{} ships", whole(ships(t2)))),
@@ -315,7 +338,7 @@ mod tests {
             row(PRIORITY_LABEL, "Normal priority"),
             row(ASSIGNED_LABEL, whole(i64::from(read.repairs[0].allocated_dockyards))),
             row("1. Zed Mender", format!("{} / {} HP", exact(mender.strength), exact(maximum))),
-            row(ETA_LABEL, widget_data::tooltip::State::NotRecorded.words()),
+            row(ETA_LABEL, crate::missing::BLANK_VALUE),
         ]);
         out
     }
@@ -330,7 +353,7 @@ mod tests {
             let zed = read(&window, "ZZA#7", hour).unwrap();
             assert_eq!(zed.title, "Zedland navy");
             assert_eq!(values(&zed), expected(7, hour), "Zedland at hour {hour}");
-            assert!(matches!(&zed.rows.last().unwrap().value, TipValue::NotRecorded(name) if name.as_str() == REPAIR_RATE), "the repair estimate needs the repair rate, which is not recorded");
+            assert!(matches!(&zed.rows.last().unwrap().value, TipValue::NotRecorded), "the repair estimate needs the repair rate, which is not recorded");
             let bex = read(&window, "ZZB", hour).unwrap();
             assert_eq!(bex.title, "Bexmark navy");
             assert_eq!(values(&bex), expected(8, hour), "Bexmark at hour {hour}: no repair budget, fleet setting, task force name or repair settings recorded");
@@ -368,7 +391,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
             assert_eq!(handle.counts().batches, 1, "{}: one batch at the hour for the first picture: a stateless chain form needs no hour before", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_ne!(facts.rows[0].label, crate::missing::BLANK_VALUE, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }

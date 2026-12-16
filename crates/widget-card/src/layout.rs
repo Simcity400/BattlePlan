@@ -256,7 +256,7 @@ pub struct Placed {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
     pub date: Option<i32>,
     pub ids: Ids,
     pub stamp: Stamp,
@@ -447,8 +447,8 @@ fn shared_dates(t: &Table, cols: &Cols, figure_heads: &[Option<Arc<str>>]) -> (V
                 let days: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, date).int().and_then(|h| i32::try_from(h).ok()).map(format_day)).collect();
                 shared(&days).map(|day| format!("{} {day}", t.columns()[date].label))
             });
-            let figure = figure_heads.get(start).cloned().flatten().zip(cols.figure).and_then(|(_, figure)| {
-                let said: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, figure).text().map(|f| text_of(f, "Figure").drawn)).collect();
+            let figure = figure_heads.get(start).cloned().flatten().zip(cols.figure).and_then(|(_, _)| {
+                let said: Vec<Option<String>> = items.iter().map(|&j| crate::facts::figure_shown(t, cols, j, false).map(|f| f.drawn)).collect();
                 shared(&said)
             });
             if let Some(day) = &day {
@@ -489,7 +489,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
                 Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&crate::facts::DateFact::Hour(h).short().drawn, &date_style)),
                 Cell::Text(tv) => {
                     let f = text_of(tv, "Date");
-                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) + draw::partial_reserve(&f, cx) }
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
                 }
                 _ => 0.0,
             },
@@ -510,7 +510,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
                 Cell::Int(h) => i32::try_from(*h).ok().map_or(0.0, |h| cx.text.width(&format_day(h), &date_style)),
                 Cell::Text(tv) => {
                     let f = text_of(tv, "Date");
-                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) + draw::partial_reserve(&f, cx) }
+                    if f.look.is_missing() { st.date_width } else { cx.text.width(&f.drawn, &date_style) }
                 }
                 _ => 0.0,
             },
@@ -525,9 +525,9 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             sample,
             |&i| cell(t, i, cols.figure).text().map_or(0, |tv| words(tv).map_or(1, str::len)),
             |&i| {
-                cell(t, i, cols.figure).text().map_or(0.0, |tv| {
-                    let f = crate::facts::under_head(text_of(tv, "Figure"), heads.get(i).cloned().flatten().as_deref());
-                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) + draw::partial_reserve(&f, cx) }
+                cell(t, i, cols.figure).text().map_or(0.0, |_| {
+                    let Some(f) = crate::facts::figure_shown(t, &cols, i, heads.get(i).cloned().flatten().is_some()) else { return 0.0 };
+                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
                 })
             },
         )
@@ -544,7 +544,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             |&i| {
                 cell(t, i, cols.state).text().map_or(0.0, |tv| {
                     let f = text_of(tv, "State");
-                    lead + cx.text.width(&f.drawn, &state_style) + draw::partial_reserve(&f, cx)
+                    lead + cx.text.width(&f.drawn, &state_style)
                 })
             },
         )
@@ -570,14 +570,18 @@ fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>
         (false, false) => base,
     };
     let note = cell(t, i, cols.tip).text().filter(|_| geo.notes).map_or(0.0, |tv| draw::note_height(&text_of(tv, "Description"), width, cx));
-    head + note
+    let alone = !(geo.place && !matches!(cell(t, i, cols.place), Cell::Empty));
+    let room = draw::sub_room(geo, has_meter, !matches!(cell(t, i, cols.sub_art), Cell::Empty), cx);
+    let sub = cell(t, i, cols.sub).text().filter(|_| geo.notes && has_sub && alone).and_then(|tv| draw::wrapped_sub_lines(&text_of(tv, "Detail"), room, cx));
+    let more = sub.map_or(0.0, |lines| (lines.len() - 1) as f32 * cx.ty(st.sub_font).line_height);
+    head + note + more
 }
 
 fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
     let lines = cx.ty(st.lead_font).line_height + cx.ty(st.sub_font).line_height;
-    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + st.lead_bar_height + st.lead_pad_bottom).ceil()
+    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + draw::lead_bar(geo, cx) + st.lead_pad_bottom).ceil()
 }
 
 struct Prior<'a> {
@@ -655,7 +659,7 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let beside = right - block_w - st.profile_gap - badge.map_or(0.0, |_| badge_size.0 + st.profile_gap);
     let named = profiled.as_ref().map_or(0.0, |p| {
         let name = text_of(p.name, "Name");
-        cx.text.width(&name.drawn, &cx.ty(st.profile_font)) + draw::partial_reserve(&name, cx)
+        cx.text.width(&name.drawn, &cx.ty(st.profile_font))
     });
     let narrow = narrow_profile(body, cx) || beside - (left + st.portrait_w + st.profile_gap) < named;
     let (pw, ph) = match size {
@@ -728,8 +732,9 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         let n = spec.heroes.len();
         let avail = (right - x0).max(0.0);
         let per = if n == 0 { 1 } else { ((avail / st.hero_min_width).floor() as usize).clamp(1, n) };
-        let two = model.rows.is_empty() && n >= 4 && n % 2 == 0 && per >= n / 2 && body.height() - st.pad_top >= st.hero_height + st.hero_height;
-        let per = if two { n / 2 } else { per };
+        let rows = st.hero_rows_count as usize;
+        let split = model.rows.is_empty() && n >= st.hero_split_least_count as usize && n.is_multiple_of(rows) && per >= n / rows && body.height() - st.pad_top >= st.hero_height * rows as f32;
+        let per = if split { n / rows } else { per };
         let column = avail / per as f32;
         let lines = n.div_ceil(per);
         let height = if n == 0 && flag.is_none() { 0.0 } else { (lines.max(1) as f32 * st.hero_height).max(st.flag_top + st.flag_h) };
@@ -757,7 +762,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
             let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
             let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::of(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
-                drawn.marks.extend(draw::profile_meter(model, next, key, span, cx));
+                drawn.marks.extend(draw::profile_meter(model, next, key, (span, state.every), cx));
             }
             (Some((rect, drawn)), Stamp::fresh())
         }
@@ -925,7 +930,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
     let viewport = body.height().max(0.0);
-    let lanes = column.map_or(st.row_max_width, |w| w + st.column_gap + w);
+    let lanes = column.map_or(st.row_max_width, |_| st.two_column_min + st.column_gap + st.two_column_min);
     let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);
     let extent = if column.is_some() {
         end + st.pad_bottom

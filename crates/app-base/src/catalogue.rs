@@ -73,6 +73,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
         views::OptionKind::Keys => OptionKind::Keys,
+        views::OptionKind::Text { max } => OptionKind::Text { max },
         views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
     let when = spec.kind.when().map(|when| When {
@@ -134,7 +135,7 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
         [] if single => choices.choose.to_owned(),
         [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
-        [one] => name_of(one).unwrap_or_else(|| widget_data::missing::NOT_RECORDED.to_owned()),
+        [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
         keys => format!("{} {many}", keys.len()),
     })
 }
@@ -176,11 +177,35 @@ pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
 
-const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "world-tension", "faction-strength", "game-score", "eapm", "campaign-clock", "clock-changes"]),
-    (
-        "Politics",
-        &[
+struct Category {
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    kinds: &'static [&'static str],
+}
+
+const CATEGORIES: &[Category] = &[
+    Category {
+        id: "overview",
+        label: "Overview",
+        icon: Icon::Grid,
+        kinds: &[
+            "map",
+            "event-feed",
+            "scoreboard",
+            "world-tension",
+            "faction-strength",
+            "game-score",
+            "eapm",
+            "campaign-clock",
+            "clock-changes",
+        ],
+    },
+    Category {
+        id: "politics",
+        label: "Politics",
+        icon: Icon::Parliament,
+        kinds: &[
             "national-focus",
             "ruling-party",
             "stability",
@@ -199,10 +224,12 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "governments-in-exile",
             "civil-wars",
         ],
-    ),
-    (
-        "Diplomacy",
-        &[
+    },
+    Category {
+        id: "diplomacy",
+        label: "Diplomacy",
+        icon: Icon::Handshake,
+        kinds: &[
             "factions",
             "subjects",
             "wars",
@@ -218,10 +245,12 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "volunteers",
             "diplomatic-pacts",
         ],
-    ),
-    (
-        "Economy",
-        &[
+    },
+    Category {
+        id: "economy",
+        label: "Economy",
+        icon: Icon::Factory,
+        kinds: &[
             "factories",
             "production-lines",
             "equipment-stockpile",
@@ -245,11 +274,13 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "dockyard-spending",
             "military-factory-spending",
         ],
-    ),
-    ("Research", &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"]),
-    (
-        "Army",
-        &[
+    },
+    Category { id: "research", label: "Research", icon: Icon::Flask, kinds: &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"] },
+    Category {
+        id: "army",
+        label: "Army",
+        icon: Icon::Helmet,
+        kinds: &[
             "army-size",
             "casualties",
             "land-battles",
@@ -269,11 +300,55 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "most-decorated-divisions",
             "division-service-record",
         ],
-    ),
-    ("Air", &["air-force-size", "air-kills-losses", "air-superiority", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
-    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
-    ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
-    ("Intelligence", &["agency-comparison", "agency-upgrades", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
+    },
+    Category {
+        id: "air",
+        label: "Air",
+        icon: Icon::Plane,
+        kinds: &[
+            "air-force-size",
+            "air-kills-losses",
+            "air-superiority",
+            "bombing-damage",
+            "bombing-damage-breakdown",
+            "aces",
+            "air-missions",
+            "air-statistics",
+            "weather-by-region",
+        ],
+    },
+    Category {
+        id: "navy",
+        label: "Navy",
+        icon: Icon::Anchor,
+        kinds: &[
+            "navy-size",
+            "naval-losses",
+            "naval-battles",
+            "ships-sunk",
+            "naval-supremacy",
+            "minefields",
+            "dockyards-and-repairs",
+            "refits",
+        ],
+    },
+    Category { id: "occupation", label: "Occupation", icon: Icon::Flag, kinds: &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"] },
+    Category {
+        id: "intelligence",
+        label: "Intelligence",
+        icon: Icon::Eye,
+        kinds: &[
+            "agency-comparison",
+            "agency-upgrades",
+            "decryption",
+            "who-spies-on-whom",
+            "operatives-roster",
+            "espionage-log",
+            "raid-tally",
+            "raid-log",
+            "intel-network-coverage",
+        ],
+    },
 ];
 
 const VIEW_ORDER: &[(&str, &[&str])] = &[
@@ -306,6 +381,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("military-factory-spending", &["parts", "ring", "mosaic", "months"]),
     ("naval-losses", &["race", "lines", "mix"]),
     ("naval-supremacy", &["shares", "timeline"]),
+    ("weather-by-region", &["default", "temperature", "modifiers"]),
     ("navy-size", &["race", "lines", "mix"]),
     ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),
@@ -322,19 +398,6 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("wars", &["gantt", "countries"]),
     ("who-spies-on-whom", &["matrix", "pairs"]),
     ("world-tension", &["tension", "race", "lines", "events"]),
-];
-
-const CATEGORY_ICONS: &[(&str, Icon)] = &[
-    ("Overview", Icon::Grid),
-    ("Politics", Icon::Parliament),
-    ("Diplomacy", Icon::Handshake),
-    ("Economy", Icon::Factory),
-    ("Research", Icon::Flask),
-    ("Army", Icon::Helmet),
-    ("Air", Icon::Plane),
-    ("Navy", Icon::Anchor),
-    ("Occupation", Icon::Flag),
-    ("Intelligence", Icon::Eye),
 ];
 
 const KIND_ICONS: &[(&str, Icon)] = &[
@@ -456,11 +519,11 @@ const KIND_ICONS: &[(&str, Icon)] = &[
 ];
 
 pub fn category_icon(category: &str) -> Icon {
-    CATEGORY_ICONS.iter().find(|(name, _)| *name == category).map_or(Icon::Layout, |(_, icon)| *icon)
+    CATEGORIES.iter().find(|named| named.label == category).map_or(Icon::Layout, |named| named.icon)
 }
 
 pub fn page_icon(page: &PageId) -> Icon {
-    CATEGORY_ICONS.iter().find(|(name, _)| page_id(name) == *page).map_or(Icon::Layout, |(_, icon)| *icon)
+    CATEGORIES.iter().find(|named| named.id == page.0).map_or(Icon::Layout, |named| named.icon)
 }
 
 pub fn kind_icon(kind: &str) -> Icon {
@@ -475,15 +538,15 @@ pub fn icon(view: &ViewRef) -> Icon {
 }
 
 fn category<'a>(kind: &str, group: &'a str) -> &'a str {
-    CATEGORIES.iter().find(|(_, kinds)| kinds.contains(&kind)).map_or(group, |(name, _)| *name)
+    CATEGORIES.iter().find(|named| named.kinds.contains(&kind)).map_or(group, |named| named.label)
 }
 
 type Place<'a> = (usize, &'a str, usize, &'a str, usize, &'a str, &'a str, &'a str);
 
 fn place<'a>(kind: &'a str, group: &'a str, title: &'a str, label: &'a str, view: &'a str) -> Place<'a> {
     let group = category(kind, group);
-    let named = CATEGORIES.iter().position(|(name, _)| *name == group);
-    let rank = named.and_then(|at| CATEGORIES[at].1.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
+    let named = CATEGORIES.iter().position(|named| named.label == group);
+    let rank = named.and_then(|at| CATEGORIES[at].kinds.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
     let order = VIEW_ORDER.iter().find(|(known, _)| *known == kind).and_then(|(_, views)| views.iter().position(|known| *known == view)).unwrap_or(usize::MAX);
     (named.unwrap_or(CATEGORIES.len()), group, rank, title, order, label, kind, view)
 }
@@ -558,6 +621,8 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
     })
 }
 
+const LONE_BUTTERFLIES: &[(&str, &str)] = &[("bombing-damage", "default"), ("air-statistics", "default"), ("lend-lease-balance", "default")];
+
 pub fn view_icon(view: &views::View) -> Icon {
     use views::Family;
     match view.family {
@@ -565,7 +630,7 @@ pub fn view_icon(view: &views::View) -> Icon {
         Family::Table if view.kind == "event-feed" => Icon::List,
         Family::Table => Icon::Table,
         Family::Bars if view.view == "mix" => Icon::Layers,
-        Family::Bars if view.view == "butterfly" || view.label == "Butterfly" => Icon::ChartButterfly,
+        Family::Bars if view.view == "butterfly" || LONE_BUTTERFLIES.contains(&(view.kind, view.view)) => Icon::ChartButterfly,
         Family::Bars => Icon::ChartBars,
         Family::TimeChart if matches!(view.view, "mix" | "breakdown" | "tension") => Icon::ChartArea,
         Family::TimeChart if view.view == "months" => Icon::ChartBars,
@@ -701,13 +766,12 @@ fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View,
     if own.is_none_or(|own| own.kind != pane.kind) {
         return pane.title.to_owned();
     }
-    let title = widget.title.clone().unwrap_or_else(|| pane.title.to_owned());
     if !spans_time(pane.program) {
-        return format!("{title} \u{b7} {}", view_label(pane));
+        return view_label(pane).to_owned();
     }
     match measure_label(&view_ref(pane), options) {
-        Some(measure) => format!("{title} Over Time \u{b7} {measure}"),
-        None => format!("{title} Over Time"),
+        Some(measure) => format!("Over Time \u{b7} {measure}"),
+        None => "Over Time".to_owned(),
     }
 }
 
@@ -730,6 +794,7 @@ pub fn lent(catalogue: &Catalogue, widget: &app_state::layout::Placement, shown:
         lent.options.insert(views::common::COUNTRIES.name.to_owned(), OptionValue::Countries(vec![tag]));
     }
     lent.countries = widget.countries.clone();
+    lent.zoom = widget.zoom;
     lent.reads = widget.reads;
     lent.title = find(&view).map(|pane| pane_title(widget, pane, &lent.options));
     Some(lent)
@@ -772,6 +837,7 @@ pub fn drawn(catalogue: &Catalogue, placement: &app_state::layout::Placement, si
     drawn.zoom = placement.zoom;
     drawn.time = sibling.hour.map_or(placement.time, app_state::layout::TimeMode::Pin);
     drawn.title.clone_from(&placement.title);
+    drawn.preset.clone_from(&placement.preset);
     Some(drawn)
 }
 
@@ -787,7 +853,8 @@ fn spans_time(program: views::Program) -> bool {
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
     if view.ranked() || matches!(view.family, views::Family::Breakdown | views::Family::Flow) {
-        return vec![TimeKind::Follow, TimeKind::Pin];
+        let from_a_start = view.family == views::Family::Breakdown && view.starts().contains(&true);
+        return if from_a_start { vec![TimeKind::Follow, TimeKind::Pin, TimeKind::Range] } else { vec![TimeKind::Follow, TimeKind::Pin] };
     }
     let mut kinds = vec![TimeKind::Follow];
     if !follows_and_pins(view) {
@@ -800,8 +867,11 @@ pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
     kinds
 }
 
-fn page_id(group: &str) -> PageId {
-    PageId(group.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-"))
+fn page_id(category: &str) -> PageId {
+    match CATEGORIES.iter().find(|named| named.label == category) {
+        Some(named) => PageId(named.id.to_owned()),
+        None => PageId(category.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-")),
+    }
 }
 
 pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
@@ -881,6 +951,7 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
             OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
+            OptionValue::Text(text) => views::OptionValue::Text(Arc::from(text.as_str())),
         };
         (name.clone(), value)
     });
@@ -892,11 +963,11 @@ mod tests {
     use super::{CATEGORIES, category, place};
 
     #[test]
-    fn a_chosen_commander_whose_name_is_not_known_reads_not_recorded_on_its_chip_never_its_raw_key() {
+    fn a_chosen_commander_whose_name_is_not_known_is_named_by_its_key_on_its_chip() {
         use app_state::layout::{OptionValue, ViewRef};
         let dossier = ViewRef { kind: "general-career".to_owned(), view: "dossier".to_owned() };
         let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
-        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_data::missing::NOT_RECORDED));
+        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some("2671469662825"), "a leader with no name is named by its key");
         assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
     }
 
@@ -922,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lent_pane_is_headed_by_what_it_shows_never_its_bare_view_label() {
+    fn a_lent_pane_is_a_section_of_its_widget_named_by_what_it_adds() {
         use app_state::layout::{OptionValue, PlacementId, ViewRef};
         let catalogue = super::build();
         let head = |kind: &str, view: &str, options: &[(&str, &str)]| {
@@ -933,9 +1004,9 @@ mod tests {
             }
             super::lent(&catalogue, &widget, &shown, None, PlacementId(2)).and_then(|lent| lent.title)
         };
-        assert_eq!(head("army-size", "race", &[]).as_deref(), Some("Army Size Over Time \u{b7} Fielded Manpower"), "an over-time pane names its measure");
-        assert_eq!(head("faction-strength", "lines", &[]).as_deref(), Some("Faction Strength \u{b7} Race"), "a pane at the hour names the widget and its view");
-        assert_eq!(head("dockyard-spending", "parts", &[]).as_deref(), Some("Dockyard Spending Over Time"));
+        assert_eq!(head("army-size", "race", &[]).as_deref(), Some("Over Time \u{b7} Fielded Manpower"), "an over-time pane is a section of its widget, named by what it adds and its measure, never the widget's title again");
+        assert_eq!(head("faction-strength", "lines", &[]).as_deref(), Some("Race"), "a pane at the hour names its view");
+        assert_eq!(head("dockyard-spending", "parts", &[]).as_deref(), Some("Over Time"));
         assert_eq!(head("campaign-clock", "default", &[]).as_deref(), Some("Pauses & Speed"), "a partner of another kind keeps its own title");
     }
 
@@ -1064,6 +1135,11 @@ mod tests {
     fn a_line_view_offers_its_live_windows_in_the_time_menu_and_reads_them_only_while_live() {
         use app_state::layout::{OptionKind, OptionValue, TimeKind, TimeMode};
         let built = super::build();
+        for (kind, view) in [("dockyard-spending", "parts"), ("military-factory-spending", "ring"), ("construction-spending", "parts")] {
+            let entry = built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).unwrap();
+            let ranged = kind != "construction-spending";
+            assert_eq!(entry.times.contains(&TimeKind::Range), ranged, "{kind}/{view}: a breakdown offers a Date Range only when it reads its start");
+        }
         let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
         let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
         let lined = ["air-force-size", "air-kills-losses", "army-size", "command-power", "equipment-produced", "factories", "naval-losses", "navy-size", "nuclear-arsenal", "occupation-trend", "political-power", "raid-tally", "ships-produced", "stability", "territory"];
@@ -1098,10 +1174,18 @@ mod tests {
     #[test]
     fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
         let built = super::build();
-        let mut groups: Vec<&str> = CATEGORIES.iter().map(|(name, _)| *name).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
-        let others: std::collections::BTreeSet<&str> = built.views.iter().map(|entry| entry.category.as_str()).filter(|group| !CATEGORIES.iter().any(|(name, _)| name == group)).collect();
+        let mut groups: Vec<&str> = CATEGORIES.iter().map(|named| named.label).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
+        let others: std::collections::BTreeSet<&str> = built.views.iter().map(|entry| entry.category.as_str()).filter(|group| !CATEGORIES.iter().any(|named| named.label == *group)).collect();
         groups.extend(others);
         assert_eq!(built.pages.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(), groups, "the old app's categories in its order, then every other group by name");
+        assert_eq!(
+            built.pages.iter().map(|page| page.id.0.as_str()).collect::<Vec<_>>(),
+            ["overview", "politics", "diplomacy", "economy", "research", "army", "air", "navy", "occupation", "intelligence"],
+            "each page keeps the id layouts were saved under, whatever its label reads"
+        );
+        for named in CATEGORIES {
+            assert_eq!(super::page_icon(&super::page_id(named.label)), named.icon, "{} finds its icon by its id", named.id);
+        }
         for page in &built.pages {
             let places: Vec<_> = page
                 .views
@@ -1184,9 +1268,9 @@ mod tests {
 
     #[test]
     fn every_catalogue_kind_and_category_has_an_assigned_icon() {
-        for (group, kinds) in CATEGORIES {
-            assert!(super::CATEGORY_ICONS.iter().any(|(name, _)| name == group), "{group} has a category icon");
-            for kind in *kinds {
+        for named in CATEGORIES {
+            assert_eq!(super::category_icon(named.label), named.icon, "{} has its own category icon", named.id);
+            for kind in named.kinds {
                 assert!(super::KIND_ICONS.iter().any(|(name, _)| name == kind), "{kind} has a widget icon");
             }
         }
@@ -1198,6 +1282,10 @@ mod tests {
                 entry.view.kind
             );
             let _ = super::icon(&entry.view);
+        }
+        for view in catalogue::views() {
+            let butterfly = view.family == views::Family::Bars && (view.view == "butterfly" || view.label == "Butterfly");
+            assert_eq!(super::view_icon(view) == super::Icon::ChartButterfly, butterfly, "{}: a butterfly view, and only one, draws the butterfly icon", view.id());
         }
     }
 
@@ -1278,8 +1366,8 @@ mod tests {
         let by_type = |measure: &str| Catalogue::shown(army, &std::collections::BTreeMap::from([("measure".to_owned(), OptionValue::Choice(measure.to_owned()))])).iter().any(|option| option.name == "byType");
         assert_eq!(
             ["manpower", "divisions", "battalions", "support", "strength", "equipment"].map(by_type),
-            [false, false, true, true, false, true],
-            "Split Bars Into Parts is offered only while the measure has parts"
+            [true; 6],
+            "Split Bars Into Parts is offered for every measure: manpower, divisions and strength split by army group"
         );
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }

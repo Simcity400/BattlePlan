@@ -127,7 +127,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
             let regions = if kind == Kind::Shares { ["Northern Reach", "Ostmark Gulf", "Lorvane Coast", "Pellar Basin", "Kesprais Sea"] } else { ["Front", "Reserve", "Garrison", "", ""] };
             for (i, region) in regions.into_iter().filter(|r| !r.is_empty()).enumerate() {
                 let p: Vec<i64> = (0..3).map(|k| wave(i * 3 + k, hour, 30.0)).collect();
-                let whole = if kind == Kind::Shares && i == 3 { Value::NotRecorded(reason("Air region unread")) } else { known(p.iter().sum()) };
+                let whole = if kind == Kind::Shares && i == 3 { Value::NotRecorded(Reason::label("Air region unread").expect("a label")) } else { known(p.iter().sum()) };
                 let row = b.share_row(&format!("r{i}"), Who::named(region, Paint::Series(0)), whole, ["axis", "allies", "comintern"].into_iter().zip(&p).map(|(k, v)| (Arc::from(k), known(*v))));
                 if kind == Kind::Shares {
                     row.readout(Readout::of(text(&format!("{} air wings", p.iter().sum::<i64>()))));
@@ -212,10 +212,11 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: (!summary.is_empty()).then(|| summary.into()),
         country: match kind {
-            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None, shown: None }),
-            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok(), shown: None }),
+            Kind::Race | Kind::Need => Some(CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])), count: None, shown: None, pinned: false }),
+            Kind::Chart(c) if c.countries() => Some(CountryChip { label: format!("{} Countries", c.lines()), art: Some(widget_core::Icon::Globe.art()), count: u32::try_from(c.lines()).ok(), shown: None, pinned: false }),
             _ => None,
         },
         views: (kind == Kind::Race).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
@@ -232,7 +233,6 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
         short: None,
         counted: None,
         campaign: None,
@@ -253,7 +253,7 @@ pub fn body(kind: Kind, hour: i32) -> Body {
                 refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for seas this mod keeps.".into(), detail: "sea zone table v3".into() },
             },
             StateKind::Failed => Body::Failed { failure: Failure { reason: Some("The recording stopped answering.".into()), detail: "pipe closed".into() }, retry: Retry::Stream },
-            StateKind::Empty => Body::Empty { reason: EmptyReason::Nothing { message: None, why: None } },
+            StateKind::Empty => Body::Empty { reason: EmptyReason::Nothing { message: None } },
             StateKind::Choose => Body::Choose { choice: Choice::Country { prompt: None } },
         },
         _ => Body::Picture,

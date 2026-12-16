@@ -5,7 +5,7 @@ use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
 use widget_data::TextValue;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
-pub const UNRESOLVED: &str = widget_data::missing::NAME_NOT_HELD;
+pub const UNRESOLVED: &str = "This recording does not hold this name";
 const COUNTRY_UNNAMED: &str = "This recording does not hold this country's name at that hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,7 +296,7 @@ pub const NAMINGS: &[Naming] = &[
         native_naval::detail::naval_battle::child_named,
     ),
     resolved(naming("naval.sinkings-log", None, SINKING), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
-    resolved(naming("politics.decisions", None, DECISION), Some("decision"), &["decision", "category", "art", "place", "token"], native_politics::feed_logs::decisions_named),
+    resolved(naming("politics.decisions", None, DECISION), Some("decision"), &["decision", "category", "art", "place", "token", "price"], native_politics::feed_logs::decisions_named),
     with_children(
         hiding(
             resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art", "letter", "token"], native_politics::feed_logs::choices_named),
@@ -421,6 +421,7 @@ pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
     match kind {
         CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
         CellKind::Value => Cell::Value(widget_data::Value::NotRecorded(why)),
+        CellKind::List => Cell::List(std::sync::Arc::from([TextValue::NotRecorded(why)])),
         CellKind::Paint | CellKind::Art => Cell::Empty,
     }
 }

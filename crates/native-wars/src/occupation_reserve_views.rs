@@ -69,7 +69,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(views::not_recorded))),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(|why| views::not_recorded(why.to_string())))),
 };
 
 #[cfg(test)]
@@ -266,8 +266,8 @@ mod tests {
             let pop = dataset::rows::population(&labeled);
             main_at(&MAIN.options(Vec::new()).unwrap(), &labeled, &pop, &beside, views::stamp::UNSTAMPED).unwrap()
         };
-        let said = nobody.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)));
-        assert_eq!(said, Some(("No Reserve Manpower".to_owned(), Some("Every Country".to_owned()))), "a top no holder places in names its measure, with the scope on its quiet line; a stamped model is drawn at many hours, so it names no date");
+        let said = nobody.spec.0.empty.as_ref().map(|e| e.label().to_owned());
+        assert_eq!(said, Some("No Reserve Manpower".to_owned()), "a top no holder places in names its measure, with the scope on its quiet line; a stamped model is drawn at many hours, so it names no date");
         assert!(main_at_hour(81).is_err(), "blind hour refuses");
 
         let Program::TimeChart(stepping) = BREAKDOWN.program else { panic!("breakdown is TimeChart") };

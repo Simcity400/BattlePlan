@@ -346,7 +346,6 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(model.rows().position(&RowKey::from("MNN#1")).is_none(), "agencies not created are left out by default");
     assert!(!view.options(Vec::new()).unwrap().toggle("uncreated"));
     assert_eq!(&*model.columns()[def_col].label, "CI", "the head is short, so it is never cut");
-    assert_eq!(model.look(def_col).hint.as_deref(), Some("Counter-Intelligence"), "and its hover spells it out");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
     let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
@@ -643,16 +642,16 @@ fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_it
     let h0 = &states[&0];
     assert_eq!(cell(h0, &offensive(1), "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
     assert_eq!(cell(h0, &offensive(1), "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
-    assert!(late(h0, &offensive(1), "reached", 0), "a level held at the branch's first hour was reached no later than it");
+    assert_eq!(cell(h0, &offensive(1), "reached"), &hour(0), "a level held when the recording began is held as of its first hour, never an upper bound");
     assert_eq!(cell(h0, &offensive(1), "country"), &hour(0), "the holder's slot, which world.countries names");
-    assert!(unreached(h0, &offensive(2)) && late(h0, &offensive(2), "started", 0), "work already under way at the branch's first hour was started no later than it");
+    assert!(unreached(h0, &offensive(2)) && cell(h0, &offensive(2), "started") == &hour(0), "work already under way when the recording began is shown as of its first hour");
     assert!(matches!(cell(h0, "0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("could not be identified")));
     assert_eq!(cell(h0, "0/#2", "level"), &hour(4), "a refused identity keeps its recorded level");
-    assert!(late(&states[&2], &offensive(2), "started", 0), "an unbroken run keeps the hour it began");
+    assert_eq!(cell(&states[&2], &offensive(2), "started"), &hour(0), "an unbroken run keeps the hour it began");
     let h3 = &states[&3];
     assert_eq!(cell(h3, &elite(1), "started"), &hour(3), "work begun while the hour before was read is exact");
     let h4 = &states[&4];
-    assert!(late(h4, &offensive(1), "reached", 0), "a lower level keeps its own date when the next is reached");
+    assert_eq!(cell(h4, &offensive(1), "reached"), &hour(0), "a lower level keeps its own date when the next is reached");
     assert_eq!(cell(h4, &offensive(2), "reached"), &hour(3), "a level reached while the hour before was read is exact");
     assert!(matches!(cell(h4, &offensive(2), "started"), Cell::Value(Value::NotApplicable(_))), "a held level keeps no start");
     assert_eq!(cell(h4, &elite(1), "reached"), &hour(4));

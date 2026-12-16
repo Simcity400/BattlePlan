@@ -180,7 +180,7 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     assert_eq!(figure(&model, &key(5), "taken"), Some(Value::known(Fixed::from(taken(5, 10)))));
     assert_eq!(figure(&model, &key(5), "manpower"), Some(Value::known(Fixed::from(manpower(5, 10)))));
     assert!(figure(&model, &key(7), "manpower").is_none_or(|value| !matches!(value, Value::Known(_) | Value::Zero)), "no measure for a country without a row");
-    let without = [Side::Read(Arc::new(states(Registration::Chain(&dataset::factories::DATASET)).remove(&10).unwrap())), Side::Without(Arc::from("Casualties were not read"))];
+    let without = [Side::Read(Arc::new(states(Registration::Chain(&dataset::factories::DATASET)).remove(&10).unwrap())), Side::Without("Casualties were not read".into())];
     let model = program(&options, &board, &population, &views::Beside::new(view.beside(), &without), 10).unwrap();
     assert!(matches!(figure(&model, &key(5), "dealt"), Some(Value::NotRecorded(why)) if why.as_str() == "Casualties were not read"), "a table not read beside is not recorded, with its reason");
 
@@ -228,7 +228,7 @@ fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
     let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
     let at_least = |total: i64, why: &str| Some(Cell::Value(Value::partial(Fixed::from(total), dataset::rows::reason(why), widget_data::Bound::AtLeast)));
     let day = widget_data::date::format_day;
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", day(5));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", day(5));
     assert_eq!(
         [4, 9].map(|hour| produced(loaded(false), hour)),
         [Some(known(50)), at_least(100, &first_hour)],

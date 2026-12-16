@@ -14,6 +14,7 @@ pub enum OptionKind {
     Row(&'static Choices),
     Rows(&'static Choices),
     Keys,
+    Text { max: u16 },
     Shown { when: When, kind: Plain },
 }
 
@@ -28,6 +29,7 @@ pub enum Plain {
     Row(&'static Choices),
     Rows(&'static Choices),
     Keys,
+    Text { max: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +102,7 @@ impl Plain {
             Plain::Row(choices) => OptionKind::Row(choices),
             Plain::Rows(choices) => OptionKind::Rows(choices),
             Plain::Keys => OptionKind::Keys,
+            Plain::Text { max } => OptionKind::Text { max },
         }
     }
 }
@@ -111,7 +114,7 @@ pub type Lead = fn(&str, &State, &crate::Beside<'_>) -> Result<Followed<Vec<Stri
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed<T> {
     Row(T),
-    Absent(String),
+    Absent(widget_data::body::Why),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -185,7 +188,7 @@ impl OptionKind {
     pub fn choices(&self) -> Option<&'static Choices> {
         match self.plain() {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
-            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Shown { .. } => None,
+            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Text { .. } | OptionKind::Shown { .. } => None,
         }
     }
 
@@ -200,6 +203,7 @@ impl OptionKind {
             OptionKind::Row(choices) => Plain::Row(choices),
             OptionKind::Rows(choices) => Plain::Rows(choices),
             OptionKind::Keys => Plain::Keys,
+            OptionKind::Text { max } => Plain::Text { max },
             OptionKind::Shown { .. } => panic!("an option is shown by one rule"),
         };
         OptionKind::Shown { when, kind }
@@ -237,6 +241,7 @@ pub enum OptionValue {
     Countries(Vec<Arc<str>>),
     Row(Option<Arc<str>>),
     Rows(Vec<Arc<str>>),
+    Text(Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,6 +272,7 @@ impl OptionSpec {
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row(_) => OptionValue::Row(None),
             OptionKind::Rows(_) | OptionKind::Keys => OptionValue::Rows(Vec::new()),
+            OptionKind::Text { .. } => OptionValue::Text(Arc::from("")),
             OptionKind::Shown { .. } => unreachable!("a plain kind is never shown by a rule"),
         }
     }
@@ -291,6 +297,8 @@ impl OptionSpec {
             (OptionKind::Rows(_), v @ OptionValue::Rows(_)) => Ok(v),
             (OptionKind::Keys, OptionValue::Rows(keys)) if keys.iter().any(|k| k.trim().is_empty()) => Err(invalid("an entry needs its key")),
             (OptionKind::Keys, v @ OptionValue::Rows(_)) => Ok(v),
+            (OptionKind::Text { max }, OptionValue::Text(text)) if text.chars().count() > usize::from(max) => Err(invalid("longer than it may be")),
+            (OptionKind::Text { .. }, v @ OptionValue::Text(_)) => Ok(v),
             _ => Err(invalid("a value of another kind")),
         }
     }
@@ -479,6 +487,13 @@ impl Options {
 
     pub fn same_but(&self, other: &Options, name: &str) -> bool {
         self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a.0 == b.0 && (a.0 == name || a.1 == b.1))
+    }
+
+    pub fn text(&self, name: &str) -> &str {
+        match self.get(name) {
+            Some(OptionValue::Text(text)) => text,
+            _ => "",
+        }
     }
 
     pub fn rows(&self, name: &str) -> &[Arc<str>] {

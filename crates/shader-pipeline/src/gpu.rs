@@ -294,6 +294,10 @@ impl Pass {
 
 pub const ROWS_BYTES: usize = batch_shader::ROWS_BYTES;
 
+pub fn vertex_reads_instance_index(source: &str) -> bool {
+    batch_shader::uses_instance_index(source)
+}
+
 pub const CONSTANT_BINDINGS: usize = 2 * super::BUFFER_SLOTS as usize;
 pub const TEXTURE_BINDINGS: usize = 2 * super::SAMPLER_SLOTS as usize;
 const BUFFERS: usize = CONSTANT_BINDINGS + 1;

@@ -41,7 +41,7 @@ def windows_package(folder, version=VERSION, commit=COMMIT, feed=FEED, setup=b"M
             record["target"] = entry["target"]
         entries.append(record)
     listing = folder / "windows-package-manifest.json"
-    listing.write_text(json.dumps({"schema_version": 1, "platform": "windows-x86_64", "version": version, "channel": "nightly",
+    listing.write_text(json.dumps({"schema_version": spec["schema_version"], "platform": "windows-x86_64", "version": version, "channel": "nightly",
                                    "channel_label": "Nightly", "profile": "release", "fixture_mode": False,
                                    "installer": pr.file_record(asset) | {"filename": asset.name}, "entries": entries}))
     write_record(folder, "windows-x86_64", version, commit, feed, asset, listing)

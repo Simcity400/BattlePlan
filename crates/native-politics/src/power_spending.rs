@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -65,7 +66,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 9,
+    version: 10,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -119,7 +120,6 @@ const APPEARANCE: usize = 13;
 const PARTIES: usize = 14;
 
 const COST_MODIFIER_INDEX: u128 = 0x26;
-const IMPROVE_RELATIONS_TOKEN: u32 = 0x2CD7;
 const OTHER_CATEGORY: &str = "notIdentified";
 const COVERAGE_NOT_RECORDED: &str = "Whether all political power spending was recorded is not known";
 const COVERAGE_INCOMPLETE: &str = "Spending was not recorded whole";
@@ -1358,14 +1358,15 @@ impl PowerSpending {
         self.keyed.settle();
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.dirty.clear();
         self.dirty_whole.clear();
         self.dirty_parts.clear();
         self.removed = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.population = None;
         self.refused = true;
         self.keyed.clear();
@@ -1373,7 +1374,7 @@ impl PowerSpending {
 
     fn lexical(&self, tokens: &In<'_>, token_id: u32) -> Result<Option<String>, String> {
         if !tokens.complete() {
-            return Err(tokens.refusal());
+            return Err(tokens.refusal().to_string());
         }
         let Some(slot) = tokens.find(u128::from(token_id)) else { return Ok(None) };
         match utf8_nonempty(tokens.text(self.fields.lexical, slot)) {
@@ -1609,7 +1610,7 @@ impl PowerSpending {
                     kind: None,
                     item_key: None,
                     item_name: Said::missing(&items.refusal()),
-                    note: Some(items.refusal()),
+                    note: Some(items.refusal().to_string()),
                 },
                 false,
             );
@@ -1778,8 +1779,15 @@ impl PowerSpending {
                 } else {
                     Said::missing("This diplomatic action's name could not be read from the recording")
                 }
-            } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
-                Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
+            } else if charged && item_token == Some(FixedToken::ImproveRelationsRelation.id()) {
+                let improve = FixedToken::ImproveRelationsRelation;
+                match self.lexical(&at.input(LEXICAL), improve.id()) {
+                    Ok(Some(spelling)) if improve.spells(spelling.as_bytes()) => {
+                        Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
+                    }
+                    Ok(_) => Said::missing(improve.mismatch()),
+                    Err(why) => Said::missing(&why),
+                }
             } else {
                 Said::missing("This diplomatic action is not one the recording names")
             };
@@ -2202,7 +2210,7 @@ impl Fold for PowerSpending {
                 let table_hole = spend_table_gap.is_some();
                 if let Some(ref gap) = spend_table_gap {
                     covered = false;
-                    why = Some(gap.clone());
+                    why = Some(gap.clone().to_string());
                     backlog = false;
                 }
                 if covered {

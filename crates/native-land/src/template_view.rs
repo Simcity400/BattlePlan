@@ -80,7 +80,7 @@ const NO: &str = "No";
 
 fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
     let mut tips = Vec::with_capacity(details.len());
-    for (at, (&column, (_, label))) in details.iter().zip(DETAILS).enumerate() {
+    for (at, (&column, (key, label))) in details.iter().zip(DETAILS).enumerate() {
         let line = match at {
             0 | 1 => match chosen::text(t, row, column) {
                 TextValue::NotApplicable(_) => continue,
@@ -100,6 +100,7 @@ fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
                 },
             },
         };
+        let line = line.of_column(key);
         tips.push(if at == 0 || at == 2 { line.divider() } else { line });
     }
     tips
@@ -110,10 +111,7 @@ fn stat(t: &Table, row: usize, column: Option<usize>) -> Value {
 }
 
 fn printed(value: &Value, format: &Format) -> Result<String, String> {
-    match value.measured() {
-        Some(fixed) => widget_data::format::format_shown(fixed, format).map_err(|why| why.to_string()),
-        None => Err(value.reason().map_or_else(|| NO_DESIGNER_STATS.to_owned(), |why| why.as_str().to_owned())),
-    }
+    crate::template_stats::printed(value, format, NO_DESIGNER_STATS)
 }
 
 pub struct TemplateShown {
@@ -205,7 +203,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty("No Division Templates", None);
+        b.empty("No Division Templates");
     }
     let status = |row: usize| match t.cell(row, obsolete).value() {
         Some(Value::Known(_)) => Status::Obsolete,
@@ -270,7 +268,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             template(b, row, Some(key));
         }
     };
-    summary(&mut b, "status-unknown", "Status Not Recorded", unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
+    summary(&mut b, "status-unknown", widget_data::missing::BLANK_VALUE, unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
     summary(&mut b, "obsolete", "Obsolete", OBSOLETE, &old);
     b.build().map_err(views::not_built)
 }

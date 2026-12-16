@@ -8,6 +8,7 @@ use replay_data::rows::{Field, List, NativeValue, Opaque, TableId};
 use replay_columnar::store::Store;
 use scene_style::ColourRole;
 use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::missing::Missing;
 use widget_data::{Reason, Text, TextValue};
 
 use crate::source::{Source, StoreInput};
@@ -42,17 +43,16 @@ pub const HOLDERS_UNKNOWN: &str = "Which country held this is not known at these
 
 pub const THIS_WAS: &str = "This was";
 
-pub fn refusal_of(status: Status) -> String {
+pub fn refusal_of(status: Status) -> Missing {
     refused_as(THIS_WAS, status)
 }
 
-pub fn refused_as(subject: &str, status: Status) -> String {
-    let state = match status {
-        Status::Truncated { .. } => widget_data::missing::AT_HOUR_IN_PART,
-        Status::Complete | Status::NotRecorded => widget_data::missing::AT_HOUR_NOT_RECORDED,
-        Status::Unavailable { .. } => widget_data::missing::AT_HOUR_NOT_AVAILABLE,
-    };
-    format!("{subject} {state}")
+pub fn refused_as(subject: &str, status: Status) -> Missing {
+    match status {
+        Status::Truncated { .. } => Missing::part(format!("{subject} {}", widget_data::missing::AT_HOUR_IN_PART)),
+        Status::Complete | Status::NotRecorded => Missing::whole(format!("{subject} {}", widget_data::missing::AT_HOUR_NOT_RECORDED)),
+        Status::Unavailable { .. } => Missing::whole(format!("{subject} {}", widget_data::missing::AT_HOUR_NOT_AVAILABLE)),
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,11 +94,15 @@ impl Seam {
         self.same_hour() && self.handed == self.last
     }
 
+    pub fn rereads(self, hour: i32) -> bool {
+        self.load_hour_taken_up() && hour == self.first
+    }
+
     pub fn unseen(self, what: &str) -> String {
         use widget_data::date::format_day;
         if self.missed() {
             format!("{what} in the hours not recorded between {} and {}", format_day(self.last.saturating_add(1)), format_day(self.first.saturating_sub(1)))
-        } else if self.same_hour() {
+        } else if self.same_hour() && !self.load_hour_taken_up() {
             format!("{what} in the hour of the load on {}, or while the game was paused there", format_day(self.first))
         } else {
             format!("{what} while the game was paused on {}", format_day(self.first))
@@ -411,6 +415,14 @@ impl<'a> In<'a> {
         self.src.status() == Status::NotRecorded
     }
 
+    pub fn in_part(&self) -> bool {
+        matches!(self.src.status(), Status::Truncated { .. })
+    }
+
+    pub fn unavailable(&self) -> bool {
+        matches!(self.src.status(), Status::Unavailable { .. })
+    }
+
     pub fn unrecorded(&self) -> bool {
         match self.src.status() {
             Status::NotRecorded => true,
@@ -423,15 +435,19 @@ impl<'a> In<'a> {
         self.src.witnessed_row(slot)
     }
 
+    pub fn sampled(&self) -> Option<i32> {
+        self.src.sampled()
+    }
+
     pub fn rewitnessed(&self) -> bool {
         !self.src.witnessed().is_empty()
     }
 
-    pub fn refusal(&self) -> String {
+    pub fn refusal(&self) -> Missing {
         refusal_of(self.src.status())
     }
 
-    pub fn refused(&self, subject: &str) -> String {
+    pub fn refused(&self, subject: &str) -> Missing {
         refused_as(subject, self.src.status())
     }
 
@@ -610,7 +626,7 @@ pub struct Holding {
     rows: Vec<u128>,
     spelled: Vec<(u128, Arc<str>)>,
     tags: Vec<(u32, Arc<str>)>,
-    refused: Option<String>,
+    refused: Option<Missing>,
     slot_tags: Vec<(u32, u32, u32)>,
     tag_slots: Vec<(u32, u32, u32)>,
     id_slots: Vec<(u32, u32, u32)>,
@@ -727,7 +743,7 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
-        self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal()));
+        self.refused = (!holders.complete()).then(|| holders.refused(COUNTRIES_ARE));
         if self.seeded && holders.quiet() {
             return changed;
         }
@@ -784,11 +800,6 @@ impl Holding {
         changed
     }
 
-    pub fn refusal(refused: &str) -> String {
-        let state = refused.strip_prefix(THIS_WAS).map_or(refused, str::trim_start);
-        format!("{COUNTRIES_ARE} {state}")
-    }
-
     pub fn keyed(&mut self, key: u128, alive: bool, changed: &mut BTreeSet<u32>) {
         if !alive {
             if let Ok(idx) = self.rows.binary_search(&key) {
@@ -823,8 +834,8 @@ impl Holding {
         range_of(&self.slot_ids, slot).iter().map(|&(_, id, _)| id)
     }
 
-    pub fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
+    pub fn refused(&self) -> Option<&Missing> {
+        self.refused.as_ref()
     }
 
     pub fn version(&self) -> u64 {
@@ -864,7 +875,7 @@ impl Holding {
             + self.spelled.iter().map(|(_, s)| s.len()).sum::<usize>()
             + self.tags.capacity().saturating_mul(size_of::<(u32, Arc<str>)>())
             + self.tags.iter().map(|(_, s)| s.len()).sum::<usize>()
-            + self.refused.as_ref().map_or(0, String::capacity)
+            + self.refused.as_ref().map_or(0, Missing::memory_bytes)
             + self.slot_tags.capacity().saturating_mul(size_of::<(u32, u32, u32)>())
             + self.tag_slots.capacity().saturating_mul(size_of::<(u32, u32, u32)>())
             + self.id_slots.capacity().saturating_mul(size_of::<(u32, u32, u32)>())

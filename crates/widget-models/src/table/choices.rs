@@ -21,6 +21,7 @@ pub struct Choices {
     pub order: Arc<[Arc<str>]>,
     pub columns: Arc<BTreeMap<Arc<str>, ColumnChoice>>,
     pub inherited: Inherited,
+    pub opened: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -101,7 +102,7 @@ impl Choices {
 
     pub fn shown(&self, model: &TableModel, column: usize, first: bool) -> bool {
         let look = model.look(column);
-        first || !look.hideable || self.column(&model.columns()[column].key).shown.unwrap_or(!look.optional)
+        first || !look.hideable || self.column(&model.columns()[column].key).shown.unwrap_or(!look.optional || self.opened)
     }
 
     pub fn visible(&self, model: &TableModel) -> Vec<usize> {
@@ -111,7 +112,7 @@ impl Choices {
     }
 
     pub fn names(&self, model: &TableModel, column: usize) -> bool {
-        self.column(&model.columns()[column].key).names.unwrap_or(model.look(column).names)
+        self.column(&model.columns()[column].key).names.unwrap_or(model.look(column).names || (self.opened && model.look(column).kind == Kind::Flags))
     }
 
     pub fn named(model: &TableModel, column: usize) -> bool {
@@ -137,7 +138,7 @@ impl Choices {
     }
 
     pub fn order_changed(&self, model: &TableModel) -> bool {
-        let base = Choices::default();
+        let base = Choices { opened: self.opened, ..Choices::default() };
         let keys = |ch: &Choices| ch.ordered(model).into_iter().map(|c| model.columns()[c].key.clone()).collect::<Vec<_>>();
         keys(self) != keys(&base) || self.arranged(model).iter().zip(base.arranged(model)).any(|(a, b)| a.shown != b.shown || a.names != b.names)
     }
@@ -171,7 +172,7 @@ impl Choices {
     }
 
     pub fn shown_as(&self, key: &Arc<str>, shown: bool, optional: bool) -> Choices {
-        self.with_column(key, |c| c.shown = (shown == optional).then_some(shown))
+        self.with_column(key, |c| c.shown = if optional { Some(shown) } else { (!shown).then_some(false) })
     }
 
     pub fn kept(&self, model: &TableModel, column: usize) -> bool {

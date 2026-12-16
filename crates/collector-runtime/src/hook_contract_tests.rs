@@ -998,14 +998,14 @@ fn every_hook_capture_producer_table_has_an_explicit_classification() {
     producer!(collector_land_events::extended::land_events; []);
     producer!(collector_leaders::leader_paths; []);
     producer!(collector_leaders::leader_portraits; []);
-    producer!(collector_model_inputs::model_inputs; [CountryUnitBonuses,SubunitDesigns]);
+    producer!(collector_model_inputs::model_inputs; [CountryUnitBonuses,SubunitDesigns,CountryEquipmentModules]);
     producer!(collector_naval_details::naval_details; [NavalCombatDetails,NavalCombatShips,NavalCombatAirBaseWingHandles]);
     producer!(collector_division_templates::extended::group_counters; []);
     producer!(collector_naval_counters::naval_counters; [TaskForceCounterInputs,TaskForceMapMotion,TaskForceMissions]);
     producer!(collector_naval_details::naval_combat_sources; [NavalCombatTransfers,NavalTransferUnits]);
     producer!(collector_output::line_tables; []);
     producer!(collector_session::map_names; []);
-    producer!(collector_slow_tables::logistics; []);
+    producer!(collector_slow_tables::logistics; [EquipmentAvailability]);
     producer!(collector_naval_history::extended::naval_history; [NavalSupremacy,SunkConvoys,LandTheatres,LandTheatreGroups,LandTheatreMembers,AirTheatres,AirTheatreGroups,AirTheatreMembers,NavalResults,NavalResultMembers,NavalResultCountries,SunkShips,OrdersGroups,OrdersGroupMembers,ArmyGroupMembers]);
     producer!(collector_naval_missions::extended::naval_mission_inputs; [NavalMissionTaskForces,NavalMissionLedgers,NavalPatrolMissionInputs,NavalDominanceTaskForceRanges]);
     producer!(collector_naval_results::extended::naval_result_sources; []);

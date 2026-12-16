@@ -51,8 +51,8 @@ pub struct CellCx<'a, 'b> {
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
     pub partial: bool,
+    pub sub_whole: bool,
     pub drawn_value: Option<String>,
-    pub wraps: bool,
 }
 
 fn magnitude(kind: Kind, v: &Value) -> Option<f64> {
@@ -72,7 +72,7 @@ fn fraction(bar: Option<&Value>, value: Option<&Value>, kind: Kind, scale: Optio
 fn progress_fill(bar: Option<&Value>, value: Option<&Value>) -> Option<f32> {
     match bar {
         Some(bar) => bar.measured().map(|x| (x.approx_f64() as f32).clamp(0.0, 1.0)),
-        None => value?.measured().map(|points| ((points.approx_f64() / 100.0) as f32).clamp(0.0, 1.0)),
+        None => value?.measured().map(|points| ((points.approx_f64() / widget_core::format::PERCENT_POINTS) as f32).clamp(0.0, 1.0)),
     }
 }
 
@@ -127,7 +127,7 @@ impl CellCx<'_, '_> {
             let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
             forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or(column)
         };
-        self.partial |= !same_figure(&shown, &f.unabbreviated) && !same_figure(&shown, &f.exact);
+        self.partial |= !widget_core::format::same_figure(&shown, &f.unabbreviated) && !widget_core::format::same_figure(&shown, &f.exact);
         self.drawn_value = Some(shown.clone());
         let t = self.shape(&shown, role, None);
         let x = right - t.width;
@@ -263,7 +263,7 @@ impl CellCx<'_, '_> {
 
     fn track(&mut self, left: f32, width: f32, from: f32, to: f32, colour: Color) {
         let st = &self.cx.styles.table;
-        let h = st.track_height;
+        let h = if self.col.reach.is_infinite() { st.track_open_height } else { st.track_height };
         let y = (self.mid() - f32::midpoint(h, 0.0)).round();
         let radius = f32::midpoint(h, 0.0);
         self.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(left, y, width, h)), colour: self.ink(st.track_ground), radius, is_bar: false });
@@ -302,18 +302,6 @@ impl CellCx<'_, '_> {
         let Shape::Figure(nf) = &next.shape else { return now };
         progress_fill(nf.bar, nf.value.value()).unwrap_or(now)
     }
-}
-
-fn same_figure(a: &str, b: &str) -> bool {
-    let bare = |s: &str| match s.split_once('.') {
-        Some((whole, fraction)) => {
-            let digits = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
-            let kept = fraction[..fraction.len() - digits.len()].trim_end_matches('0');
-            if kept.is_empty() { format!("{whole}{digits}") } else { format!("{whole}.{kept}{digits}") }
-        }
-        None => s.to_owned(),
-    };
-    a == b || bare(a) == bare(b)
 }
 
 fn spoken(cc: &CellCx<'_, '_>, printed: String, facts: &CellFacts<'_>) -> Spoken {
@@ -358,6 +346,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let v = f.value.text();
     let mut right_edge = right;
     let mut tail = String::new();
+    let mut deferred: Option<(ShapedText, Color)> = None;
+    let mut slide = 0.0f32;
     let worded = v.look == Look::NotApplicable && f.of.as_ref().is_some_and(|of| {
         let role = cc.figure_font();
         let width = |s: &str| cc.cx.text.width(s, &cc.cx.ty(role));
@@ -366,9 +356,9 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     if worded {
         cc.partial = true;
     }
-    if let Some(of) = f.of.as_ref().filter(|_| !worded) {
+    if let Some(of) = f.of.as_ref().filter(|of| !worded && !v.look.is_missing() && !of.text().look.is_missing()) {
         let o = of.text();
-        let x = if o.look.is_missing() { cc.missing(Field::Of, o, true, left, right_edge) } else {
+        let x = {
             let (role, ink) = (cc.figure_font(), cc.ink(st.tertiary_ink));
             cc.figure_in(Field::Of, o, right_edge, room, role, ink)
         };
@@ -387,7 +377,11 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             tone => cc.tone(tone),
         };
         let t = cc.shape(&format!(" {}", note.text().drawn), st.note_font, None);
-        if t.width + st.bar_gap < room {
+        if cc.col.reach.is_infinite() && cc.col.bars {
+            deferred = Some((t, ink));
+            cc.shown(Field::Note, Shown::Exact);
+            tail = format!(" {}{tail}", note.text().drawn);
+        } else if t.width + st.bar_gap < room {
             right_edge -= t.width;
             cc.text_at(right_edge, t, ink);
             cc.shown(Field::Note, Shown::Exact);
@@ -466,7 +460,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let progress = crate::fit::progress(cc.model, cc.column);
     if progress && let Some(fill) = progress_fill(f.bar, f.value.value()) {
         let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
-        let tw = st.track_width.min(right_edge - left - figure - st.bar_gap);
+        let room = right_edge - left - figure - st.bar_gap;
+        let tw = if cc.col.reach.is_infinite() { (right_edge - left - cc.col.slot.max(figure) - st.bar_gap).floor() } else { st.track_width.min(room) };
         if tw >= st.track_min_width {
             let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
             let later = cc.later_progress(fill);
@@ -486,16 +481,32 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
-            None | Some(Tone::Accent | Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
+            Some(Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
             Some(tone) => cc.fill_tone(tone),
+            None => cc.fill_tone(Tone::Accent),
         };
-        let end = (right_edge - cc.col.slot - st.bar_gap).floor();
-        let span = (end - left).clamp(0.0, st.behind_bar_max_width);
-        if span >= st.track_min_width {
-            let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
+        let end = if cc.col.reach.is_infinite() { (right - cc.col.notes - cc.col.slot - st.bar_gap).floor() } else { (right_edge - cc.col.slot - st.bar_gap).floor() };
+        let span = (end - left).clamp(0.0, cc.col.reach).min(cc.col.span);
+        let length = |f: f32| if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 };
+        if span >= st.track_min_width && cc.col.reach.is_finite() {
+            let r = |f: f32| Rect::new(end - length(f), y, end, y + h);
             cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+        } else if span >= st.track_min_width {
+            let r = |f: f32| Rect::new(left, y, left + length(f), y + h);
+            cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+            if !v.look.is_missing() && f.of.is_none() {
+                let shown = crate::fit::drawn(cc.model, (cc.row, cc.column), v, f.value.value(), &cc.col.form);
+                let figure = cc.cx.text.width(&shown, &cc.cx.ty(cc.figure_font()));
+                right_edge = (left + length(n) + st.bar_gap + figure).ceil().min(right);
+                slide = ((left + length(later) + st.bar_gap + figure).ceil().min(right) - right_edge).round();
+            }
         }
     }
+    if let Some((t, _)) = deferred.as_ref().filter(|_| right_edge == right) {
+        right_edge -= t.width;
+    }
+    let note_at = if right_edge == right { right } else { right_edge };
+    let drawn_from = cc.marks.len();
     let value = if v.look.is_missing() {
         cc.missing(Field::Value, v, cc.col.end, left, right_edge);
         v.drawn.clone()
@@ -506,6 +517,17 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         cc.value_in(Field::Value, v, f.value.value(), right_edge, room, role, ink);
         cc.drawn_value.take().unwrap_or_else(|| v.drawn.clone())
     };
+    if let Some((t, ink)) = deferred {
+        cc.text_at(note_at, t, ink);
+    }
+    if slide != 0.0 {
+        for mark in &mut cc.marks[drawn_from..] {
+            if let Mark::Text { origin, text, ink } = mark {
+                let moved = Mark::Sliding { origin: Tween::new(*origin, Point::new(origin.x + slide, origin.y)), text: std::mem::take(text), ink: *ink };
+                *mark = moved;
+            }
+        }
+    }
     format!("{head}{value}{tail}")
 }
 
@@ -524,7 +546,7 @@ fn banded(cc: &mut CellCx<'_, '_>, f: &Figured<'_>, band: Band) -> String {
     cc.shown(Field::Value, facts::shown(v));
     cc.partial = true;
     if band.label {
-        let text = cc.cx.fit_whole(widget_core::missing::NOT_RECORDED, st.missing_font, (cc.cell_x1 - cc.cell_x0 - st.cell_pad_x - st.cell_pad_x).max(0.0));
+        let text = cc.cx.fit_whole(widget_core::missing::BLANK_VALUE, st.missing_font, (cc.cell_x1 - cc.cell_x0 - st.cell_pad_x - st.cell_pad_x).max(0.0));
         let x = f32::midpoint(cc.cell_x0 + cc.cell_x1, -text.width).round();
         let ink = cc.ink(st.missing_ink);
         cc.text_at(x, text, ink);
@@ -562,7 +584,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         let colour = cc.fill_tone(s.tone);
         let d = st.status_dot;
         let r = Rect::from_size(x, (cc.mid() - f32::midpoint(d, 0.0)).round(), d, d);
-        status_mark(&mut cc.marks, s.mark, r, colour, cc.cx.hairline() + cc.cx.hairline());
+        status_mark(&mut cc.marks, s.mark, r, colour, (cc.cx.hairline() + cc.cx.hairline(), cc.cx.styles.table.status_reach_ratio));
         x += d + st.status_gap;
     }
     let ink = match (who, status) {
@@ -587,15 +609,17 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         if let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
         }
+        cc.sub_whole = cc.cx.text.width(&sub.drawn, &sub_style) <= (right - x).max(0.0);
         if let Some(under) = cc.fits(&sub.drawn, st.sub_font, (right - x).max(0.0)) {
             let sub_ink = cc.ink(st.tertiary_ink);
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
         }
-        cc.shown(Field::Note, facts::shown(&sub));
+        cc.shown(Field::Sub, facts::shown(&sub));
+        cc.partial |= note.is_some();
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
-    if !flag_only && status.is_none() && cc.wraps && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
+    if !flag_only && status.is_none() && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
         return printed;
     }
     if let Some(n) = note.filter(|_| who.is_none()) {
@@ -619,7 +643,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     printed
 }
 
-pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, stroke: f32) {
+pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, (stroke, reach): (f32, f32)) {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
     let radius = f32::midpoint(r.width(), 0.0);
     let centre = r.centre();
@@ -645,7 +669,7 @@ pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colo
         }
         StatusMark::Won | StatusMark::Lost => {
             let up = mark == StatusMark::Won;
-            let reach = r.height() * 0.9;
+            let reach = r.height() * reach;
             let apex = Point::new(centre.x, if up { centre.y - f32::midpoint(reach, 0.0) } else { centre.y + f32::midpoint(reach, 0.0) });
             let towards = if up { FRAC_PI_2 } else { -FRAC_PI_2 };
             marks.push(Mark::Sector { centre: apex, radius: reach, angles: (towards - FRAC_PI_6, towards + FRAC_PI_6), colour });
@@ -686,8 +710,9 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
             }
         }
         None => {
-            let lines = cc.cx.wrap_clamped(&f.drawn, role, room, 2);
-            cc.partial |= noted || lines.iter().any(|l| l.truncated) || cc.cx.wrap_clamped(&f.drawn, role, room, 3).len() > 2;
+            let most = st.name_lines_count as usize;
+            let lines = cc.cx.wrap_clamped(&f.drawn, role, room, most);
+            cc.partial |= noted || lines.iter().any(|l| l.truncated) || cc.cx.wrap_clamped(&f.drawn, role, room, most + 1).len() > most;
             for (k, line) in lines.into_iter().enumerate() {
                 cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h * k as f32, name_h, &line)), text: line, ink });
             }
@@ -750,6 +775,27 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let name = i.text().drawn.clone();
         cc.left_text(x, &name, st.name_font, ink, (right - x).max(0.0));
         drawn.push(i.text().exact.clone());
+    } else if cc.col.names && l.items.len() > 1 && cc.col.reach.is_infinite() && crate::fit::named_flags_width(l.items.iter().map(|i| i.text().drawn.as_str()), cc.model.look(cc.column).led, cc.cx) <= right - left {
+        let led = cc.model.look(cc.column).led;
+        for (k, (i, a)) in l.items.iter().zip(&l.arts).enumerate() {
+            if k > 0 {
+                x += st.cell_pad_x;
+            }
+            if led && k == 1 {
+                let arrow = cc.shape(ARROW, st.note_font, None);
+                let ink = cc.ink(st.tertiary_ink);
+                x += cc.text_at(x, arrow, ink) + st.flags_gap;
+            }
+            let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
+            x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(k as u32), &facts.art) + st.flag_gap;
+            cc.shown(i.field, i.shown());
+            let ink = cc.primary();
+            let name = i.text().drawn.clone();
+            let w = cc.cx.text.width(&name, &cc.cx.ty(st.name_font));
+            cc.left_text(x, &name, st.name_font, ink, w.ceil());
+            x += w;
+            drawn.push(i.text().exact.clone());
+        }
     } else if l.items.len() == 1 && l.arts[0].is_none() {
         let i = &l.items[0];
         if let Some(t) = cc.fits(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0)) {
@@ -824,26 +870,22 @@ fn win_rate(cc: &mut CellCx<'_, '_>, won: &Item<'_>, lost: &Item<'_>, rate: &Ite
         cc.missing(field, f, true, left, right);
         return f.drawn.clone();
     }
-    let text = format!("{}\u{2013}{}", fw.drawn, fl.drawn);
+    cc.shown(Field::Won, facts::shown(fw));
+    cc.shown(Field::Lost, facts::shown(fl));
+    cc.shown(Field::Rate, rate.shown());
+    let Some(share) = rate.fraction() else { return String::new() };
+    let text = rate.text().drawn.clone();
     let role = cc.figure_font();
     let ink = cc.primary();
     let tx = cc.right_text(right, &text, role, ink, cc.room());
-    cc.shown(Field::Won, facts::shown(fw));
-    cc.shown(Field::Lost, facts::shown(fl));
     let tw = (tx - left - st.bar_gap).min(st.track_width);
     if tw > 0.0 {
         let y = (cc.mid() - f32::midpoint(st.track_height, 0.0)).round();
-        cc.shown(Field::Rate, rate.shown());
-        match rate.fraction() {
-            Some(share) => {
-                let share = share as f32;
-                let won_r = Rect::from_size(left, y, tw * share, st.track_height);
-                let lost_r = Rect::new(left + tw * share, y, left + tw, y + st.track_height);
-                cc.marks.push(Mark::Fill { rect: Tween::from(won_r), colour: cc.ink(st.positive_mark), radius: 0.0, is_bar: true });
-                cc.marks.push(Mark::Fill { rect: Tween::from(lost_r), colour: cc.ink(st.negative_mark), radius: 0.0, is_bar: true });
-            }
-            None => cc.marks.push(Mark::Rule { rect: Rect::from_size(left, y, tw, st.track_height), role: st.track_ground }),
-        }
+        let share = share as f32;
+        let won_r = Rect::from_size(left, y, tw * share, st.track_height);
+        let lost_r = Rect::new(left + tw * share, y, left + tw, y + st.track_height);
+        cc.marks.push(Mark::Fill { rect: Tween::from(won_r), colour: cc.ink(st.positive_mark), radius: 0.0, is_bar: true });
+        cc.marks.push(Mark::Fill { rect: Tween::from(lost_r), colour: cc.ink(st.negative_mark), radius: 0.0, is_bar: true });
     }
     text
 }

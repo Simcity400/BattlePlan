@@ -29,7 +29,7 @@ pub struct PreparedBases {
     sites: [Shards<u32, Offer>; 4],
     others: Arc<Vec<Offer>>,
     placed: [Vec<Placed>; FAMILIES],
-    pub air_grids: BTreeMap<(usize, u32), Result<Vec<air_grid::PreparedItem>, String>>,
+    pub air_grids: Arc<BTreeMap<(usize, u32), Result<Vec<air_grid::PreparedItem>, String>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,47 +70,37 @@ pub struct View {
     wings: [air_grid::View; 2],
     written: [HashMap<u32, Written>; FAMILIES],
     reads: Option<Reads>,
-    painted: [Painted<u32, Option<IconAnchor>>; FAMILIES],
+    painted: [Painted<u32, (Option<IconAnchor>, u64)>; FAMILIES],
 }
 
 #[derive(Debug)]
 struct Written {
     slot: SlotId,
     state: State,
+    grid: Option<Result<Vec<air_grid::PreparedItem>, String>>,
+    wings_stamp: u64,
 }
 
 struct Reads {
-    countries: Option<Arc<Countries>>,
-    art: u64,
     scale: u32,
+    window_art: u64,
     selected_air: Vec<u64>,
     selected_air_bases: Vec<u64>,
 }
 
 impl Reads {
-    fn of(inputs: &CounterInputs<'_>, countries: Option<&Arc<Countries>>) -> Self {
+    fn of(inputs: &CounterInputs<'_>) -> Self {
         Self {
-            countries: countries.cloned(),
-            art: inputs.art,
             scale: inputs.ui_scale.to_bits(),
+            window_art: inputs.assets.gui.window_art_version(),
             selected_air: inputs.selected_air.to_vec(),
             selected_air_bases: inputs.selected_air_bases.to_vec(),
         }
     }
 
-    fn same(&mut self, inputs: &CounterInputs<'_>, countries: Option<&Arc<Countries>>) -> bool {
-        let countries = match (&mut self.countries, countries) {
-            (Some(held), Some(now)) if Arc::ptr_eq(held, now) => true,
-            (Some(held), Some(now)) if held.same_flags(now) => {
-                *held = Arc::clone(now);
-                true
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        countries
-            && self.art == inputs.art
-            && self.scale == inputs.ui_scale.to_bits()
+    fn same(&self, inputs: &CounterInputs<'_>) -> bool {
+        self.scale == inputs.ui_scale.to_bits()
+            && self.window_art == inputs.assets.gui.window_art_version()
             && self.selected_air == inputs.selected_air
             && self.selected_air_bases == inputs.selected_air_bases
     }
@@ -118,7 +108,7 @@ impl Reads {
 
 impl std::fmt::Debug for Reads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Reads").field("art", &self.art).finish_non_exhaustive()
+        f.debug_struct("Reads").field("scale", &self.scale).finish_non_exhaustive()
     }
 }
 impl View {
@@ -160,7 +150,7 @@ struct Placed {
     province: u32,
     screen: [f32; 2],
     depth: f32,
-    state: State,
+    state: Arc<State>,
     anchor: Option<IconAnchor>,
 }
 
@@ -178,7 +168,7 @@ pub struct Offer {
     id: u32,
     province: u32,
     world: [f32; 3],
-    state: State,
+    state: Arc<State>,
 }
 
 impl PreparedBases {
@@ -196,7 +186,7 @@ impl PreparedBases {
             id,
             province,
             world: anchor,
-            state,
+            state: Arc::new(state),
         };
         Self::project(&mut self.placed, inputs, &offer);
         match family.site() {
@@ -254,7 +244,7 @@ impl PreparedBases {
             province: offer.province,
             screen: projected.position,
             depth: projected.depth,
-            state: offer.state.clone(),
+            state: Arc::clone(&offer.state),
             anchor: inputs.icon_anchor(IconFamily::Bases, offer.world, cutoff),
         });
     }
@@ -263,7 +253,7 @@ impl PreparedBases {
         let mut result = Self {
             sites: self.sites.clone(),
             others: Arc::clone(&self.others),
-            air_grids: self.air_grids.clone(),
+            air_grids: Arc::clone(&self.air_grids),
             placed: Default::default(),
         };
         for offer in self.offers() {
@@ -288,14 +278,11 @@ impl PreparedBases {
             reads,
             painted,
         } = views;
-        if !reads
-            .as_mut()
-            .is_some_and(|reads| reads.same(inputs, held_countries))
-        {
+        if !reads.as_ref().is_some_and(|reads| reads.same(inputs)) {
             for written in written.iter_mut() {
                 written.clear();
             }
-            *reads = Some(Reads::of(inputs, held_countries));
+            *reads = Some(Reads::of(inputs));
         }
         let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
         let families = [
@@ -366,6 +353,31 @@ impl PreparedBases {
         let ticks: [_; 2] = std::array::from_fn(|at| wings[at].tick(time));
         let flags = viewer_counter_kit::gui_windows::window_flags(inputs, countries);
         let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
+        let base_stamp = crate::naval_windows::base_resources_stamp(inputs);
+        let flag_stamp = crate::naval_windows::flag_resources_stamp(inputs, countries);
+        let flag_art = crate::naval_windows::flag_art(inputs);
+        let owner_wings_stamp = |grid: Option<&Result<Vec<air_grid::PreparedItem>, String>>| {
+            let Some(Ok(items)) = grid else {
+                return base_stamp;
+            };
+            if items.is_empty() {
+                return base_stamp;
+            }
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            (base_stamp, inputs.settings.color_mode as u8, flag_art).hash(&mut hasher);
+            for item in items {
+                item.country.hash(&mut hasher);
+                if let (Some(slot), Some(countries)) = (item.country, countries) {
+                    countries.country_wing_fingerprint(slot).hash(&mut hasher);
+                }
+            }
+            hasher.finish()
+        };
+        for wing in wings.iter_mut() {
+            wing.set_resources_stamp(Some(base_stamp));
+            wing.set_flag_stamp(Some(flag_stamp));
+        }
         let context = Context {
             resources: &resources,
             windows: inputs.windows,
@@ -414,16 +426,19 @@ impl PreparedBases {
                 })
                 .collect();
             view.set_cleaning(self.placed[family as usize].iter().any(|icon| schedule.cleans(icon.province)));
+            view.set_resources_stamp(Some(base_stamp));
+            view.set_flag_stamp(Some(flag_stamp));
             debug_assert_eq!(index, family as usize);
             if let Some((at, _)) = family.wing_grid()
                 && !view.same(&context)
             {
                 wings[at].clear();
+                written.clear();
             }
-            let gridded = |owner: u32| {
+            let grid_of = |owner: u32| {
                 family
                     .wing_grid()
-                    .is_some_and(|(at, _)| self.air_grids.contains_key(&(at, owner)))
+                    .and_then(|(at, _)| self.air_grids.get(&(at, owner)))
             };
             let held = std::cell::RefCell::new(std::mem::take(written));
             let kept = view.present_kept(
@@ -467,12 +482,19 @@ impl PreparedBases {
                         update(instance, root, family, &state)
                     })();
                     let mut held = held.borrow_mut();
-                    if wrote.is_ok() && !gridded(owner) {
+                    if wrote.is_ok() {
+                        let grid = grid_of(owner);
                         held.insert(
                             owner,
                             Written {
                                 slot,
-                                state: state.clone(),
+                                state: (**state).clone(),
+                                grid: grid.cloned(),
+                                wings_stamp: if family.wing_grid().is_some() {
+                                    owner_wings_stamp(grid)
+                                } else {
+                                    0
+                                },
                             },
                         );
                     } else {
@@ -482,7 +504,12 @@ impl PreparedBases {
                 },
                 |owner, slot| {
                     held.borrow().get(owner).is_some_and(|written| {
-                        written.slot == slot && written.state == placed[owner].state
+                        let grid = grid_of(*owner);
+                        written.slot == slot
+                            && written.state == *placed[owner].state
+                            && written.grid.as_ref() == grid
+                            && (family.wing_grid().is_none()
+                                || written.wings_stamp == owner_wings_stamp(grid))
                     })
                 },
                 &mut report.icon_gui_notes,
@@ -537,17 +564,22 @@ impl PreparedBases {
                     )
                     .map_err(|why| why.to_string())
                 };
-                let drawn = if composed.parts.iter().all(Vec::is_empty) {
-                    painted[family as usize]
-                        .paint(
-                            viewer_native_gui::sprites::WindowKey::new(
-                                viewer_native_gui::sprites::WindowPool::Base,
-                                family as u32,
-                                placed.id,
-                            ),
-                            placed.id, generation, drawn.origin, key, placed.anchor, batch, draw)
-                } else {
-                    draw(batch)
+                let drawn = match composed.stamp {
+                    Some(composed_stamp) => painted[family as usize].paint(
+                        viewer_native_gui::sprites::WindowKey::new(
+                            viewer_native_gui::sprites::WindowPool::Base,
+                            family as u32,
+                            placed.id,
+                        ),
+                        placed.id,
+                        generation,
+                        drawn.origin,
+                        key,
+                        (placed.anchor, composed_stamp),
+                        batch,
+                        draw,
+                    ),
+                    None => draw(batch),
                 };
                 drawn.map(|()| composed)
             });
@@ -1108,6 +1140,14 @@ mod tests {
                     }
                     assert!(cached.sites.iter().zip(&retained.sites).all(|(a, b)| a.shared_with(b) == (b.shard_count(), b.shard_count())));
                     assert!(Arc::ptr_eq(&cached.others, &retained.others));
+                    assert!(Arc::ptr_eq(&cached.air_grids, &retained.air_grids));
+                    for (a, b) in cached.placed.iter().zip(&retained.placed) {
+                        for (a, b) in a.iter().zip(b) {
+                            if a.id == b.id {
+                                assert!(Arc::ptr_eq(&a.state, &b.state));
+                            }
+                        }
+                    }
                 }
             },
         );

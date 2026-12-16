@@ -1511,17 +1511,33 @@ fn a_polyline_tells_each_segment_its_neighbours_so_a_translucent_line_covers_its
     assert_eq!(start.1, end.0, "both neighbours of the upright middle segment are told its direction");
     assert_eq!(&joints[3..], &[(0, 0), (0, 0)], "a segment of another width, or one that does not meet, is drawn whole");
 
-    let mut b = SceneBuilder::new();
-    b.slot(Key::of("first"), Transform::IDENTITY);
-    b.slot(Key::of("second"), Transform { translate: Point::new(10.0, 0.0), ..Transform::IDENTITY });
-    for (i, (slot, to)) in ["first", "second"].into_iter().zip([Point::new(10.0, 0.0), Point::new(0.0, 10.0)]).enumerate() {
-        b.group(Key::of(("chunk", i)), Stamp::fresh());
-        b.select_slot(Key::of(slot));
-        b.line(Key::of(("seam", i)), (Point::new(0.0, 0.0), to), 2.0, ink);
-        b.end_group();
-    }
-    let seamed = b.finish();
-    assert!(seamed.records[0].color2 >> 16 != 0 && seamed.records[1].color2 & 0xffff != 0, "a line drawn in chunks, each in its own group and slot, joins where the chunks meet");
+    let seamed = |slots: [&str; 2], grouped: bool| {
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of("first"), Transform::IDENTITY);
+        b.slot(Key::of("second"), Transform { translate: Point::new(10.0, 0.0), ..Transform::IDENTITY });
+        if !grouped {
+            b.group(Key::of("chunks"), Stamp::fresh());
+        }
+        for (i, slot) in slots.into_iter().enumerate() {
+            if grouped {
+                b.group(Key::of(("chunk", i)), Stamp::fresh());
+            }
+            b.select_slot(Key::of(slot));
+            let x = if slot == "first" { 10.0 * i as f32 } else { 0.0 };
+            b.line(Key::of(("seam", i)), (Point::new(x, 0.0), Point::new(x + 10.0, i as f32)), 2.0, ink);
+            if grouped {
+                b.end_group();
+            }
+        }
+        if !grouped {
+            b.end_group();
+        }
+        b.finish().records.iter().map(|r| r.color2).collect::<Vec<_>>()
+    };
+    let one = seamed(["first", "first"], false);
+    assert!(one[0] >> 16 != 0 && one[1] & 0xffff != 0, "segments of one slot in one group join where they meet: {one:?}");
+    assert_eq!(seamed(["first", "second"], false), [0, 0], "a joint is read in its slot's own space, so segments meeting only through two slots' transforms keep their caps and a moved slot keeps its records");
+    assert_eq!(seamed(["first", "first"], true), [0, 0], "a group's records depend only on what it draws, so a kept group draws what a full rebuild draws: segments in two groups keep their own caps");
 }
 
 fn joined_run(b: &mut SceneBuilder, key: &str, ys: &[f32]) {

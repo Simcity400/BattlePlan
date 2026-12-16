@@ -149,6 +149,15 @@ pub(super) struct OutputCheck {
     output_handles: BTreeSet<u64>,
     completions: usize,
     cancellations: usize,
+    counted_levels: usize,
+    counted_repairs: usize,
+}
+
+fn counted_change(a: &replay_data::rows::Recorded<Option<i64>>, b: &replay_data::rows::Recorded<Option<i64>>) -> Option<i128> {
+    match (a, b) {
+        (replay_data::rows::Recorded::Value(Some(a)), replay_data::rows::Recorded::Value(Some(b))) => Some(i128::from(*b) - i128::from(*a)),
+        _ => None,
+    }
 }
 
 impl OutputCheck {
@@ -385,6 +394,13 @@ impl OutputCheck {
                             * i128::from(engine_native_parts::cbuilding::PARTIAL_HEALTH_PER_LEVEL)
                             + i128::from(new.partial_health)
                             - i128::from(old.partial_health);
+                        if let Some(repaired) = counted_change(&a.repaired_levels, &b.repaired_levels) {
+                            if repaired < 0 || (repaired > 0 && b.repair_ticks <= a.repair_ticks) {
+                                report.difference(format!("ConstructionLineOutput {handle}.repaired_levels {hour}..{}", frame.hour), repaired, "no fall, and a repair advance for every repaired level");
+                                continue;
+                            }
+                            self.counted_repairs += 1;
+                        }
                         if gain > 0 && new.level == old.level {
                             if b.repair_ticks <= a.repair_ticks {
                                 report.difference(format!("ConstructionLineOutput {handle} repair necessary-check {hour}..{}", frame.hour), "health rose without a repair advance", "a repair advance (factory or natural)");
@@ -503,6 +519,13 @@ impl OutputCheck {
                             continue;
                         }
                     }
+                    if let Some(built) = counted_change(&a.built_levels, &b.built_levels) {
+                        if built != finished {
+                            report.difference(format!("ConstructionLineOutput {handle}.built_levels {hour}..{}", frame.hour), built, format!("{finished} levels completed by the remaining count's fall"));
+                            continue;
+                        }
+                        self.counted_levels += 1;
+                    }
                     expected += finished * i128::from(now.cost);
                     external_growth = growth.is_some_and(|growth| growth > finished);
                 }
@@ -595,6 +618,8 @@ impl OutputCheck {
             "ConstructionLineOutput completions beside count additions",
             self.count_additions,
         );
+        report.compared("ConstructionLineOutput counted levels", self.counted_levels);
+        report.compared("ConstructionLineOutput counted repairs", self.counted_repairs);
         report.compared("ConstructionLineOutput railways", self.railways);
         report.compared(
             "ConstructionLineOutput repair necessary-check",

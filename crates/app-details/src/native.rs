@@ -20,8 +20,8 @@ pub fn readers_open() -> usize {
     open.len()
 }
 
-pub fn campaign(path: &Path) -> Result<RecordingId, String> {
-    let campaign = replay::campaign::file::newest(path).map_err(|error| error.to_string())?.campaign.filter(|campaign| !campaign.is_empty()).ok_or(NO_CAMPAIGN)?;
+pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
+    let campaign = replay::campaign::file::newest(path)?.campaign.filter(|campaign| !campaign.is_empty()).ok_or_else(|| std::io::Error::other(NO_CAMPAIGN))?;
     Ok(hex(&campaign))
 }
 

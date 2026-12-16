@@ -19,6 +19,7 @@ pub fn fonts() -> egui::FontDefinitions {
             list.insert(0, name.clone());
         }
     }
+    chrome_controls::text::last_resort_fonts(&mut fonts, scene_text::cjk_faces_ready().unwrap_or_default().iter().map(|face| (face.name.as_str(), (*face.data).as_ref(), face.index)));
     fonts
 }
 
@@ -32,12 +33,13 @@ pub fn read_settings() -> Settings {
 }
 
 pub fn mode(settings: &Settings, system_dark: bool) -> Mode {
-    match settings.appearance.scheme {
+    let wanted = match settings.appearance.scheme {
         Scheme::Light => Mode::Light,
         Scheme::Dark => Mode::Dark,
         Scheme::System if system_dark => Mode::Dark,
         Scheme::System => Mode::Light,
-    }
+    };
+    app_state::look::shown_mode(settings, wanted)
 }
 
 pub fn theme(settings: &Settings, mode: Mode) -> Theme {
@@ -240,7 +242,10 @@ mod tests {
         custom.themes.push(mine.clone());
         custom.appearance.theme = "mine".into();
         assert_eq!(theme(&custom, Mode::Dark), app_state::look::derive(&mine, Mode::Dark, custom.appearance.chart_motion).unwrap(), "the tray app draws the chosen theme");
-        mine.dark.canvas = "nonsense".into();
+        let mut light_only = custom.clone();
+        light_only.themes = vec![mine.with_half(app_state::settings::Half::Dark, None)];
+        assert_eq!(mode(&light_only, true), Mode::Light, "a light-only theme keeps the tray app light, as the replay app does");
+        mine.dark.as_deref_mut().unwrap().canvas = "nonsense".into();
         custom.themes = vec![mine];
         assert_eq!(theme(&custom, Mode::Dark), theme(&Settings::default(), Mode::Dark), "a theme with an unreadable colour falls back to the built-in one");
     }

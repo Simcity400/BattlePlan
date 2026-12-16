@@ -212,7 +212,7 @@ impl Job<'_> {
             let campaigns = app.campaigns();
             let slot = campaigns.slot(role).filter(|slot| slot.path() == Some(path)).ok_or_else(interrupted)?;
             match slot.state() {
-                Campaign::Failed { why, .. } => return Err(crate::data::open_failure(path, why)),
+                Campaign::Failed { why, .. } => return Err(crate::data::open_failure(path, why, crate::data::Unopened::of_file(path))),
                 Campaign::Open { .. } if campaigns.shown_role() == Some(role) && app.sample().is_some() => return Ok(()),
                 Campaign::Opening { .. } => {}
                 _ => return Err(interrupted()),
@@ -539,7 +539,8 @@ impl Job<'_> {
     }
 
     fn build_reply(&mut self, widgets: Vec<Seen>) -> JobReply {
-        let page = self.frames.view().app.pages().document().page(&PageId(self.plan.page.clone())).map(|page| page.label.clone()).unwrap_or_default();
+        let pages = self.frames.view().app.pages();
+        let page = pages.document().page(&PageId(self.plan.page.clone())).map(|page| pages.label(page).to_owned()).unwrap_or_default();
         let country = self.still_country.clone();
         JobReply { page_title: page, country, frame: self.frames.size(), widgets, files: std::mem::take(&mut self.files) }
     }

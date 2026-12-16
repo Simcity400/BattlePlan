@@ -2,7 +2,7 @@ use app_state::app::{App, AppEvent, Location};
 use app_state::frame::{FramesEvent, Popover};
 use app_state::layout::{Overriding, Placement};
 use app_state::pages::PagesEvent;
-use app_state::settings::Settings;
+use app_state::settings::{CountryColours, ExpandedAlign, Settings};
 use app_state::widget_defaults::Key;
 use taffy::prelude::*;
 
@@ -28,6 +28,14 @@ pub const SECTIONS: &[(&str, &[Key])] = &[
 pub const RESET_OVERRIDES: &str = "Reset Overrides";
 pub const RESET: &str = "Reset";
 pub const COUNTRY_COLOURS: &str = "Country Colours";
+pub const RECORDED_COLOURS: &str = "Recorded Colours";
+pub const RECORDED_COLOURS_NOTE: &str = "Raw draws each country as the game coloured it; Adjusted lightens or darkens it until it reads on this theme.";
+pub const ADJUSTED: &str = "Adjusted";
+pub const RAW: &str = "Raw";
+pub const EXPANDED_WIDGETS: &str = "Expanded Widgets";
+pub const EXPANDED_WIDGETS_NOTE: &str = "Where an expanded widget sits when its content is narrower than the screen: centred under its header, or against the left edge.";
+pub const TOP_CENTRE: &str = "Top Centre";
+pub const TOP_LEFT: &str = "Top Left";
 
 pub fn search_id(key: Key) -> &'static str {
     match key {
@@ -72,7 +80,7 @@ pub fn reaches(key: Key) -> &'static str {
 }
 
 pub fn widgets_count(count: usize) -> String {
-    if count == 1 { "1 Widget".to_owned() } else { format!("{count} Widgets") }
+    widget_core::format::counted(count, "Widget", "Widgets")
 }
 
 pub fn overridden_head(count: usize) -> String {
@@ -95,10 +103,6 @@ fn placement_of<'a>(app: &'a App, at: &Overriding) -> Option<&'a Placement> {
     let page = pages.document().page(&at.page)?;
     let placements = if page.current == at.layout { pages.placements_of(&at.page)? } else { page.layouts.iter().find(|layout| layout.id == at.layout)?.placements.as_slice() };
     placements.iter().find(|placement| placement.id == at.placement)
-}
-
-fn widget_title(placement: &Placement) -> String {
-    placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone())
 }
 
 fn held_value(app: &App, key: Key, at: &Overriding, placement: &Placement) -> String {
@@ -136,9 +140,9 @@ pub fn held(app: &App, key: Key) -> Vec<Held> {
     found
         .iter()
         .map(|(at, placement)| {
-            let page = pages.document().page(&at.page).map_or_else(String::new, |page| page.label.clone());
-            let title = widget_title(placement);
-            let shared = found.iter().filter(|(other, held)| other.page == at.page && widget_title(held) == title).count() > 1;
+            let page = pages.document().page(&at.page).map_or_else(String::new, |page| pages.label(page).to_owned());
+            let title = pages.title(placement).into_owned();
+            let shared = found.iter().filter(|(other, held)| other.page == at.page && pages.title(held) == title).count() > 1;
             let title = match crate::catalogue::find(&placement.view) {
                 Some(view) if shared => format!("{title} · {}", view.label),
                 _ => title,
@@ -159,8 +163,30 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, countries: &[crate
                     next.widgets = settings.widgets.with(*key, Some(token));
                     out.push(next);
                 }
+                if *key == Key::Footers {
+                    crate::settings_page::settings_row(m, "widgets.expanded_align", false, crate::settings_page::Height::Row, |m| {
+                        m.labelled_noted(EXPANDED_WIDGETS, EXPANDED_WIDGETS_NOTE, |m| {
+                            let current = settings.appearance.expanded_align;
+                            crate::settings_page::choice(m, egui::Id::new("settings expanded align"), EXPANDED_WIDGETS, current, &[(ExpandedAlign::TopCentre, TOP_CENTRE), (ExpandedAlign::TopLeft, TOP_LEFT)], |picked| {
+                                let mut next = settings.clone();
+                                next.appearance.expanded_align = picked;
+                                out.push(next);
+                            });
+                        });
+                    });
+                }
                 if *key == Key::Names {
                     crate::settings_page::row(m, "widgets.country_colours", false, COUNTRY_COLOURS, |m| country_colours(m, app, countries, acts));
+                    crate::settings_page::settings_row(m, "widgets.recorded_colours", false, crate::settings_page::Height::Row, |m| {
+                        m.labelled_noted(RECORDED_COLOURS, RECORDED_COLOURS_NOTE, |m| {
+                            let current = settings.appearance.country_colours;
+                            crate::settings_page::choice(m, egui::Id::new("settings recorded colours"), RECORDED_COLOURS, current, &[(CountryColours::Adjusted, ADJUSTED), (CountryColours::Raw, RAW)], |picked| {
+                                let mut next = settings.clone();
+                                next.appearance.country_colours = picked;
+                                out.push(next);
+                            });
+                        });
+                    });
                 }
             }
         });

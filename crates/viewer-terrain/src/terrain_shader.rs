@@ -270,6 +270,7 @@ struct Geometry {
 struct PatchSlot {
     index: usize,
     capped: bool,
+    min_height: i16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +298,7 @@ type BlockRim = Option<(Arc<[u8]>, Option<Arc<[u8]>>)>;
 struct Cut {
     cover: Cover,
     views: Vec<(u32, Arc<[Drawn]>)>,
+    underwater_views: Vec<(u32, Arc<[Drawn]>)>,
     patches: BTreeMap<Patch, PatchSlot>,
     patch_stream: Option<wgpu::Buffer>,
     rims: Vec<Rim>,
@@ -305,6 +307,7 @@ struct Cut {
 
 fn kept_view(
     before: &Cut,
+    before_views: &[(u32, Arc<[Drawn]>)],
     offset: u32,
     drawn: &[Drawn],
     patches: &BTreeMap<Patch, PatchSlot>,
@@ -312,7 +315,7 @@ fn kept_view(
     slots: &[Rim],
     stream: &Option<wgpu::Buffer>,
 ) -> Option<Arc<[Drawn]>> {
-    let (_, was) = before.views.iter().find(|(view, _)| *view == offset)?;
+    let (_, was) = before_views.iter().find(|(view, _)| *view == offset)?;
     let same_heights = drawn.iter().all(|block| match block.heights {
         Heights::Rim(slot) => {
             before.stream == *stream
@@ -363,6 +366,7 @@ fn widest_step(map: [u32; 2]) -> u32 {
 struct Coasts {
     from: Arc<Effect>,
     coast: Result<super::terrain_coast::Coast, String>,
+    underwater_clip: Option<f32>,
 }
 
 impl Coasts {
@@ -376,9 +380,11 @@ impl Coasts {
                 widest_step(map),
             )
         });
+        let underwater_clip = underwater_clip_ceiling(effect);
         Self {
             from: Arc::clone(effect),
             coast,
+            underwater_clip,
         }
     }
 
@@ -520,6 +526,88 @@ fn water_height(effect: &Effect) -> Result<f32, String> {
         })
 }
 
+fn compact_shader_code(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch = bytes[i];
+        if !ch.is_ascii_whitespace() {
+            out.push(ch as char);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn underwater_clip_ceiling(effect: &Effect) -> Option<f32> {
+    let water = water_height(effect).ok()?;
+    let margin = effect
+        .source
+        .static_float("TERRAIN_WATER_CLIP_HEIGHT", &effect.defines)
+        .ok()
+        .filter(|v| v.is_finite())?;
+    let tech = effect
+        .source
+        .techniques
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case("underwater"))?;
+    let pixel = effect
+        .source
+        .common
+        .entries
+        .iter()
+        .chain(&effect.source.pixel.entries)
+        .find(|e| e.name.eq_ignore_ascii_case(&tech.pixel))?;
+    let vertex = effect
+        .source
+        .common
+        .entries
+        .iter()
+        .chain(&effect.source.vertex.entries)
+        .find(|e| e.name.eq_ignore_ascii_case(&tech.vertex))?;
+    let pixel_compact = compact_shader_code(&pixel.source.text);
+    let (_, pixel_body) = pixel_compact.split_once('{')?;
+    if !pixel_body.starts_with("clip(WATER_HEIGHT-Input.prepos.y+TERRAIN_WATER_CLIP_HEIGHT);") {
+        return None;
+    }
+    let vertex_compact = compact_shader_code(&vertex.source.text);
+    let vertex_unconditional = vertex_compact.split('#').next().unwrap_or("");
+    let exact_snap = "floatvSatPosZ=saturate(VertexIn.position.z);floatvUseAltHeight=vSatPosZ*vSnap[int(VertexIn.position.z-1.0f)];";
+    let exact_height = "floatvHeight=VertexIn.height.x*(1.0f-vUseAltHeight)+VertexIn.height.y*vUseAltHeight;vHeight*=0.01f;VertexOut.prepos=float3(pos.x,vHeight,pos.y);";
+    let single_assign = |code: &str, ident: &str| {
+        code.matches(&format!("{ident}=")).count() == 1
+            && !["+=", "-=", "*=", "/="]
+                .iter()
+                .any(|op| code.contains(&format!("{ident}{op}")))
+    };
+    if !vertex_unconditional.contains(exact_snap)
+        || !vertex_unconditional.contains(exact_height)
+        || !single_assign(&vertex_compact, "vUseAltHeight")
+        || !single_assign(&vertex_compact, "prepos")
+        || vertex_compact.contains("prepos.")
+        || vertex_compact.contains("prepos[")
+    {
+        return None;
+    }
+    Some(water + margin + 1e-3)
+}
+
 pub const SHADOW_SLOT: u32 = 12;
 
 pub struct Terrain {
@@ -537,6 +625,10 @@ pub struct Terrain {
     geometry: BTreeMap<Patch, Geometry>,
     retained_heights: Vec<(u32, Patch, bool, Arc<[u8]>)>,
     cut: Option<Cut>,
+    patch_stream: Option<wgpu::Buffer>,
+    patch_slots: BTreeMap<Patch, PatchSlot>,
+    patch_slot_lru: Vec<Option<(Patch, u64)>>,
+    patch_tick: u64,
     rim_cache: BTreeMap<(Patch, Arc<[u8]>), Option<Arc<[u8]>>>,
     last_rims: Option<(super::terrain_coast::Steps, BTreeMap<(Patch, i64), BlockRim>)>,
     rim_stream: Option<wgpu::Buffer>,
@@ -774,6 +866,10 @@ impl Terrain {
             geometry,
             retained_heights: Vec::new(),
             cut: None,
+            patch_stream: None,
+            patch_slots: BTreeMap::new(),
+            patch_slot_lru: Vec::new(),
+            patch_tick: 0,
             rim_cache: BTreeMap::new(),
             last_rims: None,
             rim_stream: None,
@@ -870,6 +966,10 @@ impl Terrain {
         }
         self.coasts = Coasts::new(&self.effect, &self.bytes, self.map);
         self.cut = None;
+        self.patch_stream = None;
+        self.patch_slots.clear();
+        self.patch_slot_lru.clear();
+        self.patch_tick = 0;
         self.rim_cache.clear();
         self.last_rims = None;
         self.rim_stream = None;
@@ -888,11 +988,10 @@ impl Terrain {
     }
 
     fn place_patches(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         arena: Option<&gpu::Arena>,
         needed: &[Patch],
-        before: Option<&Cut>,
     ) -> io::Result<(BTreeMap<Patch, PatchSlot>, Option<wgpu::Buffer>)> {
         if needed.is_empty() {
             return Ok((BTreeMap::new(), None));
@@ -907,43 +1006,90 @@ impl Terrain {
             )));
         }
 
-        let capacity = needed.len().next_power_of_two().min(max_slots);
-        let size = (capacity * PATCH_BYTES) as u64;
-        let mut slots = BTreeMap::new();
-        let mut occupied = vec![false; capacity];
-        let stream = match before.and_then(|cut| cut.patch_stream.as_ref().map(|buffer| (cut, buffer))) {
-            Some((cut, buffer)) if buffer.size() == size => {
-                for patch in needed {
-                    if let Some(&slot) = cut.patches.get(patch) {
-                        occupied[slot.index] = true;
-                        slots.insert(*patch, slot);
-                    }
-                }
-                buffer.clone()
-            }
-            _ => device.create_buffer(&wgpu::BufferDescriptor {
+        self.patch_tick = self.patch_tick.wrapping_add(1);
+        let tick = self.patch_tick;
+        let current_capacity = self.patch_slot_lru.len();
+        if self.patch_stream.is_none() || needed.len() > current_capacity {
+            let capacity = needed
+                .len()
+                .max(512)
+                .next_power_of_two()
+                .min(max_slots);
+            let size = (capacity * PATCH_BYTES) as u64;
+            self.patch_stream = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("native terrain heights"),
                 size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            }),
-        };
-        let mut free = occupied.iter().enumerate().filter_map(|(index, used)| (!used).then_some(index));
-        let mut heights = Vec::new();
+            }));
+            self.patch_slots.clear();
+            self.patch_slot_lru.clear();
+            self.patch_slot_lru.resize(capacity, None);
+        }
+        let stream = self.patch_stream.as_ref().expect("created above").clone();
+        let mut slots = BTreeMap::new();
+        let mut missing = Vec::new();
         for &patch in needed {
-            let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(patch) else { continue };
-            let index = free.next().expect("the stream fits the visible patches");
-            heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights);
-            let capped = patch.step >= 2
-                && self.coasts.coast.as_ref().is_ok_and(|coast| {
-                    coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
-                });
-            entry.insert(PatchSlot { index, capped });
-            let data = bytemuck::cast_slice(&heights);
-            let offset = (index * PATCH_BYTES) as u64;
-            match arena {
-                Some(arena) => arena.write(&stream, offset, data),
-                None => self.queue.write_buffer(&stream, offset, data),
+            if let Some(&slot) = self.patch_slots.get(&patch) {
+                self.patch_slot_lru[slot.index] = Some((patch, tick));
+                slots.insert(patch, slot);
+            } else {
+                missing.push(patch);
+            }
+        }
+        if !missing.is_empty() {
+            let mut heights = Vec::new();
+            let mut next_free = 0usize;
+            for patch in missing {
+                let index = loop {
+                    if next_free < self.patch_slot_lru.len() {
+                        let candidate = next_free;
+                        next_free += 1;
+                        if self.patch_slot_lru[candidate].is_none() {
+                            break candidate;
+                        }
+                    } else {
+                        let (victim, old) = self
+                            .patch_slot_lru
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, entry)| {
+                                let (old_patch, used_at) = (*entry)?;
+                                (used_at != tick).then_some((i, old_patch, used_at))
+                            })
+                            .min_by_key(|&(_, _, used_at)| used_at)
+                            .map(|(i, old_patch, _)| (i, old_patch))
+                            .expect("the stream fits the visible patches");
+                        self.patch_slots.remove(&old);
+                        break victim;
+                    }
+                };
+                heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights);
+                let capped = patch.step >= 2
+                    && self.coasts.coast.as_ref().is_ok_and(|coast| {
+                        coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
+                    });
+                let min_height = heights
+                    .iter()
+                    .flat_map(|pair| pair.iter().copied())
+                    .min()
+                    .unwrap_or(0);
+                let slot = PatchSlot {
+                    index,
+                    capped,
+                    min_height,
+                };
+                self.patch_slots.insert(patch, slot);
+                self.patch_slot_lru[index] = Some((patch, tick));
+                slots.insert(patch, slot);
+                let data = bytemuck::cast_slice(&heights);
+                let offset = (index * PATCH_BYTES) as u64;
+                match arena {
+                    Some(arena) => arena.write(&stream, offset, data),
+                    None => self.queue.write_buffer(&stream, offset, data),
+                }
             }
         }
         Ok((slots, Some(stream)))
@@ -992,7 +1138,7 @@ impl Terrain {
             .collect();
         unique_patches.sort_unstable();
         unique_patches.dedup();
-        let (cut_patches, patch_stream) = self.place_patches(device, arena, &unique_patches, before)?;
+        let (cut_patches, patch_stream) = self.place_patches(device, arena, &unique_patches)?;
         let columns = i64::from(self.map[0] / SIDE);
         let copy = |offset: f32| (offset / self.map[0] as f32).round() as i64;
         let steps = self.coasts.coast.is_ok().then(|| {
@@ -1045,33 +1191,25 @@ impl Terrain {
                             && steps.rim(patch, cells, copy(offset), &mut rules) =>
                         {
                             let key = (patch, Arc::<[u8]>::from(rules.as_slice()));
-                            let held = self.rim_cache.remove(&key);
-                            let made = match held.or_else(|| cache.get(&key).cloned()) {
-                                Some(made) => made,
-                                None => {
-                                    let capped = is_capped
-                                        .then(|| {
-                                            self.coasts.capped(
-                                                &self.positions_cpu,
-                                                &self.bytes,
-                                                self.map,
-                                                patch,
-                                            )
-                                        })
-                                        .flatten();
-                                    coast
-                                        .rim(
-                                            steps,
-                                            &self.positions_cpu,
-                                            &self.bytes,
-                                            self.map,
-                                            patch,
-                                            cells,
-                                            copy(offset),
-                                            capped.as_deref(),
-                                        )
-                                        .map(|rimmed| Arc::<[u8]>::from(bytemuck::cast_slice(&rimmed)))
-                                }
+                            let made = if let Some(made) =
+                                self.rim_cache.get(&key).or_else(|| cache.get(&key))
+                            {
+                                made.clone()
+                            } else {
+                                let made = coast
+                                    .rim(
+                                        steps,
+                                        &self.positions_cpu,
+                                        &self.bytes,
+                                        self.map,
+                                        patch,
+                                        cells,
+                                        copy(offset),
+                                        is_capped,
+                                    )
+                                    .map(|rimmed| Arc::<[u8]>::from(bytemuck::cast_slice(&rimmed)));
+                                cache.insert((patch, Arc::clone(&key.1)), made.clone());
+                                made
                             };
                             Some((key.1, made))
                         }
@@ -1085,7 +1223,6 @@ impl Terrain {
                             });
                             heights = Heights::Rim(rims.len() - 1);
                         }
-                        cache.insert((patch, Arc::clone(rules)), made.clone());
                     }
                     block_rims.insert((patch, copy(offset)), rim);
                 }
@@ -1098,34 +1235,73 @@ impl Terrain {
             views.push((offset.to_bits(), drawn));
         }
         self.last_rims = steps.map(|steps| (steps, block_rims));
-        self.rim_cache = cache;
+        if self.rim_cache.len() + cache.len() > 1024 {
+            self.rim_cache = cache;
+        } else {
+            self.rim_cache.extend(cache);
+        }
         let slots = self.place_rims(device, arena, &rims);
         let stream = self.rim_stream.clone().filter(|_| !rims.is_empty());
-        let views = views
-            .into_iter()
-            .map(|(offset, mut drawn)| {
-                for block in &mut drawn {
-                    if let Heights::Rim(index) = &mut block.heights {
-                        *index = slots[*index];
+        let underwater_clip = self.coasts.underwater_clip;
+        let mut built_views = Vec::with_capacity(views.len());
+        let mut underwater_views = Vec::with_capacity(views.len());
+        for (offset, mut drawn) in views {
+            for block in &mut drawn {
+                if let Heights::Rim(index) = &mut block.heights {
+                    *index = slots[*index];
+                }
+            }
+            let kept = before.and_then(|before| {
+                kept_view(
+                    before,
+                    &before.views,
+                    offset,
+                    &drawn,
+                    &cut_patches,
+                    &patch_stream,
+                    &self.rim_slots,
+                    &stream,
+                )
+            });
+            let kept_arc = kept.unwrap_or_else(|| Arc::from(drawn));
+            let wet_arc = match underwater_clip {
+                Some(ceiling) => {
+                    let filtered: Vec<Drawn> = kept_arc
+                        .iter()
+                        .copied()
+                        .filter(|block| {
+                            !matches!(block.heights, Heights::Sampled)
+                                || f32::from(cut_patches[&block.patch].min_height) * 0.01
+                                    <= ceiling
+                        })
+                        .collect();
+                    if filtered.len() == kept_arc.len() {
+                        Arc::clone(&kept_arc)
+                    } else {
+                        let kept_wet = before.and_then(|before| {
+                            kept_view(
+                                before,
+                                &before.underwater_views,
+                                offset,
+                                &filtered,
+                                &cut_patches,
+                                &patch_stream,
+                                &self.rim_slots,
+                                &stream,
+                            )
+                        });
+                        kept_wet.unwrap_or_else(|| Arc::from(filtered))
                     }
                 }
-                let kept = before.and_then(|before| {
-                    kept_view(
-                        before,
-                        offset,
-                        &drawn,
-                        &cut_patches,
-                        &patch_stream,
-                        &self.rim_slots,
-                        &stream,
-                    )
-                });
-                (offset, kept.unwrap_or_else(|| Arc::from(drawn)))
-            })
-            .collect();
+                None => Arc::clone(&kept_arc),
+            };
+            built_views.push((offset, kept_arc));
+            underwater_views.push((offset, wet_arc));
+        }
         Ok(Cut {
             cover: cover.clone(),
-            views,
+            views: built_views,
+            underwater_views,
             patches: cut_patches,
             patch_stream,
             rims: self.rim_slots.clone(),
@@ -1180,7 +1356,7 @@ impl Terrain {
             }
             _ if written.is_empty() && self.rim_slots.len() <= capacity => {}
             _ => {
-                let capacity = self.rim_slots.len().max(capacity).next_power_of_two().max(16);
+                let capacity = self.rim_slots.len().max(capacity).next_power_of_two().max(64);
                 let mut contents = vec![0u8; capacity * PATCH_BYTES];
                 for (slot, rim) in self.rim_slots.iter().enumerate() {
                     contents[slot * PATCH_BYTES..][..rim.heights.len()].copy_from_slice(&rim.heights);
@@ -1196,13 +1372,17 @@ impl Terrain {
         }
         slots
     }
-    fn views(&mut self, arena: &gpu::Arena, inputs: &Inputs<'_>) -> io::Result<Views> {
+    fn views(&mut self, arena: &gpu::Arena, mode: Mode, inputs: &Inputs<'_>) -> io::Result<Views> {
         let none = Arc::clone(&self.no_blocks);
         let cut = self.cut(arena.device(), Some(arena), inputs.cover)?;
+        let source_views = if mode == Mode::Underwater {
+            &cut.underwater_views
+        } else {
+            &cut.views
+        };
         let mut views = Vec::with_capacity(inputs.offsets.len());
         for offset in inputs.offsets {
-            let blocks = cut
-                .views
+            let blocks = source_views
                 .iter()
                 .find(|(view, _)| *view == offset.to_bits())
                 .map_or_else(|| Arc::clone(&none), |(_, blocks)| Arc::clone(blocks));
@@ -1262,7 +1442,7 @@ impl Terrain {
     ) -> io::Result<Prepared> {
         let pipeline = self.pipeline(arena.device(), mode)?;
         self.retained.retain(|kept| kept.used + 2 > arena.frame());
-        let views = self.views(arena, &inputs)?;
+        let views = self.views(arena, mode, &inputs)?;
         self.prepare_views(arena, mode, inputs, &pipeline, views)
     }
 
@@ -1282,7 +1462,7 @@ impl Terrain {
             }
         }
         self.retained.retain(|kept| kept.used + 2 > frame);
-        let views = self.views(arena, &inputs)?;
+        let views = self.views(arena, mode, &inputs)?;
         let samples = attachments(mode, self.samples).2;
         let reads = pipeline.constant_reads();
         let sampled = pipeline.sampled_slots().map(|physical| {
@@ -2239,30 +2419,31 @@ mod tests {
         let far: Arc<[Drawn]> = Arc::from([block(4, Heights::Coast)]);
         let slots = vec![rim(7), rim(9)];
         let patches = BTreeMap::from([
-            (near[1].patch, PatchSlot { index: 0, capped: false }),
-            (far[0].patch, PatchSlot { index: 1, capped: true }),
+            (near[1].patch, PatchSlot { index: 0, capped: false, min_height: 0 }),
+            (far[0].patch, PatchSlot { index: 1, capped: true, min_height: 0 }),
         ]);
         let before = Cut {
             cover: Cover::Blocks(Vec::new()),
             views: vec![(0, Arc::clone(&near)), (1, Arc::clone(&far))],
+            underwater_views: vec![(0, Arc::clone(&near)), (1, Arc::clone(&far))],
             patches: patches.clone(),
             patch_stream: None,
             rims: slots.clone(),
             stream: None,
         };
-        let kept = kept_view(&before, 0, &near, &patches, &None, &slots, &None).expect("the same blocks and rims");
+        let kept = kept_view(&before, &before.views, 0, &near, &patches, &None, &slots, &None).expect("the same blocks and rims");
         assert!(Arc::ptr_eq(&kept, &near));
-        assert!(Arc::ptr_eq(&kept_view(&before, 1, &far, &patches, &None, &slots, &None).unwrap(), &far));
+        assert!(Arc::ptr_eq(&kept_view(&before, &before.views, 1, &far, &patches, &None, &slots, &None).unwrap(), &far));
         let moved = [block(0, Heights::Rim(0)), block(2, Heights::Coast)];
-        assert!(kept_view(&before, 0, &moved, &patches, &None, &slots, &None).is_none(), "a changed block");
+        assert!(kept_view(&before, &before.views, 0, &moved, &patches, &None, &slots, &None).is_none(), "a changed block");
         let refilled = vec![rim(7), slots[1].clone()];
-        assert!(kept_view(&before, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
-        assert!(kept_view(&before, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
-        assert!(kept_view(&before, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
+        assert!(kept_view(&before, &before.views, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
+        assert!(kept_view(&before, &before.views, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
+        assert!(kept_view(&before, &before.views, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
         let mut shifted = patches;
         shifted.get_mut(&near[1].patch).unwrap().index = 2;
-        assert!(kept_view(&before, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
-        assert!(kept_view(&before, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");
+        assert!(kept_view(&before, &before.views, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
+        assert!(kept_view(&before, &before.views, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");
     }
 
     #[test]
@@ -2422,6 +2603,126 @@ mod tests {
         let coasts = Coasts::new(&drawn, &bytes, map);
         assert!(coasts.follows(&drawn));
         assert!(lowest(&coasts).iter().all(|&height| height == 940), "under the recorded 9.5");
+    }
+
+    #[test]
+    fn underwater_clip_ceiling_requires_exact_unconditional_clip() {
+        content_reader_script::test_game::enter();
+        let make = |text: &str| {
+            let owned = text.to_owned();
+            let program = Arc::new(
+                content_reader_gui::pdxshader::program::read_with(b"terrain.shader", &|path| {
+                    Some(if path == b"terrain.shader" {
+                        owned.clone().into_bytes()
+                    } else {
+                        Vec::new()
+                    })
+                })
+                .unwrap(),
+            );
+            Effect::from_compiled(program, Vec::new(), Vec::new())
+        };
+        let vanilla_like = make(
+            r#"
+            Code [[
+                static const float WATER_HEIGHT = 9.5f;
+                static const float TERRAIN_WATER_CLIP_HEIGHT = 3.0f;
+            ]]
+            VertexShader = {
+                MainCode VertexShader [[
+                    VS_OUTPUT main( VS_INPUT VertexIn ) {
+                        float vSatPosZ = saturate( VertexIn.position.z );
+                        float vUseAltHeight = vSatPosZ * vSnap[ int( VertexIn.position.z - 1.0f ) ];
+                        float vHeight = VertexIn.height.x * ( 1.0f - vUseAltHeight ) + VertexIn.height.y * vUseAltHeight;
+                        vHeight *= 0.01f;
+                        VertexOut.prepos = float3( pos.x, vHeight, pos.y );
+                        return VertexOut;
+                    }
+                ]]
+            }
+            PixelShader = {
+                MainCode PixelShaderUnderwater [[
+                    float4 main( VS_OUTPUT Input ) : PDX_COLOR {
+                        // comment before clip
+                        clip( WATER_HEIGHT - Input.prepos.y + TERRAIN_WATER_CLIP_HEIGHT );
+                        return float4(0, 0, 0, 1);
+                    }
+                ]]
+            }
+            Effect underwater {
+                VertexShader = "VertexShader"
+                PixelShader = "PixelShaderUnderwater"
+            }
+            "#,
+        );
+        let ceiling = underwater_clip_ceiling(&vanilla_like).expect("exact underwater clip detected");
+        assert!((ceiling - 12.501).abs() < 1e-4, "got {ceiling}");
+
+        let mod_shifted_height = make(
+            r#"
+            Code [[
+                static const float WATER_HEIGHT = 9.5f;
+                static const float TERRAIN_WATER_CLIP_HEIGHT = 3.0f;
+            ]]
+            VertexShader = {
+                MainCode VertexShader [[
+                    VS_OUTPUT main( VS_INPUT VertexIn ) {
+                        float vSatPosZ = saturate( VertexIn.position.z );
+                        float vUseAltHeight = vSatPosZ * vSnap[ int( VertexIn.position.z - 1.0f ) ];
+                        float vHeight = VertexIn.height.x * ( 1.0f - vUseAltHeight ) + VertexIn.height.y * vUseAltHeight;
+                        vHeight *= 0.01f;
+                        vHeight -= 4.0f;
+                        VertexOut.prepos = float3( pos.x, vHeight, pos.y );
+                        return VertexOut;
+                    }
+                ]]
+            }
+            PixelShader = {
+                MainCode PixelShaderUnderwater [[
+                    float4 main( VS_OUTPUT Input ) : PDX_COLOR {
+                        clip( WATER_HEIGHT - Input.prepos.y + TERRAIN_WATER_CLIP_HEIGHT );
+                        return float4(0, 0, 0, 1);
+                    }
+                ]]
+            }
+            Effect underwater {
+                VertexShader = "VertexShader"
+                PixelShader = "PixelShaderUnderwater"
+            }
+            "#,
+        );
+        assert!(underwater_clip_ceiling(&mod_shifted_height).is_none());
+
+        let mod_no_clip = make(
+            r#"
+            Code [[
+                static const float WATER_HEIGHT = 9.5f;
+                static const float TERRAIN_WATER_CLIP_HEIGHT = 3.0f;
+            ]]
+            VertexShader = {
+                MainCode VertexShader [[
+                    VS_OUTPUT main( VS_INPUT VertexIn ) {
+                        float vHeight = VertexIn.height.x;
+                        vHeight *= 0.01f;
+                        VertexOut.prepos = float3( pos.x, vHeight, pos.y );
+                        return VertexOut;
+                    }
+                ]]
+            }
+            PixelShader = {
+                MainCode PixelShaderUnderwater [[
+                    float4 main( VS_OUTPUT Input ) : PDX_COLOR {
+                        return float4(0, 0, 0, 1);
+                    }
+                ]]
+            }
+            Effect underwater {
+                VertexShader = "VertexShader"
+                PixelShader = "PixelShaderUnderwater"
+            }
+            "#,
+        );
+        assert!(underwater_clip_ceiling(&mod_no_clip).is_none());
     }
 }
 

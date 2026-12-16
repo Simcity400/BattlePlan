@@ -1034,6 +1034,14 @@ recorded {
 ProductionLineConversions = 529 => ProductionLineConversion(ProductionLineConversionRow),
 SubunitDesigns = 530 => SubunitDesign(SubunitDesignRow),
 }
+derived {
+ArmyGroupTotals = 531 => ArmyGroupTotal(ArmyGroupTotalRow),
+TemperatureContent = 532 => TemperatureContent(TemperatureContentRow),
+}
+recorded {
+CountryEquipmentModules = 533 => CountryEquipmentModule(CountryEquipmentModuleRow),
+EquipmentAvailability = 534 => EquipmentAvailability(EquipmentAvailabilityRow),
+}
 }
 
 impl TableId {
@@ -2276,6 +2284,7 @@ mod tests {
             TableId::Campaign,
             CampaignRow {
                 id: vec![0xff, 0, b'a'],
+                start: Some(i32::MIN).into(),
             },
         );
         round_trip(TableId::Countries, country());

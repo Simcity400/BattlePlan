@@ -194,6 +194,10 @@ impl Family for Breakdown {
         Some(Piece::Whole).filter(|whole| tooltip(model, layout, whole).is_some())
     }
 
+    fn says_nothing(model: &BreakdownModel, layout: &BreakdownLayout) -> bool {
+        layout::says_nothing_in(model, layout)
+    }
+
     fn natural(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<widget_core::natural::Natural> {
         (!layout::says_nothing_in(model, layout)).then_some(layout.natural)
     }
@@ -234,17 +238,14 @@ impl Family for Breakdown {
 
     fn root_of(model: Option<&BreakdownModel>, state: &BreakdownState) -> Vec<String> {
         let mut out: Vec<String> = state.path.iter().map(token).collect();
-        let label = model.and_then(|m| {
-            let tree = Tree::of(&m.rows);
-            level::crumbs(m, &tree, &state.path).last().map(|(name, _, _)| name.clone())
-        });
-        out.extend(label.map(|l| format!("{LABEL}{l}")));
+        let names = model.map(|m| level::crumbs(m, &Tree::of(&m.rows), &state.path)).unwrap_or_default();
+        out.extend(names.into_iter().map(|(name, _, _)| format!("{LABEL}{name}")));
         out
     }
 
     fn rooted(state: &BreakdownState, root: &[String]) -> BreakdownState {
         let steps: Vec<Step> = root.iter().filter_map(|t| step(t)).collect();
-        let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(str::to_owned);
+        let label = root.iter().filter_map(|t| t.strip_prefix(LABEL)).next_back().map(str::to_owned);
         let mut s = state.clone();
         if s.root == steps.len() && s.path.starts_with(&steps) && s.root_label == label {
             return s;
@@ -262,10 +263,6 @@ impl Family for Breakdown {
             return Some(state.clone());
         }
         Some(BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() })
-    }
-
-    fn part_not_recorded(model: &BreakdownModel) -> Option<std::sync::Arc<str>> {
-        widget_core::frame::part_not_recorded(std::iter::once(&model.spec.0.whole).chain(model.rows.values()))
     }
 
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
@@ -291,29 +288,11 @@ fn verb_label(model: &BreakdownModel) -> String {
 
 fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
     let f = facts::figure(v, &model.spec.0.format, false);
-    TipRow::of(verb_label(model), &f).strong()
+    TipRow::of(verb_label(model), &f).strong().about(widget_core::tooltip::Of::field(FACT_AMOUNT))
 }
 
 fn share_row(label: String, share: Option<f64>) -> Option<TipRow> {
     share.map(|s| TipRow::new(label, TipValue::Figure(facts::share_text(s))))
-}
-
-fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
-    let t = &model.rows;
-    let mut out = Vec::new();
-    if let Some(i) = s.row {
-        if let Some(r) = level::name_of(t, i).and_then(|n| facts::partial_name(n).or_else(|| facts::unnamed(n))) {
-            out.push(r.to_owned());
-        }
-        if let Some(n) = level::text_of(t, i, col::NOTE) {
-            out.push(n.to_owned());
-        }
-    }
-    if matches!(s.piece, Piece::Unaccounted(_)) {
-        out.push(level::UNACCOUNTED_REASON.to_owned());
-    }
-    out.dedup();
-    out
 }
 
 fn whole_share(model: &BreakdownModel, s: &Shown) -> Option<f64> {
@@ -326,29 +305,73 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
     layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
 }
 
-fn drawn_texts(layout: &BreakdownLayout, s: &Shown) -> Vec<String> {
+const BREAKDOWN: &str = "Breakdown";
+const FACT_AMOUNT: &str = "amount";
+const FACT_SHARE: &str = "share";
+const FACT_PART_SHARE: &str = "part share";
+const OVER_WHOLE: &str = "whole";
+const OVER_LEVEL: &str = "level";
+
+fn share_of(over: impl Into<std::sync::Arc<str>>) -> widget_core::tooltip::Of {
+    widget_core::tooltip::Of::field(FACT_SHARE).part(over)
+}
+
+fn over_level(model: &BreakdownModel, layout: &BreakdownLayout) -> std::sync::Arc<str> {
+    let top = layout.level.parent.is_none() && layout.level.other.is_none();
+    let whole = layout.level.base.is_some() && layout.level.base == level::amount(&model.spec.0.whole);
+    std::sync::Arc::from(if top || whole { OVER_WHOLE } else { OVER_LEVEL })
+}
+
+fn drawn_over(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> std::sync::Arc<str> {
+    match (layout.level.base, parent_of(layout, &s.piece)) {
+        (None, Some(parent)) => piece_id(&parent.piece),
+        _ => over_level(model, layout),
+    }
+}
+
+fn piece_id(piece: &Piece) -> std::sync::Arc<str> {
+    match piece {
+        Piece::Row(key) => std::sync::Arc::from(key.as_str()),
+        other => std::sync::Arc::from(format!("{other:?}")),
+    }
+}
+
+fn drawn_facts(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<str>>, seen: &mut widget_core::tooltip::Seen) {
+    use widget_core::tooltip::Of;
     let piece = &s.piece;
-    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return Vec::new() };
+    let share = match &part {
+        Some(part) => Of::field(FACT_PART_SHARE).part(part.clone()),
+        None => share_of(drawn_over(model, layout, s)),
+    };
+    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
-    let value = row.marks.iter().find_map(|m| match m {
-        Mark::Said { value, .. } => Some(value.as_str()),
+    let amount = row.marks.iter().find_map(|m| match m {
+        Mark::Said { amount, .. } => Some(amount.clone()),
         _ => None,
     });
-    let share = layout::share_drawn(s);
-    let amount = value.map(|said| share.as_deref().and_then(|share| said.strip_suffix(share)).map_or(said, str::trim_end).to_owned());
-    [drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten().collect()
+    let of = |field: &'static str| match &part {
+        Some(part) => Of::field(field).part(part.clone()),
+        None => Of::field(field),
+    };
+    if drew("name") && part.is_none() {
+        seen.shows(Of::name(), s.name.clone());
+    }
+    if let Some(amount) = amount.filter(|_| drew("amount")) {
+        seen.shows(of(FACT_AMOUNT), amount);
+    }
+    if let Some(drawn) = layout::share_drawn(s).filter(|_| drew("share")) {
+        seen.shows(share, drawn);
+    }
 }
 
-fn row_seen(layout: &BreakdownLayout, _: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
-    let children = s.own.iter().flat_map(|child| {
-        let texts = drawn_texts(layout, child);
-        let named = texts.first().is_some_and(|name| *name == child.name);
-        texts.into_iter().skip(usize::from(named)).map(move |figure| format!("{} {figure}", child.name)).collect::<Vec<_>>()
-    });
-    widget_core::tooltip::Seen::of(drawn_texts(layout, s).into_iter().chain(children))
+fn row_seen(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> widget_core::tooltip::Seen {
+    let mut seen = widget_core::tooltip::Seen::new();
+    drawn_facts(model, layout, s, None, &mut seen);
+    for child in &s.own {
+        drawn_facts(model, layout, child, Some(piece_id(&child.piece)), &mut seen);
+    }
+    seen
 }
-
-const BREAKDOWN: &str = "Breakdown";
 
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
     let spec = &model.spec.0;
@@ -374,19 +397,19 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 if let Some(per) = spec.per_unit.as_deref() {
                     let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
                         Some(text) => TipValue::Figure(text),
-                        None => TipValue::Text(facts::NOT_RECORDED.to_owned()),
+                        None => TipValue::NotRecorded,
                     };
                     rows.push(TipRow::new(per, avg));
                 }
             }
-            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)));
-            let within = parent_of(layout, target).map(|p| (p.name.clone(), s.within));
+            let within = parent_of(layout, target).map(|p| (p.name.clone(), piece_id(&p.piece), s.within));
+            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)).map(|row| row.about(share_of(OVER_WHOLE))));
             let level_parent = layout.level.parent.map(|p| level::plain_name(&model.rows, p));
             match within {
-                Some((name, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share)),
+                Some((name, parent, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share).map(|row| row.about(share_of(parent)))),
                 None => {
                     if let Some(name) = level_parent.filter(|_| layout.level.depth > 0 || !layout.level.skipped.is_empty()) {
-                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share));
+                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(share_of(over_level(model, layout)))));
                     }
                 }
             }
@@ -395,28 +418,26 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             let rest: Vec<String> = own.iter().skip(layout.tip_parts).map(|o| o.name.to_string()).collect();
             if let Some(mut at) = s.row {
                 let tree = Tree::of(&model.rows);
-                while let Some(k) = level::lone(model, &tree, at) {
+                while let Some(k) = level::sole(model, &tree, at) {
                     at = k;
-                    if let Some(widget_core::TextValue::NotRecorded(why)) = level::name_of(&model.rows, k) {
-                        rows.push(TipRow::new(BREAKDOWN, TipValue::NotRecorded(why.clone())));
+                    if let Some(widget_core::TextValue::NotRecorded(_)) = level::name_of(&model.rows, k) {
+                        rows.push(TipRow::new(BREAKDOWN, TipValue::NotRecorded));
                         break;
                     }
                 }
             }
             for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
-                let mut row = TipRow::of(o.name.clone(), &f);
+                let mut row = TipRow::of(o.name.clone(), &f).about(widget_core::tooltip::Of::field(FACT_AMOUNT).part(piece_id(&o.piece)));
                 row.indent = true;
                 row.divider = n == 0;
                 rows.push(row);
             }
             if !rest.is_empty() {
-                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::Text(rest.join(", "))) });
+                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::List(widget_core::tooltip::Listed::of(rest))) });
             }
-            let said = notes(model, s);
             let art = layout::art_of_row(model, s);
-            let note = (!said.is_empty()).then(|| said.join("\n"));
-            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note).beyond(&row_seen(layout, target, s)))
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).beyond(&row_seen(model, layout, s)))
         }
     }
 }

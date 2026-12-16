@@ -353,6 +353,7 @@ struct JointStyle {
     stroke: [u32; 3],
     flags: u8,
     clip: u16,
+    slot: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -361,7 +362,6 @@ struct Joint {
     end: Point,
     at: usize,
     dir: (f32, f32),
-    scale: Point,
 }
 
 fn joint_code((dx, dy): (f32, f32)) -> u32 {
@@ -1061,6 +1061,7 @@ impl SceneBuilder {
         assert!(self.open.is_none(), "scene groups do not nest");
         assert!(self.join.is_none(), "a scene group cannot open inside an open joined mark");
         self.loose = false;
+        self.joints.clear();
         let duplicate = self.pending.contains_key(&key);
         let clips = self.build.clips.len();
         let context = self.context();
@@ -1133,6 +1134,7 @@ impl SceneBuilder {
         assert!(self.join.is_none(), "a scene group cannot close with a joined mark open inside it");
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
+        self.joints.clear();
         if open.fault {
             self.discard(&open);
         } else {
@@ -1517,25 +1519,22 @@ impl SceneBuilder {
 
     fn push_capsule(&mut self, mut r: Record) {
         let at = self.build.records.len();
-        let slot = self.pick.slot.id;
-        let t = if slot == 0 { Transform::IDENTITY } else { self.build.slots.get(slot as usize - 1).map_or(Transform::IDENTITY, |(_, t)| *t) };
         let (dx, dy) = (r.a[2] - r.a[0], r.a[3] - r.a[1]);
-        if self.skipping || (dx == 0.0 && dy == 0.0) || t.scale.x == 0.0 || t.scale.y == 0.0 {
+        if self.skipping || (dx == 0.0 && dy == 0.0) {
             self.push(r);
             return;
         }
-        let style = JointStyle { color: r.color, stroke: [r.b[0].to_bits(), r.b[1].to_bits(), r.b[2].to_bits()], flags: r.flags, clip: self.pick.clip.id as u16 };
-        let placed = |x: f32, y: f32| Point::new(x * t.scale.x + t.translate.x, y * t.scale.y + t.translate.y);
-        let (from, to, out) = (placed(r.a[0], r.a[1]), placed(r.a[2], r.a[3]), (dx * t.scale.x, dy * t.scale.y));
+        let style = JointStyle { color: r.color, stroke: [r.b[0].to_bits(), r.b[1].to_bits(), r.b[2].to_bits()], flags: r.flags, clip: self.pick.clip.id as u16, slot: self.pick.slot.id as u16 };
+        let (from, to, out) = (Point::new(r.a[0], r.a[1]), Point::new(r.a[2], r.a[3]), (dx, dy));
         let held = self.joints.iter().position(|j| j.style == style);
         if let Some(j) = held.map(|i| self.joints[i]).filter(|j| (j.end.x - from.x).abs() < JOINT_SLOP && (j.end.y - from.y).abs() < JOINT_SLOP)
             && let Some(p) = self.build.records.get_mut(j.at).filter(|p| p.kind == kind::CAPSULE && p.color == r.color)
         {
-            r.color2 = joint_code((j.dir.0 / t.scale.x, j.dir.1 / t.scale.y));
-            p.color2 = (p.color2 & 0xffff) | joint_code((out.0 / j.scale.x, out.1 / j.scale.y)) << 16;
+            r.color2 = joint_code(j.dir);
+            p.color2 = (p.color2 & 0xffff) | joint_code(out) << 16;
         }
         self.push(r);
-        let joint = Joint { style, end: to, at, dir: out, scale: t.scale };
+        let joint = Joint { style, end: to, at, dir: out };
         match held {
             Some(i) => self.joints[i] = joint,
             None if self.joints.len() < JOINT_STYLES => self.joints.push(joint),

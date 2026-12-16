@@ -206,6 +206,40 @@ impl Zoom {
 }
 
 impl Quad {
+    pub(crate) fn visit_static_textures(&self, mut visit: impl FnMut(usize)) {
+        let quad = self;
+        let mut push_static = |id| {
+            if id < DYNAMIC_BASE {
+                visit(id);
+            }
+        };
+        push_static(quad.texture);
+        if let Some(exact) = quad.exact.as_ref() {
+            if let Some(id) = exact.second {
+                push_static(id);
+            }
+            if let Some(id) = exact.masking {
+                push_static(id);
+            }
+            if let Some(draw) = exact.native.as_ref() {
+                for &(_, id) in &draw.textures {
+                    if let Some(id) = id {
+                        push_static(id);
+                    }
+                }
+                if let Some(bake) = draw.bake.as_ref() {
+                    for sub in &bake.draws {
+                        for &(_, id) in &sub.textures {
+                            if let Some(id) = id {
+                                push_static(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn screen_bounds(&self) -> [f32; 4] {
         let bounds = self.unzoomed_bounds();
         self.zoom.map_or(bounds, |zoom| zoom.rect(bounds))
@@ -418,6 +452,14 @@ impl Batch {
 
     pub fn is_empty(&self) -> bool {
         self.quads.is_empty()
+    }
+
+    pub fn static_texture_indices(&self) -> Vec<usize> {
+        let mut static_textures = Vec::new();
+        for quad in &self.quads {
+            quad.visit_static_textures(|id| static_textures.push(id));
+        }
+        static_textures
     }
 
     pub fn painting(&self) -> u64 {
@@ -743,6 +785,18 @@ impl IconTextures {
         self.texture(index).map(GuiTexture::binding)
     }
 
+    pub fn has_pending_page(&self, index: usize) -> bool {
+        self.deferred.as_ref().is_some_and(|pages| pages.has_pending_page(index))
+    }
+
+    pub fn cold_page_representatives(&self, indices: &[usize]) -> Vec<usize> {
+        self.deferred.as_ref().map_or_else(Vec::new, |pages| pages.cold_page_representatives(indices))
+    }
+
+    pub fn all_cold_representatives(&self) -> Vec<usize> {
+        self.deferred.as_ref().map_or_else(Vec::new, |pages| pages.all_cold_representatives())
+    }
+
     pub fn warm_pages(&self, indices: &[usize]) {
         if let Some(deferred) = &self.deferred {
             deferred.warm_pages(indices);
@@ -930,13 +984,33 @@ struct DynamicPage {
 pub const NO_TEXTURE: usize = usize::MAX;
 pub const SOLID_TEXTURE: usize = usize::MAX - 1;
 
+type ClipBits = Option<[u32; 4]>;
+
+type PaintingKey = u64;
+
+type KeptWindowQuad = (
+    ClipBits,
+    Option<std::sync::Weak<super::native_shader::draw::Quad>>,
+    Option<shader_pipeline::gpu::batch::Data>,
+);
+
+struct KeptWindow {
+    shift: [i32; 2],
+    count: u32,
+    range: std::ops::Range<usize>,
+}
+
 pub struct SpritePass {
     uploads: Option<shader_pipeline::gpu::Arena>,
     retained: Option<retained::Upload>,
     retained_valid: bool,
     prepared_packets: Vec<Option<shader_pipeline::gpu::batch::Data>>,
-    prepared_meta: Vec<(Option<Present>, Option<Zoom>)>,
-    prepared_lazy_version: u64,
+    window_packets: HashMap<PaintingKey, Option<KeptWindow>>,
+    window_packet_quads: Vec<KeptWindowQuad>,
+    prev_window_packet_quads: Vec<KeptWindowQuad>,
+    window_packets_key: Option<([u32; 2], u32, bool)>,
+    bounds_scratch: Vec<(f64, f64)>,
+    changed_dynamic: HashSet<usize>,
     retained_diagnostics: content_reader_layers::content::diagnostics::Diagnostics,
     packets: packets::Cache,
     packet_views: Vec<(u32, View)>,
@@ -948,7 +1022,6 @@ pub struct SpritePass {
     array_views: shader_pipeline::gpu::batch::Views,
     native_format: wgpu::TextureFormat,
     bakes: Vec<CachedBake>,
-    bake_index: HashMap<(u64, u64), Vec<usize>>,
     bake_buffers: Vec<wgpu::CommandBuffer>,
     bake_stream: shader_pipeline::stream::Stream,
     pub native_refusals: BTreeMap<String, u64>,
@@ -999,6 +1072,8 @@ struct Scratch {
     pages: Vec<Vertex>,
     composites: Vec<fade::CompositeVertex>,
     icons: Vec<Icon>,
+    reusable: Vec<Option<(bool, ClipBits, shader_pipeline::gpu::batch::Data)>>,
+    eligible_clip: Vec<Option<ClipBits>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1195,8 +1270,12 @@ impl SpritePass {
             retained: None,
             retained_valid: false,
             prepared_packets: Vec::new(),
-            prepared_meta: Vec::new(),
-            prepared_lazy_version: 0,
+            window_packets: HashMap::new(),
+            window_packet_quads: Vec::new(),
+            prev_window_packet_quads: Vec::new(),
+            window_packets_key: None,
+            bounds_scratch: Vec::new(),
+            changed_dynamic: HashSet::new(),
             retained_diagnostics: Default::default(),
             packets: Default::default(),
             packet_views: Vec::new(),
@@ -1206,7 +1285,6 @@ impl SpritePass {
             fade_packets: Vec::new(),
             array_views: Default::default(),
             bakes: Vec::new(),
-            bake_index: HashMap::new(),
             bake_buffers: Vec::new(),
             bake_stream: shader_pipeline::stream::Stream::gui(),
             native_format: format,
@@ -1269,6 +1347,10 @@ impl SpritePass {
         self.unpack = Arc::clone(&textures.unpack);
         self.retained = None;
         self.retained_valid = false;
+        self.window_packets.clear();
+        self.window_packet_quads.clear();
+        self.window_packets_key = None;
+        self.changed_dynamic.clear();
     }
 
     pub fn defer_builds(&mut self, defer: bool) {
@@ -1392,7 +1474,9 @@ impl SpritePass {
             .collect();
         let plan = plan_sync(&uploaded, &self.failed, &revisions);
         for id in &plan.drop {
-            self.dynamic.remove(id);
+            if self.dynamic.remove(id).is_some() {
+                self.changed_dynamic.insert(*id);
+            }
             self.failed.remove(id);
         }
         for (id, entry) in resident {
@@ -1425,7 +1509,9 @@ impl SpritePass {
                     if self.failed.insert(id, entry.revision).is_none() {
                         eprintln!("Warning: an icon texture is not drawn: {error}");
                     }
-                    self.dynamic.remove(&id);
+                    if self.dynamic.remove(&id).is_some() {
+                        self.changed_dynamic.insert(id);
+                    }
                     continue;
                 }
             };
@@ -1441,6 +1527,7 @@ impl SpritePass {
                     }],
                 },
             );
+            self.changed_dynamic.insert(id);
             self.dynamic.insert(
                 id,
                 DynamicPage {
@@ -1508,8 +1595,6 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
     ) {
-        let prof_su = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let su_t0 = prof_su.then(std::time::Instant::now);
         self.written = 0;
         self.uploaded += 1;
         self.recording = resident::every().is_some();
@@ -1523,16 +1608,13 @@ impl SpritePass {
                 .retained
                 .as_ref()
                 .is_some_and(|retained| retained.matches(batch, size, ui_scale, self.synced));
-        let mut already_sorted = false;
         let reordered = current && !same && self.retained.is_some() && {
             let _order = viewer_runtime::profiling::span("sprite_order");
             sort_order(batch, &mut self.scratch.order);
-            already_sorted = true;
             self.retained.as_ref().is_some_and(|retained| {
                 retained.matches_in_order(batch, &self.scratch.order, size, ui_scale, self.synced)
             })
         };
-        let su_t1 = prof_su.then(std::time::Instant::now);
         if !(same || reordered) || !self.drawn_dynamic_valid {
             self.drawn_dynamic.clear();
             for quad in &batch.quads {
@@ -1579,12 +1661,10 @@ impl SpritePass {
             .flatten()
             .filter(|windows| !windows.is_empty());
         let keeps = self.keeps_packets(batch, moved.as_deref());
-        let su_t2 = prof_su.then(std::time::Instant::now);
         if same || reordered {
             self.retained_diagnostics.credit();
             if reordered {
                 self.prepared_packets.clear();
-                self.prepared_meta.clear();
                 if let Some(retained) = self.retained.as_mut() {
                     retained.update(batch, &self.scratch.order, size, ui_scale, self.synced);
                 }
@@ -1594,61 +1674,9 @@ impl SpritePass {
             self.logged.clear();
             uploads.reset();
             let before = uploads.written_bytes();
-            let (reused, reused_count) = if keeps.is_none()
-                && current
-                && !self.recording
-                && self.lazy.version() == self.prepared_lazy_version
-                && self.prepared_packets.len() == self.prepared_meta.len()
-                && !self.prepared_packets.is_empty()
-                && self
-                    .retained
-                    .as_ref()
-                    .is_some_and(|retained| retained.matches_env(size, ui_scale, self.synced))
-            {
-                let prev_windows = self
-                    .retained
-                    .as_ref()
-                    .expect("checked retained")
-                    .windows_slice();
-                let mut by_key: HashMap<(WindowKey, u64), (u32, u32, [i32; 2])> =
-                    HashMap::with_capacity(prev_windows.len());
-                for w in prev_windows {
-                    by_key.insert((w.key, w.stamp.painting), (w.first, w.count, w.shift));
-                }
-                let mut out: Vec<Option<(shader_pipeline::gpu::batch::Data, bool)>> =
-                    vec![None; batch.quads.len()];
-                let mut count = 0usize;
-                for now in batch.windows() {
-                    if let Some(&(prev_first, prev_count, prev_shift)) =
-                        by_key.get(&(now.key, now.stamp.painting))
-                        && prev_count == now.count
-                    {
-                        let shifted = now.shift != prev_shift;
-                        for i in 0..now.count as usize {
-                            let pi = prev_first as usize + i;
-                            let ni = now.first as usize + i;
-                            if pi < self.prepared_packets.len() && ni < batch.quads.len() {
-                                let q = &batch.quads[ni];
-                                if q.present.is_none_or(|p| p.alpha >= OPAQUE)
-                                    && self.prepared_meta[pi] == (q.present, q.zoom)
-                                    && let Some(data) = self.prepared_packets[pi].take()
-                                {
-                                    out[ni] = Some((data, shifted));
-                                    count += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-                ((count > 0).then_some(out), count)
-            } else {
-                (None, 0)
-            };
-            let su_inner = self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, reused, already_sorted);
+            self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, current);
             self.note_waiting(arena);
-            let su_tf = prof_su.then(std::time::Instant::now);
             uploads.flush(queue);
-            let su_tr = prof_su.then(std::time::Instant::now);
             self.written += uploads.written_bytes() - before;
             let order = &self.scratch.order;
             match self.retained.as_mut() {
@@ -1661,23 +1689,6 @@ impl SpritePass {
                         ui_scale,
                         self.synced,
                     ));
-                }
-            }
-            if let (Some(t0), Some(t1), Some(t2), Some(tf), Some(tr)) = (su_t0, su_t1, su_t2, su_tf, su_tr) {
-                let tot = t0.elapsed().as_secs_f64() * 1000.0;
-                if tot >= 2.0 {
-                    eprintln!(
-                        "[PROF sprite-up] {:.1}ms (chk={:.1} dyn+mov={:.1} ord={:.1} warm={:.1} emit={:.1} batch={:.1} flush={:.1} ret={:.1}) q={} kept={} reused={}",
-                        tot,
-                        t1.duration_since(t0).as_secs_f64() * 1000.0,
-                        t2.duration_since(t1).as_secs_f64() * 1000.0,
-                        su_inner[0], su_inner[1], su_inner[2], su_inner[3],
-                        tr.duration_since(tf).as_secs_f64() * 1000.0,
-                        tr.elapsed().as_secs_f64() * 1000.0,
-                        batch.quads.len(),
-                        moved.is_some(),
-                        reused_count,
-                    );
                 }
             }
         }
@@ -1726,7 +1737,11 @@ impl SpritePass {
         self.waited = false;
         self.logged.clear();
         arena.reset();
-        let _ = self.upload_changed(device, queue, arena, batch, size, ui_scale, None, None, false);
+        self.window_packets.clear();
+        self.window_packet_quads.clear();
+        self.window_packets_key = None;
+        self.changed_dynamic.clear();
+        self.upload_changed(device, queue, arena, batch, size, ui_scale, None, false);
         self.note_waiting(arena);
         arena.flush(queue);
         resident::check(&held, &self.resident, self.written);
@@ -1776,9 +1791,8 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
         keeps: Option<Vec<bool>>,
-        mut reused: Option<Vec<Option<(shader_pipeline::gpu::batch::Data, bool)>>>,
-        already_sorted: bool,
-    ) -> [f64; 4] {
+        reuse_windows: bool,
+    ) {
         if keeps.is_none() {
             self.packets.begin();
         }
@@ -1796,31 +1810,6 @@ impl SpritePass {
             for bake in &mut self.bakes {
                 bake.used = false;
             }
-            if let Some(reused_slots) = reused.as_deref() {
-                let revision = self.lazy.version();
-                for (ni, slot) in reused_slots.iter().enumerate() {
-                    if slot.is_some()
-                        && let Some(bake) = batch.quads[ni]
-                            .exact
-                            .as_ref()
-                            .and_then(|e| e.native.as_ref())
-                            .and_then(|n| n.bake.as_ref())
-                    {
-                        let hash = bake_fingerprint(bake);
-                        if let Some(indices) = self.bake_index.get(&(revision, hash)) {
-                            for &idx in indices {
-                                let cached = &mut self.bakes[idx];
-                                if cached.revision == revision
-                                    && (Arc::ptr_eq(&cached.source, bake) || cached.source == *bake)
-                                {
-                                    cached.used = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
         self.native_refusals.clear();
         self.native.refused.clear();
@@ -1832,13 +1821,15 @@ impl SpritePass {
         self.count = 0;
         if batch.is_empty() || size[0] == 0 || size[1] == 0 {
             self.prepared_packets.clear();
-            self.prepared_meta.clear();
+            self.window_packets.clear();
+            self.window_packet_quads.clear();
+            self.window_packets_key = None;
+            self.changed_dynamic.clear();
             self.bakes.clear();
-            self.bake_index.clear();
             self.array_views.finish();
             self.fade.fit(device, &[]);
             self.packets.finish();
-            return [0.0; 4];
+            return;
         }
         let mut prepared = std::mem::take(&mut self.prepared_packets);
         match &keeps {
@@ -1855,52 +1846,98 @@ impl SpritePass {
             mut pages,
             mut composites,
             mut icons,
+            mut reusable,
+            mut eligible_clip,
         } = std::mem::take(&mut self.scratch);
-        let prof_uc = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
-        let uc_t0 = prof_uc.then(std::time::Instant::now);
-        if !already_sorted {
-            let _order = viewer_runtime::profiling::span("sprite_order");
-            sort_order(batch, &mut order);
-        }
-        let uc_t1 = prof_uc.then(std::time::Instant::now);
-        let emit = viewer_runtime::profiling::span("sprite_emit");
-        {
-            let mut static_textures = Vec::new();
-            let mut push_static = |id: usize| {
-                if id < DYNAMIC_BASE {
-                    static_textures.push(id);
+        let cache_key = (size, ui_scale.to_bits(), self.layer);
+        let changed_dynamic = std::mem::take(&mut self.changed_dynamic);
+        reusable.clear();
+        reusable.resize(batch.quads.len(), None);
+        eligible_clip.clear();
+        eligible_clip.resize(batch.quads.len(), None);
+        let mut prev_windows = std::mem::take(&mut self.window_packets);
+        let reuse_kept_windows = keeps.is_some() && self.window_packets_key == Some(cache_key);
+        if reuse_kept_windows {
+            let stands = keeps.as_deref().expect("keeps is some");
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
                 }
-            };
-            for quad in &batch.quads {
-                push_static(quad.texture);
-                if let Some(exact) = quad.exact.as_ref() {
-                    if let Some(id) = exact.second {
-                        push_static(id);
+                if let Some(Some(kept)) = prev_windows.get(&now.stamp.painting)
+                    && (kept.shift != now.shift || now.quads().any(|q| stands.get(q).copied().unwrap_or(false)))
+                {
+                    for entry in &mut self.window_packet_quads[kept.range.clone()] {
+                        entry.2 = None;
                     }
-                    if let Some(id) = exact.masking {
-                        push_static(id);
-                    }
-                    if let Some(draw) = exact.native.as_ref() {
-                        for &(_, id) in &draw.textures {
-                            if let Some(id) = id {
-                                push_static(id);
-                            }
+                }
+            }
+        } else {
+            std::mem::swap(&mut self.prev_window_packet_quads, &mut self.window_packet_quads);
+            self.window_packet_quads.clear();
+        }
+        if keeps.is_none()
+            && reuse_windows
+            && self.window_packets_key == Some(cache_key)
+            && stream_self_contained(batch)
+        {
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
+                }
+                let pkey = now.stamp.painting;
+                if let Some(Some(prev)) = prev_windows.remove(&pkey)
+                    && prev.count == now.count
+                    && prev.range.len() == now.count as usize
+                {
+                    let moved = prev.shift != now.shift;
+                    let first = now.first as usize;
+                    for (offset, (clip_bits, native_weak, data)) in
+                        self.prev_window_packet_quads[prev.range].iter_mut().enumerate()
+                    {
+                        let Some(data) = data.take() else {
+                            continue;
+                        };
+                        let Some(quad) = batch.quads.get(first + offset) else {
+                            continue;
+                        };
+                        let Some(native) = quad.exact.as_ref().and_then(|e| e.native.as_ref()) else {
+                            continue;
+                        };
+                        if !moved
+                            && !native_weak.as_ref().is_some_and(|weak| {
+                                weak.strong_count() > 0 && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(native))
+                            })
+                        {
+                            continue;
                         }
-                        if let Some(bake) = draw.bake.as_ref() {
-                            for sub in &bake.draws {
-                                for &(_, id) in &sub.textures {
-                                    if let Some(id) = id {
-                                        push_static(id);
-                                    }
-                                }
-                            }
+                        if !changed_dynamic.is_empty()
+                            && native.textures.iter().any(|(_, id)| {
+                                id.is_some_and(|id| id >= DYNAMIC_BASE && changed_dynamic.contains(&id))
+                            })
+                        {
+                            continue;
+                        }
+                        if let Some(slot) = reusable.get_mut(first + offset) {
+                            *slot = Some((moved, *clip_bits, data));
                         }
                     }
                 }
             }
-            self.textures.warm_pages(&static_textures);
         }
-        let uc_t2 = prof_uc.then(std::time::Instant::now);
+        if !reuse_kept_windows {
+            prev_windows.clear();
+            self.prev_window_packet_quads.clear();
+        }
+        self.window_packets = prev_windows;
+        {
+            let _order = viewer_runtime::profiling::span("sprite_order");
+            sort_order(batch, &mut order);
+        }
+        let emit = viewer_runtime::profiling::span("sprite_emit");
+        if keeps.is_none() {
+            let _warm = viewer_runtime::profiling::thread_span("sprite_warm_static");
+            self.textures.warm_pages(&batch.static_texture_indices());
+        }
         let owners = self
             .recording
             .then(|| resident::owners(&batch.windows().collect::<Vec<_>>(), batch.quads.len()))
@@ -1961,6 +1998,7 @@ impl SpritePass {
             });
         }
         let screen = at;
+        let fade_pages = viewer_runtime::profiling::thread_span("sprite_fade_pages");
         let largest = icons
             .iter()
             .filter_map(|icon| icon.fading)
@@ -1975,6 +2013,8 @@ impl SpritePass {
         }
         self.fade.fit(device, &shelves.extents);
         self.fade_pages = shelves.pages;
+        fade_pages.finish();
+        let world_icons = viewer_runtime::profiling::thread_span("sprite_emit_world");
         for icon in &icons {
             let (placement, target) = match icon.fading {
                 Some(([x, y, width, height], alpha)) => {
@@ -2021,10 +2061,12 @@ impl SpritePass {
                     target,
                     ui_scale,
                     (&mut frame, &mut pages),
-                    (keeping, reused.as_deref_mut(), &mut prepared),
+                    (keeping, &mut prepared, &mut reusable, &mut eligible_clip),
                 );
             }
         }
+        world_icons.finish();
+        let screen_icons = viewer_runtime::profiling::thread_span("sprite_emit_screen");
         for &index in &order[screen..] {
             self.window = owners.get(index).copied().flatten();
             let placement = batch.quads[index].zoom.map_or_else(
@@ -2044,13 +2086,13 @@ impl SpritePass {
                 Target::Frame,
                 ui_scale,
                 (&mut frame, &mut pages),
-                (keeping, reused.as_deref_mut(), &mut prepared),
+                (keeping, &mut prepared, &mut reusable, &mut eligible_clip),
             );
         }
         self.window = None;
 
+        screen_icons.finish();
         drop(emit);
-        let uc_t3 = prof_uc.then(std::time::Instant::now);
         {
             use viewer_runtime::redraws::note;
             let mut native = 0;
@@ -2071,9 +2113,69 @@ impl SpritePass {
             self.prepared = [0; 2];
         }
         let batching = viewer_runtime::profiling::span("sprite_batch");
+        if reuse_kept_windows {
+            let stands = keeps.as_deref().expect("keeps is some");
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
+                }
+                if let Some(Some(kept)) = self.window_packets.get_mut(&now.stamp.painting)
+                    && (kept.shift != now.shift
+                        || now.quads().any(|q| stands.get(q).copied().unwrap_or(false)))
+                {
+                    kept.shift = now.shift;
+                    for (entry, q) in self.window_packet_quads[kept.range.clone()]
+                        .iter_mut()
+                        .zip(now.quads())
+                    {
+                        entry.0 = eligible_clip[q].unwrap_or(None);
+                        entry.1 = eligible_clip[q].and_then(|_| {
+                            batch.quads[q]
+                                .exact
+                                .as_ref()
+                                .and_then(|e| e.native.as_ref().map(Arc::downgrade))
+                        });
+                        entry.2 = eligible_clip[q].and_then(|_| prepared[q].clone());
+                    }
+                }
+            }
+        } else {
+            self.window_packets.clear();
+            self.window_packet_quads.clear();
+            for now in batch.windows() {
+                if now.stamp.painting == 0 {
+                    continue;
+                }
+                let pkey = now.stamp.painting;
+                if let Some(existing) = self.window_packets.get_mut(&pkey) {
+                    *existing = None;
+                    continue;
+                }
+                let range = now.quads();
+                if range.clone().any(|q| eligible_clip[q].is_some() && prepared[q].is_some()) {
+                    let start = self.window_packet_quads.len();
+                    self.window_packet_quads.extend(range.map(|q| match eligible_clip[q] {
+                        Some(cb) => (
+                            cb,
+                            batch.quads[q].exact.as_ref().and_then(|e| e.native.as_ref().map(Arc::downgrade)),
+                            prepared[q].clone(),
+                        ),
+                        None => (None, None, None),
+                    }));
+                    let end = self.window_packet_quads.len();
+                    self.window_packets.insert(
+                        pkey,
+                        Some(KeptWindow {
+                            shift: now.shift,
+                            count: now.count,
+                            range: start..end,
+                        }),
+                    );
+                }
+            }
+            self.window_packets_key = Some(cache_key);
+        }
         self.prepared_packets = prepared;
-        self.prepared_meta = batch.quads.iter().map(|q| (q.present, q.zoom)).collect();
-        self.prepared_lazy_version = self.lazy.version();
         self.runs = batch_runs(
             std::mem::take(&mut self.runs),
             &mut self.native_packets,
@@ -2096,19 +2198,7 @@ impl SpritePass {
         }
         self.array_views.finish();
         if keeps.is_none() {
-            let before_bakes = self.bakes.len();
             self.bakes.retain(|bake| bake.used);
-            if self.bakes.len() != before_bakes {
-                self.bake_index.clear();
-                for (idx, bake) in self.bakes.iter().enumerate() {
-                    if bake.stable {
-                        self.bake_index
-                            .entry((bake.revision, bake.hash))
-                            .or_default()
-                            .push(idx);
-                    }
-                }
-            }
             self.packets.finish();
         }
         if self.recording {
@@ -2143,22 +2233,14 @@ impl SpritePass {
             pages,
             composites,
             icons,
+            reusable,
+            eligible_clip,
         };
         {
             use viewer_runtime::redraws::note;
             note("sprite.runs", self.runs.len() as u64);
             note("sprite.submissions", self.native_draws.len() as u64);
             note("sprite.legacy_vertices", u64::from(self.count));
-        }
-        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (uc_t0, uc_t1, uc_t2, uc_t3) {
-            [
-                t1.duration_since(t0).as_secs_f64() * 1000.0,
-                t2.duration_since(t1).as_secs_f64() * 1000.0,
-                t3.duration_since(t2).as_secs_f64() * 1000.0,
-                t3.elapsed().as_secs_f64() * 1000.0,
-            ]
-        } else {
-            [0.0; 4]
         }
     }
 
@@ -2171,10 +2253,11 @@ impl SpritePass {
         target: Target,
         ui_scale: f32,
         (frame, pages): (&mut Vec<Vertex>, &mut Vec<Vertex>),
-        (keeping, reused_packets, prepared_packets): (
+        (keeping, prepared_packets, reusable, eligible_clip): (
             Option<&[bool]>,
-            Option<&mut [Option<(shader_pipeline::gpu::batch::Data, bool)>]>,
             &mut [Option<shader_pipeline::gpu::batch::Data>],
+            &mut [Option<(bool, ClipBits, shader_pipeline::gpu::batch::Data)>],
+            &mut [Option<ClipBits>],
         ),
     ) {
         let size = placement.size;
@@ -2199,6 +2282,15 @@ impl SpritePass {
                 return;
             };
             let clip = (!placement.is_identity()).then(|| placement.clip());
+            let clip_bits = clip.map(|c| {
+                [
+                    c.scale[0].to_bits(),
+                    c.scale[1].to_bits(),
+                    c.offset[0].to_bits(),
+                    c.offset[1].to_bits(),
+                ]
+            });
+            let frame_reusable = matches!(target, Target::Frame) && native.bake.is_none();
             use shader_pipeline::gpu::stats::{Count, add};
             add(Count::GuiHanded, 1);
             let kept = keeping
@@ -2212,23 +2304,41 @@ impl SpritePass {
                     Some(held.clone())
                 })
                 .or_else(|| {
-                    let (mut data, shifted) = reused_packets.and_then(|r| r[index].take())?;
-                    if shifted {
+                    if !frame_reusable {
+                        return None;
+                    }
+                    let (moved, prev_clip, mut held) = reusable[index].take()?;
+                    if prev_clip != clip_bits {
+                        return None;
+                    }
+                    if moved {
                         let viewport = super::native_shader::draw::gui_viewport(size, ui_scale);
                         let constants = buffer_zero(native, viewport, clip);
-                        data.rebound(&*TRANSFORM_BINDINGS, bytemuck::cast_slice(&constants));
+                        held.rebound(&*TRANSFORM_BINDINGS, bytemuck::cast_slice(&constants));
+                        held.ensure_bounds(size, &mut self.bounds_scratch);
                     }
-                    prepared_packets[index] = Some(data.clone());
-                    Some(data)
+                    prepared_packets[index] = Some(held.clone());
+                    Some(held)
                 });
             let prepared = match kept {
-                Some(data) => Ok(shader_pipeline::gpu::batch::Packet::Batched(data)),
+                Some(data) => {
+                    if frame_reusable {
+                        eligible_clip[index] = Some(clip_bits);
+                    }
+                    Ok(shader_pipeline::gpu::batch::Packet::Batched(data))
+                }
                 None => {
-                    let prepared = self
+                    let mut prepared = self
                         .prepare_target((device, queue, arena), native, (size, ui_scale, clip), target);
                     add(Count::GuiPrepared, 1);
-                    prepared_packets[index] = match &prepared {
-                        Ok(shader_pipeline::gpu::batch::Packet::Batched(data)) => Some(data.clone()),
+                    prepared_packets[index] = match &mut prepared {
+                        Ok(shader_pipeline::gpu::batch::Packet::Batched(data)) => {
+                            if frame_reusable {
+                                data.ensure_bounds(size, &mut self.bounds_scratch);
+                                eligible_clip[index] = Some(clip_bits);
+                            }
+                            Some(data.clone())
+                        }
                         _ => None,
                     };
                     prepared
@@ -2783,32 +2893,20 @@ impl SpritePass {
         arena: &shader_pipeline::gpu::Arena,
         bake: &Arc<super::native_shader::draw::Bake>,
     ) -> Result<wgpu::TextureView, String> {
-        let revision = self.lazy.version();
-        let hash = bake_fingerprint(bake);
-        if let Some(indices) = self.bake_index.get(&(revision, hash)) {
-            for &idx in indices {
-                let cached = &mut self.bakes[idx];
-                if cached.revision == revision
-                    && (Arc::ptr_eq(&cached.source, bake) || cached.source == *bake)
-                {
-                    cached.used = true;
-                    cached.diagnostics.credit();
-                    return Ok(cached.view.clone());
-                }
-            }
-        }
         let (result, diagnostics) = content_reader_layers::content::diagnostics::capture(|| {
-            self.prepare_bake_inner(device, queue, arena, bake, revision, hash)
+            self.prepare_bake_inner(device, queue, arena, bake)
         });
         diagnostics.credit();
-        match result {
-            Ok((view, Some(idx))) => {
-                self.bakes[idx].diagnostics = diagnostics;
-                Ok(view)
-            }
-            Ok((view, None)) => Ok(view),
-            Err(why) => Err(why),
+        let revision = self.lazy.version();
+        if result.is_ok()
+            && let Some(cached) = self
+                .bakes
+                .iter_mut()
+                .find(|cached| cached.revision == revision && cached.source == *bake)
+        {
+            cached.diagnostics = diagnostics;
         }
+        result
     }
 
     fn prepare_bake_inner(
@@ -2817,11 +2915,20 @@ impl SpritePass {
         queue: &wgpu::Queue,
         arena: &shader_pipeline::gpu::Arena,
         bake: &Arc<super::native_shader::draw::Bake>,
-        revision: u64,
-        hash: u64,
-    ) -> Result<(wgpu::TextureView, Option<usize>), String> {
+    ) -> Result<wgpu::TextureView, String> {
         let _span = viewer_runtime::profiling::span("sprite_bake");
+        let revision = self.lazy.version();
         let stable = bake.draws.iter().all(self_contained);
+        if stable
+            && let Some(cached) = self
+                .bakes
+                .iter_mut()
+                .find(|c| c.revision == revision && c.source == *bake)
+        {
+            cached.used = true;
+            cached.diagnostics.credit();
+            return Ok(cached.view.clone());
+        }
         let _made = viewer_runtime::profiling::span("sprite_bake_made");
         let [width, height] = bake.size;
         if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d
@@ -2916,23 +3023,14 @@ impl SpritePass {
         }
         arena.flush(queue);
         self.bake_buffers.push(encoder.finish());
-        let idx = self.bakes.len();
         self.bakes.push(CachedBake {
             source: bake.clone(),
             revision,
-            hash,
-            stable,
             view: view.clone(),
             used: true,
             diagnostics: Default::default(),
         });
-        if stable {
-            self.bake_index
-                .entry((revision, hash))
-                .or_default()
-                .push(idx);
-        }
-        Ok((view, Some(idx)))
+        Ok(view)
     }
 }
 
@@ -3010,74 +3108,78 @@ fn batch_runs(
 
 const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
-fn bake_fingerprint(bake: &super::native_shader::draw::Bake) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mix = |h: &mut u64, v: u64| {
-        *h ^= v;
-        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    mix(&mut h, (u64::from(bake.size[0]) << 32) | u64::from(bake.size[1]));
-    mix(&mut h, bake.draws.len() as u64);
-    for draw in &bake.draws {
-        mix(&mut h, draw.vertices.len() as u64);
-        for chunk in draw.vertices.chunks_exact(8) {
-            mix(&mut h, u64::from_le_bytes(chunk.try_into().unwrap()));
-        }
-        for &b in draw.vertices.chunks_exact(8).remainder() {
-            mix(&mut h, u64::from(b));
-        }
-        for &(slot, tex) in &draw.textures {
-            mix(&mut h, (u64::from(slot) << 32) | (tex.unwrap_or(usize::MAX) as u64));
-        }
-        for &c in &draw.constants {
-            mix(&mut h, u64::from(c.to_bits()));
-        }
-    }
-    h
-}
-
 struct CachedBake {
     source: Arc<super::native_shader::draw::Bake>,
     revision: u64,
-    hash: u64,
-    stable: bool,
     view: wgpu::TextureView,
     used: bool,
     diagnostics: content_reader_layers::content::diagnostics::Diagnostics,
 }
 
-fn self_contained(draw: &super::native_shader::draw::Quad) -> bool {
-    use shader_pipeline::binding;
+fn selection_self_contained(
+    draw: &super::native_shader::draw::Quad,
+    selection: &shader_pipeline::library::Selection,
+    has_baked: bool,
+) -> bool {
     use content_reader_gui::pdxshader::program::Stage;
-    let Ok(Some(selection)) = draw.effect.asset.select(&draw.effect.technique) else {
-        return false;
-    };
+    use shader_pipeline::binding;
     let Ok(compiled) = selection.effect.compiled(selection.index) else {
         return false;
     };
-    let textures: Vec<u32> = draw
-        .textures
-        .iter()
-        .map(|(slot, _)| binding(*slot, Stage::Pixel))
-        .collect();
-    let mut buffers = vec![binding(0, Stage::Vertex)];
-    if draw.pixel_constants {
-        buffers.push(binding(0, Stage::Pixel));
-    }
-    for (slot, _, _) in &draw.extra_constants {
-        buffers.extend([binding(*slot, Stage::Vertex), binding(*slot, Stage::Pixel)]);
-    }
+    let has_texture = |b: u32| {
+        (has_baked && b == binding(0, Stage::Pixel))
+            || draw
+                .textures
+                .iter()
+                .any(|(slot, _)| binding(*slot, Stage::Pixel) == b)
+    };
+    let has_buffer = |b: u32| {
+        b == binding(0, Stage::Vertex)
+            || (draw.pixel_constants && b == binding(0, Stage::Pixel))
+            || draw.extra_constants.iter().any(|(slot, _, _)| {
+                binding(*slot, Stage::Vertex) == b || binding(*slot, Stage::Pixel) == b
+            })
+    };
     let source = &selection.effect.source;
     [&compiled.vertex, &compiled.pixel]
         .into_iter()
         .all(|shader| {
-            shader.buffers.iter().all(|b| buffers.contains(&b.binding))
-                && shader.textures.iter().all(|(b, _)| textures.contains(b))
+            shader.buffers.iter().all(|b| has_buffer(b.binding))
+                && shader.textures.iter().all(|&(b, _)| has_texture(b))
                 && shader
                     .samplers
                     .iter()
-                    .all(|b| textures.contains(b) && source.sampler(b / 2).is_some())
+                    .all(|&b| has_texture(b) && source.sampler(b / 2).is_some())
         })
+}
+
+fn self_contained_with_baked(draw: &super::native_shader::draw::Quad, has_baked: bool) -> bool {
+    let Ok(Some(selection)) = draw.effect.asset.select(&draw.effect.technique) else {
+        return false;
+    };
+    selection_self_contained(draw, &selection, has_baked)
+        && selection
+            .recorded()
+            .is_none_or(|recorded| selection_self_contained(draw, &recorded, has_baked))
+}
+
+fn self_contained(draw: &super::native_shader::draw::Quad) -> bool {
+    self_contained_with_baked(draw, false)
+}
+
+fn stream_self_contained(batch: &Batch) -> bool {
+    batch.quads.iter().all(|quad| {
+        quad.exact
+            .as_ref()
+            .and_then(|exact| exact.native.as_ref())
+            .is_none_or(|draw| {
+                self_contained_with_baked(draw, draw.bake.is_some())
+                    && draw
+                        .bake
+                        .as_ref()
+                        .is_none_or(|bake| bake.draws.iter().all(self_contained))
+            })
+    })
 }
 
 type View = Result<Option<shader_pipeline::gpu::TextureBinding>, String>;

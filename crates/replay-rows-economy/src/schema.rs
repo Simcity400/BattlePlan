@@ -219,15 +219,81 @@ pub struct SubunitDesignRow {
     pub scope: u32,
     pub token: u32,
     pub design: SubunitDesign,
+    pub listing: Recorded<SubunitListing>,
+    pub cost_modifier: Recorded<u32>,
+    pub adjusters: Recorded<SubunitAdjusters>,
 }
 impl SubunitDesignRow {
     pub const GLOBAL: u32 = 0;
 }
 typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
  |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
- { 0 => (design): Opaque }, |row| {
+ { 0 => (design): Opaque, 1 => (listing): Opaque, 2 => (cost_modifier): U32, 3 => (adjusters): Opaque }, |row| {
+    if let Recorded::Value(adjusters) = &row.adjusters && adjusters.fixed.len() != SubunitAdjusters::FIXED {
+        return Err(invalid("a sub-unit's adjusters hold the night, fort, river, amphibious and snow adjusters"));
+    }
     row.design.check_stats()
  });
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitAdjuster {
+    pub attack: i64,
+    pub defence: i64,
+    pub movement: i64,
+}
+value_struct!(SubunitAdjuster {
+    attack: i64,
+    defence: i64,
+    movement: i64
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitAdjusters {
+    pub fixed: Vec<SubunitAdjuster>,
+    pub terrain: Vec<SubunitAdjuster>,
+}
+impl SubunitAdjusters {
+    pub const FIXED: usize = 5;
+}
+impl Default for SubunitAdjusters {
+    fn default() -> Self {
+        Self { fixed: vec![SubunitAdjuster::default(); Self::FIXED], terrain: Vec::new() }
+    }
+}
+value_struct!(SubunitAdjusters {
+    fixed: Vec<SubunitAdjuster>,
+    terrain: Vec<SubunitAdjuster>
+});
+opaque_value!(SubunitAdjusters);
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitListing {
+    pub ordinal: u32,
+    pub unlocked: bool,
+    pub module_needs: Vec<SubunitModuleNeed>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitModuleNeed {
+    pub group: u32,
+    pub token: u32,
+    pub amount: i32,
+}
+value_struct!(SubunitModuleNeed {
+    group: u32,
+    token: u32,
+    amount: i32
+});
+value_struct!(SubunitListing {
+    ordinal: u32,
+    unlocked: bool,
+    module_needs: Vec<SubunitModuleNeed>
+});
+opaque_value!(SubunitListing);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -296,6 +362,17 @@ pub struct AvailableEquipmentVariantRow {
 typed_codec!(AvailableEquipmentVariantRow, 66, |row| (row.country as u128) << 34 | (row.roster_kind as u128) << 32 | row.ordinal as u128,
  |key| Self { country: (key >> 34) as u32, roster_kind: ((key >> 32) & 3) as u8, ordinal: key as u32, ..Default::default() },
  { 0 => (variant): U64 }, |row| { if row.roster_kind > 2 { return Err(invalid("equipment roster kind must be primary, foreign or best")); } Ok(()) });
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct CountryEquipmentModuleRow {
+    pub country: u32,
+    pub unlocked: Vec<u32>,
+    pub newest: Vec<u32>,
+}
+typed_codec!(CountryEquipmentModuleRow, 32, |row| row.country as u128,
+ |key| Self { country: key as u32, ..Default::default() },
+ { 0 => (unlocked): U32List, 1 => (newest): U32List }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -950,20 +1027,57 @@ typed_codec!(LogisticsEquipmentRow, 64, |row| (row.country as u128) << 32 | row.
     Ok(())
 });
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct EquipmentAvailabilityRow {
+    pub country: u32,
+    pub archetype: u32,
+    pub token: u32,
+    pub state: u8,
+}
+impl EquipmentAvailabilityRow {
+    pub const AVAILABLE: u8 = 1;
+    pub const UNDECIDED: u8 = 2;
+}
+typed_codec!(EquipmentAvailabilityRow, 64, |row| (row.country as u128) << 32 | row.archetype as u128, |key| Self { country: (key >> 32) as u32, archetype: key as u32, ..Default::default() },
+ { 0 => (token): U32, 1 => (state): U8 }, |row| {
+    if !matches!(row.state, Self::AVAILABLE | Self::UNDECIDED) { return Err(invalid("equipment availability state is neither available nor undecided")) }
+    Ok(())
+});
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct VariantBonusSnapshotRow {
     pub id: u64,
     pub source: VariantBonusSource,
+    pub trait_name: Recorded<Option<Vec<u8>>>,
 }
 typed_codec!(VariantBonusSnapshotRow, 64, |row| row.id as u128,
-|key| Self { id: key as u64, ..Default::default() }, { 0 => (source): Opaque }, |row| {
+|key| Self { id: key as u64, ..Default::default() }, { 0 => (source): Opaque, 1 => (trait_name): Opaque }, |row| {
     if row.id == 0
+        || row.source.trait_name.is_some()
         || row.source.stats.iter().any(|entry| entry.index as usize >= VariantStatsRow::MAX_STAT_COUNT) {
         return Err(invalid("invalid applied equipment bonus snapshot"));
     }
     Ok(())
 });
+
+impl VariantBonusSnapshotRow {
+    pub fn new(id: u64, mut source: VariantBonusSource) -> Self {
+        let trait_name = Recorded::Value(source.trait_name.take());
+        Self { id, source, trait_name }
+    }
+
+    pub fn holds(&self, source: &VariantBonusSource) -> bool {
+        let VariantBonusSource { named, idea, idea_token, stats, terrain_attrition, trait_name } = source;
+        self.source.named == *named
+            && self.source.idea == *idea
+            && self.source.idea_token == *idea_token
+            && self.source.stats == *stats
+            && self.source.terrain_attrition == *terrain_attrition
+            && matches!(&self.trait_name, Recorded::Value(held) if held == trait_name)
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

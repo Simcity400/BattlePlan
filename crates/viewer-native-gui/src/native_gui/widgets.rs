@@ -869,6 +869,7 @@ impl<'a> Walk<'a> {
             via: None,
             region_owner: None,
             refused: Default::default(),
+            read_flags: std::cell::Cell::new(false),
         }
     }
 

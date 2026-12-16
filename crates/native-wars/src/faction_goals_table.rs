@@ -7,17 +7,22 @@ use widget_data::{Direction, Fixed, Format, NumberFormat, Percent, Text, TextVal
 use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
+use widget_data::body::Why;
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
 const NO_GOALS: &str = "No Faction Goals";
-pub const NO_FACTION: &str = "Not in a faction at this date.";
+pub const NO_FACTION: &str = "Not in a faction at this date";
 
-pub fn named_absence(why: &str, options: &views::Options, beside: &views::Beside<'_>) -> String {
+pub fn no_faction() -> Why {
+    Why::sentence(NO_FACTION)
+}
+
+pub fn named_absence(why: &Why, options: &views::Options, beside: &views::Beside<'_>) -> Why {
     let name = || options.country(views::common::COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
-    match why {
-        NO_FACTION => name().map_or_else(|| why.to_owned(), |name| format!("{name} is in no faction at this date.")),
-        _ => why.to_owned(),
+    match name().filter(|_| *why == no_faction()) {
+        Some(name) => Why::sentence(&format!("{name} is in no faction at this date")),
+        None => why.clone(),
     }
 }
 const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
@@ -25,13 +30,28 @@ const MISSING: &str = "Faction goals were not recorded";
 const NO_NAME: &str = "The recording holds no name for this goal.";
 
 fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String> {
-    Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
+    Ok(match of_country(members, country)? {
+        Some(member) => Followed::Row(member.faction),
+        None => largest(members).map_or_else(|| Followed::Absent(no_faction()), Followed::Row),
+    })
 }
 
-fn no_goals(hour: i32, said: &str, why: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {
+fn largest(members: &State) -> Option<String> {
+    let t = &members.table;
+    let column = t.column(FACTION.key)?;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for at in 0..t.len() {
+        if let Cell::Text(TextValue::Known(faction)) = t.cell(at, column) {
+            *counts.entry(faction.as_str()).or_default() += 1;
+        }
+    }
+    counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(faction, _)| faction.to_owned())
+}
+
+fn no_goals(hour: i32, said: &str, _: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {
     let mut b = TableBuilder::new(hour);
     b.who("item", "Goal");
-    b.empty(said, why);
+    b.empty(said);
     b.build().map_err(views::not_built)
 }
 
@@ -118,7 +138,7 @@ fn held_in(key: &str) -> Option<&'static str> {
 fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let faction = match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -218,11 +238,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         let _ = out;
     }
     if shown == 0 {
-        let chosen = match GOALS_FILTER.kind {
-            OptionKind::Choice { choices, .. } => choices.iter().find(|(key, _)| *key == filter).map_or(filter, |(_, label)| *label),
-            _ => filter,
-        };
-        let ask = views::Ask::titled(NO_MATCHING_GOALS).because(&format!("Showing {} goals only.", chosen.to_lowercase()));
+        let ask = views::Ask::titled(NO_MATCHING_GOALS);
         return Err(views::Blocked::NoMatch(ask.offering(widget_data::body::Action::Pick(widget_data::body::Pick::new(GOALS_FILTER.name, "all", views::log::CLEAR_FILTER)))));
     }
     b.build().map_err(views::not_built)

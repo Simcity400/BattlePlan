@@ -138,6 +138,10 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQA#2", "KQB#3", "ZZD#1"], "every row is listed without a top, and the nameless one loses the tie at zero");
     bind.top = Some(3);
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4"], "with nothing below zero, a zero is none and holds no place in a top");
+    let navies = table(&[("ZZD#1", name("Zedd"), 0), ("KQA#2", name("Korr"), 4), ("KQB#3", name("Vexx"), 0), ("KQC#4", name("Qarr"), 5)]);
+    let one = Bind { top: Some(1), summed: true, ..bind.clone() };
+    let m = project(&one, &navies, 1).unwrap();
+    assert_eq!(m.spec.0.counted, Some((1, 2)), "a top counts the countries that hold any, never those at zero: Top 1 Of 2");
     bind.followed = Some(RowKey::from("KQB#3"));
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQB#3"], "a followed country at zero is still shown");
     bind.followed = None;
@@ -162,7 +166,7 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     let followed = Bind { top: Some(3), followed: Some(RowKey::from("KQA#2")), ..Bind::race("received") };
     let empty = |t: &Table| {
         let m = project(&followed, t, 1).unwrap();
-        (keys(&m).len(), m.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+        (keys(&m).len(), m.spec.0.empty.clone().map(|e| e.label().to_owned()))
     };
     let received = |value: Cell| {
         let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received")]);
@@ -171,8 +175,8 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
         }
         t
     };
-    assert_eq!(empty(&received(known(0))), (0, Some(("No Country Above Zero".to_owned(), None))), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
-    assert_eq!(empty(&received(at_least(0))), (0, Some(("Nothing Seen".to_owned(), Some("2 days unread".to_owned())))), "a top of lower bounds of zero says what is known and why");
+    assert_eq!(empty(&received(known(0))), (0, Some("No Country Above Zero".to_owned())), "with no row holding a place, the followed one included, the top says so instead of a lone zero");
+    assert_eq!(empty(&received(at_least(0))), (0, Some("No Country Above Zero".to_owned())), "a top of lower bounds of zero says the empty state, with no reason");
 }
 
 fn army_read() -> Table {
@@ -561,9 +565,6 @@ fn bound_bars_carry_the_datasets_fact_columns_into_each_rows_hover() {
     assert_eq!(at("GER", "fact:1"), known(1500));
     assert_eq!(at("SOV", "fact:0"), Cell::Empty, "a row with no fact holds nothing for it");
     assert!(matches!(at("SOV", "fact:1"), Cell::Value(Value::NotRecorded(_))), "an unread fact stays unread");
-    assert_eq!(model.spec.0.info, None, "a bound view without an information line gives none");
-    bind.info = Some(Arc::from("Counted when the game lists a sinking."));
-    assert_eq!(project(&bind, &t, 1).unwrap().spec.0.info.as_deref(), Some("Counted when the game lists a sinking."), "a bound view hands its information line to the family");
     bind.facts = vec![Arc::from("nowhere")];
     assert!(matches!(project(&bind, &t, 1), Err(BindError::Column(c)) if &*c == "nowhere"), "a fact column the table lacks is refused by name");
 }

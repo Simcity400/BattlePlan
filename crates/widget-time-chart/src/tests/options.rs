@@ -80,7 +80,6 @@ fn a_log_axis_with_a_value_at_or_below_zero_leaves_it_a_gap_and_the_hover_still_
     let start = H1936 + 12;
     let d = draw(&kit, &m, None, &ChartState { hover: Some(start), ..ChartState::default() }, 800.0, 300.0);
     assert_eq!(d.layout.scale, Scale::Log, "values above zero are shown, so the axis stays log and a zero or a -10 leaves a gap");
-    assert!(d.layout.log_refused.is_none(), "so there is no refusal to say");
     assert!(y_ticks(&d.layout).iter().all(|t| *t > 0.0), "the log axis has no tick at or below zero: {:?}", y_ticks(&d.layout));
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(start)).unwrap();
     assert!(matches!(&tip.rows[0].value, TipValue::Figure(t) if t.starts_with('0')), "the zero is read out, not dropped: {:?}", tip.rows[0].value);
@@ -88,7 +87,6 @@ fn a_log_axis_with_a_value_at_or_below_zero_leaves_it_a_gap_and_the_hover_still_
     let zoom = ChartState { zoom: Some(Zoom::Window(start + 540 * 24, head)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &zoom, 800.0, 300.0);
     assert_eq!(d.layout.scale, Scale::Log, "a window whose every value is above zero is drawn on the log axis");
-    assert!(d.layout.log_refused.is_none());
     assert!(y_ticks(&d.layout).iter().all(|t| *t > 0.0), "{:?}", y_ticks(&d.layout));
 }
 

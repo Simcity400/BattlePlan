@@ -6,16 +6,16 @@ use super::*;
 use native_politics::feed::{self, column};
 use native_politics::feed_view::{FeedEntry, FeedIndex, NEWS_KIND, kind_of};
 
-struct Read<'a> {
-    reader: &'a Reader,
-    line: &'a Line,
-    generation: &'a Generation,
-    form: &'a LogForm,
-    hour: i32,
+pub(super) struct Read<'a> {
+    pub(super) reader: &'a Reader,
+    pub(super) line: &'a Line,
+    pub(super) generation: &'a Generation,
+    pub(super) form: &'a LogForm,
+    pub(super) hour: i32,
 }
 
 impl Read<'_> {
-    fn scan(&self, pieces: Vec<Piece>, mut visit: impl FnMut(usize, RunId, &recording::LogRow, &[Cell<'static>]) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    pub(super) fn scan(&self, pieces: Vec<Piece>, mut visit: impl FnMut(usize, RunId, &recording::LogRow, &[Cell<'static>]) -> Result<(), Refusal>) -> Result<(), Refusal> {
         if pieces.is_empty() {
             return Ok(());
         }
@@ -46,6 +46,30 @@ impl Read<'_> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn amended(&self, since: i32) -> Result<bool, Refusal> {
+        Ok(self.amended_rows(since + 1..=self.hour)?.is_none_or(|rows| !rows.is_empty()))
+    }
+
+    fn scan_entries_for_ask(&self, pieces: Vec<Piece>, ask: &Ask) -> Result<Vec<FeedEntry>, Refusal> {
+        if pieces.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ask.sift.is_plain() {
+            return self.scan_entries(pieces, ask.filter.as_ref());
+        }
+        let mut fresh = Vec::new();
+        self.scan(pieces, |source, _, row, cells| {
+            if !self.form.hidden(cells)? {
+                let o = self.form.occurrence(row, cells, self.hour, false)?;
+                if o.matches(ask.filter.as_ref()) && self.form.admits(&ask.sift, row, cells, self.hour, &o)? && let Some(entry) = FeedEntry::of(source, &o) {
+                    fresh.push(entry);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(fresh)
     }
 
     fn scan_entries(&self, pieces: Vec<Piece>, filter: Option<&dataset::log::Filter>) -> Result<Vec<FeedEntry>, Refusal> {
@@ -205,8 +229,12 @@ impl Read<'_> {
         };
         for (&(source, _, _), held) in wanted.iter().zip(&read) {
             let replacement = match held.row(0) {
-                Some((row, cells)) => feed_entry_fast(self.form, source, row, cells, ask.filter.as_ref())?,
-                None => None,
+                Some((row, cells)) if ask.sift.is_plain() => feed_entry_fast(self.form, source, row, cells, ask.filter.as_ref())?,
+                Some((row, cells)) if !self.form.hidden(cells)? => {
+                    let o = self.form.occurrence(row, cells, self.hour, false)?;
+                    if o.matches(ask.filter.as_ref()) && self.form.admits(&ask.sift, row, cells, self.hour, &o)? { FeedEntry::of(source, &o) } else { None }
+                }
+                _ => None,
             };
             match (entries.binary_search_by_key(&source, FeedEntry::source), replacement) {
                 (Ok(at), Some(entry)) => entries[at] = entry,
@@ -309,12 +337,12 @@ pub fn feed_page(
     generation: &Generation,
     form: &LogForm,
     hour: i32,
-    request: (&Ask, &[&str], Option<&str>),
+    request: (&Ask, &[&str]),
     prev: Option<&LogCursor>,
 ) -> Result<LogCursor, Refusal> {
     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     let gen_start = generation.load();
-    let (ask, enabled, feed_country) = request;
+    let (ask, enabled) = request;
     let read = Read { reader, line, generation, form, hour };
     let head = line.stretches.first().map_or(hour, |s| s.first);
     let (births, gaps) = {
@@ -329,8 +357,8 @@ pub fn feed_page(
     };
     let prof_after_births = prof_t0.map(|_| std::time::Instant::now());
     let mut page_reusable = false;
-    let same_country = prev.is_some_and(|c| c.feed_country.as_deref() == feed_country);
-    let prev_match = prev.filter(|c| c.page.ask.filter == ask.filter && c.feed.is_some());
+    let same_country = true;
+    let prev_match = prev.filter(|c| c.page.ask.filter == ask.filter && c.page.ask.sift == ask.sift && c.feed.is_some());
     let mut next_high: Option<(i32, Vec<(Stretch, Range<u64>)>, Arc<Vec<FeedEntry>>)> = prev_match.and_then(|c| c.feed_high.clone());
     let index = if let Some(cursor) = prev_match
         && let Some(prior) = cursor.feed.as_ref()
@@ -363,7 +391,7 @@ pub fn feed_page(
                         }
                         Arc::clone(prior)
                     } else {
-                        let fresh = read.scan_entries(added, ask.filter.as_ref())?;
+                        let fresh = read.scan_entries_for_ask(added, ask)?;
                         if fresh.is_empty() && amended.is_empty() {
                             if same_country {
                                 page_reusable = true;
@@ -394,7 +422,7 @@ pub fn feed_page(
                     }
                 }
                 _ => {
-                    let fresh = read.scan_entries(pieces(&births, 0, u64::MAX), ask.filter.as_ref())?;
+                    let fresh = read.scan_entries_for_ask(pieces(&births, 0, u64::MAX), ask)?;
                     Arc::new(FeedIndex::new(fresh, enabled))
                 }
             }
@@ -417,13 +445,13 @@ pub fn feed_page(
                     }
                 }
                 _ => {
-                    let fresh = read.scan_entries(pieces(&births, 0, u64::MAX), ask.filter.as_ref())?;
+                    let fresh = read.scan_entries_for_ask(pieces(&births, 0, u64::MAX), ask)?;
                     Arc::new(FeedIndex::new(fresh, enabled))
                 }
             }
         }
     } else {
-        let fresh = read.scan_entries(pieces(&births, 0, u64::MAX), ask.filter.as_ref())?;
+        let fresh = read.scan_entries_for_ask(pieces(&births, 0, u64::MAX), ask)?;
         Arc::new(FeedIndex::new(fresh, enabled))
     };
     if next_high.as_ref().is_none_or(|(hi_hour, ..)| hour >= *hi_hour) {
@@ -435,11 +463,7 @@ pub fn feed_page(
     let rows = if page_reusable && let Some(cursor) = prev_match && cursor.page.ask == *ask {
         cursor.page.rows.clone()
     } else {
-        let is_recipient = |event_hour: i32, slot: u64| -> bool {
-            let Some(tag) = feed_country else { return false };
-            let Ok(slot) = u32::try_from(slot) else { return false };
-            form.facts.tenures.holds(slot, tag, event_hour).unwrap_or(true)
-        };
+        let is_recipient = |_event_hour: i32, _slot: u64| -> bool { true };
         let mut wanted: BTreeMap<usize, (u64, bool)> = BTreeMap::new();
         for (position, source, full) in index.page_plan(ask.offset, ask.limit, is_recipient) {
             wanted
@@ -585,6 +609,6 @@ pub fn feed_page(
         tally: None,
         feed: Some(index),
         feed_high: next_high,
-        feed_country: feed_country.map(Arc::from),
+        sifted: None,
     })
 }

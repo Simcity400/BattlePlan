@@ -35,6 +35,7 @@ pub fn presented(
         hovered: None,
         target: None,
         boxes: Vec::new(),
+        read_flags: layout.read_flags,
     };
     for region in &placed.regions {
         let Some(element) = viewer_counter_kit::gui_windows::find_path(window, &region.path) else {
@@ -213,6 +214,7 @@ mod tests {
             hovered: None,
             target: None,
             boxes: Vec::new(),
+            read_flags: layout.read_flags,
         };
         let hit =
             viewer_counter_kit::gui_windows::native_hit_rectangle(container, &placed, [0; 2], &fixture, &mut notes)

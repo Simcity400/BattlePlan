@@ -64,11 +64,12 @@ impl StatisticChannels {
         Self { names, shown: Shown::new(vec![Column::new(CHANNEL_NAME.key, CHANNEL_NAME.label)]), stale: true }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 }
 

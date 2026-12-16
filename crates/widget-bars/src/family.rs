@@ -21,6 +21,10 @@ impl Family for Bars {
     type Target = BarTarget;
     type Hover = Option<BarTarget>;
 
+    fn expanded(state: &mut BarsState, on: bool) -> bool {
+        std::mem::replace(&mut state.expanded, on) != on
+    }
+
     fn retime(_: &BarsModel, _: &BarsLayout, hour: i32) -> Option<crate::model::BarsDelta> {
         Some(crate::model::BarsDelta { hour: Some(hour), ..crate::model::BarsDelta::default() })
     }
@@ -48,7 +52,7 @@ impl Family for Bars {
         for e in events {
             match e {
                 ListEvent::Activate(BarTarget::Head(head)) => {
-                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open }, head);
+                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open, expanded: state.expanded }, head);
                 }
                 ListEvent::Activate(BarTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
                 ListEvent::Activate(BarTarget::Legend(id)) => {
@@ -71,7 +75,7 @@ impl Family for Bars {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (BarsState { list, sort, legend_open }, intents)
+        (BarsState { list, sort, legend_open, expanded: state.expanded }, intents)
     }
 
     fn natural(_: &BarsModel, layout: &BarsLayout, _: &BarsState) -> Option<widget_core::natural::Natural> {
@@ -88,14 +92,6 @@ impl Family for Bars {
 
     fn drawn_view(_: &BarsModel, layout: &BarsLayout) -> Option<widget_core::frame::ViewDrawn> {
         layout.grown.map(|n| widget_core::frame::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
-    }
-
-    fn part_not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
-        layout::part_not_recorded(model)
-    }
-
-    fn not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
-        layout::not_recorded(model)
     }
 
     fn stops(_: &BarsModel, layout: &BarsLayout) -> Vec<(BarTarget, Rect)> {
@@ -137,7 +133,7 @@ impl Family for Bars {
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
-        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open }
+        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open, expanded: state.expanded }
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -152,7 +148,6 @@ impl Family for Bars {
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
         let list = spec.caption.as_ref().filter(|_| layout.caption.is_some()).map(|c| Drawn { subject: Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
-        let info = layout.info.as_ref().map(|_| Drawn { subject: Arc::from(""), fact: "information".into(), shown: widget_core::Shown::Exact });
         layout
             .visible
             .iter()
@@ -164,7 +159,6 @@ impl Family for Bars {
                 })
             })
             .chain(list)
-            .chain(info)
             .collect()
     }
 }
@@ -223,7 +217,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         let spec = &model.spec.0;
         let (rect, _) = l.caption.zip(l.caption_text.as_ref().filter(|c| c.cut))?;
         let title = spec.caption.as_ref().map(|c| name_of(c).drawn).unwrap_or_default();
-        return Some(Tooltip::new(title, Some(model.hour), Vec::new(), rect).note(spec.caption_right.as_deref().map(str::to_owned)));
+        return Some(Tooltip::new(title, Some(model.hour), Vec::new(), rect).sub(spec.caption_right.as_deref().map(str::to_owned)));
     }
     let t = &model.rows;
     let c = &l.cols;
@@ -283,7 +277,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         && !rows.iter().any(|r| r.strong)
         && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
     {
-        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).strong());
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded).strong());
     }
     rows.extend(facts::fact_rows(t, i));
     let name = match (&facts.shape, target) {
@@ -295,28 +289,39 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     {
         rows.insert(0, facts::status_row(&t.columns()[k].label, status));
     }
-    if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    if let Some(TextValue::Pending(_)) = name {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending));
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
-    let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
     let flag = |art| cell(t, i, art).art().filter(|a| a.is_flag());
     let (main, pair) = match target {
         BarTarget::Opponent(..) => (flag(c.opp_art), None),
         _ if model.spec.0.form == crate::model::Form::Race => (flag(c.art), flag(c.opp_art)),
         _ => (flag(c.art), None),
     };
-    let seen = placed.map_or_else(|| widget_core::tooltip::Seen::of(None::<&str>), |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).note(note).beyond(&seen))
+    let seen = placed.map_or_else(widget_core::tooltip::Seen::new, |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).beyond(&seen))
 }
 
 fn seen(p: &layout::Placed, title: &str, rank: Option<i64>, readout: Option<String>) -> widget_core::tooltip::Seen {
+    use crate::facts::{READOUT, RANK, fact};
     let shows = |field: layout::Field| p.marks.iter().any(|m| matches!(m, Mark::Shown { field: f, shown: widget_core::Shown::Exact } if *f == field));
     let whole = !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.truncated));
-    let rank = rank.filter(|_| shows(layout::Field::Rank)).map(|n| [n.to_string(), format!("={n}")]);
-    let name = (whole && shows(layout::Field::Name)).then(|| title.to_owned());
     let shares = p.marks.iter().any(|m| matches!(m, Mark::Shown { field: layout::Field::Share(_), .. }));
-    let printed = p.spoken.printed.split(", ").map(str::to_owned).filter(|said| whole && !shares && !said.is_empty()).chain(p.said.iter().cloned());
-    let readout = readout.filter(|_| whole && shows(layout::Field::Readout));
-    widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()).chain(readout))
+    let mut seen = widget_core::tooltip::Seen::new();
+    if whole && !shares {
+        seen.extend(&p.printed);
+    }
+    seen.extend(&p.said);
+    if whole && shows(layout::Field::Name) {
+        seen.shows(widget_core::tooltip::Of::name(), title);
+    }
+    if let Some(n) = rank.filter(|_| shows(layout::Field::Rank)) {
+        seen.shows(fact(RANK), n.to_string());
+        seen.shows(fact(RANK), format!("={n}"));
+    }
+    if let Some(readout) = readout.filter(|_| whole && shows(layout::Field::Readout)) {
+        seen.shows(fact(READOUT), readout);
+    }
+    seen
 }

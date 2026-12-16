@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+pub const FACT_FIGURE: &str = "figure";
+pub const FACT_AMOUNT: &str = "amount";
+
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, Row, RowKey, Table};
 use widget_core::paint::{Pattern, Swatch};
@@ -358,13 +361,13 @@ impl NodeFacts<'_> {
             }
             None => {
                 let verb = if self.side == Side::Left { &s.verbs.0 } else { &s.verbs.1 };
-                rows.push(tip(&with(verb), self.figure().text()));
+                rows.push(tip(&with(verb), self.figure().text()).about(widget_core::tooltip::Of::field(FACT_FIGURE)));
             }
         }
         let label = self.why.and_then(TextValue::text).map_or(UNACCOUNTED, |t| t.as_str());
         match &self.unaccounted {
             Unaccounted::Some(v) => rows.push(tip(label, &widget_core::fact::printed_to_magnitude(v, self.flows.format()))),
-            Unaccounted::Withheld(r) => rows.push(TipRow::new(label, TipValue::NotApplicable(r.clone()))),
+            Unaccounted::Withheld(_) => rows.push(TipRow::new(label, TipValue::NotApplicable)),
             Unaccounted::None => {}
         }
         rows.push(TipRow::new(PARTNERS, TipValue::Text(self.partners.to_string())));
@@ -391,7 +394,7 @@ impl EdgeFacts<'_> {
     }
 
     pub fn tip_rows(&self, unit: Option<&str>, striped: &[RowKey]) -> Vec<TipRow> {
-        let mut rows = vec![tip(self.amount.label, self.amount.text()).unit(unit)];
+        let mut rows = vec![tip(self.amount.label, self.amount.text()).unit(unit).about(widget_core::tooltip::Of::field(FACT_AMOUNT))];
         for p in self.carried() {
             let label = text_of(p.label, "Part");
             let mut row = tip(&label.drawn, p.amount.text());
@@ -403,8 +406,8 @@ impl EdgeFacts<'_> {
             }
             rows.push(row);
         }
-        if let Some(r) = &self.split {
-            rows.push(TipRow::new("Parts", TipValue::NotApplicable(r.clone())));
+        if self.split.is_some() {
+            rows.push(TipRow::new("Parts", TipValue::NotApplicable));
         }
         rows
     }
@@ -412,7 +415,7 @@ impl EdgeFacts<'_> {
 
 pub fn ends_named(m: &FlowModel, cols: &Cols, e: &EdgeFacts<'_>) -> (Formatted, Formatted) {
     let name = |k: &RowKey| m.nodes.position(k).and_then(|i| m.nodes.cell(i, cols.name).text()).map(name_of);
-    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned(), reason: None, at_least: false };
+    let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned() };
     (name(e.from).unwrap_or_else(|| fallback(e.from)), name(e.to).unwrap_or_else(|| fallback(e.to)))
 }
 

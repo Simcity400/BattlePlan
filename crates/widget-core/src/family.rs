@@ -126,16 +126,6 @@ pub trait Family {
         crate::frame::Foot::default()
     }
 
-    fn part_not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
-        let _ = model;
-        None
-    }
-
-    fn not_recorded(model: &Self::Model) -> Option<std::sync::Arc<str>> {
-        let _ = model;
-        None
-    }
-
     fn in_view(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<crate::frame::Foot> {
         let _ = (model, state, layout);
         None
@@ -149,6 +139,10 @@ pub trait Family {
     fn empty(model: &Self::Model, layout: &Self::Layout) -> bool {
         let _ = (model, layout);
         false
+    }
+
+    fn says_nothing(model: &Self::Model, layout: &Self::Layout) -> bool {
+        Self::empty(model, layout)
     }
 
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {

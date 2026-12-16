@@ -1,5 +1,5 @@
 use app_details::details::naval_battle::{BATTLE_NOT_AVAILABLE, DetailsLaid, READING_SINKING, SINKING_HEADING, SinkingState, TRY_AGAIN};
-use app_details::missing::DASH;
+use app_details::missing::BLANK_VALUE;
 use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole, TypeStyle};
 
@@ -151,13 +151,13 @@ pub fn lay(
         let country_of = |slot: Option<u32>| -> (String, bool) {
             match slot {
                 Some(s) => (resolve_country(s).unwrap_or_else(|| format!("Slot {s}")), false),
-                None => (DASH.to_owned(), true),
+                None => (BLANK_VALUE.to_owned(), true),
             }
         };
         let text_of = |val: &Option<String>| -> (String, bool) {
             match val {
                 Some(v) => (v.clone(), false),
-                None => (DASH.to_owned(), true),
+                None => (BLANK_VALUE.to_owned(), true),
             }
         };
         let (ship_v, ship_miss) = text_of(&summary.ship);

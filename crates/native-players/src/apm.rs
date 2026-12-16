@@ -211,8 +211,7 @@ fn covers(minutes: Minutes) -> bool {
 }
 
 pub fn unattributed(count: u64) -> String {
-    let orders = if count == 1 { "order" } else { "orders" };
-    format!("{count} unconfirmed player {orders} excluded.")
+    format!("{count} unconfirmed player {} excluded.", widget_data::format::plural(count, "order", "orders"))
 }
 
 fn rate(orders: u64, unclear: u64, minutes: Minutes) -> Reading {
@@ -541,7 +540,7 @@ impl ApmFold {
     fn withhold(&mut self, why: &str, dark: Dark) {
         self.started = false;
         self.restart();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.withheld = true;
         self.series.dark(dark);
     }

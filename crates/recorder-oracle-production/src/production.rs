@@ -9,7 +9,7 @@ use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{Hour, rows::CountryRow, rows::ProductionLineRow, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, TokenNames, complete, country_tag, daily_read, invalid, required_country_tag};
+use super::{Report, TokenNames, complete, country_tag, daily_read, invalid, required_country_tag, FixedToken, is_fixed, fixed_id};
 
 type ManpowerEntries = BTreeMap<(u64, u8), Vec<(u32, u32, i32)>>;
 
@@ -42,6 +42,9 @@ pub fn compare(
     complete &= report.attempt("AvailableEquipmentVariants", |report| {
         compare_available_variants(frame, &saved.production, links, report)
     });
+    complete &= report.attempt("CountryEquipmentModules", |report| {
+        compare_equipment_modules(frame, &saved.production, links, tokens, report)
+    });
     complete &= report.attempt("Stockpiles", |report| {
         compare_stockpiles(frame, saved, links, report)
     });
@@ -54,6 +57,11 @@ pub fn compare(
     complete &= report.attempt("DesignCountryTemplates", |report| {
         compare_design_templates(frame, &saved.production, links, tokens, report)
     });
+    if report.refresh_is_current(TableId::VariantDefinitions, frame.hour) {
+        complete &= report.attempt("DesignCountryModifiers module factors", |report| {
+            compare_module_cost_factors(frame, tokens, report)
+        });
+    }
     complete &= report.attempt("ArmyUpgrades", |report| {
         compare_army_upgrades(frame, &saved.production, links, report)
     });
@@ -84,6 +92,67 @@ pub fn compare(
     } else {
         Err(invalid("one or more production comparisons failed"))
     }
+}
+
+fn compare_module_cost_factors(
+    frame: &DecodedFrame,
+    tokens: &TokenNames<'_>,
+    report: &mut Report,
+) -> io::Result<()> {
+    use replay_data::rows::DesignCountryModifierRow;
+    let modifiers = complete::<tables::DesignCountryModifiers>(frame)?;
+    let indices = complete::<tables::ModifierDefinitions>(frame)?
+        .iter()
+        .filter_map(|row| tokens.get(&row.token).map(|&name| (name, row.index)))
+        .collect::<BTreeMap<&[u8], u32>>();
+    let creators = complete::<tables::VariantDefinitions>(frame)?
+        .iter()
+        .map(|row| (row.id, row.creator_link))
+        .collect::<BTreeMap<u64, u32>>();
+    let row = |country: u32, key: u32| {
+        modifiers
+            .binary_search_by_key(&(country, key), |row| (row.country, row.modifier))
+            .ok()
+            .map(|at| &modifiers[at])
+    };
+    let mut compared = 0;
+    for module in complete::<tables::VariantModules>(frame)? {
+        let (Some(&country), Some(&name)) = (
+            creators.get(&module.variant),
+            tokens.get(&module.definition_token),
+        ) else {
+            continue;
+        };
+        let label = format!(
+            "variant {} module {}.design_cost_factor",
+            module.variant,
+            String::from_utf8_lossy(name)
+        );
+        let factor = [b"module_".as_slice(), name, b"_design_cost_factor".as_slice()].concat();
+        let Some(&key) = indices.get(factor.as_slice()) else {
+            report.difference(label, "no registered modifier", "the module's design cost factor");
+            continue;
+        };
+        compared += 1;
+        match row(country, key) {
+            Some(found) if found.failure != 0 => {
+                report.difference(label, "unreadable", "the creator's readable factor");
+            }
+            Some(_) => {}
+            None if row(country, DesignCountryModifierRow::BRIGADE_HEIGHT).is_some() => {}
+            None => report.difference(
+                label,
+                "absent",
+                "the creator's factor, recorded or zero beside its census row",
+            ),
+        }
+    }
+    report.compared("DesignCountryModifiers module design cost factors", compared);
+    report.limitation(
+        "the save holds no country modifiers, so each saved design's module is checked for its creator's readable design cost factor, written or zero beside the creator's census row, not for its value",
+        "DesignCountryModifiers",
+    );
+    Ok(())
 }
 
 fn compare_design_templates(
@@ -507,6 +576,84 @@ fn compare_available_variants(
     report.limitation(
         "the best-variant candidate list has no serializer and is rebuilt from the rosters on load, so its rows decode but are not certified against a save",
         format!("AvailableEquipmentVariants best-variant candidates: {candidates} decoded rows"),
+    );
+    Ok(())
+}
+
+fn compare_equipment_modules(
+    frame: &DecodedFrame,
+    saved: &production::Pack,
+    links: &BTreeMap<u32, &CountryRow>,
+    tokens: &TokenNames<'_>,
+    report: &mut Report,
+) -> io::Result<()> {
+    let countries = saved
+        .countries
+        .as_ref()
+        .ok_or_else(|| invalid("save lacks production country roster"))?;
+    let mut recorded = BTreeMap::new();
+    for row in complete::<tables::CountryEquipmentModules>(frame)? {
+        if recorded
+            .insert(required_country_tag(row.country, links)?.to_vec(), row)
+            .is_some()
+        {
+            return Err(invalid("two equipment module rows resolve to one country"));
+        }
+    }
+    let spell = |token: &u32| {
+        tokens
+            .get(token)
+            .copied()
+            .map(content_reader_parser::parser::c_string)
+            .ok_or_else(|| invalid(format!("equipment module token {token} has no spelling")))
+    };
+    let mut compared = 0;
+    for (tag, country) in report.canonical_countries(countries) {
+        let name = String::from_utf8_lossy(tag);
+        let production = country
+            .production
+            .as_ref()
+            .ok_or_else(|| invalid(format!("{name} lacks serialized production")))?;
+        let Some(row) = recorded.remove(tag) else {
+            report.difference(format!("{name} unlocked equipment modules"), "absent", "present");
+            continue;
+        };
+        let unlocked = row.unlocked.iter().map(spell).collect::<io::Result<BTreeSet<_>>>()?;
+        if unlocked.len() != row.unlocked.len() {
+            return Err(invalid(format!("{name} unlocked equipment modules repeat a module")));
+        }
+        for newest in &row.newest {
+            let newest = spell(newest)?;
+            if !unlocked.contains(newest) {
+                report.difference(
+                    format!("{name} newest module {}", String::from_utf8_lossy(newest)),
+                    "not unlocked",
+                    "unlocked",
+                );
+            }
+        }
+        for module in &production.project_modules {
+            compared += 1;
+            if !unlocked.contains(module.as_slice()) {
+                report.difference(
+                    format!("{name}.enable_equipment_modules {}", String::from_utf8_lossy(module)),
+                    "locked",
+                    "unlocked by a project",
+                );
+            }
+        }
+    }
+    for tag in recorded.keys() {
+        report.difference(
+            format!("{} unlocked equipment modules", String::from_utf8_lossy(tag)),
+            "recorded",
+            "country absent from the saved production roster",
+        );
+    }
+    report.compared("CountryEquipmentModules", compared);
+    report.limitation(
+        "the save keeps only project-granted modules; the game rebuilds the rest on load from researched technologies and owned designs, so only project grants are certified against a save",
+        "CountryEquipmentModules unlocked and newest-in-chain modules beyond the saved enable_equipment_modules",
     );
     Ok(())
 }
@@ -1394,7 +1541,7 @@ fn compare_token(
     writer: TokenWriter,
     report: &mut Report,
 ) -> io::Result<()> {
-    if id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN && matches!(writer, TokenWriter::Token) {
+    if matches!(writer, TokenWriter::Token) && is_fixed(tokens, id, FixedToken::Fixed15Formatter).map_err(invalid)? {
         return Err(invalid(format!(
             "{label} uses reserved token 0x167; the token writer formats fixed15 rather than its lexical name"
         )));

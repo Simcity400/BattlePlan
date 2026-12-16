@@ -67,7 +67,7 @@ impl Captured {
     pub unsafe fn drain(&mut self, hour: i32, partial: bool) {
         self.prepared = None;
         // SAFETY: Caller holds hourly observer-boundary ownership for event-feed preparation.
-        match unsafe { collector_observers::event_feed_observer::prepare_growing(hour, partial) } {
+        match unsafe { collector_observers::event_feed_observer::prepare_growing(hour) } {
             Ok(()) => self.prepared = Some((hour, partial)),
             // SAFETY: Caller holds hourly observer-boundary ownership on drain failure.
             Err(reason) => unsafe { self.fail(hour, reason) },

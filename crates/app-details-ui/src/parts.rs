@@ -121,11 +121,3 @@ impl Align {
         }
     }
 }
-
-pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {
-    use scene_marks::{Color, RectStyle};
-    use scene_style::ColourRole;
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    b.rect(key.child("ground"), rect, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(radius));
-    b.rect(key, rect, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(radius).stroke(stroke, ink(ColourRole::HairlineStrong)));
-}

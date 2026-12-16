@@ -56,7 +56,7 @@ pub const DECLS: &[Decl] = &[
     decl("intelligence.raids", Shape::Total, Carry::None, &[]),
     decl("intelligence.decryption", Shape::Points, Carry::None, &[]),
     decl("intelligence.agency-upgrades", Shape::Points, Carry::None, &[]),
-    decl("air.aces", Shape::Points, Carry::Local, &["country", "aircraft", "killer"]),
+    decl("air.aces", Shape::Points, Carry::None, &["country", "aircraft", "killer"]),
     decl("air.bombing", Shape::Total, Carry::None, &[]),
     decl("naval.losses", Shape::Points, Carry::None, &[]),
     decl("air.losses", Shape::Points, Carry::None, &[]),
@@ -97,7 +97,7 @@ pub const DECLS: &[Decl] = &[
     decl("naval.battle-details", Shape::Log, Carry::Concatenate, &["place"]),
     decl("naval.sinkings-log", Shape::Log, Carry::None, &["ship", "class", "sea_zone", "cause"]),
     decl("politics.feed", Shape::Log, Carry::Concatenate, &["date", "event"]),
-    decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token"]),
+    decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token", "price"]),
     decl("politics.event-choices", Shape::Log, Carry::None, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::None, &["building", "place"]),
     decl("production.spending", Shape::Points, Carry::None, SPENDING_DISPLAY),
@@ -145,6 +145,7 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("production.stockpile", Shape::Series, Carry::Local, &[]),
     decl("world.weather", Shape::Series, Carry::Local, &[]),
     decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
+    decl("world.weather-temperature", Shape::Series, Carry::Local, &[]),
 ];
 
 pub fn decl_of(name: &str) -> Option<&'static Decl> {

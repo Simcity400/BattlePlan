@@ -25,7 +25,7 @@ pub const MEASURES: &[(&str, &str)] = &[
     ("equipment", "Equipment Value"),
 ];
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: crate::MEASURE, kind: OptionKind::Choice { choices: MEASURES, default: "manpower" } };
-pub const WITH_PARTS: &[&str] = &["battalions", "support", "equipment"];
+pub const WITH_PARTS: &[&str] = &["manpower", "divisions", "battalions", "support", "strength", "equipment"];
 pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
 const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
@@ -39,20 +39,10 @@ pub const READ: Read = Read {
 const READS: &[Read] = &[READ];
 const TABLE_READS: &[Read] = &[READ, crate::series::LABELS];
 
-pub fn has_parts(options: &Options) -> bool {
-    WITH_PARTS.contains(&options.choice(MEASURE.name))
-}
-
 pub const NO_BREAKDOWN: &str = "No Breakdown";
 
-pub const SHOW_BATTALIONS: &str = "Show Line Battalions";
-
-pub fn broken_down() -> widget_data::body::Pick {
-    widget_data::body::Pick::new(MEASURE.name, WITH_PARTS[0], SHOW_BATTALIONS)
-}
-
-pub fn no_breakdown(measure: &str) -> String {
-    format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
+pub fn has_parts(options: &Options) -> bool {
+    WITH_PARTS.contains(&options.choice(MEASURE.name))
 }
 
 pub struct Measured {
@@ -88,8 +78,7 @@ fn race(o: &Options) -> Bind {
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
-    let nothing = (!has_parts(o)).then(|| widget_data::body::Empty::because(NO_BREAKDOWN, &no_breakdown(measured.label)).offering(Some(broken_down())));
-    Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
+    Bind { summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
 pub static RACE: View = View {
@@ -128,10 +117,8 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
         absent: "The recording holds no army totals for this country at this hour.",
         missing,
         empty: "No Armies",
-    hints: &[],
     noun: None,
         words: &[],
-        why: None,
     }
 }
 

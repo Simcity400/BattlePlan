@@ -13,6 +13,7 @@ mod ids;
 mod interest;
 mod lanes;
 mod line;
+pub mod links;
 mod lives;
 mod logs;
 mod plane;
@@ -102,6 +103,37 @@ pub struct Join {
     pub parent: RunId,
     pub child: RunId,
     pub carried: bool,
+    pub rereads: bool,
+}
+
+impl Line {
+    pub fn readings_from(&self, index: usize) -> Hour {
+        let stretch = self.stretches[index];
+        self.joins.iter().find(|join| join.rereads && join.child == stretch.run && join.first_of_child() == stretch.first).map_or(stretch.first, |join| join.hour)
+    }
+
+    pub fn shown_from(&self, index: usize) -> Hour {
+        let stretch = self.stretches[index];
+        if stretch.first > stretch.last && index + 1 == self.stretches.len() { self.readings_from(index) } else { stretch.first }
+    }
+
+    pub fn read_within(&self, index: usize, low: Hour, high: Hour) -> Option<(Hour, Hour)> {
+        let stretch = self.stretches[index];
+        let shown = self.shown_from(index);
+        let first = if low <= shown { self.readings_from(index) } else { low };
+        let last = stretch.last.min(high);
+        (shown <= high && first <= last).then_some((first, last))
+    }
+}
+
+impl Join {
+    pub fn last_of_parent(&self) -> Hour {
+        if self.rereads { self.hour } else { self.hour.saturating_sub(1) }
+    }
+
+    pub fn first_of_child(&self) -> Hour {
+        if self.rereads { self.hour.saturating_add(1) } else { self.hour }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

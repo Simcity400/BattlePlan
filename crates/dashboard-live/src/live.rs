@@ -357,9 +357,8 @@ impl Live {
                     }
                     Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
                         let mut log_key = ask.scope.log.clone();
-                        if let Some(log) = log_key.as_mut().filter(|log| log.feed_kinds.is_some()) {
+                        if let Some(log) = log_key.as_mut().filter(|log| log.feed_kinds.is_some() || !log.sift.is_plain()) {
                             log.offset = 0;
-                            log.feed_country = None;
                         }
                         let cacheable = log_key.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {

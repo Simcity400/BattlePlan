@@ -258,7 +258,7 @@ impl Decorated {
                 let why = if status.complete() {
                     "The division's status was not read at this hour".to_owned()
                 } else {
-                    status.refused("The division's status is")
+                    (status.refused("The division's status is")).to_string()
                 };
                 division_name::text_or_partial(Err(why), || template_name.text().map(|t| t.as_str().to_owned()))
             }
@@ -272,7 +272,7 @@ impl Decorated {
         let experience_raw = match status_slot {
             Some(slot) => status.number(self.status[3], slot).ok_or_else(|| EXPERIENCE_MISSING.to_owned()),
             None if status.complete() => Err(EXPERIENCE_MISSING.to_owned()),
-            None => Err(status.refused("The division's experience is")),
+            None => (Err(status.refused("The division's experience is"))).map_err(String::from),
         };
         let manpower_read = match land_inputs.find(u128::from(division)).filter(|&slot| land_inputs.witnessed(slot)) {
             Some(slot) => match land_inputs.opaque::<Vec<DivisionManpowerContributor>>(self.manpower, slot) {
@@ -281,7 +281,7 @@ impl Decorated {
                 None => Err(MANPOWER_MISSING.to_owned()),
             },
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
-            None => Err(land_inputs.refused("The division's manpower is")),
+            None => (Err(land_inputs.refused("The division's manpower is"))).map_err(String::from),
         };
         let (experience, _, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
         let [_, _, flag, tag] = country.cells.clone();
@@ -359,14 +359,15 @@ impl Decorated {
         Population { refused: (unplaced > 0).then(|| reason(UNPLACED)), unplaced, breakdown: None }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.child_counts.clear();
         self.unplaced.clear();
         self.templates.clear();
         self.by_template.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -442,7 +443,7 @@ impl Fold for Decorated {
                 dirty.extend(self.by_template.get(&(key as u64)).into_iter().flatten().copied());
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| {
+        let why = holding.refused().cloned().or_else(|| {
             [(divisions, TableId::Divisions), (history, TableId::DivisionHistory)]
                 .into_iter()
                 .find(|(table, _)| !table.complete())

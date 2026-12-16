@@ -2,7 +2,7 @@ mod atlas;
 mod fonts;
 
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, ThemeFace, bundled_fonts, tabular_primary_font, theme_faces};
+pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, SystemFace, ThemeFace, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
@@ -671,7 +671,7 @@ impl Inner {
             if let Some(script) = segment.script.and_then(shaper_script) {
                 buffer.set_script(script);
             }
-            let font = f.font();
+            let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
             shaper.shape(buffer, ShapeOptions::new().features(features))
         });
@@ -1008,7 +1008,7 @@ impl Inner {
         let key = (face, weight.round() as u16);
         let fonts = &self.fonts;
         self.instances.entry(key).or_insert_with(|| {
-            ShaperInstance::from_variations(&fonts.faces[usize::from(face)].font(), [Variation { tag: Tag::new(b"wght"), value: weight }])
+            ShaperInstance::from_variations(&fonts.faces[usize::from(face)].shaping_font(), [Variation { tag: Tag::new(b"wght"), value: weight }])
         });
         Some(key)
     }
@@ -1029,7 +1029,7 @@ impl Inner {
         let out = {
             let instance = instance_key.and_then(|k| self.instances.get(&k));
             let f = &self.fonts.faces[usize::from(face)];
-            let font = f.font();
+            let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
             shaper.shape(buffer, ShapeOptions::new().features(features))
         };

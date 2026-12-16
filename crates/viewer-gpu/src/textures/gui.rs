@@ -465,7 +465,13 @@ fn upload_gui_items<T: GuiUploadItem>(
     for (shape, indices) in groups {
         for indices in indices.chunks(device.limits().max_texture_array_layers as usize) {
             if let Some(groups) = deferred.as_deref_mut() {
-                groups.push(GuiGroup { shape, indices: indices.to_vec(), loaded: OnceLock::new() });
+                let layers = (0..indices.len()).map(|_| OnceLock::new()).collect();
+                groups.push(GuiGroup {
+                    shape,
+                    indices: indices.to_vec(),
+                    array: OnceLock::new(),
+                    layers,
+                });
                 continue;
             }
             let mut set_page = |index: usize, texture| output[index] = Some(texture);
@@ -647,7 +653,8 @@ enum GuiPage {
 struct GuiGroup {
     shape: Shape,
     indices: Vec<usize>,
-    loaded: OnceLock<Option<Vec<GuiTexture>>>,
+    array: OnceLock<Result<Option<(wgpu::Texture, wgpu::TextureView)>, ()>>,
+    layers: Vec<OnceLock<Option<GuiTexture>>>,
 }
 
 pub struct DeferredGui {
@@ -702,43 +709,188 @@ impl DeferredGui {
             GuiPage::Ready(texture) => return Some(texture),
             GuiPage::Packed { group, layer } => (&self.groups[*group], *layer),
         };
-        group.loaded.get_or_init(|| {
-            let mut warnings = Vec::new();
-            let mut textures = Vec::with_capacity(group.indices.len());
-            let mut load = || {
-                let mut push = |_, texture| textures.push(texture);
-                upload_group(&self.device, &self.queue, &self.images, &mut push, group.shape, &group.indices, &self.unpack, Some(&mut warnings))
-            };
-            let loaded = if self.strict { content_reader_layers::content::strict(load) } else { load() };
-            self.warnings.lock().unwrap_or_else(|error| error.into_inner()).extend(warnings);
-            loaded.map_err(|error| self.failure.get_or_init(|| error.to_string())).ok()?;
-            Some(textures)
-        }).as_ref()?.get(layer)
+        group.layers[layer]
+            .get_or_init(|| {
+                let array = group.array.get_or_init(|| {
+                    let shape = group.shape;
+                    let made = shader_pipeline::gpu::scoped(&self.device, || {
+                        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("GUI source images"),
+                            size: wgpu::Extent3d {
+                                width: shape.width,
+                                height: shape.height,
+                                depth_or_array_layers: group.indices.len() as u32,
+                            },
+                            mip_level_count: shape.levels,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: if shape.unpack {
+                                shape.format.remove_srgb_suffix()
+                            } else {
+                                shape.format
+                            },
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::COPY_DST
+                                | if shape.unpack {
+                                    wgpu::TextureUsages::STORAGE_BINDING
+                                } else {
+                                    wgpu::TextureUsages::empty()
+                                },
+                            view_formats: if shape.unpack {
+                                &[wgpu::TextureFormat::Rgba8UnormSrgb]
+                            } else {
+                                &[]
+                            },
+                        });
+                        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                            format: Some(shape.format),
+                            dimension: Some(wgpu::TextureViewDimension::D2Array),
+                            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                            ..Default::default()
+                        });
+                        (texture, view)
+                    });
+                    match made {
+                        Ok(made) => Ok(Some(made)),
+                        Err(reason) if group.indices.len() > 1 => {
+                            eprintln!(
+                                "GUI source allocation {}x{} {:?}, {} layers: {reason}; falling back to standalone textures",
+                                shape.width,
+                                shape.height,
+                                shape.format,
+                                group.indices.len()
+                            );
+                            Ok(None)
+                        }
+                        Err(reason) => {
+                            let _ = self.failure.get_or_init(|| {
+                                format!("map icon {}: {reason}", group.indices[0])
+                            });
+                            Err(())
+                        }
+                    }
+                });
+                let array = array.as_ref().ok()?.as_ref();
+                let mut warnings = Vec::new();
+                let mut load = || -> io::Result<GuiTexture> {
+                    let expected = self.images[index].meta();
+                    match self.images[index].decode_item(true)? {
+                        DecodedItem::Ready {
+                            texture: decoded,
+                            warnings: item_warnings,
+                        } => {
+                            warnings.extend(item_warnings);
+                            let actual = GuiMeta::of(&decoded);
+                            if actual != expected {
+                                warnings.push(format!(
+                                    "{} changed shape on reload ({}x{} {} faces {} mips {:?} -> {}x{} {} faces {} mips {:?})",
+                                    self.images[index].label(index),
+                                    expected.width,
+                                    expected.height,
+                                    expected.faces,
+                                    expected.levels,
+                                    expected.format,
+                                    actual.width,
+                                    actual.height,
+                                    actual.faces,
+                                    actual.levels,
+                                    actual.format
+                                ));
+                                return transparent_placeholder(
+                                    &self.device,
+                                    &self.queue,
+                                    &format!("map icon {index}"),
+                                    &self.unpack,
+                                );
+                            }
+                            let target = array.map(|(texture, _)| (texture, layer as u32));
+                            let bound = upload_unpacking(
+                                &self.device,
+                                &self.queue,
+                                &format!("map icon {index}"),
+                                &decoded,
+                                ColorSpace::Linear,
+                                Some(&self.unpack),
+                                target,
+                            )?;
+                            Ok(GuiTexture {
+                                bound,
+                                array: array.map(|(_, view)| (view.clone(), layer as u32)),
+                            })
+                        }
+                        DecodedItem::Missing(reason) => {
+                            warnings.push(format!("map icon {index} ({reason})"));
+                            transparent_placeholder(
+                                &self.device,
+                                &self.queue,
+                                &format!("map icon {index}"),
+                                &self.unpack,
+                            )
+                        }
+                    }
+                };
+                let loaded = if self.strict {
+                    content_reader_layers::content::strict(load)
+                } else {
+                    load()
+                };
+                if !warnings.is_empty() {
+                    self.warnings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .extend(warnings);
+                }
+                loaded
+                    .map_err(|error| self.failure.get_or_init(|| error.to_string()))
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    pub fn has_pending_page(&self, index: usize) -> bool {
+        matches!(
+            self.pages.get(index).and_then(Option::as_ref),
+            Some(GuiPage::Packed { group, layer }) if self.groups[*group].layers[*layer].get().is_none()
+        )
+    }
+
+    pub fn cold_page_representatives(&self, indices: &[usize]) -> Vec<usize> {
+        let mut cold: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&index| self.has_pending_page(index))
+            .collect();
+        cold.sort_unstable();
+        cold.dedup();
+        cold
+    }
+
+    pub fn all_cold_representatives(&self) -> Vec<usize> {
+        let mut cold: Vec<(u64, usize)> = self
+            .groups
+            .iter()
+            .flat_map(|group| {
+                let area = u64::from(group.shape.width) * u64::from(group.shape.height);
+                group
+                    .indices
+                    .iter()
+                    .zip(&group.layers)
+                    .filter(|(_, loaded)| loaded.get().is_none())
+                    .map(move |(&index, _)| (area, index))
+            })
+            .collect();
+        cold.sort_unstable_by_key(|&(area, _)| area);
+        cold.into_iter().map(|(_, index)| index).collect()
     }
 
     pub fn warm_pages(&self, indices: &[usize]) {
-        let mut group_ids: Vec<usize> = indices
-            .iter()
-            .filter_map(|&index| match self.pages.get(index)?.as_ref()? {
-                GuiPage::Packed { group, .. } if self.groups[*group].loaded.get().is_none() => Some(*group),
-                _ => None,
-            })
-            .collect();
-        if group_ids.is_empty() {
-            return;
-        }
-        group_ids.sort_unstable();
-        group_ids.dedup();
-        if group_ids.len() == 1 {
-            if let Some(&first) = self.groups[group_ids[0]].indices.first() {
-                let _ = self.get(first);
+        let cold = self.cold_page_representatives(indices);
+        match cold.as_slice() {
+            [] => {}
+            [index] => { let _ = self.get(*index); }
+            _ => {
+                let _ = content_reader_layers::parallel::map(&cold, |index| { let _ = self.get(*index); });
             }
-        } else {
-            let _ = content_reader_layers::parallel::map(&group_ids, |&group| {
-                if let Some(&first) = self.groups[group].indices.first() {
-                    let _ = self.get(first);
-                }
-            });
         }
     }
 
@@ -804,5 +956,46 @@ mod tests {
         }
         drop(locked);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deferred_gui_group_loads_layers_independently_into_shared_array() {
+        let (_serial, device, queue) = crate::test_support::gpu::device();
+        let make = |label: &str, rgba: [u8; 4]| {
+            let sample = dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
+                width: 4,
+                height: 4,
+                pixels: rgba.repeat(16),
+            });
+            let meta = GuiMeta::of(&sample);
+            GuiSource::deferred_generated(label, meta, move |_| Ok((sample.clone(), Vec::new())))
+        };
+        let deferred = DeferredGui::new(
+            &device,
+            &queue,
+            vec![
+                make("layer_0", [255, 0, 0, 255]),
+                make("layer_1", [0, 255, 0, 255]),
+            ]
+            .into(),
+            crate::textures::unpack_pipeline(&device),
+        )
+        .unwrap();
+        assert!(deferred.has_pending_page(0));
+        assert!(deferred.has_pending_page(1));
+        assert_eq!(deferred.all_cold_representatives(), vec![0, 1]);
+
+        let first = deferred.get(0).expect("layer 0 loads");
+        assert!(!deferred.has_pending_page(0));
+        assert!(deferred.has_pending_page(1));
+        assert_eq!(deferred.cold_page_representatives(&[0, 1]), vec![1]);
+
+        let second = deferred.get(1).expect("layer 1 loads");
+        assert!(!deferred.has_pending_page(1));
+        assert!(deferred.all_cold_representatives().is_empty());
+        let (view0, layer0) = first.array.as_ref().expect("packed layer 0");
+        let (view1, layer1) = second.array.as_ref().expect("packed layer 1");
+        assert_eq!(view0, view1);
+        assert_ne!(layer0, layer1);
     }
 }

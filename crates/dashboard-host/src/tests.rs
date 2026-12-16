@@ -425,7 +425,7 @@ fn owned(rect: Rect) -> Placement {
     Placement { key: key(view, &options), view, options, rect }
 }
 
-const ARMY_SOURCE: &str = "land.army?count=host&parts=none";
+const ARMY_SOURCE: &str = "land.army?count=host&parts=group-manpower";
 const NAMES_SOURCE: &str = "world.countries";
 
 fn sources(page: &Page) -> Vec<String> {
@@ -881,7 +881,10 @@ fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_sc
     use dashboard_engine::page::Input;
     let kit = Kit::new();
     let (short, tall) = (Rect::new(0.0, 0.0, 640.0, 110.0), Rect::new(0.0, 400.0, 640.0, 900.0));
-    let mut page = Page::new(vec![placement("army-size", "table", short), placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let view = crate::tests::view("army-size", "table");
+    let every = view.options([("top".to_owned(), views::OptionValue::Count(None))]).unwrap();
+    let table = Placement { key: key(view, &every), view, options: every, rect: short };
+    let mut page = Page::new(vec![table, placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
         page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
@@ -928,8 +931,6 @@ fn a_hidden_widget_asks_and_builds_nothing_and_shown_again_presents_what_it_kept
     page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!((page.panel(1).body(), page.panel(1).model().map(|m| m.hour)), (&Body::Picture, Some(701)), "shown again it presents what its source holds");
 
-    // Hidden across a theme revision change, then revealed while deferred under a zero budget:
-    // widget 1 keeps its held hour until its data turn, yet immediately repaints in the new style.
     let light_tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
     let light_cx = Ctx::new(&light_tokens, &kit.styles, &kit.text, 1);
     page.show(1, false);
@@ -1217,7 +1218,8 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let presentation = dashboard_engine::Presentation {
         title: Some("Frontline Force".into()),
         icon: None,
-        country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None }),
+        icon_ink: None,
+        country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None, pinned: false }),
         folded: Vec::new(),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], ids: Vec::new(), current: 0 }),
         measure: None,
@@ -1230,7 +1232,6 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         exported: None,
         expand: None,
         expand_key: None,
-        expand_note: None,
         short: None,
         counted: None,
         campaign: None,
@@ -1388,7 +1389,7 @@ fn a_stamped_table_on_the_same_table_and_sides_restamps_and_any_change_projects_
     assert_eq!(at(124, &first, &alpha), (0, 0, Body::Picture, Some(124)), "the same table and sides at a later hour are the same model stamped with the hour");
     assert_eq!(at(148, &first, &renamed), (1, 3, Body::Picture, Some(148)), "a side that changed is a change");
     assert_eq!(at(172, &second, &renamed), (1, 3, Body::Picture, Some(172)), "a table that changed is a change");
-    assert_eq!(at(196, &gap, &renamed).2, Body::NotRecorded { reason: Some("The army was not read at this hour".to_owned()), span: None }, "a gap is shown as not recorded");
+    assert_eq!(at(196, &gap, &renamed).2, Body::NotRecorded { reason: Some("The army was not read at this hour".into()), span: None }, "a gap is shown as not recorded");
     assert_eq!(at(220, &second, &renamed), (1, 3, Body::Picture, Some(220)), "after the gap the table is projected again, never restamped across it");
 }
 
@@ -1513,7 +1514,7 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
     let outside_frame = page.frame(&outside_clock);
     assert!(outside_frame.requests.is_empty(), "an out-of-recording pin issues no store request");
     page.update(&kit.cx(), &outside_clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.hosted(0).body(), &Body::NotRecorded { reason: Some(dashboard_engine::PINNED_OUTSIDE.to_owned()), span: None });
+    assert_eq!(page.hosted(0).body(), &Body::NotRecorded { reason: Some(dashboard_engine::PINNED_OUTSIDE.into()), span: None });
     assert_eq!(page.hosted(0).frame().time, Some(TimeChip::Pinned { hour: None }));
 
     let mut range_engine = Engine::new();
@@ -1637,7 +1638,7 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
     widget_frame::install();
     let kit = Kit::new();
     let cx = kit.cx();
-    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None, shown: None };
+    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None, shown: None, pinned: true };
     let mut drawn: std::collections::BTreeMap<(u32, Vec<u32>), Vec<String>> = std::collections::BTreeMap::new();
     for view in ::catalogue::views() {
         for country in [None, Some(chip.clone())] {
@@ -1888,7 +1889,6 @@ fn second_revision_install(rebound: bool) -> Vec<String> {
     for request in page.requests(&second) {
         page.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_parts(800)) } });
     }
-    // Drive enough zero-budget frames to queue detached projections for all 3 widgets.
     for _ in 0..3 {
         page.update(&cx1, &second, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
@@ -2166,8 +2166,6 @@ fn deferred_widgets_restore_their_retained_picture_after_gpu_reset_during_playba
     assert!(patched.iter().all(|&bytes| bytes > 0), "every previously visible widget restores its scene on GPU replacement: {patched:?}");
     assert!((0..20).all(|i| !page.hosted(i).scene().is_unsent()), "every restored widget clears its unsent flag");
 
-    // Theme revision change during busy playback with zero budget (no GPU reset):
-    // finite budget still defers heavy data updates, while every deferred widget rebuilds and patches its held model.
     let light_tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
     let light_cx = Ctx::new(&light_tokens, &kit.styles, &kit.text, 1);
     let restyle = clock(102.0, 24.0, true, 1);
@@ -2183,7 +2181,6 @@ fn deferred_widgets_restore_their_retained_picture_after_gpu_reset_during_playba
     assert_eq!(stats.deferred, 19, "remaining heavy widgets stay deferred for their data turn");
     assert!(restyle_patched.iter().all(|&bytes| bytes > 0), "every deferred widget repaints its held model in the new style: {restyle_patched:?}");
 
-    // On the very next frame at the same revision and zero budget, already-restyled deferred widgets do not rebuild again.
     let mut follow_patched = vec![0usize; 20];
     let follow = page.update_on(&light_cx, pool, &restyle, 1.0 / 60.0, Fades::NONE, |_| true, |i, patch| {
         follow_patched[i] += patch.bytes();

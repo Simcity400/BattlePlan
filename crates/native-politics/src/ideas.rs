@@ -193,7 +193,6 @@ pub const CAT_SEATS_AT: usize = 5;
 pub const CAT_ORDER_AT: usize = 6;
 pub const CAT_NOTE_AT: usize = 7;
 
-const UNNAMED_CATEGORY: &str = "Unnamed Idea Category";
 
 pub fn idea_of(token: &str) -> u32 {
     crate::parties::part_of(token.as_bytes())
@@ -360,7 +359,7 @@ fn aux_read(seat: Option<Seat<'_>>, aux: Option<&Aux<'_>>) -> AuxRead {
             if let Some(tid) = chars.number(cfields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0) {
                 let (lex, lfield) = aux.tokens;
                 if !lex.complete() {
-                    read.tokens_refusal = Some(lex.refused("Advisor names are"));
+                    read.tokens_refusal = Some((lex.refused("Advisor names are")).to_string());
                 } else if let Some(lrow) = lex.find(u128::from(tid))
                     && let Ok(Some(literal)) = utf8_nonempty(lex.text(lfield, lrow))
                 {
@@ -629,7 +628,7 @@ impl Book {
         held.chain(self.advisors.iter().map(|(key, (_, token, _))| (key, token.as_str()))).filter(|(_, token)| ideas.contains(&idea_of(token))).map(|(key, _)| (key >> 32) as u32).collect()
     }
 
-    fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<String> {
+    fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<widget_data::missing::Missing> {
         if !ideas.complete() {
             return Some(ideas.refused("Ideas are"));
         }
@@ -1023,7 +1022,7 @@ pub struct IdeaTable {
     by_tag: HashMap<String, BTreeSet<u32>>,
     since: BTreeMap<u32, BTreeMap<String, Holdings>>,
     opening: bool,
-    refused: Option<String>,
+    refused: Option<widget_data::missing::Missing>,
     seen: u64,
     rows: BTreeMap<u32, BTreeSet<u32>>,
     reads: HashMap<u32, Reads>,
@@ -1049,7 +1048,7 @@ fn columns(descriptor: &Descriptor) -> Vec<Column> {
 
 fn country_ctx(appearance: &In<'_>, fields: [usize; 3], id: u32, slot: u32, tag: &str) -> CountryCtx {
     let app = if !appearance.complete() {
-        Err(appearance.refusal())
+        Err(appearance.refusal().to_string())
     } else if let Some(row) = appearance.find(u128::from(id)) {
         let cosmetic = utf8_nonempty(appearance.text(fields[0], row)).ok().flatten().unwrap_or_default().to_owned();
         let name_tag = utf8_nonempty(appearance.text(fields[1], row)).ok().flatten().unwrap_or_default().to_owned();
@@ -1539,19 +1538,20 @@ impl IdeaTable {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.mode == Mode::Names {
             return;
         }
-        if self.refused.as_deref() == Some(why.as_str()) {
+        if self.refused.as_ref() == Some(why) {
             return;
         }
         self.shown_held.clear();
         self.rows.clear();
         self.shown_held.populate(Population::default());
-        self.shown_held.refuse(Some(Arc::from(why.as_str())));
+        self.shown_held.refuse(Some(widget_data::missing::Missing::from(why)));
         self.opening = true;
-        self.refused = Some(why);
+        self.refused = Some(why.clone());
         self.records.dirty.insert(HEADER);
     }
 
@@ -1710,7 +1710,7 @@ impl IdeaTable {
     fn header(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.bool(self.opening);
-        w.opt(&self.refused, |w, why| w.str(why));
+        dataset::put_missing(&mut w, self.refused.as_ref());
         w.bytes
     }
 
@@ -1750,8 +1750,8 @@ impl IdeaTable {
         match key & (0xff << 120) {
             HEADER => {
                 let opening = r.bool()?;
-                if let Some(why) = r.opt(|r| r.str())? {
-                    self.refuse(why.to_string());
+                if let Some(why) = dataset::take_missing(&mut r)? {
+                    self.refuse(why);
                 }
                 self.opening = opening;
             }
@@ -1812,7 +1812,7 @@ impl Fold for IdeaTable {
         let appearance = at.input(APPEARANCE_IN);
         let characters = at.input(CHARACTERS_IN);
         let tokens = at.input(LEXICAL_IN);
-        let aux_now = [&appearance, &characters, &tokens].map(|table| (!table.complete()).then(|| table.refusal()));
+        let aux_now = [&appearance, &characters, &tokens].map(|table| (!table.complete()).then(|| table.refusal().to_string()));
         if appearance.whole || aux_now[0] != self.aux_ready[0] {
             changed.all = true;
         } else {
@@ -2087,7 +2087,7 @@ impl Fold for IdeaCategoriesFold {
                 let mut row_id: u32 = 0;
                 let mut cat_order: i64 = 0;
                 for cat in cats.categories.iter().filter(|c| c.politics_tab && !c.hidden && !c.slots.is_empty()) {
-                    let named = self.names.grouping(&cat.token, UNNAMED_CATEGORY, "idea category");
+                    let named = self.names.grouping(&cat.token, None);
                     let cells = vec![
                         Cell::Text(named.name),
                         Cell::Empty,
@@ -2119,7 +2119,7 @@ impl Fold for IdeaCategoriesFold {
                 if row_id == 0
                     && let Some(why) = cats.gap
                 {
-                    self.shown.refuse(Some(Arc::from(why)));
+                    self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                     return;
                 }
                 let refused = cats.gap.as_deref().map(reason);
@@ -2128,7 +2128,7 @@ impl Fold for IdeaCategoriesFold {
             Err(why) => {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             }
         }
     }
@@ -2137,7 +2137,7 @@ impl Fold for IdeaCategoriesFold {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

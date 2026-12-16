@@ -208,6 +208,10 @@ impl Layer for Weather {
             (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, false)), false);
             return Ok(());
         }
+        if gpu.scene.awaits(viewer_world::scene::parts::Part::Weather) {
+            self.staged = Some(field);
+            return Ok(());
+        }
         if !gpu.whole && !content.weather_effects.is_ready() {
             content.weather_effects.warm(|| {});
             self.staged = Some(field);

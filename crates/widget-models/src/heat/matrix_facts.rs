@@ -2,10 +2,12 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub const FACT_CELL: &str = "cell";
+
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, RowKey, Table};
-use widget_data::tooltip::{NOT_APPLICABLE_COMPACT, TipRow, TipValue};
-use widget_data::{Art, Fact, Formatted, Look, Shown, TextValue, Value};
+use widget_data::tooltip::{TipRow, TipValue};
+use widget_data::{Art, Fact, Formatted, Shown, TextValue, Value};
 
 use super::matrix_model::{Entry, MCell, MatrixModel, Part, TipFact, col};
 use super::scale::Category;
@@ -78,7 +80,6 @@ impl CellFacts<'_> {
 
     pub fn spoken(&self) -> String {
         let said = match &self.said {
-            Said::Figure(f) if f.text().look == Look::NotApplicable => NOT_APPLICABLE.to_owned(),
             Said::Figure(f) => f.text().spoken.clone(),
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),
@@ -87,6 +88,10 @@ impl CellFacts<'_> {
     }
 
     pub fn tip(&self, label: &str) -> TipRow {
+        self.tip_said(label).about(widget_data::tooltip::Of::field(FACT_CELL))
+    }
+
+    fn tip_said(&self, label: &str) -> TipRow {
         match &self.said {
             Said::Figure(f) => TipRow::of(label, f.text()),
             Said::Word(w) => TipRow::new(label, TipValue::Text((*w).to_owned())),
@@ -244,8 +249,10 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let trailing = base(col::TRAILING).text().map(|text| {
         let mut formatted = name_of(text);
         if let TextValue::NotApplicable(reason) = text {
-            formatted.drawn = NOT_APPLICABLE_COMPACT.to_owned();
-            formatted.spoken = reason.as_str().to_owned();
+            let _ = reason;
+            let word = widget_data::missing::BLANK_VALUE;
+            formatted.drawn = word.to_owned();
+            formatted.spoken = word.to_owned();
         }
         formatted
     });
@@ -276,7 +283,7 @@ impl RowFacts<'_> {
         }
         let m = self.margin.as_ref()?;
         Some(match &self.cap {
-            Some(c) => format!("{} / {}", m.text().drawn, c.text().drawn),
+            Some(c) => widget_data::missing::slashed(&m.text().drawn, &c.text().drawn),
             None => m.text().drawn.clone(),
         })
     }
@@ -296,15 +303,15 @@ impl RowFacts<'_> {
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
-        let margin = self.margin.as_ref().map(|m| TipRow::of(m.label, m.text()));
+        let margin = self.margin.as_ref().map(|m| TipRow::of(m.label, m.text()).about(widget_data::tooltip::Of::field(FACT_CELL)));
         let cap = self.cap.as_ref().map(|c| TipRow::of("Maximum", c.text()));
         match (&margin, &cap) {
             (Some(TipRow { label, value: TipValue::Figure(active), .. }), Some(TipRow { value: TipValue::Figure(maximum), .. })) => {
-                rows.push(TipRow::new(label, TipValue::Figure(format!("{active} / {maximum}"))));
+                rows.push(TipRow::new(label, TipValue::Figure(format!("{active} / {maximum}"))).about(widget_data::tooltip::Of::field(FACT_CELL)));
             }
             _ => rows.extend(margin.into_iter().chain(cap)),
         }
-        rows.extend(self.rest.as_ref().map(|r| TipRow::of(r.label, r.text())));
+        rows.extend(self.rest.as_ref().map(|r| TipRow::of(r.label, r.text()).about(widget_data::tooltip::Of::field(FACT_CELL))));
         if let Some(t) = &self.trailing {
             rows.push(TipRow::of("", t));
         }
@@ -419,7 +426,7 @@ impl Tally {
             (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
         };
         let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0, ..Seen::default() };
-        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
+        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp, reversed: scale.reversed }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
     }
 }
 

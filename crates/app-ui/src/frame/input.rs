@@ -179,6 +179,15 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }),
             None => Named::button(String::new()),
         },
+        Ctl::Upgrade(at) => match side.and_then(|side| side.library.get(at)) {
+            Some(LibLine::Row(row)) => Named::button(format!("{} · {}", crate::chrome::UPGRADING_SAVE_FORMAT, row.title)).with(|n| {
+                let progress = row.upgrade.and_then(|upgrade| upgrade.progress);
+                n.role = Role::ProgressIndicator;
+                n.value = progress.map(super::percentage);
+                n.numeric = progress.map(|fraction| (f64::from(fraction), 0.0, 1.0));
+            }),
+            _ => Named::button(String::new()),
+        },
         Ctl::Pin(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => {
                 let pinned = row.edit.as_ref().and_then(|edit| edit.pinned);
@@ -206,7 +215,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
                 n.value = Some(chip.title.clone());
                 n.expanded = Some(chip.open);
             }),
-            None => Named::button(String::new()),
+            None => Named::button("Country"),
         },
         Ctl::History => Named::button(crate::chrome::HISTORY).with(|n| {
             n.role = Role::ComboBox;
@@ -215,7 +224,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Play => Named::button(if bar.transport.as_ref().is_some_and(|t| t.playing) { crate::chrome::PAUSE } else { crate::chrome::PLAY }),
         Ctl::Steps => Named::button(SPEED_LEVELS).with(|n| {
             n.role = Role::Slider;
-            if let Some(steps) = bar.transport.as_ref().map(|t| &t.steps) {
+            if let Some(steps) = bar.transport.as_ref().filter(|t| t.open).map(|t| &t.steps) {
                 n.value = Some(steps.spoken.clone());
                 n.description = Some(match (&steps.missing, steps.level) {
                     (Some(_), _) => app_state::speeds::NO_LEVELS.to_owned(),
@@ -226,7 +235,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         }),
         Ctl::Speed => Named::button(bar.transport.as_ref().map_or(SPEED, |t| t.speed_name)).with(|n| {
             n.role = Role::ComboBox;
-            n.value = bar.transport.as_ref().map(|t| t.speed.clone());
+            n.value = bar.transport.as_ref().filter(|t| t.open).map(|t| t.speed.clone());
             n.expanded = bar.transport.as_ref().map(|t| t.speed_open);
         }),
         Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout => Named::button(super::action_word(bar, ctl)),
@@ -347,6 +356,7 @@ fn sense(model: &Model, ctl: Ctl, page_stop: Option<usize>) -> egui::Sense {
         Ctl::Timeline => egui::Sense::drag(),
         Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
         Ctl::Search => egui::Sense::CLICK,
+        Ctl::Upgrade(_) => egui::Sense::hover(),
         Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
     }
@@ -536,7 +546,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             (Owner::Tools, Some((group, ..)), _) => group,
             _ => &mut *ui,
         };
-        let response = owner.interact(egui_rect(stop.rect), id_of(stop.ctl), stop.sense);
+        let sense = if model.enabled(stop.ctl) { stop.sense } else { egui::Sense::hover() };
+        let response = owner.interact(egui_rect(stop.rect), id_of(stop.ctl), sense);
         let response = if stop.ctl == Ctl::Rail { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
         responses.push((stop.ctl, response));
         if stop.ctl == Ctl::Search
@@ -550,8 +561,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         timeline_loads(ui, kit, timeline, *tl, geometry);
     }
     page_note(ui, kit, model, &laid);
+    let play_shortcut = shown.app.keymap().first(app_state::keys::Action::Play);
     for (ctl, response) in &responses {
-        if response.hovered() {
+        if response.hovered() && model.enabled(*ctl) {
             look.hovered = Some(*ctl);
         }
         if response.is_pointer_button_down_on() {
@@ -568,7 +580,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             continue;
         }
         let named = name(&ctx, model, &laid, *ctl, frame);
-        let enabled = enabled(model, *ctl);
+        let enabled = model.enabled(*ctl);
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, named.label.as_str());
             info.selected = named.selected;
@@ -577,6 +589,11 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         ctx.accesskit_node_builder(response.id, |node| {
             node.set_role(named.role);
             node.set_label(named.label.as_str());
+            if !enabled {
+                node.set_disabled();
+            } else if *ctl == Ctl::Play && let Some(shortcut) = play_shortcut {
+                node.set_keyboard_shortcut(shortcut.to_string());
+            }
             if let Some(value) = &named.value {
                 node.set_value(value.as_str());
             }
@@ -590,8 +607,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 node.set_numeric_value(value);
                 node.set_min_numeric_value(min);
                 node.set_max_numeric_value(max);
-                node.add_action(Action::Increment);
-                node.add_action(Action::Decrement);
+                if enabled && named.role != Role::ProgressIndicator {
+                    node.add_action(Action::Increment);
+                    node.add_action(Action::Decrement);
+                }
             }
         });
     }
@@ -602,6 +621,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
+        if !model.enabled(ctl) {
+            continue;
+        }
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
         let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
@@ -610,6 +632,13 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 None => chip.spoken.clone(),
             }),
             Ctl::History => model.bar.history.as_ref().map(|history| format!("{} · {history}", crate::chrome::HISTORY)),
+            Ctl::Play => {
+                let label = name(&ctx, model, &laid, ctl, frame).label;
+                Some(match play_shortcut {
+                    Some(shortcut) => format!("{label} · {shortcut}"),
+                    None => label,
+                })
+            }
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             Ctl::Agent => model.bar.agent.as_ref().map(|agent| format!("{agent} is controlling this window. Stop ends its control until BattlePlan restarts.")),
@@ -624,15 +653,16 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         }
         .filter(|_| !opened);
         let response = match tip {
-            Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
+            Some(tip) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
         };
-        if matches!(ctl, Ctl::Close(_) | Ctl::Pin(_)) && response.hovered() {
+        if matches!(ctl, Ctl::Close(_) | Ctl::Pin(_) | Ctl::Upgrade(_)) && response.hovered() {
             hover_owner = Some(ctl);
         }
         act(ui, frame, &laid, model, shown, kit, ctl, &response, acts, &mut look);
+        side_icon_asked(&ctx, ctl, &response);
     }
-    if let Some(Ctl::Close(at) | Ctl::Pin(at)) = hover_owner {
+    if let Some(Ctl::Close(at) | Ctl::Pin(at) | Ctl::Upgrade(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
     if ctx.data_mut(|data| data.remove_temp::<bool>(crate::chrome::clear_search_id())).unwrap_or(false) {
@@ -649,8 +679,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             look.hovered = Some(Ctl::Page(at));
         }
     }
+    side_icon_menu(&ctx, kit, shown.app, acts);
     sidebar_over_keys(ui, model, &laid);
-    body_stops(ui, kit, shown, &laid, acts);
+    body_stops(ui, kit, shown, model, &laid, acts);
     let sidebar = over.as_mut().unwrap_or(ui);
     slots(sidebar, &laid, model, shown, kit, acts, &mut look);
     scroll(sidebar, kit, frame, &laid);
@@ -661,6 +692,48 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         ctx.request_repaint();
     }
     frame.look = look;
+}
+
+fn side_icon_menu_id() -> egui::Id {
+    egui::Id::new("sidebar icon menu")
+}
+
+fn side_icon_asked(ctx: &egui::Context, ctl: Ctl, response: &egui::Response) {
+    let (key, label) = match ctl {
+        Ctl::Map => (crate::icon_style::MAP, crate::chrome::CAMPAIGN_MAP),
+        Ctl::Analytics => (crate::icon_style::ANALYTICS, crate::chrome::ANALYTICS),
+        Ctl::Archive => (crate::icon_style::LIBRARY, crate::chrome::LIBRARY),
+        _ => return,
+    };
+    let keyed = response.has_focus() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let anchor = if response.secondary_clicked() {
+        egui::Rect::from_min_size(response.interact_pointer_pos().unwrap_or(response.rect.left_bottom()), egui::Vec2::ZERO)
+    } else if keyed {
+        response.rect
+    } else {
+        return;
+    };
+    ctx.data_mut(|data| data.insert_temp(side_icon_menu_id().with("target"), (key.to_owned(), label.to_owned(), anchor)));
+    kit_ui::popover_open(ctx, side_icon_menu_id(), Some(response.id));
+}
+
+fn side_icon_menu(ctx: &egui::Context, kit: &Kit, app: &app_state::app::App, acts: &mut Vec<Act>) {
+    let id = side_icon_menu_id();
+    if !kit_ui::popover_is_open(ctx, id) {
+        return;
+    }
+    let Some((key, label, anchor)) = ctx.data(|data| data.get_temp::<(String, String, egui::Rect)>(id.with("target"))) else { return };
+    let settings = app.settings().value();
+    let target = crate::icon_style::Target::Sidebar(key);
+    let (choices, items): (Vec<crate::icon_style::Choice>, Vec<kit_ui::MenuItem<'_>>) = crate::icon_style::entries(settings, &target).into_iter().unzip();
+    let title = format!("{label}: {}", crate::icon_style::ICON_MENU);
+    let out = kit_ui::context_menu(ctx, kit, id, AnchorRect::of(anchor), &title, &items);
+    if let Some(choice) = out.chosen.and_then(|at| choices.get(at).copied()) {
+        crate::icon_style::choose(ctx, settings, (target, &label), anchor, choice, acts);
+    }
+    if out.closed {
+        kit_ui::popover_close(ctx, id, false);
+    }
 }
 
 fn hand_on(ctx: &egui::Context, to: Ctl) {
@@ -677,7 +750,7 @@ pub fn map_stop_id() -> egui::Id {
     egui::Id::new("frame map stop")
 }
 
-fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &mut Vec<Act>) {
+fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, model: &Model, laid: &Laid, acts: &mut Vec<Act>) {
     use app_state::input::Surface;
     use app_state::map::MapSurface;
     let app = shown.app;
@@ -719,7 +792,7 @@ fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &m
         }
     });
     if let Some(back) = step {
-        region_step(ctx, laid, &stops, back, acts);
+        region_step(ctx, model, laid, &stops, back, acts);
     }
     let opened = (app.location(), app.pages().document().shown.clone());
     let fresh_id = egui::Id::new("frame page opened");
@@ -788,10 +861,10 @@ pub fn next_region(regions: &[Region], current: Option<Region>, back: bool) -> O
     Some(regions[next])
 }
 
-fn region_step(ctx: &egui::Context, laid: &Laid, stops: &[(app_state::input::Surface, egui::Rect, &str)], back: bool, acts: &mut Vec<Act>) {
+fn region_step(ctx: &egui::Context, model: &Model, laid: &Laid, stops: &[(app_state::input::Surface, egui::Rect, &str)], back: bool, acts: &mut Vec<Act>) {
     let first = |area: egui::Rect, across: bool| {
         laid.controls()
-            .filter(|(_, _, _, rect, _)| area.contains(egui_rect(*rect).center()))
+            .filter(|(_, ctl, _, rect, _)| model.enabled(*ctl) && area.contains(egui_rect(*rect).center()))
             .min_by(|a, b| if across { a.3.x0.total_cmp(&b.3.x0) } else { a.3.y0.total_cmp(&b.3.y0).then(a.3.x0.total_cmp(&b.3.x0)) })
             .map(|(_, ctl, ..)| ctl)
     };
@@ -854,7 +927,7 @@ fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
         crate::chrome::dismiss_archive(&ctx);
     }
     if over == sidebar_over(&ctx) && ctx.data_mut(|data| data.remove_temp::<bool>(over_id().with("focus"))).is_some() {
-        let first = laid.controls().find(|&(at, ctl, ..)| ctl != Ctl::Scrim && laid.items[at].zone == super::layout::Zone::Side).map(|(_, ctl, ..)| ctl);
+        let first = laid.controls().find(|&(at, ctl, ..)| ctl != Ctl::Scrim && model.enabled(ctl) && laid.items[at].zone == super::layout::Zone::Side).map(|(_, ctl, ..)| ctl);
         let target = if over && model.side.as_ref().is_some_and(|side| side.archive) {
             ctx.memory_mut(|memory| memory.request_focus(crate::chrome::search_id()));
             None
@@ -902,16 +975,6 @@ fn timeline_loads(ui: &egui::Ui, kit: &Kit, timeline: &super::Timeline, tl: Rect
             node.set_label(text.as_str());
         });
         let _ = kit_ui::on_hover_tooltip(response, kit, text, true);
-    }
-}
-
-fn enabled(model: &Model, ctl: Ctl) -> bool {
-    let transport = model.bar.transport.as_ref();
-    match ctl {
-        Ctl::Play => transport.is_some_and(|t| t.can_play),
-        Ctl::Speed => transport.is_some_and(|t| t.open),
-        Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
-        _ => true,
     }
 }
 
@@ -973,7 +1036,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
     let c = &kit.c;
     let ctx = ui.ctx().clone();
     let app_ref = shown.app;
-    let clicked = response.clicked() && enabled(model, ctl);
+    let clicked = response.clicked();
     match ctl {
         Ctl::Campaign => {
             if clicked {
@@ -1016,7 +1079,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         Ctl::AddPage if clicked => app(acts, AppEvent::Pages(PagesEvent::AddPage)),
         Ctl::Page(at) => page(ui, frame, laid, model, kit, at, response, acts),
         Ctl::Archive if clicked => crate::chrome::set_archive(&ctx, !model.side.as_ref().is_some_and(|side| side.archive)),
-        Ctl::AddRecording if clicked => acts.push(Act::PickRecording),
+        Ctl::AddRecording if clicked => acts.push(Act::PickRecording { replace_failed: None }),
         Ctl::Search if clicked => ctx.memory_mut(|memory| memory.request_focus(crate::chrome::search_id())),
         Ctl::Line(at) => library_line(ui, kit, model, at, response, acts, app_ref),
         Ctl::Pin(at) if clicked => {
@@ -1344,7 +1407,17 @@ fn library_line(ui: &mut egui::Ui, kit: &Kit, model: &Model, at: usize, response
             if let Some(edit) = &row.edit {
                 crate::library_controls::row_input(ui, response, edit, app_ref.edits().busy());
             }
-            if let Some(hover) = &row.hover {
+            if let Some(upgrade) = row.upgrade {
+                let mut tip = crate::chrome::UPGRADING_SAVE_FORMAT.to_owned();
+                if let Some(progress) = upgrade.progress {
+                    tip.push_str(&format!(" · {}", super::percentage(progress)));
+                }
+                if let Some(path) = &row.hover {
+                    tip.push('\n');
+                    tip.push_str(path);
+                }
+                let _ = kit_ui::on_hover_tooltip(response.clone(), kit, &tip, true);
+            } else if let Some(hover) = &row.hover {
                 let _ = kit_ui::on_hover_tooltip(response.clone(), kit, hover, true);
             }
             &row.enter
@@ -1372,7 +1445,7 @@ fn library_line(ui: &mut egui::Ui, kit: &Kit, model: &Model, at: usize, response
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
-        Enter::Campaign(role, event) => app(acts, AppEvent::Campaign(*role, event.clone())),
+        Enter::Recover(role, failure) => acts.push(failure.act(*role)),
         Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
     }
 }
