@@ -53,7 +53,7 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
 fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
         Mark::Band(rect) => widget_core::paint::band(out, at, *rect, cx.styles.timeline.hover_band, cx),
-        Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).grained().radius(*radius)),
+        Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
         Mark::Outline { rect, radius, ink } => out.b.rect(at, *rect, &widget_core::paint::outline_in(cx, *ink, *radius)),
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
         Mark::Stripes { rect, radius } => out.b.hatch(at, *rect, &widget_core::paint::stripes(cx, *radius)),

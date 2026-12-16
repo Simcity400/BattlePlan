@@ -169,7 +169,7 @@ fn build_version_info(version: &str, product_name: &str, file_name: &str, descri
     version_block("VS_VERSION_INFO", 0, 52, &fixed, &[string_file_info, var_file_info])
 }
 
-fn build_res(manifest: Option<&[u8]>, icon: &[u8], (version, channel): (&str, &str), file_name: &str, description: &str) -> Vec<u8> {
+fn build_res(manifest: Option<&[u8]>, icon: &[u8], (version, channel): (&str, &str), file_name: &str, name: &str) -> Vec<u8> {
     let mut res = Vec::new();
     res.extend_from_slice(&res_header(0, 0, 0, 0, 0));
 
@@ -181,7 +181,7 @@ fn build_res(manifest: Option<&[u8]>, icon: &[u8], (version, channel): (&str, &s
     append_resource(&mut res, RT_GROUP_ICON, 1, &group);
 
     let product_name = format!("BattlePlan ({channel})");
-    let version_info = build_version_info(version, &product_name, file_name, description);
+    let version_info = build_version_info(version, &product_name, file_name, &format!("{name} ({channel})"));
     append_resource(&mut res, RT_VERSION, 1, &version_info);
     if let Some(manifest) = manifest {
         append_resource(&mut res, RT_MANIFEST, 1, manifest);
@@ -195,7 +195,7 @@ fn repo_file(manifest_dir: &Path, relative: &str) -> PathBuf {
     path
 }
 
-pub fn emit(bin: &str, description: &str, dev: bool) {
+pub fn emit(bin: &str, name: &str, dev: bool) {
     println!("cargo:rerun-if-env-changed=BATTLEPLAN_VERSION");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let manifest_path = repo_file(&manifest_dir, "../engine-heap/segment-heap.manifest");
@@ -223,7 +223,7 @@ pub fn emit(bin: &str, description: &str, dev: bool) {
     let icon = fs::read(icon_path).expect("read Windows icon");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let res_path = out_dir.join(format!("{bin}.res"));
-    fs::write(&res_path, build_res(manifest.as_deref(), &icon, (&version, channel), &format!("{bin}.exe"), description))
+    fs::write(&res_path, build_res(manifest.as_deref(), &icon, (&version, channel), &format!("{bin}.exe"), name))
         .expect("write the program's resources");
     println!("cargo:rustc-link-arg-bin={bin}={}", res_path.display());
 }

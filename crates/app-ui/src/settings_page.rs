@@ -178,6 +178,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.country_colours", section: Section::Widgets, title: crate::settings_widgets::COUNTRY_COLOURS, keywords: "colors countries lines charts bars campaign widgets" },
     SettingEntry { id: "widgets.expanded_align", section: Section::Widgets, title: crate::settings_widgets::EXPANDED_WIDGETS, keywords: "expand expanded full screen centre center left align alignment layout widgets" },
     SettingEntry { id: "widgets.recorded_colours", section: Section::Widgets, title: crate::settings_widgets::RECORDED_COLOURS, keywords: "country colors raw adjusted readable lightness game map widgets" },
+    SettingEntry { id: "widgets.colour_saturation", section: Section::Widgets, title: crate::settings_widgets::COLOUR_SATURATION, keywords: "colors vivid vibrant intense muted contrast chroma charts bars lines heat slider widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
@@ -1328,7 +1329,7 @@ mod tests {
             time += 0.016;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
-                let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+                let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() };
                 let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
                 let mut acts = Vec::new();
                 if let Location::Settings(at) = app.location() {
@@ -1444,7 +1445,7 @@ mod tests {
         let refused = DraftRefused::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
-            let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+            let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() };
             let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
             let mut acts = Vec::new();
             if let Location::Settings(at) = app.location() {

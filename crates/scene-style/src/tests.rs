@@ -1009,6 +1009,13 @@ fn colours_carry_srgb_and_linear_light() {
     let turned = blue.with_hue_of(lavender).oklch();
     assert!((turned.h - lavender.oklch().h).abs() < 2.0 && (turned.l - blue.oklch().l).abs() < 0.01, "{turned:?}");
     assert_eq!(blue.with_hue_of(hex("#808080")), blue, "a grey has no hue to lend");
+    let muted = hex("#7a8f6e");
+    assert_eq!(muted.with_chroma(1.0), muted, "100% leaves a colour exactly as it was");
+    let (vivid, soft) = (muted.with_chroma(2.0).oklch(), muted.with_chroma(0.5).oklch());
+    let held = |c: crate::colour::Oklch| (c.l - muted.oklch().l).abs() < 0.01 && (c.h - muted.oklch().h).abs() < 2.0;
+    assert!(held(vivid) && held(soft) && vivid.c > muted.oklch().c * 1.8 && soft.c < muted.oklch().c * 0.6, "{vivid:?} {soft:?}");
+    let pushed = blue.with_chroma(2.0).oklch();
+    assert!(pushed.c >= blue.oklch().c && (pushed.h - blue.oklch().h).abs() < 2.0 && (pushed.l - blue.oklch().l).abs() < 0.01, "a colour near the gamut edge keeps its hue and lightness instead of clipping: {pushed:?}");
 }
 
 #[test]

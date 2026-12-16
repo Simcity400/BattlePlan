@@ -369,7 +369,14 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
                     }
                 });
             });
-            let shown = mods::rows(installed, &chosen, &query);
+            for (index, note) in mods::unattached_notes(&inputs.visual_notes, &chosen).into_iter().enumerate() {
+                lined(m, "map.visual_mods", false, Height::Tight, mods::SOME_ART_NOT_SHOWN, |m| {
+                    let shown = mods::unattached_status(note);
+                    let press = m.status(egui::Id::new(("visual mods not shown", index)), &shown);
+                    acts.extend(kit_ui::status_act(press, &shown, || None));
+                });
+            }
+            let shown = mods::rows(installed, &chosen, &query, &inputs.visual_notes);
             if shown.is_empty() {
                 lined(m, "map.visual_mods", false, Height::Tight, if query.trim().is_empty() { mods::NONE_FOUND } else { mods::NONE_MATCH }, |_| {});
             }
@@ -378,6 +385,11 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
                     if let Some(problem) = &row.problem {
                         let shown = mods::problem_status(problem);
                         let press = m.status(egui::Id::new(("visual mod problem", row.id.as_str())), &shown);
+                        acts.extend(kit_ui::status_act(press, &shown, || None));
+                    }
+                    if let Some(reason) = &row.not_shown {
+                        let shown = mods::not_shown_status(reason);
+                        let press = m.status(egui::Id::new(("visual mod not shown", row.id.as_str())), &shown);
                         acts.extend(kit_ui::status_act(press, &shown, || None));
                     }
                     let id = egui::Id::new(("visual mod", "Global", row.id.as_str()));

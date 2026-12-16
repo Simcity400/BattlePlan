@@ -347,7 +347,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             if let Some(bar) = within {
                 out.eased(Eased::rect(key.child("eased"), bar, *rect).entering(from.map(|f| f.0)).phased(from.map(|f| f.1)));
             }
-            out.b.rect(key, *rect, &RectStyle::fill(*colour).grained().radius(*radius).corners(*corners));
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
             if let Some(bar) = within {
                 out.b.select_slot(bar);
             }

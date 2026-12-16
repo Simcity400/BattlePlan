@@ -825,6 +825,21 @@ struct Painter {
 }
 
 impl Painter {
+    fn finished_warnings(&self, mut warnings: Vec<String>) -> Vec<String> {
+        let notes = match &self.subject {
+            Subject::Map(map, page) => map.visual_mod_notes().into_iter().chain(page.iter().flat_map(|page| page.visual_mod_notes())).collect(),
+            Subject::Page(page) => page.visual_mod_notes(),
+        };
+        for note in notes {
+            if !warnings.contains(&note) {
+                warnings.push(note);
+            }
+        }
+        warnings
+    }
+}
+
+impl Painter {
     fn new(run: &Run<'_>, plan: &FramePlan) -> Result<Self, String> {
         Self::new_with_usage(run, plan, wgpu::TextureUsages::empty())
     }
@@ -1034,6 +1049,10 @@ pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, (
 }
 
 impl Page {
+    fn visual_mod_notes(&self) -> Vec<String> {
+        self.tiles.iter().flat_map(map::Surface::visual_mod_notes).collect()
+    }
+
     fn new(run: &Run<'_>, content: &Content, rects: &BTreeMap<PlacementId, Rect>, scale: f32) -> Result<Self, String> {
         let native = run.reader.native();
         let live = native.live(run.recipe.inputs.job.branch)?;
@@ -1548,7 +1567,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
         file.read_exact(&mut header).map_err(unreadable)?;
         if header.starts_with(magic) && file.metadata().map_err(unreadable)?.len() == bytes { Ok(()) } else { Err(format!("{} did not read back as the loop that was written", path.display())) }
     }).map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, size, fps: Some(fps), frames: u64::from(total), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
+    Ok(Finished { path: published.path, size, fps: Some(fps), frames: u64::from(total), samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), backend: None })
 }
 
 fn hour_of(frame: &PlannedFrame) -> i32 {
@@ -1574,7 +1593,7 @@ fn picture(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, watch: &mut d
             if [read.width, read.height] == [width, height] && read.rgba == shot.rgba { Ok(()) } else { Err(format!("{} did not read back as the frame that was drawn", path.display())) }
         })
         .map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, size: [width, height], fps: None, frames: 1, samples: None, warnings: published.warning.into_iter().collect(), backend: None })
+    Ok(Finished { path: published.path, size: [width, height], fps: None, frames: 1, samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), backend: None })
 }
 
 fn expectation(size: [u32; 2], fps: u32, frames: u64) -> mp4_boxes::MediaExpectation {
@@ -1724,7 +1743,7 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap):
     if !selection.skipped.is_empty() {
         warnings.push(selection.report());
     }
-    Ok(Finished { path: published.path, size, fps: Some(fps), frames: accepted, samples, warnings, backend: Some(backend) })
+    Ok(Finished { path: published.path, size, fps: Some(fps), frames: accepted, samples, warnings: painter.finished_warnings(warnings), backend: Some(backend) })
 }
 
 pub fn reveal(path: &Path) -> Result<(), String> {

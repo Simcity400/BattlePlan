@@ -244,7 +244,7 @@ pub(super) fn read(
         .filter_map(|path| {
             let tail = path.as_bytes().strip_prefix(format!("{root}/").as_bytes())?;
             let end = tail.iter().position(|byte| *byte == b'/')?;
-            Some(tail[..end].to_vec())
+            tail[..end].is_ascii().then(|| tail[..end].to_vec())
         })
         .collect();
     for directory in children

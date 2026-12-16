@@ -265,6 +265,10 @@ impl MapView {
         self.held.as_ref()?.map.follow_provinces()
     }
 
+    pub fn visual_mod_notes(&self) -> Vec<String> {
+        self.held.as_ref().and_then(|held| held.map.visual_mod_notes()).unwrap_or_default()
+    }
+
     pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
         let placed = self.held.as_ref()?.map.fit_ground(bounds, viewport, margin)?;
         Some(Place { x: placed.x, z: placed.z, height: placed.height })

@@ -567,6 +567,10 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn visual_mod_notes(&self) -> Option<Vec<String>> {
+        self.0.as_ref()?.viewer.visual_mod_notes()
+    }
+
     pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
         self.0.as_ref()?.viewer.follow_provinces()
     }

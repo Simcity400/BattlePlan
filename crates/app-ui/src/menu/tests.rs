@@ -631,7 +631,7 @@ fn an_open_popover_walks_tab_inside_closes_on_a_tab_from_outside_and_escape_hand
     let kit = kit();
     let app = crate::chrome::tests::listed_app(&["alpha"], &["alpha"]);
     let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
-    let inputs = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
+    let inputs = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods, visual_notes: Vec::new() };
     let country = |tag: &str, slot: u32, name: &str| app_base::header::Country { selectable: true, tag: tag.to_owned(), slot, name: Some(name.to_owned()), name_missing: None, art: None, colour: None };
     let header = app_base::ui_types::HeaderShown {
         role: app_state::session::Role(0),

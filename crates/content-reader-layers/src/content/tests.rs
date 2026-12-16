@@ -1767,6 +1767,7 @@ fn a_cache_written_by_an_earlier_digest_scheme_is_not_served() {
             content_digest: [0; 32],
             inventory_witnesses: Default::default(),
             inventory_paths: Default::default(),
+            released_paths: Default::default(),
             coverage: CoveragePolicy::default(),
             role: LayerRole::Mod,
             facts: None,

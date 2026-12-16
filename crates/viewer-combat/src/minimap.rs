@@ -14,7 +14,6 @@ pub const TEMPLATES: &[&[u8]] = &[b"mini_map_interface"];
 
 const WORLD: &str = "worldmap_bg";
 const BORDER: &str = "border_container";
-const WORLD_SPRITE: &[u8] = b"GFX_minimap_world";
 
 pub const PINGS_REFUSED: &str = "the recording holds no pings, so the pinged handle and the ping circle never show";
 
@@ -361,19 +360,26 @@ impl Minimap {
         );
         let mut out = MinimapDrawn::default();
         refused.insert(PINGS_REFUSED.to_owned(), 1);
-        if let Some(why) = resources
-            .sprite(WORLD_SPRITE)
-            .map_or(Some("is not declared".to_owned()), |info| info.missing)
+        let root = gui::template(&windows, WINDOW).map_err(super::invalid)?;
+        let world_sprite = root.path_named(WORLD).and_then(|world| {
+            world
+                .button()
+                .map(|button| button.sprite.clone())
+                .or_else(|| world.icon().map(|icon| icon.sprite.clone()))
+        });
+        if let Some(sprite) = world_sprite.filter(|sprite| !sprite.is_empty())
+            && let Some(why) = resources
+                .sprite(&sprite)
+                .map_or(Some("is not declared".to_owned()), |info| info.missing)
         {
             refused.insert(
                 format!(
-                    "the world picture GFX_minimap_world, art from the current \
-                     installation, {why}; the minimap shows its frame without it"
+                    "the world picture {}, art from the current installation, {why}; the minimap shows its frame without it",
+                    String::from_utf8_lossy(&sprite)
                 ),
                 1,
             );
         }
-        let root = gui::template(&windows, WINDOW).map_err(super::invalid)?;
         if self.controls.is_empty() {
             self.controls = gui::elements(root)
                 .into_iter()
@@ -585,12 +591,17 @@ mod tests {
     #[test]
     fn the_pointer_wraps_across_and_holds_down_the_picture() {
         let image = [100, 50, 268, 97];
-        assert_eq!(world_point([234.0, 98.5], image, MAP)[0], 5632.0 * 0.5);
-        let wrapped = world_point([90.0, 60.0], image, MAP);
-        assert!((wrapped[0] - 5632.0 * (1.0 - 10.0 / 268.0)).abs() < 0.01);
-        assert_eq!(world_point([150.0, 0.0], image, MAP)[1], 2048.0);
-        assert_eq!(world_point([150.0, 400.0], image, MAP)[1], 0.0);
-        assert_eq!(world_point([150.0, 50.0], image, MAP)[1], 2048.0);
+        for map in [MAP, [5120, 2560], [5632, 2304]] {
+            let [width, height] = map.map(|side| side as f32);
+            assert_eq!(world_point([234.0, 98.5], image, map)[0], width * 0.5);
+            let wrapped = world_point([90.0, 60.0], image, map);
+            assert!((wrapped[0] - width * (1.0 - 10.0 / 268.0)).abs() < 0.01);
+            assert_eq!(world_point([150.0, 0.0], image, map)[1], height);
+            assert_eq!(world_point([150.0, 400.0], image, map)[1], 0.0);
+            assert_eq!(world_point([150.0, 50.0], image, map)[1], height);
+            let middle = world_point([234.0, 98.0], image, map)[1];
+            assert!((middle - height * (1.0 - 48.0 / 97.0)).abs() < 0.01);
+        }
     }
 
     #[test]

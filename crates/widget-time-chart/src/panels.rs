@@ -378,7 +378,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
                     let below = |s: &[f32]| j.checked_sub(1).map_or(0.0, |under| s[under]);
                     let (lo_a, lo_b, hi_a, hi_b) = (below(a), below(b), a[j], b[j]);
                     if hi_a > lo_a || hi_b > lo_b {
-                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::grained(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
+                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
                     }
                 }
                 out.b.end_join();
