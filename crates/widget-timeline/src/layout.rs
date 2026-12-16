@@ -1552,6 +1552,7 @@ fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
     let (base, width) = ((i64::from(c.window.start) - i64::from(c.origin)) as f32 * per, c.geo.plot.1 - c.geo.plot.0);
     let (low, high) = (base + half, base + width - half);
     let seen = xs.partition_point(|&x| x < base)..xs.partition_point(|&x| x <= base + width);
+    let (start, end) = (seen.start, seen.end);
     let shown = &mut at[seen];
     let gaps = shown.len().saturating_sub(1) as f32;
     let step = if gaps > 0.0 { spacing.min(((width - half - half) / gaps).max(0.0)) } else { spacing };
@@ -1569,6 +1570,12 @@ fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
             *x = x.min(ceiling);
             ceiling = *x - step;
         }
+    }
+    for k in end.max(1)..at.len() {
+        at[k] = at[k].max(at[k - 1] + spacing);
+    }
+    for k in (0..start.min(at.len().saturating_sub(1))).rev() {
+        at[k] = at[k].min(at[k + 1] - spacing);
     }
     for (k, p) in points.iter_mut().enumerate() {
         let to = at[k] - xs[k];
