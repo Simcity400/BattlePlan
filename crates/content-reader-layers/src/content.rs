@@ -6367,6 +6367,7 @@ fn withheld_layer(
         content_digest: [0; 32],
         inventory_witnesses: Default::default(),
         inventory_paths: Default::default(),
+        released_paths: Default::default(),
         coverage,
         role,
         facts: None,
@@ -6475,6 +6476,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
     }
     let directory = user_dir.join("mod");
     let mut candidates: BTreeMap<String, Vec<(PathBuf, bool)>> = BTreeMap::new();
+    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     if directory.try_exists()? {
         for entry in directory_entries(&directory)? {
             let path = entry.path();
@@ -6489,6 +6491,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
                 Err(()) => text_path(Path::new(entry.file_name().as_os_str()))?.to_owned(),
             };
             let workshop = document.is_ok_and(|document| names_workshop_item(&document, &id));
+            files.insert(entry.file_name().to_string_lossy().into_owned(), path.clone());
             candidates.entry(mod_id_key(&id).to_owned()).or_default().push((path, workshop));
         }
     }
@@ -6501,6 +6504,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
             let found = candidates.remove(mod_id_key(&layer.id)).unwrap_or_default();
             let path = match found.as_slice() {
                 [(path, _)] => path.clone(),
+                [] if files.contains_key(&layer.id) => files[&layer.id].clone(),
                 [] => {
                     return Err(io::Error::new(
                         io::ErrorKind::NotFound,
@@ -7486,6 +7490,7 @@ fn gather_selected(
             if let (Some(expected), Some(document), None) = (recorded_mod, &document, &reason)
                 && let Ok(found) = mod_id(document, Path::new(&descriptor))
                 && !same_mod_id(&found, &expected.id)
+                && file != expected.id
             {
                 return Err(invalid(format!(
                     "Mod {}: descriptor id changed during resolution to {found}",
@@ -7531,8 +7536,8 @@ fn gather_selected(
                 (None, None) => String::new(),
             };
             let mut layer = layer;
-            let hash = match (&reason, &mut layer) {
-                (None, Some(layer)) => {
+            let hash = match &mut layer {
+                Some(layer) => {
                     layer.id = id.clone();
                     let hashed = layer
                         .inventory()
@@ -7547,25 +7552,34 @@ fn gather_selected(
                         }
                     }
                 }
-                _ => None,
+                None => None,
+            };
+            let portable = |cause: &str| {
+                portable_reason(
+                    cause,
+                    &[(user_dir.as_path(), "the user folder"), (game_dir.as_path(), "the game folder"), (options.cache_dir.as_path(), "the cache folder")]
+                        .into_iter()
+                        .chain(workshop.as_deref().map(|root| (root, "the Workshop folder")))
+                        .collect::<Vec<_>>(),
+                )
             };
             let hash = match (hash, reason) {
-                (Some(hash), None) => {
+                (Some(hash), reason) => {
                     if let Some(expected) = recorded_mod {
                         check_hash(&mut changed, "Mod", &id, hash, expected.hash);
+                    }
+                    if let Some(reason) = reason {
+                        order_notes.push(OrderNote {
+                            text: format!("mod {display_name} is recorded, but the game's handling of its descriptor is unproven: {}", portable(&reason)),
+                            layers: Some(replay_identity::Roster { dlc: Vec::new(), mods: vec![id.clone()] }),
+                        });
                     }
                     layers.layers.push(layer.expect("a hashed mod has its layer"));
                     hash
                 }
-                (_, reason) => {
+                (None, reason) => {
                     let cause = reason.unwrap_or_else(|| "its content could not be read".to_owned());
-                    let reason = portable_reason(
-                        &cause,
-                        &[(user_dir.as_path(), "the user folder"), (game_dir.as_path(), "the game folder"), (options.cache_dir.as_path(), "the cache folder")]
-                            .into_iter()
-                            .chain(workshop.as_deref().map(|root| (root, "the Workshop folder")))
-                            .collect::<Vec<_>>(),
-                    );
+                    let reason = portable(&cause);
                     let (mount, replace_paths) = match &layer {
                         Some(layer) => {
                             let (LayerSource::Folder(path) | LayerSource::Archive(path)) = &layer.source;

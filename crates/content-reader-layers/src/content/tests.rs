@@ -4028,20 +4028,29 @@ fn a_mod_the_reader_cannot_prove_is_withheld_by_name_and_the_others_are_gathered
         .iter()
         .map(|(index, reason)| (gathered.layers.layers[*index].id.as_str(), reason.as_str()))
         .collect();
-    assert_eq!(withheld.keys().copied().collect::<Vec<_>>(), ["both.mod", "keyed.mod", "root.mod", "unnamed.mod", "version.mod"]);
+    assert_eq!(withheld.keys().copied().collect::<Vec<_>>(), ["both.mod", "root.mod"], "only a mod whose content cannot be read is withheld");
     assert!(withheld["both.mod"].contains("exactly one of path or archive"), "{withheld:?}");
-    assert!(withheld["keyed.mod"].contains("other than a name"), "{withheld:?}");
     assert!(withheld["root.mod"].contains("unsafe layer path"), "{withheld:?}");
-    assert!(withheld["version.mod"].contains("version"), "{withheld:?}");
-    assert!(withheld["unnamed.mod"].contains("lacks name"), "{withheld:?}");
+    let unproven = |id: &str| {
+        gathered
+            .order_notes
+            .iter()
+            .find(|note| note.layers.as_ref().is_some_and(|layers| layers.mods == [id]))
+            .map(|note| note.text.as_str())
+            .unwrap_or_default()
+    };
+    assert!(unproven("keyed.mod").contains("other than a name"), "{:?}", gathered.order_notes);
+    assert!(unproven("version.mod").contains("version"), "{:?}", gathered.order_notes);
+    assert!(unproven("unnamed.mod").contains("lacks name"), "{:?}", gathered.order_notes);
     for layer in &gathered.mods {
-        assert_eq!(layer.hash == replay_identity::WITHHELD_LAYER_HASH, layer.id != "77", "{}", layer.id);
+        assert_eq!(layer.hash == replay_identity::WITHHELD_LAYER_HASH, withheld.contains_key(layer.id.as_str()), "{}", layer.id);
     }
     assert_eq!(gathered.mods[0].display_name, "Both");
     assert_eq!(gathered.mods[3].display_name, "unnamed.mod");
     assert_eq!(gathered.layers.read("common/good.txt").unwrap(), b"good");
+    assert_eq!(gathered.layers.read("common/version.txt").unwrap(), b"version", "a readable mod keeps its content");
     let refused = gathered.layers.read("common/file.txt").unwrap_err().to_string();
-    assert!(refused.contains("version.mod") && refused.contains("withheld"), "{refused}");
+    assert!(refused.contains("root.mod") && refused.contains("withheld"), "{refused}");
     let identity = gathered
         .identity("build".into(), Sha256::digest(b"synthetic executable").into(), 20, "test".into(), [0; 32])
         .unwrap();

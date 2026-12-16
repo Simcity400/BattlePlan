@@ -335,10 +335,13 @@ mod tests {
         let options = mod_stack(&root);
         fs::write(
             options.user_dir.join("dlc_load.json"),
-            r#"{"enabled_mods":["mod/changed.mod","mod/split.mod"],"disabled_dlcs":[]}"#,
+            r#"{"enabled_mods":["mod/changed.mod","mod/split.mod","mod/tangled.mod"],"disabled_dlcs":[]}"#,
         )
         .unwrap();
         fs::write(options.user_dir.join("mod/split.mod"), r#"name="Split" path="split" archive="split.zip""#).unwrap();
+        fs::write(options.user_dir.join("mod/tangled.mod"), r#"name="Tangled" path="tangled" dependencies={ x = y }"#).unwrap();
+        fs::create_dir_all(options.user_dir.join("tangled/common")).unwrap();
+        fs::write(options.user_dir.join("tangled/common/tangled.txt"), "tangled").unwrap();
         fs::create_dir_all(options.user_dir.join("split/common")).unwrap();
         fs::write(options.user_dir.join("split/common/split.txt"), "split").unwrap();
         let content = gather(&options).unwrap();
@@ -348,8 +351,14 @@ mod tests {
         let length = pack.len() as u64;
         let pack = facts::Pack::open(Arc::new(pack), 0, length).unwrap();
         let mods: Vec<_> = pack.layers.iter().filter(|layer| layer.role == LayerRole::Mod).collect();
-        assert_eq!(mods.iter().map(|layer| layer.id.as_str()).collect::<Vec<_>>(), ["changed.mod", "split.mod"]);
+        assert_eq!(mods.iter().map(|layer| layer.id.as_str()).collect::<Vec<_>>(), ["changed.mod", "split.mod", "tangled.mod"]);
         assert_eq!(mods[0].withheld(), None, "the provable mod keeps its facts");
+        assert_eq!(mods[2].withheld(), None, "a readable mod whose descriptor the game may read otherwise keeps its facts");
+        assert!(
+            content.order_notes.iter().any(|note| note.layers.as_ref().is_some_and(|layers| layers.mods == ["tangled.mod"])),
+            "the collector is told the mod's handling is unproven: {:?}",
+            content.order_notes
+        );
         let reason = mods[1].withheld().expect("the unprovable mod is withheld by name");
         assert!(reason.contains("Mod mod/split.mod") && reason.contains("exactly one of path or archive"), "{reason}");
         assert!(!reason.contains(&*root.to_string_lossy()), "a recording names no machine path: {reason}");
