@@ -41,6 +41,7 @@ use viewer_native_gui::native_gui::{
 };
 use viewer_native_gui::native_text::{COLOR, ICON};
 
+mod company;
 pub mod edit;
 mod picker;
 mod roles;
@@ -69,6 +70,8 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::FactionMembers,
     TableId::States,
     TableId::IndustrialOrganisations,
+    TableId::IndustrialOrganisationDetails,
+    TableId::DesignOrganisationLiveness,
     TableId::SubunitDesigns,
     TableId::VariantBonusSnapshots,
     TableId::ResearchTechnologies,
@@ -1326,10 +1329,25 @@ fn made(
     data.experience = Some(country_experience(&frame, definition.creator_link, edit::Experience::of(definition.classifier_flags)));
     let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
-    let upgradeable = if matches!(kind, DesignerKind::Upgrade(_)) {
-        raisable(&data, &equipment_db, &researched_technologies(&frame, definition), design_state)
+    let (upgradeable, company) = if matches!(kind, DesignerKind::Upgrade(_)) {
+        let upgradeable = raisable(&data, &equipment_db, &researched_technologies(&frame, definition));
+        let company = if matches!(upgradeable, Ok(true)) {
+            Ok(false)
+        } else {
+            let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
+            company_would_change(&facts, design_state, |reference, visible, available| {
+                let scripted = super::industrial_organisation::cached_scripted_content(layers, content, language)?;
+                let localisation = Localisation::default();
+                let text = dashboard_text::scripted_text::ScriptedText::new(&*frame, &localisation, &scripted, 0);
+                let world = text.trigger_world()?;
+                dashboard_text::triggers::Evaluator::new(world, None)
+                    .organisation_conditions(reference, &[(dashboard_text::triggers::OrganisationCondition::Visible, visible), (dashboard_text::triggers::OrganisationCondition::Available, available)])
+                    .map_err(|why| format!("whether the design's company is visible and available ({})", String::from(why)))
+            })
+        };
+        (upgradeable, company)
     } else {
-        Ok(false)
+        (Ok(false), Ok(false))
     };
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
         let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
@@ -1403,7 +1421,7 @@ fn made(
         data.save = Some(role_equipment.as_ref().map_err(Clone::clone).and_then(|_| save_cost(&data, &inputs)));
         if let (DesignerKind::Upgrade(_), Some(cost)) = (kind, &data.save) {
             let arms_against_tyranny = dlc_mask.as_ref().map(|mask| mask & engine_executable::native_values::dlc_feature::ARMS_AGAINST_TYRANNY != 0).map_err(|why| format!("the recording's DLC, which the upgrade designer's Save label turns on ({why})"));
-            data.upgrade_save = Some(edit::upgrade_save(&upgradeable, &arms_against_tyranny, cost));
+            data.upgrade_save = Some(edit::upgrade_save(&upgradeable, &company, &arms_against_tyranny, cost));
         }
         if data.editing.edit.edited() {
             if matches!(kind, DesignerKind::Upgrade(_)) {
@@ -4176,9 +4194,7 @@ fn country_modifier(frame: &DecodedFrame, lexical: &[LexicalTokenRow], country: 
     }
 }
 
-const COMPANY_BONUSES: &str = "whether the design company would now give the design other bonuses than it holds, which the recording does not hold and which decides whether the game offers to save or only to rename an unedited design";
-
-fn raisable(data: &EquipmentDesignData, database: &Database, researched: &Result<std::collections::BTreeSet<String>, String>, design: Option<&VariantDesignState>) -> Result<bool, String> {
+fn raisable(data: &EquipmentDesignData, database: &Database, researched: &Result<std::collections::BTreeSet<String>, String>) -> Result<bool, String> {
     let (entries, mut undecided) = match &data.upgrades {
         RecordedUpgrades::Available { entries, unresolved_reason } => (entries, unresolved_reason.clone()),
         RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
@@ -4196,14 +4212,76 @@ fn raisable(data: &EquipmentDesignData, database: &Database, researched: &Result
             }
         }
     }
-    if let Some(why) = undecided {
-        return Err(why);
+    match undecided {
+        Some(why) => Err(why),
+        None => Ok(false),
     }
-    match design.map(|design| design.design_team) {
-        Some(0) => Ok(false),
-        Some(_) => Err(COMPANY_BONUSES.to_owned()),
-        None => Err("the design's company, which is not recorded at this hour".to_owned()),
+}
+
+struct CompanyFacts<'f> {
+    frame: &'f DecodedFrame,
+    lexical: &'f [LexicalTokenRow],
+    layers: &'f ResolvedLayers,
+    database: &'f Database,
+    equipment_key: &'f str,
+}
+
+fn company_would_change(facts: &CompanyFacts<'_>, design: Option<&VariantDesignState>, open: impl FnOnce(u64, &[content_reader_parser::parser::Item], &[content_reader_parser::parser::Item]) -> Result<bool, String>) -> Result<bool, String> {
+    let CompanyFacts { frame, lexical, layers, database, equipment_key } = *facts;
+    let design = design.ok_or("the design's company, which is not recorded at this hour")?;
+    let reference = design.design_team;
+    if reference == 0 {
+        return Ok(false);
     }
+    let named = |what: &str, why: String| format!("whether the design's company would give it other bonuses than it holds, from {what} ({why})");
+    let live = frame.complete::<tables::DesignOrganisationLiveness>().map_err(|why| named("whether the company still exists", why.to_string()))?;
+    match live.iter().find(|row| row.organisation == reference) {
+        Some(row) if !row.live => return Ok(false),
+        Some(_) => {}
+        None => return Err(named("whether the company still exists", "not recorded at this hour".to_owned())),
+    }
+    let organisation = witnessed_single_key::<tables::IndustrialOrganisations, _>(frame, reference, |row| row.organisation)
+        .map_err(|why| named("the company", why))?
+        .ok_or_else(|| named("the company", "not recorded at this hour".to_owned()))?;
+    let details = witnessed_single_key::<tables::IndustrialOrganisationDetails, _>(frame, reference, |row| row.organisation)
+        .map_err(|why| named("the company's traits and policy", why))?
+        .ok_or_else(|| named("the company's traits and policy", "not recorded at this hour".to_owned()))?;
+    let template = spell(lexical, organisation.token).ok_or_else(|| named("the company's definition", format!("token {} has no recorded spelling", organisation.token)))?;
+    let catalog = super::industrial_organisation::trait_catalog(layers).map_err(|why| named("the recorded mod stack's organisations", why))?;
+    let tree = catalog
+        .tree(&template)
+        .map_err(|why| named("the recorded mod stack's organisations", why))?
+        .ok_or_else(|| named("the recorded mod stack's organisations", format!("it does not define {template}")))?;
+    let mut unlocked = Vec::with_capacity(details.unlocked.len());
+    for &token in &details.unlocked {
+        let name = spell(lexical, token).ok_or_else(|| named("the company's traits", format!("token {token} has no recorded spelling")))?;
+        if let Some(definition) = catalog.trait_definition(&template, &name).map_err(|why| named("the company's traits", why))? {
+            unlocked.push(definition);
+        }
+    }
+    let organisations;
+    let policy = match details.state.policy {
+        0 => &[][..],
+        token => {
+            let name = spell(lexical, token).ok_or_else(|| named("the company's policy", format!("token {token} has no recorded spelling")))?;
+            organisations = super::industrial_organisation::cached_organisation_database(layers).map_err(|why| named("the recorded mod stack's policies", why))?;
+            organisations.policies.policy(name.as_bytes()).map_err(|why| named("the recorded mod stack's policies", why))?.groups.as_slice()
+        }
+    };
+    let groups = content_reader_key_names::equipment::Groups::load(layers).map_err(|why| named("the recorded mod stack's equipment groups", why.to_string()))?;
+    if let Some(why) = &groups.lost {
+        return Err(named("the recorded mod stack's equipment groups", why.clone()));
+    }
+    let at = database.get(equipment_key).ok_or_else(|| named("the design's equipment", format!("{equipment_key} is not in the recorded mod stack")))?;
+    let source = company::Company { equipment_types: tree.equipment_types, initial: tree.initial, unlocked, policy };
+    let current = source.bonuses(database, &groups, at, || open(reference, tree.visible, tree.available))?;
+    let mut held = company::Bonuses::new();
+    for entry in &design.design_team_bonus {
+        let name = spell(lexical, entry.index).ok_or_else(|| named("the design's bonuses", format!("token {} has no recorded spelling", entry.index)))?;
+        let value = held.entry(name.to_ascii_lowercase()).or_insert(0);
+        *value = value.wrapping_add(entry.value);
+    }
+    Ok(held != current)
 }
 
 fn upgrade_save_label(localisation: &Localisation, branch: edit::Experience, choice: &Result<edit::UpgradeSave, String>, cost: &Result<i64, String>) -> Result<String, String> {

@@ -1699,3 +1699,29 @@ fn a_ship_over_its_countrys_production_cost_cap_says_so_in_the_production_cost_h
     data.restricted = Some(Err("the country's production_cost_max_ship_hull_heavy, which this recording does not hold".to_owned()));
     assert!(production_cost_tooltip(&data, &loc).missing.iter().any(|why| why.contains("does not hold")));
 }
+
+#[test]
+fn a_design_without_a_live_company_is_never_offered_its_bonuses_and_a_missing_fact_is_named() {
+    use content_reader_parser::parser::Item;
+    use replay_data::rows::DesignOrganisationLivenessRow;
+    let dir = std::env::temp_dir().join(format!("battleplan-design-company-test-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&dir, &[][..])]).unwrap();
+    let frame = frame_with(vec![(
+        TableId::DesignOrganisationLiveness,
+        TableView::Complete(TableRows::DesignOrganisationLiveness(vec![
+            DesignOrganisationLivenessRow { organisation: 90, live: false },
+            DesignOrganisationLivenessRow { organisation: 91, live: true },
+        ])),
+    )]);
+    let database = Database::default();
+    let facts = CompanyFacts { frame: &frame, lexical: &[], layers: &layers, database: &database, equipment_key: "synthetic" };
+    let unread = |_: u64, _: &[Item], _: &[Item]| -> Result<bool, String> { panic!("no trigger is read") };
+    let design = |team: u64| VariantDesignState { design_team: team, ..Default::default() };
+    assert_eq!(company_would_change(&facts, Some(&design(0)), unread), Ok(false), "a design without a company");
+    assert_eq!(company_would_change(&facts, Some(&design(90)), unread), Ok(false), "a company the game no longer resolves gives nothing, as DesignTeamWouldChangeBonuses finds no organisation");
+    assert!(company_would_change(&facts, Some(&design(92)), unread).is_err_and(|why| why.contains("still exists")), "whether a company exists is never guessed");
+    assert!(company_would_change(&facts, Some(&design(91)), unread).is_err_and(|why| why.contains("the company")), "a live company the hour does not hold is named");
+    assert!(company_would_change(&facts, None, unread).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}

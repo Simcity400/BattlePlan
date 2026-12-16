@@ -2814,15 +2814,18 @@ mod tests {
         use replay_frame::frame::{Metrics, TableView};
         const TEMPLATE: u64 = (19 << 32) | 52;
         let army = |id: u64| (id << 32) | 53;
-        let leader = |id: u32, owner: u32, formation: u64, paid: Option<i64>| UnitLeaderRow {
+        let (field_marshal, corps_commander) = (0, 1);
+        let led = |id: u32, owner: u32, category: i32, formation: u64, paid: Option<i64>| UnitLeaderRow {
             id,
             reference_type: 4713,
             owner,
             kind: ARMY_LEADER,
+            category,
             formation_reference: Recorded::Value(Some(formation)),
             deployment_command_power: Recorded::Value(paid),
             ..Default::default()
         };
+        let leader = |id: u32, owner: u32, formation: u64, paid: Option<i64>| led(id, owner, corps_commander, formation, paid);
         let context = |target: u64, deployed: u8| Recorded::Value(Some(Arc::new(TemplateHqContext { target, deployed, ..Default::default() })));
         let frame = |leaders: Vec<UnitLeaderRow>| {
             let mut tables = std::array::from_fn(|_| TableView::Unavailable { reason: "fixture".into() });
@@ -2831,11 +2834,15 @@ mod tests {
                 OrdersGroupRow { handle: army(1), leader: 11, hq_provider: 12, ..Default::default() },
                 OrdersGroupRow { handle: army(2), ..Default::default() },
                 OrdersGroupRow { handle: army(3), ..Default::default() },
+                OrdersGroupRow { handle: army(4), is_army_group: 1, ..Default::default() },
+                OrdersGroupRow { handle: army(5), is_army_group: 1, ..Default::default() },
             ]));
             tables[TableId::OrdersGroupCounterInputs.index()] = TableView::Complete(TableRows::OrdersGroupCounterInputs(vec![
                 OrdersGroupCounterInputRow { group: army(1), template_context: context(TEMPLATE, 0), ..Default::default() },
                 OrdersGroupCounterInputRow { group: army(2), template_context: context(TEMPLATE, 1), ..Default::default() },
                 OrdersGroupCounterInputRow { group: army(3), template_context: context(TEMPLATE, 0), ..Default::default() },
+                OrdersGroupCounterInputRow { group: army(4), template_context: context(TEMPLATE, 1), ..Default::default() },
+                OrdersGroupCounterInputRow { group: army(5), template_context: context(0, 0), ..Default::default() },
             ]));
             DecodedFrame { branch: 1, hour: 0, tables: tables.map(Into::into), metrics: Metrics::default() }
         };
@@ -2846,6 +2853,12 @@ mod tests {
             "the army with its headquarters deployed pays 10 more, the one still deploying gets 5 back; an army not deploying it, and another country's, take no part"
         );
         assert_eq!(hq_command_power(&armies, 7, TEMPLATE + (1 << 32), &Ok(2_000_000)), Ok(0), "armies deploying another headquarters take no part");
+        let marshals = frame(vec![leader(1, 7, army(1), Some(1_000_000)), led(6, 7, field_marshal, army(4), Some(1_500_000)), led(7, 7, field_marshal, army(5), Some(0))]);
+        assert_eq!(
+            hq_command_power(&marshals, 7, TEMPLATE, &Ok(2_000_000)),
+            Ok(1_500_000),
+            "a field marshal is summed as the game sums every army leader, through the army group it leads: one whose group deploys the template pays 5 more, one whose group deploys none takes no part"
+        );
         assert!(hq_command_power(&armies, 7, TEMPLATE, &Err(CONTENT_COMMAND_POWER.to_owned())).is_err_and(|why| why.contains(CONTENT_COMMAND_POWER)), "a new cost the window cannot work out is named");
         let older = frame(vec![UnitLeaderRow { deployment_command_power: Recorded::NotRecorded, ..leader(1, 7, army(1), None) }]);
         assert!(hq_command_power(&older, 7, TEMPLATE, &Ok(0)).is_err_and(|why| why.contains("predates")), "a recording made before what each army paid names it");
