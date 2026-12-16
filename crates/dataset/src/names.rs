@@ -37,7 +37,7 @@ pub trait NameSource: Send + Sync {
         None
     }
 
-    fn requires_argument(&self, _key: &str, _name: &str) -> Option<bool> {
+    fn requires_argument(&self, _key: &str, _name: &str, _args: &[(&str, Arg<'_>)]) -> Option<bool> {
         None
     }
 
@@ -360,9 +360,9 @@ impl Names {
         entries.insert(key.into(), value.into());
     }
 
-    pub fn requires_argument(&self, key: &str, name: &str) -> bool {
+    pub fn requires_argument(&self, key: &str, name: &str, args: &[(&str, Arg<'_>)]) -> bool {
         match &self.held().backing {
-            Backing::Source(source) => source.requires_argument(key, name).unwrap_or(false),
+            Backing::Source(source) => source.requires_argument(key, name, args).unwrap_or(false),
             _ => false,
         }
     }

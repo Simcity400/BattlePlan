@@ -277,19 +277,17 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
     let province = province_list(names, &prov_names);
     let date = dotted_date(i32::try_from(number_of(entry_hour)?).ok()?);
     let (multiplier, medal_count, orders) = (number_of(multiplier)?, i32::try_from(number_of(medal_count)?).ok()?, i32::try_from(number_of(orders)?).ok()?);
-    let title = names.text_with(
-        event_key,
-        &[
-            ("DATE", Arg::Text(&date)),
-            ("SUBJECT", Arg::Text(&subject)),
-            ("TARGET_COUNTRY", Arg::Text(&country)),
-            ("PROVINCE", Arg::Text(&province)),
-            ("VALUE", Arg::Fixed5(multiplier)),
-            ("AMOUNT", Arg::Int(medal_count)),
-            ("ORDERS", Arg::Int(orders)),
-        ],
-    );
-    let places = names.requires_argument(event_key, "PROVINCE");
+    let args = [
+        ("DATE", Arg::Text(&date)),
+        ("SUBJECT", Arg::Text(&subject)),
+        ("TARGET_COUNTRY", Arg::Text(&country)),
+        ("PROVINCE", Arg::Text(&province)),
+        ("VALUE", Arg::Fixed5(multiplier)),
+        ("AMOUNT", Arg::Int(medal_count)),
+        ("ORDERS", Arg::Int(orders)),
+    ];
+    let title = names.text_with(event_key, &args);
+    let places = names.requires_argument(event_key, "PROVINCE", &args);
     Some(match (title, place_uncertain) {
         (TextValue::Known(text), Some(reason)) if places => TextValue::Partial { text, reason, bound: widget_data::Bound::Partial },
         (title, _) => title,

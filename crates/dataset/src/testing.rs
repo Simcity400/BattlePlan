@@ -1237,7 +1237,7 @@ pub fn withholding_names(known: &[(&str, &str)], withheld: &[(&str, &str)]) -> c
         fn present(&self, key: &str) -> Option<bool> {
             Some(self.0.contains_key(key) || self.1.contains_key(key))
         }
-        fn requires_argument(&self, key: &str, name: &str) -> Option<bool> {
+        fn requires_argument(&self, key: &str, name: &str, _args: &[(&str, crate::Arg<'_>)]) -> Option<bool> {
             Some(self.0.get(key).is_some_and(|text| text.contains(&format!("${name}$"))))
         }
         fn digest(&self, hash: &mut blake3::Hasher) {

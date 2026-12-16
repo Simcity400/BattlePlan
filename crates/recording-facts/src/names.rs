@@ -45,8 +45,9 @@ impl NameSource for Recorded {
         Some(self.0.get(key).is_some())
     }
 
-    fn requires_argument(&self, key: &str, name: &str) -> Option<bool> {
-        Some(self.0.requires_arguments(key.as_bytes(), &[name]))
+    fn requires_argument(&self, key: &str, name: &str, args: &[(&str, Arg<'_>)]) -> Option<bool> {
+        let supplied: Vec<_> = arguments(args).into_iter().filter(|(supplied, _)| *supplied != name).collect();
+        Some(self.0.localise_with_deferred(key.as_bytes(), &supplied, &[name]).is_err())
     }
 
     fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
@@ -158,8 +159,12 @@ mod tests {
             "a supplied argument answers before a withheld key of the same name"
         );
         assert!(names.format("ACE_NAME", &[]).is_err());
-        assert!(names.requires_argument("ACE_NAME", "NAME"), "an argument the template takes is known before expansion");
-        assert!(!names.requires_argument("ACE_NAME", "PROVINCE"));
+        assert!(names.requires_argument("ACE_NAME", "NAME", &[]), "an argument the template takes is known before expansion");
+        assert!(!names.requires_argument("ACE_NAME", "PROVINCE", &[]));
+        let titles: Localisation = [("TITLE".to_owned(), "$SUBJECT$ fought".to_owned()), ("SUBJECT".to_owned(), "near $PROVINCE$".to_owned())].into_iter().collect();
+        let names = super::recorded(Arc::new(titles));
+        assert!(!names.requires_argument("TITLE", "PROVINCE", &[("SUBJECT", Arg::Text("1st Division"))]), "a supplied argument is never followed into a key of the same name");
+        assert!(names.requires_argument("TITLE", "PROVINCE", &[]));
     }
 
     #[test]
