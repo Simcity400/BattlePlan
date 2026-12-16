@@ -147,6 +147,9 @@ fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
 }
 
 pub fn named(names: &dataset::Names, key: &str) -> TipValue {
+    if names.is_withheld(key) {
+        return text(dataset::WITHHELD_LABEL.to_owned());
+    }
     match names.get(key) {
         Ok(Some(name)) if !name.trim().is_empty() => text(name),
         Ok(_) => text(key),
@@ -155,7 +158,7 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
 }
 
 fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
-    let localised = |key: &str| names.get(key).map(|name| name.filter(|name| !name.trim().is_empty()));
+    let localised = |key: &str| if names.is_withheld(key) { Ok(Some(dataset::WITHHELD_LABEL.to_owned())) } else { names.get(key).map(|name| name.filter(|name| !name.trim().is_empty())) };
     let key = option.name.as_deref().unwrap_or(&option.token);
     let described = || option.description.as_deref().map_or(Ok(None), localised);
     match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
@@ -895,6 +898,12 @@ fn runs_text(runs: &[GameRun]) -> String {
 #[cfg(test)]
 mod tests {
     use content_reader_military::special_projects::PrototypeOption;
+
+    #[test]
+    fn a_withheld_project_name_shows_as_withheld_never_blank() {
+        let names = dataset::testing::withholding_names(&[], &[("sp_reward", "the text sp_reward is withheld: mod Utility defines it")]);
+        assert_eq!(super::plain(&super::named(&names, "sp_reward")), dataset::WITHHELD_LABEL);
+    }
 
     #[test]
     fn a_reward_option_is_named_by_its_name_then_its_description_and_otherwise_by_its_own_id_never_its_reward() {

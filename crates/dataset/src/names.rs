@@ -33,6 +33,10 @@ pub trait NameSource: Send + Sync {
         self.withheld(key)
     }
 
+    fn present(&self, _key: &str) -> Option<bool> {
+        None
+    }
+
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
         if args.is_empty() {
             return self.lookup(key);
@@ -350,6 +354,14 @@ impl Names {
             }
         };
         entries.insert(key.into(), value.into());
+    }
+
+    pub fn is_present(&self, key: &str) -> bool {
+        match &self.held().backing {
+            Backing::Map(entries) => entries.contains_key(key),
+            Backing::Source(source) => source.present(key).unwrap_or(false),
+            _ => false,
+        }
     }
 
     pub fn is_withheld(&self, key: &str) -> bool {

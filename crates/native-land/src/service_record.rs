@@ -265,15 +265,19 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
         listed => listed.list(),
     };
     let mut prov_names = Vec::with_capacity(listed.len());
+    let mut place_uncertain = None;
     for entry in listed {
         let [NameKey::Id(id), query] = entry.list() else { return None };
         let resolved = place_name(place_of_key(query)?.as_ref(), names, definitions);
+        if let TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) = &resolved {
+            place_uncertain.get_or_insert_with(|| reason.clone());
+        }
         prov_names.push(resolved.text().map_or_else(|| format!("Province {id}"), |t| t.as_str().to_owned()));
     }
     let province = province_list(names, &prov_names);
     let date = dotted_date(i32::try_from(number_of(entry_hour)?).ok()?);
     let (multiplier, medal_count, orders) = (number_of(multiplier)?, i32::try_from(number_of(medal_count)?).ok()?, i32::try_from(number_of(orders)?).ok()?);
-    Some(names.text_with(
+    let title = names.text_with(
         event_key,
         &[
             ("DATE", Arg::Text(&date)),
@@ -284,7 +288,12 @@ fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Opti
             ("AMOUNT", Arg::Int(medal_count)),
             ("ORDERS", Arg::Int(orders)),
         ],
-    ))
+    );
+    let places = names.get(event_key).ok().flatten().is_some_and(|template| template.contains("$PROVINCE"));
+    Some(match (title, place_uncertain) {
+        (TextValue::Known(text), Some(reason)) if places => TextValue::Partial { text, reason, bound: widget_data::Bound::Partial },
+        (title, _) => title,
+    })
 }
 
 fn medal_cells(names: &Names, definitions: &Definitions, medal: &NameKey, definition: &NameKey) -> Option<(TextValue, Option<Art>)> {

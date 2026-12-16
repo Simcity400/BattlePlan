@@ -553,8 +553,10 @@ fn differing_mounts<'a>(
         candidates.push(found);
     }
     let mut owner: Vec<Option<usize>> = allocation::filled(expected.len(), None)?;
-    fn place(position: usize, candidates: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
-        if let Some(&free) = candidates[position].iter().find(|&&at| owner[at].is_none() && !seen[at]) {
+    fn place(position: usize, after: Option<usize>, candidates: &[Vec<usize>], owner: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+        let free = |at: &&usize| owner[**at].is_none() && !seen[**at];
+        let in_order = candidates[position].iter().filter(free).find(|&&at| after.is_none_or(|after| at > after));
+        if let Some(&free) = in_order.or_else(|| candidates[position].iter().find(free)) {
             seen[free] = true;
             owner[free] = Some(position);
             return true;
@@ -563,7 +565,7 @@ fn differing_mounts<'a>(
             if std::mem::replace(&mut seen[at], true) {
                 continue;
             }
-            if owner[at].is_none_or(|holder| place(holder, candidates, owner, seen)) {
+            if owner[at].is_none_or(|holder| place(holder, None, candidates, owner, seen)) {
                 owner[at] = Some(position);
                 return true;
             }
@@ -571,9 +573,12 @@ fn differing_mounts<'a>(
         false
     }
     let mut seen = allocation::filled(expected.len(), false)?;
+    let mut after = None;
     for position in 0..observed.len() {
         seen.iter_mut().for_each(|seen| *seen = false);
-        place(position, &candidates, &mut owner, &mut seen);
+        if place(position, after, &candidates, &mut owner, &mut seen) {
+            after = owner.iter().position(|holder| *holder == Some(position)).or(after);
+        }
     }
     let taken: Vec<bool> = allocation::collect_vec(owner.iter().map(Option::is_some))?;
     let mut matched: Vec<Option<usize>> = allocation::filled(observed.len(), None)?;
@@ -1416,6 +1421,11 @@ mod tests {
         let twice = ["C:/mods/shared", "C:/mods/middle", "C:/mods/shared", "F:/game"].map(str::to_owned);
         roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
         assert!(matches!(value.verification, Verification::Verified { .. }), "one folder mounted twice keeps its order: {:?}", value.verification);
+
+        let (roster, mut value) = modded(&["C:/mods/middle", "C:/mods/shared", "F:/game"]);
+        roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
+        let (_, unproven) = partial(&value);
+        assert_eq!(unproven.mods, ["top"], "a missing copy of a shared folder implicates no mod mounted in order");
 
         let (roster, mut value) = modded(&["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"]);
         let mut unknown = expected.clone();

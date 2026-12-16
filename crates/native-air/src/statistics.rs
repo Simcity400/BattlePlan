@@ -101,6 +101,9 @@ pub(crate) fn channel_label(names: &Names, channel: usize, fallback: &str) -> St
     let Some(key) = localisation_key(pair, enemy) else {
         return fallback.to_owned();
     };
+    if names.is_withheld(&key) {
+        return dataset::WITHHELD_LABEL.to_owned();
+    }
     let resolved = names
         .format(&key, &[("VAL", Arg::Text(""))])
         .ok()
@@ -427,5 +430,15 @@ impl Fold for AirStatistics {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+}
+
+#[cfg(test)]
+mod withheld_tests {
+    #[test]
+    fn a_withheld_channel_label_is_named_never_a_raw_key_or_a_number() {
+        let key = super::localisation_key(4 % super::PAIRS, 4 >= super::PAIRS).expect("channel 4 has a key");
+        let names = dataset::testing::withholding_names(&[], &[(key.as_str(), "the text is withheld: mod Utility defines it")]);
+        assert_eq!(super::channel_label(&names, 4, "Channel 4"), dataset::WITHHELD_LABEL);
     }
 }

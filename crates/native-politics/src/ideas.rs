@@ -293,6 +293,9 @@ struct Aux<'a> {
 
 fn description_of(names: &Names, definitions: &Definitions, token: &str) -> Option<TextValue> {
     let key = definitions.idea_description_key(token).ok().flatten()?;
+    if names.is_withheld(&key) {
+        return Some(names.text(&key));
+    }
     let text = names.get(&key).ok().flatten()?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -2239,7 +2242,17 @@ mod tests {
         fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
             Ok(None)
         }
+        fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
+            Ok(Some(format!("{token}_desc")))
+        }
         fn digest(&self, _: &mut definitions::Hasher) {}
+    }
+
+    #[test]
+    fn a_withheld_spirit_description_keeps_its_hover_as_a_named_state() {
+        let names = dataset::testing::withholding_names(&[], &[("zz_spirit_desc", "the text zz_spirit_desc is withheld: mod Utility defines it")]);
+        let definitions = Definitions::with_source(Arc::new(Content));
+        assert!(matches!(description_of(&names, &definitions, "zz_spirit"), Some(TextValue::NotRecorded(_))));
     }
 
     #[test]

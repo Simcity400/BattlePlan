@@ -41,6 +41,10 @@ impl NameSource for Recorded {
         self.withheld_with(key, &[])
     }
 
+    fn present(&self, key: &str) -> Option<bool> {
+        Some(self.0.get(key).is_some())
+    }
+
     fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
         if let Some(why) = self.0.withheld(key) {
             return Some(why.to_owned());

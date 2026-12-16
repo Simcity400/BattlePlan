@@ -202,11 +202,6 @@ struct DefenseTemplate {
 
 impl DefenseTemplate {
     fn load(names: &Names) -> Result<Self, String> {
-        match names.get(DEFENSE_KEY) {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(DEFENSE_UNNAMED.to_owned()),
-            Err(why) => return Err(why),
-        }
         let Some(text) = names.format(DEFENSE_KEY, &[("LEVEL", Arg::Text(DEFENSE_MARKER))])? else {
             return Err(DEFENSE_UNNAMED.to_owned());
         };
