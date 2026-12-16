@@ -307,6 +307,9 @@ pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i
         }
     }
     flush(shown, &mut line);
+    for why in described.withheld.keys() {
+        shown.push(indented(TipRow::new("Effect", dash(why))));
+    }
 }
 
 fn row_of<'a>(state: &'a State, key: &str) -> Option<(usize, &'a [Cell])> {
@@ -898,6 +901,19 @@ fn runs_text(runs: &[GameRun]) -> String {
 #[cfg(test)]
 mod tests {
     use content_reader_military::special_projects::PrototypeOption;
+
+    #[test]
+    fn an_effect_the_description_withholds_shows_as_not_recorded_beside_the_ones_it_kept() {
+        use dashboard_base::products::game_text::GameRun;
+        let described = super::Described {
+            runs: vec![GameRun::Text { text: "Unlocks Alpha gear".to_owned(), tone: None }],
+            withheld: std::collections::BTreeMap::from([("equipment: syn_dropped is withheld: Utility could change it".to_owned(), 1)]),
+        };
+        let mut shown = super::Shown { rows: Vec::new(), links: Vec::new() };
+        super::effects_rows(&mut shown, &described, 1, 0);
+        assert!(shown.rows.iter().any(|row| row.label.contains("Unlocks Alpha gear")), "the kept effect stays");
+        assert!(shown.rows.iter().any(|row| row.label == "Effect" && matches!(row.value, widget_data::tooltip::TipValue::NotRecorded)), "a withheld effect is shown as not recorded, never silently dropped");
+    }
 
     #[test]
     fn a_withheld_project_name_shows_as_withheld_never_blank() {

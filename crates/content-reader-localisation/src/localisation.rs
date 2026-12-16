@@ -1651,16 +1651,16 @@ fn read_map(
         }
     }
     let reach = layers.unproven_reach();
-    let suffix = format!("_l_{language}.yml");
     for (layer, below, path) in reach.text_copies() {
-        if path.to_ascii_lowercase().ends_with(suffix.as_bytes()) {
-            let parsed = parse(&layers.read_copy(*below, path)?);
-            unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
-        }
+        let parsed = parse(&layers.read_copy(*below, path)?);
+        unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
     }
     let mut withheld = BTreeMap::new();
-    if let Some(why) = reach.texts_missed(suffix.as_bytes()) {
-        withheld.insert(String::new(), format!("the text is not recorded: {why}"));
+    for (path, layer, why) in reach.text_misses() {
+        let this_language = !path.ends_with(b".yml") || layers.read_unproven(layer, path).map(|bytes| !parse(&bytes).entries.is_empty()).unwrap_or(true);
+        if this_language {
+            withheld.entry(String::new()).or_insert_with(|| format!("the text is not recorded: {why}"));
+        }
     }
     for (layer, keys) in unproven {
         let name = layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id));
@@ -1996,10 +1996,16 @@ mod tests {
         let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
             ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Kept\"\n DROPPED:0 \"Dropped\"\n".as_bytes()),
             ("localisation/english/other_l_english.yml", "\u{feff}l_english:\n OTHER:0 \"Other\"\n".as_bytes()),
+            ("localisation/test.yml", "\u{feff}l_english:\n UNSUFFIXED:0 \"Unsuffixed\"\n".as_bytes()),
+            ("localisation/replaced/hidden_l_english.yml", "\u{feff}l_english:\n HIDDEN:0 \"Hidden\"\n".as_bytes()),
         ]);
         vanilla.role = LayerRole::Vanilla;
-        let mut utility = folder_of("utility", &root.join("utility"), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Utility kept\"\n".as_bytes())]);
+        let mut utility = folder_of("utility", &root.join("utility"), &[
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Utility kept\"\n".as_bytes()),
+            ("localisation/test.yml", "\u{feff}l_english:\n KEPT:0 \"Utility kept\"\n".as_bytes()),
+        ]);
         utility.role = LayerRole::Mod;
+        utility.replace_paths = vec![b"localisation/replaced".to_vec()];
         let mut identity = Identity {
             game_version: "synthetic".into(),
             exe_hash: [5; 32],
@@ -2027,6 +2033,8 @@ mod tests {
         assert_eq!(known.get("DROPPED"), Some(super::WITHHELD_TEXT), "a text the base copy defines and the mod's copy drops is withheld, not missing");
         assert_eq!(known.get("OTHER"), Some("Other"));
         assert_eq!(known.get("NEVER"), None, "a text no layer defines stays absent when the pack knew the mod was unproven");
+        assert_eq!(known.get("UNSUFFIXED"), Some(super::WITHHELD_TEXT), "a file's language is its header, not its name");
+        assert_eq!(known.get("HIDDEN"), Some(super::WITHHELD_TEXT), "a text in a folder the mod replaces is withheld");
         let after_packing = read(Loaded::default(), Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Default::default() });
         assert_eq!(after_packing.get("DROPPED"), Some(super::WITHHELD_TEXT), "a text the mod's copy may have dropped is withheld when the pack lost the base copy");
         assert!(after_packing.withheld("DROPPED").is_some_and(|why| why.contains("Utility") && why.contains("not recorded")), "{:?}", after_packing.withheld("DROPPED"));

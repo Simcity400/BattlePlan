@@ -217,7 +217,7 @@ impl Renderer<'_, '_, '_> {
                 cached = database.get(value);
                 selected = value;
                 if cached.is_none() {
-                    uncertain = (!value.starts_with(b"var:")).then(|| self.withheld("equipment", value).err()).flatten();
+                    uncertain = (!value.starts_with(b"var:")).then(|| self.withheld("equipment", value).and_then(|()| self.absent("equipment")).err()).flatten();
                 }
             }
             if cached.is_none() {
@@ -306,9 +306,11 @@ impl Renderer<'_, '_, '_> {
         }
         let name = if version.is_empty() {
             let database = self.units_equipment()?;
-            let name = database
-                .named(kind)
-                .map_or(b"".as_slice(), |kind| kind.name.as_slice());
+            let found = database.named(kind);
+            if found.is_none() {
+                self.absent("equipment")?;
+            }
+            let name = found.map_or(b"".as_slice(), |kind| kind.name.as_slice());
             let creator = parser::text(parser::c_string(creator)).map_err(|why| why.to_string())?;
             let defined = creator == "---"
                 || self.context.text.recorded().country(creator).is_some()

@@ -17,7 +17,7 @@ pub struct Reach {
     replaced: Vec<(LayerPath, usize)>,
     hidden: Vec<(LayerPath, usize)>,
     uncarried: Vec<(LayerPath, usize)>,
-    uncopied: Vec<(LayerPath, String)>,
+    uncopied: Vec<(LayerPath, usize, String)>,
     copies: Vec<(usize, usize, LayerPath)>,
     carried: BTreeMap<LayerPath, usize>,
     reasons: BTreeMap<usize, String>,
@@ -161,16 +161,23 @@ impl Reach {
             for replaced in &layer.replace_paths {
                 let root = replaced.to_ascii_lowercase();
                 let mut listed = false;
-                for lower in &layers.layers[..index] {
-                    for path in lower.listed_keys() {
-                        let path = path.to_ascii_lowercase();
+                let mut texts = false;
+                for (below, lower) in layers.layers[..index].iter().enumerate() {
+                    for original in lower.listed_keys() {
+                        let path = original.to_ascii_lowercase();
                         if replaced_by(&path, &root) && !super::facts::is_art(&path) {
                             listed = true;
                             if script(&path) {
                                 reach.hidden.push((path, index));
+                            } else if text(&path) {
+                                texts = true;
+                                reach.copies.push((index, below, original.to_vec()));
                             }
                         }
                     }
+                }
+                if after_packing && !texts && below(&root, b"localisation") {
+                    reach.uncopied.push((root.clone(), index, format!("{name} replaced {}, and what it hid is not recorded: {why}", display(&root))));
                 }
                 let records_definitions = SCRIPT.iter().any(|suffix| fact_class(&[root.as_slice(), b"/definitions", suffix.as_bytes()].concat()));
                 if !listed && records_definitions {
@@ -183,7 +190,7 @@ impl Reach {
                 let tracked = (script(&lower) || text(&lower)) && layer.unproven_fact(&path).is_some();
                 let replaced: Vec<&(usize, LayerPath)> = if tracked { listed_at.get(&lower).into_iter().flatten().filter(|(below, _)| *below < index).collect() } else { Vec::new() };
                 if tracked && after_packing && replaced.is_empty() {
-                    reach.uncopied.push((lower.clone(), format!("{name} replaced {}, and what it dropped is not recorded: {why}", display(&lower))));
+                    reach.uncopied.push((lower.clone(), index, format!("{name} replaced {}, and what it dropped is not recorded: {why}", display(&lower))));
                 }
                 if text(&lower) {
                     reach.copies.extend(replaced.iter().map(|(below, path)| (index, *below, path.clone())));
@@ -213,8 +220,8 @@ impl Reach {
         &self.copies
     }
 
-    pub fn texts_missed(&self, suffix: &[u8]) -> Option<&str> {
-        self.uncopied.iter().find(|(path, _)| text(path) && path.ends_with(suffix)).map(|(_, why)| why.as_str())
+    pub fn text_misses(&self) -> impl Iterator<Item = (&[u8], usize, &str)> {
+        self.uncopied.iter().filter(|(path, _, _)| below(path, b"localisation")).map(|(path, layer, why)| (path.as_slice(), *layer, why.as_str()))
     }
 
     pub fn answer(&self, path: &[u8]) -> Option<(usize, &str)> {
@@ -238,7 +245,7 @@ impl Reach {
             catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces {}, whose earlier files the recording does not carry, and {}", display(root), self.reasons[layer]));
             return catalogue;
         }
-        catalogue.misses = self.uncopied.iter().find(|(path, _)| under(path)).map(|(_, why)| why.clone());
+        catalogue.misses = self.uncopied.iter().find(|(path, _, _)| under(path)).map(|(_, _, why)| why.clone());
         if let Some((path, layer)) = self.hidden.iter().find(|(path, _)| under(path)) {
             catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces the folder holding {}, and {}", display(path), self.reasons[layer]));
             return catalogue;

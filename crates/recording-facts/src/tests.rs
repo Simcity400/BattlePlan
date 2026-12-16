@@ -559,9 +559,15 @@ fn a_definition_a_mod_unproven_after_packing_could_have_dropped_never_reads_as_m
     let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
         ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } spriteType = { name = \"GFX_dropped\" texturefile = \"gfx/dropped.dds\" } }"),
         ("interface/other.gfx", b"spriteTypes = { spriteType = { name = \"GFX_other\" texturefile = \"gfx/other.dds\" } }"),
+        ("common/units/equipment/gear.txt", b"equipments = { kept_gear = { is_archetype = yes type = infantry } dropped_gear = { is_archetype = yes type = infantry } }"),
+        ("common/technologies/tech.txt", b"technologies = { gear_tech = { enable_equipments = { dropped_gear } } }"),
+        ("common/terrain/terrain.txt", b"categories = { plains = { } }"),
     ]);
     vanilla.role = LayerRole::Vanilla;
-    let mut utility = folder_of("utility", &root.join("utility"), &[("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } }")]);
+    let mut utility = folder_of("utility", &root.join("utility"), &[
+        ("interface/base.gfx", b"spriteTypes = { spriteType = { name = \"GFX_kept\" texturefile = \"gfx/kept.dds\" } }"),
+        ("common/units/equipment/gear.txt", b"equipments = { kept_gear = { is_archetype = yes type = infantry } }"),
+    ]);
     utility.role = LayerRole::Mod;
     let mut identity = Identity {
         game_version: "synthetic".into(),
@@ -593,6 +599,12 @@ fn a_definition_a_mod_unproven_after_packing_could_have_dropped_never_reads_as_m
     );
     let refused = after_packing.definitions.sprite("GFX_dropped").unwrap_err();
     assert!(refused.contains("Utility") && refused.contains("not recorded"), "a definition the mod's copy may have dropped reads as withheld, not missing: {refused}");
+    let named = after_packing.definitions.technology_details("gear_tech", None);
+    assert!(
+        matches!(&named, Ok(Some(details)) if details.name_key.as_ref().is_err_and(|why| why.contains("not recorded"))),
+        "a technology named by an equipment the mod's copy may have dropped is not named by its template: {:?}",
+        named.as_ref().map(|details| details.as_ref().map(|details| details.name_key.clone()))
+    );
     let other = after_packing.definitions.sprite("GFX_other");
     assert!(matches!(other, Ok(Some(_))), "a definition from a file the mod did not replace still shows: {other:?}");
     identity.verification = Verification::Unchecked;

@@ -292,7 +292,10 @@ struct Aux<'a> {
 }
 
 fn description_of(names: &Names, definitions: &Definitions, token: &str) -> Option<TextValue> {
-    let key = definitions.idea_description_key(token).ok().flatten()?;
+    let key = match definitions.idea_description_key(token) {
+        Ok(key) => key?,
+        Err(why) => return Some(TextValue::NotRecorded(reason(&why))),
+    };
     if names.is_withheld(&key) {
         return Some(names.text(&key));
     }
@@ -496,10 +499,10 @@ fn look_of(naming: Naming<'_>, token: &str, seat: Option<&str>, read: &AuxRead, 
             slot_key: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             description,
         },
-        Err(why) => {
-            let why = reason(&why);
+        Err(refusal) => {
+            let why = reason(&refusal);
             Look {
-                name: names.text(token),
+                name: partial(token, &refusal),
                 scripted: false,
                 kind: TextValue::NotRecorded(why.clone()),
                 category: TextValue::NotRecorded(why.clone()),
@@ -2246,6 +2249,53 @@ mod tests {
             Ok(Some(format!("{token}_desc")))
         }
         fn digest(&self, _: &mut definitions::Hasher) {}
+    }
+
+    struct Dropped;
+
+    const DROPPED: &str = "ideas: Utility replaced common/ideas/base.txt, and what it dropped is not recorded";
+
+    impl DefinitionSource for Dropped {
+        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
+            Err(DROPPED.to_owned())
+        }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
+            Ok(None)
+        }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
+            Ok(None)
+        }
+        fn faction_template(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn faction_goal(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
+            Ok(None)
+        }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
+            Ok(None)
+        }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
+            Ok(None)
+        }
+        fn idea_description_key(&self, _: &str) -> Result<Option<String>, String> {
+            Err(DROPPED.to_owned())
+        }
+        fn digest(&self, _: &mut definitions::Hasher) {}
+    }
+
+    #[test]
+    fn a_spirit_whose_definition_is_refused_never_shows_a_known_name_or_no_description() {
+        let mut names = Names::default();
+        names.insert("zz_dropped", "Dropped Spirit");
+        let definitions = Definitions::with_source(Arc::new(Dropped));
+        let scripted = Scripted::with_source(Arc::new(Dated));
+        let read = AuxRead { saved: None, literal: None, chars_refusal: None, tokens_refusal: None };
+        let look = look_of(Naming { names: &names, definitions: &definitions, scripted: &scripted, hour: 0 }, "zz_dropped", None, &read, None);
+        assert!(matches!(&look.name, TextValue::Partial { reason, .. } if reason.as_str().contains("not recorded")), "the token's text is not the spirit's known name: {:?}", look.name);
+        assert!(matches!(&look.description, Some(TextValue::NotRecorded(reason)) if reason.as_str().contains("not recorded")), "a refused description is not an empty one: {:?}", look.description);
     }
 
     #[test]

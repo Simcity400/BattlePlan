@@ -982,6 +982,9 @@ impl Renderer<'_, '_, '_> {
         let state = states
             .get(id)
             .map_err(|gap| format!("autonomy state {id}: {gap}"))?;
+        if state.is_none() {
+            self.absent("autonomy states")?;
+        }
         if state.is_none() && !id.is_empty() && (release || id != "autonomy_free") {
             return Err(format!(
                 "autonomy state {id} is not defined by the recorded content stack"

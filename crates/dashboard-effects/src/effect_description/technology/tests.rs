@@ -614,6 +614,36 @@ fn bound_technology_effect_keeps_body_order_and_fresh_completion_scope() {
 }
 
 #[test]
+fn an_uncertain_unlock_is_withheld_by_name_and_its_proven_siblings_still_show() {
+    game::enter();
+    let (fixture, _folder) = fixture();
+    let content = fixture.catalogue.scripted_content().unwrap().effects().unwrap();
+    let dropped = crate::effect_description::Withheld(vec![(
+        "equipment",
+        content_reader_layers::content::reach::Catalogue::missing("Utility replaced common/units/equipment/x.txt, and what it dropped is not recorded"),
+    )]);
+    let mut view = content.view(None);
+    view.withheld = Some(&dropped);
+    let mut scopes = EventScopes::new(vec![
+        EventScope { root: Link::Scope(1), prev: Link::Scope(1), ..EventScope::of(EventObject::Country(1)) },
+        EventScope::of(EventObject::Country(2)),
+    ]);
+    let output = fixture.render_native("custom_effect_tooltip={localization_key=tech_effect|MOD_CALLBACK IGNORED=mod_parent}", &mut scopes, view);
+    assert!(output.text.contains("Equipment:\u{11}HAlpha equipment\u{11}!"), "the proven unlock beside the uncertain one still shows: {:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("equipment unlocks") && why.contains("not recorded")), "the uncertain unlock is named: {:?}", output.refusals);
+    let units = crate::effect_description::Withheld(vec![(
+        "sub units",
+        content_reader_layers::content::reach::Catalogue::withholding(["mod_unit"], "Utility could change it"),
+    )]);
+    let mut view = content.view(None);
+    view.withheld = Some(&units);
+    let output = fixture.render_native("custom_effect_tooltip={localization_key=tech_effect|MOD_CALLBACK IGNORED=mod_parent}", &mut scopes, view);
+    assert!(!output.text.contains("Subunits:"), "a withheld sub-unit unlock is not listed: {:?}", output.text);
+    assert!(output.text.contains("Equipment:\u{11}HAlpha equipment\u{11}!"), "{:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("sub-unit unlocks") && why.contains("mod_unit is withheld")), "{:?}", output.refusals);
+}
+
+#[test]
 fn bound_technology_entity_links_mark_every_unlock_only_when_asked() {
     use crate::effect_description::{EntityKind, Span, spans};
     use content_reader_localisation::localisation::Piece;

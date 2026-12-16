@@ -537,7 +537,16 @@ impl Decoded {
             presentation.name(
                 |_| Err(NAME_BY_TRIGGER.to_owned()),
                 |child| {
-                    let Some(equipment) = self.equipment(from)?.technology_child(child, Err(NAME_BY_DLC.to_owned()))? else { return Ok(None) };
+                    let withheld = from.layers().ok().map(|layers| layers.unproven_reach()).filter(|reach| !reach.is_empty()).map(|reach| reach.catalogue(EQUIPMENT));
+                    if let Some(catalogue) = &withheld {
+                        catalogue.key(child)?;
+                    }
+                    let Some(equipment) = self.equipment(from)?.technology_child(child, Err(NAME_BY_DLC.to_owned()))? else {
+                        if let Some(catalogue) = &withheld {
+                            catalogue.miss()?;
+                        }
+                        return Ok(None);
+                    };
                     equipment.name_str().map(|name| Some(name.to_owned())).map_err(|why| why.to_string())
                 },
             )

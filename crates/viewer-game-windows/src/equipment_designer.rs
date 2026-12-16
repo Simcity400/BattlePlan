@@ -477,7 +477,7 @@ fn technology_steps(definition: &content_reader_military::technology::Definition
     steps
 }
 
-fn technology_name(definition: &content_reader_military::technology::Definition, catalog: &content_reader_military::technology::Catalog, dlc_mask: Option<u32>) -> BonusName {
+fn technology_name(definition: &content_reader_military::technology::Definition, catalog: &content_reader_military::technology::Catalog, dlc_mask: Option<u32>, withheld: Option<&content_reader_layers::content::reach::Catalogue>) -> BonusName {
     let id = String::from_utf8_lossy(c_string(&definition.id)).into_owned();
     let mut equipment = Vec::new();
     if !definition.small_layout {
@@ -488,7 +488,15 @@ fn technology_name(definition: &content_reader_military::technology::Definition,
             let Some(name) = entry.value.scalar() else {
                 return BonusName::Unknown(format!("the technology {id}'s line, whose enabled equipment cannot be read"));
             };
-            let Some(index) = catalog.equipment.get(name) else { continue };
+            if let Some(why) = withheld.and_then(|withheld| withheld.key(&String::from_utf8_lossy(c_string(name))).err()) {
+                return BonusName::Unknown(format!("the technology {id}'s line: {why}"));
+            }
+            let Some(index) = catalog.equipment.get(name) else {
+                if let Some(why) = withheld.and_then(|withheld| withheld.miss().err()) {
+                    return BonusName::Unknown(format!("the technology {id}'s line: {why}"));
+                }
+                continue;
+            };
             if catalog.equipment.category(&catalog.equipment.equipment[index]) & 0x200 != 0 {
                 match dlc_mask {
                     Some(mask) if mask & 0x80 == 0 => continue,
@@ -2035,6 +2043,8 @@ fn technology_bonuses(sources: &SubunitSources<'_>, definition: &VariantDefiniti
         .collect();
     templates.sort_by_key(|row| row.database_index);
     let catalog = cached_technologies(sources.layers).map_err(|why| format!("the technologies' sub-unit bonuses, which the mod stack does not give ({why})"))?;
+    let reach = sources.layers.unproven_reach();
+    let equipment_withheld = (!reach.is_empty()).then(|| reach.catalogue(&["common/units/equipment"]));
     let mut bonuses = Vec::new();
     for template in templates {
         let level = levels.get(&template.database_index).copied().unwrap_or(0);
@@ -2046,7 +2056,7 @@ fn technology_bonuses(sources: &SubunitSources<'_>, definition: &VariantDefiniti
             Ok(Some(technology)) => {
                 let steps = technology_steps(technology, subunit, categories);
                 if !steps.is_empty() {
-                    bonuses.push(Ok(SubunitBonus { name: technology_name(technology, &catalog, sources.dlc_mask), scale: i64::from(level).wrapping_mul(designer_rules::SCALE), steps }));
+                    bonuses.push(Ok(SubunitBonus { name: technology_name(technology, &catalog, sources.dlc_mask, equipment_withheld.as_ref()), scale: i64::from(level).wrapping_mul(designer_rules::SCALE), steps }));
                 }
             }
             Ok(None) => bonuses.push(Err(format!("the technology {id}, which the mod stack does not define"))),

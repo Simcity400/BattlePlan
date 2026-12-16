@@ -179,6 +179,7 @@ const WITHHELD_FOLDERS: &[(&str, &[&str])] = &[
     ("buildings", &["common/buildings"]),
     ("state categories", &["common/state_category"]),
     ("equipment", &["common/units/equipment"]),
+    ("sub units", &["common/units"]),
     ("doctrines", &["common/doctrines"]),
     ("technologies", &["common/technologies", "common/technology_tags"]),
 ];

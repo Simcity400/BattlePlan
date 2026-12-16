@@ -2200,6 +2200,10 @@ fn units_equipment_a_mod_the_game_did_not_prove_could_define_is_withheld() {
     let content = Content { equipment: Some(&equipment), withheld: Some(&dropped), ..Default::default() };
     let missed = render(&fixture, "fixture_warehouse_delivery={type=syn_dropped amount=1}", C(1), content, &[]);
     assert!(missed.text.is_empty() && missed.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a miss the mod's replaced file may explain reads as withheld, never as no effect: {missed:?}");
+    let rejected_after = render(&fixture, "fixture_warehouse_delivery={type=var:syn_type type=syn_dropped type=0 amount=1}", C(1), content, &[]);
+    assert!(rejected_after.text.is_empty() && rejected_after.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a dropped spelling kept deciding by a rejected token is withheld too: {rejected_after:?}");
+    let ordered = render(&fixture, "fixture_equipment_order={equipment={type=syn_dropped creator=ROOT}}", C(1), content, &[]);
+    assert!(ordered.text.is_empty() && ordered.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a production order of dropped equipment is withheld, never named blank: {ordered:?}");
     let hit = render(&fixture, "fixture_warehouse_delivery={type=syn_arch amount=1}", C(1), content, &[]);
     assert_eq!(hit.text, "Store 1/Alpha gear Alpha\n", "a definition that is there still shows: {:?}", hit.refusals);
     let rejected = shown("fixture_warehouse_delivery={type=var:syn_type type=syn_ghost type=0 amount=1}", &["syn_ghost"]);

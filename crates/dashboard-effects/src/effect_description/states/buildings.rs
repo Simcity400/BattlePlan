@@ -694,6 +694,7 @@ impl Renderer<'_, '_, '_> {
             .iter()
             .any(|resource| resource.token.eq_ignore_ascii_case(name))
         {
+            self.absent("resources")?;
             return Ok(0);
         }
         let token = self

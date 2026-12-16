@@ -115,6 +115,19 @@ impl Renderer<'_, '_, '_> {
         &self,
         template: &content_reader_military::technology::Definition,
     ) -> Result<Vec<usize>, String> {
+        let mut refused = Vec::new();
+        let equipment = self.technology_enabled_equipment_noting(template, &mut refused)?;
+        match refused.into_iter().next() {
+            Some(why) => Err(why),
+            None => Ok(equipment),
+        }
+    }
+
+    fn technology_enabled_equipment_noting(
+        &self,
+        template: &content_reader_military::technology::Definition,
+        refused: &mut Vec<String>,
+    ) -> Result<Vec<usize>, String> {
         let catalog = self.technology_catalog()?;
         let mut equipment = Vec::new();
         for entry in &template.equipment {
@@ -128,9 +141,12 @@ impl Renderer<'_, '_, '_> {
                 .value
                 .scalar()
                 .ok_or("technology equipment reader is unsettled")?;
-            self.withheld("equipment", name)?;
+            if let Err(why) = self.withheld("equipment", name) {
+                refused.push(why);
+                continue;
+            }
             let Some(index) = catalog.equipment.get(name) else {
-                self.absent("equipment")?;
+                refused.extend(self.absent("equipment").err());
                 continue;
             };
             let definition = &catalog.equipment.equipment[index];
@@ -157,9 +173,10 @@ impl Renderer<'_, '_, '_> {
         country: u32,
         scopes: Scopes,
     ) {
+        let mut refused = Vec::new();
         let equipment: Result<(), String> = (|| {
             let catalog = self.technology_catalog()?;
-            let equipment = self.technology_enabled_equipment(template)?;
+            let equipment = self.technology_enabled_equipment_noting(template, &mut refused)?;
             if !equipment.is_empty() {
                 let mut names = String::new();
                 for (ordinal, &index) in equipment.iter().enumerate() {
@@ -191,9 +208,10 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = equipment {
+        for why in refused.into_iter().chain(equipment.err()) {
             self.refuse("technology equipment unlocks", why);
         }
+        let mut refused = Vec::new();
         let modules: Result<(), String> = (|| {
             let catalog = self.technology_catalog()?;
             let mut modules = Vec::new();
@@ -202,9 +220,12 @@ impl Renderer<'_, '_, '_> {
                     .value
                     .scalar()
                     .ok_or("technology module unlock is not scalar")?;
-                self.withheld("equipment", operand)?;
+                if let Err(why) = self.withheld("equipment", operand) {
+                    refused.push(why);
+                    continue;
+                }
                 if catalog.equipment.module(operand).is_none() {
-                    self.absent("equipment")?;
+                    refused.extend(self.absent("equipment").err());
                 }
                 if let Some(name) = catalog.equipment.module(operand)
                     && !modules
@@ -236,9 +257,10 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = modules {
+        for why in refused.into_iter().chain(modules.err()) {
             self.refuse("technology module unlocks", why);
         }
+        let mut refused = Vec::new();
         let buildings: Result<(), String> = (|| {
             if !template.buildings.is_empty() {
                 let database = self
@@ -250,10 +272,13 @@ impl Renderer<'_, '_, '_> {
                 for (token, level) in &template.buildings {
                     let token = std::str::from_utf8(c_string(token))
                         .map_err(|_| "technology building token is not UTF-8")?;
-                    self.withheld("buildings", token)?;
+                    if let Err(why) = self.withheld("buildings", token) {
+                        refused.push(why);
+                        continue;
+                    }
                     let found = database.by_token(token).map_err(|why| why.to_string())?;
                     if found.is_none() {
-                        self.absent("buildings")?;
+                        refused.extend(self.absent("buildings").err());
                     }
                     if let Some(building) = found {
                         let name = self.localised(building.name.as_bytes(), &[], scopes, false)?;
@@ -290,11 +315,12 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = buildings {
+        for why in refused.into_iter().chain(buildings.err()) {
             self.refuse("technology building unlocks", why);
         }
+        let mut refused = Vec::new();
         let sub_units: Result<(), String> = (|| {
-            let sub_units = self.technology_enabled_subunits(&template.sub_units)?;
+            let sub_units = self.technology_enabled_subunits(&template.sub_units, &mut refused)?;
             if !sub_units.is_empty() {
                 let mut names = String::new();
                 for (ordinal, token) in sub_units.iter().enumerate() {
@@ -322,7 +348,7 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = sub_units {
+        for why in refused.into_iter().chain(sub_units.err()) {
             self.refuse("technology sub-unit unlocks", why);
         }
     }
@@ -378,7 +404,7 @@ impl Renderer<'_, '_, '_> {
         Ok(names)
     }
 
-    pub(super) fn technology_enabled_subunits(&self, lists: &[Item]) -> Result<Vec<&str>, String> {
+    pub(super) fn technology_enabled_subunits(&self, lists: &[Item], refused: &mut Vec<String>) -> Result<Vec<&str>, String> {
         if lists.is_empty() {
             return Ok(Vec::new());
         }
@@ -401,9 +427,16 @@ impl Renderer<'_, '_, '_> {
             for operand in operands {
                 let operand = std::str::from_utf8(c_string(operand))
                     .map_err(|_| "sub-unit unlock name is not UTF-8")?;
+                if let Err(why) = self.withheld("sub units", operand) {
+                    refused.push(why);
+                    continue;
+                }
                 let index = match database.get(operand) {
                     content_reader_script::sub_units::SubUnit::Index(index) => index,
-                    content_reader_script::sub_units::SubUnit::Unknown => continue,
+                    content_reader_script::sub_units::SubUnit::Unknown => {
+                        refused.extend(self.absent("sub units").err());
+                        continue;
+                    }
                     content_reader_script::sub_units::SubUnit::Uncertain(why) => return Err(why.into()),
                 };
                 let name = database

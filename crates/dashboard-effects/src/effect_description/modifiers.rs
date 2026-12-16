@@ -103,12 +103,17 @@ fn timed_component_integer(value: i64) -> i32 {
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     fn idea(&self, token: &str) -> Result<Option<&'c content_reader_politics::ideas::Idea>, String> {
         self.withheld("ideas", token)?;
-        self.context
+        let found = self
+            .context
             .content
             .ideas
             .ok_or_else(|| self.content_gap("ideas"))?
             .idea(token)
-            .map_err(|why| why.to_string())
+            .map_err(|why| why.to_string())?;
+        if found.is_none() {
+            self.absent("ideas")?;
+        }
+        Ok(found)
     }
 
     fn idea_reference(
@@ -982,11 +987,16 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         token: &str,
     ) -> Result<(Option<String>, Modifiers), String> {
         self.withheld("static modifiers", token)?;
-        self.context
+        let found = self
+            .context
             .content
             .static_modifiers
             .ok_or_else(|| self.content_gap("static modifiers"))?
-            .get(&self.context.text.content().layers.layers, token)
+            .get(&self.context.text.content().layers.layers, token)?;
+        if found.0.is_none() {
+            self.absent("static modifiers")?;
+        }
+        Ok(found)
     }
 
     pub(super) fn relation_modifier(

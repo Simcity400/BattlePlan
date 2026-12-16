@@ -1493,6 +1493,10 @@ impl SpriteSet {
         None
     }
 
+    pub fn misses(&self) -> Option<&str> {
+        self.refused_names.get(MISSES).map(String::as_str)
+    }
+
     fn missed(&self, name: &str) -> Option<String> {
         self.refused_names.get(MISSES).map(|why| format!("sprite {name} is not recorded: {why}"))
     }
