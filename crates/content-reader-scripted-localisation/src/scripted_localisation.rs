@@ -820,27 +820,64 @@ impl OnDemand {
             > = HashMap::new();
             while scan_hi > 0 {
                 let scan_lo = scan_hi.saturating_sub(SCAN_BATCH);
-                let batch_indices: Vec<usize> = (scan_lo..scan_hi).collect();
-                let results: Vec<(
+                let batch_len = scan_hi - scan_lo;
+                let mut results: Vec<(
                     bool,
                     Option<(
                         content_reader_layers::content::Bytes,
                         content_reader_layers::disk_cache::Witnesses,
                     )>,
-                )> = content_reader_layers::parallel::map(&batch_indices, |&i| {
+                )> = (0..batch_len).map(|_| (false, None)).collect();
+                let mut to_read: Vec<(usize, usize, Vec<u8>)> = Vec::with_capacity(batch_len);
+                for offset in 0..batch_len {
+                    let i = scan_lo + offset;
                     if let Some(f) = self.load_cached_index(i) {
-                        return (f.contains(name), None);
+                        results[offset].0 = f.contains(name);
+                    } else if let Some(path) = self.paths.get(i) {
+                        to_read.push((offset, i, path.as_bytes().to_vec()));
                     }
-                    let Some(path) = self.paths.get(i) else {
-                        return (false, None);
-                    };
-                    let (bytes_opt, witnesses) = self.layers.witnessed(|layers| path.read(layers).ok());
-                    let Some(bytes) = bytes_opt else {
-                        return (false, None);
-                    };
-                    let hit = contains_bytes(&bytes, name);
-                    (hit, Some((bytes, witnesses)))
-                });
+                }
+                if !to_read.is_empty() {
+                    let raw_paths: Vec<&[u8]> = to_read.iter().map(|(_, _, p)| p.as_slice()).collect();
+                    let (batch_res, batch_witnesses) = self.layers.witnessed(|layers| {
+                        layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
+                            let hit = contains_bytes(bytes, name);
+                            (hit, content_reader_layers::content::Bytes::from(bytes.to_vec()))
+                        })
+                    });
+                    if let Ok(scanned) = batch_res {
+                        let mut by_path = batch_witnesses.split_by_lower_path();
+                        for ((offset, _, raw_p), (hit, bytes)) in to_read.into_iter().zip(scanned) {
+                            let pre = by_path
+                                .remove(&raw_p.to_ascii_lowercase())
+                                .map(|w| (bytes, w));
+                            results[offset] = (hit, pre);
+                        }
+                    } else {
+                        let fallback: Vec<(
+                            usize,
+                            bool,
+                            Option<(
+                                content_reader_layers::content::Bytes,
+                                content_reader_layers::disk_cache::Witnesses,
+                            )>,
+                        )> = content_reader_layers::parallel::map(&to_read, |&(offset, i, _)| {
+                            let Some(path) = self.paths.get(i) else {
+                                return (offset, false, None);
+                            };
+                            let (bytes_opt, witnesses) =
+                                self.layers.witnessed(|layers| path.read(layers).ok());
+                            let Some(bytes) = bytes_opt else {
+                                return (offset, false, None);
+                            };
+                            let hit = contains_bytes(&bytes, name);
+                            (offset, hit, Some((bytes, witnesses)))
+                        });
+                        for (offset, hit, pre) in fallback {
+                            results[offset] = (hit, pre);
+                        }
+                    }
+                }
                 let hit_pos = results.iter().rposition(|(h, _)| *h);
                 let keep_from = hit_pos.unwrap_or(0);
                 for (offset, (_, pre)) in results.into_iter().enumerate() {

@@ -703,7 +703,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
         let t0 = prof.then(std::time::Instant::now);
         let discovery = replay_frame::frame::Discovery::current();
         let mut asked = hour.asked();
-        let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts)).collect();
+        let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts * 4).max(32)).collect();
         let shown: Vec<OnceLock<(Vec<Shown>, _, [u64; 4])>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
             let mut counts = [0u64; 4]; // [bld, prov, state, leader]
@@ -1054,28 +1054,34 @@ fn shown_types(
     if allowed.uncertain.is_empty() && unlocked_types.is_empty() {
         return Shown::Done((Ok(Vec::new()), Eval::False));
     }
-    let from_country = target.country.clone().ok().flatten();
-    let scopes = Scopes {
-        cursor: None,
-        root: Scope::Country(ours),
-        this: Scope::Country(ours),
-        prev: None,
-        from: from_country.map(Scope::Country),
-        target_state: target_state(world, scope),
-        target_province: [
-            scope.province,
-            if scope.building_type != 0 && scope.building_flags & 1 != 0 {
-                scope.building_location
-            } else {
-                0
-            },
-            scope.leader_province,
-        ]
-        .into_iter()
-        .find(|&id| id != 0),
-        target_leader: (scope.leader_reference != 0).then_some(scope.leader_reference),
-        unknown: Default::default(),
-        bare: false,
+    let from_country = match &target.country {
+        Ok(country) => *country,
+        Err(_) => None,
+    };
+    let mut scopes_cache: Option<Scopes> = None;
+    let get_scopes = |cache: &mut Option<Scopes>| -> Scopes {
+        *cache.get_or_insert_with(|| Scopes {
+            cursor: None,
+            root: Scope::Country(ours),
+            this: Scope::Country(ours),
+            prev: None,
+            from: from_country.map(Scope::Country),
+            target_state: target_state(world, scope),
+            target_province: [
+                scope.province,
+                if scope.building_type != 0 && scope.building_flags & 1 != 0 {
+                    scope.building_location
+                } else {
+                    0
+                },
+                scope.leader_province,
+            ]
+            .into_iter()
+            .find(|&id| id != 0),
+            target_leader: (scope.leader_reference != 0).then_some(scope.leader_reference),
+            unknown: Default::default(),
+            bare: false,
+        })
     };
     let mut row_cache = RowMatchCache::default();
     let mut shown = Vec::new();
@@ -1103,19 +1109,25 @@ fn shown_types(
         let kind = &assets.catalog.types[index];
         let country_only = country_only_show.get(index).copied().unwrap_or(false);
         let pre_show = if country_only {
-            let show_val = if let Some(cached) = country_show.get(&(index, from_country)) {
-                cached.clone()
+            if let Some(cached) = country_show.get(&(index, from_country)) {
+                if *cached == Eval::False {
+                    continue;
+                }
+                Some(cached.clone())
             } else if let Some(cached) = memo.get(&(index, from_country)) {
-                cached.clone()
+                if *cached == Eval::False {
+                    continue;
+                }
+                Some(cached.clone())
             } else {
+                let scopes = get_scopes(&mut scopes_cache);
                 let v = world.evaluate(&kind.show_target, scopes);
                 memo.insert((index, from_country), v.clone());
-                v
-            };
-            if show_val == Eval::False {
-                continue;
+                if v == Eval::False {
+                    continue;
+                }
+                Some(v)
             }
-            Some(show_val)
         } else {
             None
         };
@@ -1123,7 +1135,10 @@ fn shown_types(
             .and(|| unlocked[&index].clone())
             .and(|| match pre_show {
                 Some(show_val) => show_val,
-                None => world.evaluate(&kind.show_target, scopes),
+                None => {
+                    let scopes = get_scopes(&mut scopes_cache);
+                    world.evaluate(&kind.show_target, scopes)
+                }
             });
         match result {
             Eval::True => shown.push(index),
@@ -1133,8 +1148,11 @@ fn shown_types(
             }
         }
     }
+    if shown.is_empty() && unknown.is_empty() {
+        return Shown::Done((Ok(Vec::new()), Eval::False));
+    }
     Shown::Launch {
-        scopes,
+        scopes: get_scopes(&mut scopes_cache),
         shown,
         unknown,
     }

@@ -69,18 +69,30 @@ fn read_all_names(triggers: &mut ScriptedTriggers, layers: &ResolvedLayers) -> i
 /// Returns `None` on any unusual construct (`@` variables, quoted keys, non-`=` operators, non-block values,
 /// unbalanced braces) so the caller falls back to `native::read` with zero behavioural difference.
 pub(crate) fn fast_top_level_names(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let len = bytes.len();
+    let spans = fast_top_level_spans(bytes)?;
+    Some(spans.into_iter().map(|(kf, orig, _, _)| (kf, orig)).collect())
+}
+
+/// Exact fast scanner for top-level `key = { ... }` entries with their exact byte spans in `bytes`.
+/// Returns `None` on any `@` anywhere in the file or any unusual top-level syntax so the caller
+/// falls back to `native::read` with zero behavioural difference.
+fn fast_top_level_spans(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>, u32, u32)>> {
+    if bytes.contains(&b'@') || u32::try_from(bytes.len()).is_err() {
+        return None;
+    }
+    let bom_len = if bytes.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 };
+    let body = &bytes[bom_len..];
+    let len = body.len();
     let mut i = 0usize;
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut out: Vec<(Vec<u8>, Vec<u8>, u32, u32)> = Vec::new();
     while i < len {
-        let b = bytes[i];
+        let b = body[i];
         if b.is_ascii_whitespace() {
             i += 1;
             continue;
         }
         if b == b'#' {
-            while i < len && bytes[i] != b'\n' {
+            while i < len && body[i] != b'\n' {
                 i += 1;
             }
             continue;
@@ -90,7 +102,7 @@ pub(crate) fn fast_top_level_names(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>
         }
         let start = i;
         while i < len {
-            let c = bytes[i];
+            let c = body[i];
             if c.is_ascii_whitespace() || matches!(c, b'=' | b'{' | b'}' | b'#' | b'"' | b'<' | b'>' | b'!' | b'?') {
                 break;
             }
@@ -102,46 +114,46 @@ pub(crate) fn fast_top_level_names(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>
         if i == start {
             return None;
         }
-        let key_raw = &bytes[start..i];
-        while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b'#') {
-            if bytes[i] == b'#' {
-                while i < len && bytes[i] != b'\n' {
+        let key_raw = &body[start..i];
+        while i < len && (body[i].is_ascii_whitespace() || body[i] == b'#') {
+            if body[i] == b'#' {
+                while i < len && body[i] != b'\n' {
                     i += 1;
                 }
             } else {
                 i += 1;
             }
         }
-        if i >= len || bytes[i] != b'=' {
+        if i >= len || body[i] != b'=' {
             return None;
         }
         i += 1;
-        while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b'#') {
-            if bytes[i] == b'#' {
-                while i < len && bytes[i] != b'\n' {
+        while i < len && (body[i].is_ascii_whitespace() || body[i] == b'#') {
+            if body[i] == b'#' {
+                while i < len && body[i] != b'\n' {
                     i += 1;
                 }
             } else {
                 i += 1;
             }
         }
-        if i >= len || bytes[i] != b'{' {
+        if i >= len || body[i] != b'{' {
             return None;
         }
         let mut depth = 1u32;
         i += 1;
         while i < len && depth > 0 {
-            let c = bytes[i];
+            let c = body[i];
             match c {
                 b'#' => {
-                    while i < len && bytes[i] != b'\n' {
+                    while i < len && body[i] != b'\n' {
                         i += 1;
                     }
                 }
                 b'"' => {
                     i += 1;
-                    while i < len && bytes[i] != b'"' {
-                        if bytes[i] == b'\\' && i + 1 < len {
+                    while i < len && body[i] != b'"' {
+                        if body[i] == b'\\' && i + 1 < len {
                             i += 2;
                         } else {
                             i += 1;
@@ -168,7 +180,12 @@ pub(crate) fn fast_top_level_names(bytes: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>
         if depth != 0 {
             return None;
         }
-        out.push((key_raw.to_ascii_lowercase(), key_raw.to_vec()));
+        out.push((
+            key_raw.to_ascii_lowercase(),
+            key_raw.to_vec(),
+            (bom_len + start) as u32,
+            (bom_len + i) as u32,
+        ));
     }
     Some(out)
 }
@@ -187,40 +204,48 @@ fn load_order_body_paths(
     .collect())
 }
 
+type LazyTriggerIndex = HashMap<Vec<u8>, (usize, Vec<u8>, Option<(u32, u32)>)>;
+
 fn shared_lazy_index(
     layers: &ResolvedLayers,
-) -> io::Result<Arc<HashMap<Vec<u8>, (usize, Vec<u8>)>>> {
-    layers.retained_recorded_product("scripted trigger lazy index", 1, &[], |layers| {
+) -> io::Result<Arc<LazyTriggerIndex>> {
+    layers.retained_recorded_product("scripted trigger lazy index", 2, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("scripted_triggers/lazy_index/v1");
+        hasher.update_str("scripted_triggers/lazy_index/v2");
         hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
-        layers.cached_serde_lazy("scripted_triggers", "lazy_index", 1, key, |layers| {
+        layers.cached_serde_lazy("scripted_triggers", "lazy_index", 2, key, |layers| {
             let body_paths = load_order_body_paths(layers)?;
             let raw_paths: Vec<Vec<u8>> =
                 body_paths.iter().map(|p| p.as_bytes().to_vec()).collect();
-            let per_file: Vec<Vec<(Vec<u8>, Vec<u8>)>> =
+            let per_file: Vec<Vec<(Vec<u8>, Vec<u8>, Option<(u32, u32)>)>> =
                 layers.scan_paths_uncovered_indexed(&raw_paths, |_, bytes| {
-                    if let Some(fast) = fast_top_level_names(bytes) {
-                        return fast;
+                    if let Some(fast) = fast_top_level_spans(bytes) {
+                        return fast
+                            .into_iter()
+                            .map(|(kf, orig, s, e)| (kf, orig, Some((s, e))))
+                            .collect();
                     }
                     let read = ScriptedTriggers::parse_names(bytes);
                     read.items
                         .iter()
                         .map(|item| {
                             let orig = c_string(item.key.as_deref().unwrap_or_default()).to_vec();
-                            (orig.to_ascii_lowercase(), orig)
+                            (orig.to_ascii_lowercase(), orig, None)
                         })
                         .collect()
                 })?;
-            let mut index: HashMap<Vec<u8>, (usize, Vec<u8>)> = HashMap::with_capacity(2048);
+            let mut index: LazyTriggerIndex = HashMap::with_capacity(2048);
             for (file_idx, found) in per_file.into_iter().enumerate() {
-                for (kf, orig) in found {
-                    // Last file wins for body, first original casing is preserved.
+                for (kf, orig, span) in found {
+                    // Last definition wins for body & span, first original casing is preserved.
                     index
                         .entry(kf)
-                        .and_modify(|(slot, _)| *slot = file_idx)
-                        .or_insert((file_idx, orig));
+                        .and_modify(|(slot, _, sp)| {
+                            *slot = file_idx;
+                            *sp = span;
+                        })
+                        .or_insert((file_idx, orig, span));
                 }
             }
             Ok(index)
@@ -238,7 +263,7 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
 /// trigger name via a cached fast name index.
 pub struct LazyScriptedTriggers {
     body_paths: Vec<content_reader_layers::script_files::ScriptPath>,
-    name_index: OnceLock<Arc<HashMap<Vec<u8>, (usize, Vec<u8>)>>>,
+    name_index: OnceLock<Arc<LazyTriggerIndex>>,
     lookup_cache: Mutex<HashMap<Vec<u8>, Option<Arc<Template>>>>,
 }
 
@@ -252,7 +277,7 @@ impl LazyScriptedTriggers {
         })
     }
 
-    fn build_index(&self, layers: &ResolvedLayers) -> io::Result<Arc<HashMap<Vec<u8>, (usize, Vec<u8>)>>> {
+    fn build_index(&self, layers: &ResolvedLayers) -> io::Result<Arc<LazyTriggerIndex>> {
         shared_lazy_index(layers)
     }
 
@@ -277,17 +302,50 @@ impl LazyScriptedTriggers {
         };
         let found = match index.get(&folded) {
             None => None,
-            Some((file_idx, orig_name)) => {
+            Some((file_idx, orig_name, span)) => {
                 let path = &self.body_paths[*file_idx];
                 let bytes = path.read(layers)?;
                 let only_target = BTreeSet::from([folded.clone()]);
-                let (fast_read, needs_names) =
-                    ScriptedTriggers::parse_bodies_for_known_opt(&only_target, &bytes, None);
-                let read = if needs_names || fast_read.unsettled.is_some() {
-                    let key_names = layers.trigger_key_names()?;
-                    ScriptedTriggers::parse_bodies_for_known(&only_target, &bytes, &key_names)
+                let read = if let Some((s, e)) = *span
+                    && let Some(slice) = bytes.get(s as usize..e as usize)
+                {
+                    let (fast_read, needs_names) =
+                        ScriptedTriggers::parse_bodies_for_known_opt(&only_target, slice, None);
+                    if !needs_names && fast_read.unsettled.is_none() {
+                        fast_read
+                    } else if fast_read.unsettled.is_none() {
+                        let key_names = layers.trigger_key_names()?;
+                        let retry = ScriptedTriggers::parse_bodies_for_known(
+                            &only_target,
+                            slice,
+                            &key_names,
+                        );
+                        if retry.unsettled.is_none() {
+                            retry
+                        } else {
+                            ScriptedTriggers::parse_bodies_for_known(
+                                &only_target,
+                                &bytes,
+                                &key_names,
+                            )
+                        }
+                    } else {
+                        let key_names = layers.trigger_key_names()?;
+                        ScriptedTriggers::parse_bodies_for_known(
+                            &only_target,
+                            &bytes,
+                            &key_names,
+                        )
+                    }
                 } else {
-                    fast_read
+                    let (fast_read, needs_names) =
+                        ScriptedTriggers::parse_bodies_for_known_opt(&only_target, &bytes, None);
+                    if needs_names || fast_read.unsettled.is_some() {
+                        let key_names = layers.trigger_key_names()?;
+                        ScriptedTriggers::parse_bodies_for_known(&only_target, &bytes, &key_names)
+                    } else {
+                        fast_read
+                    }
                 };
                 let mut mini = ScriptedTriggers::default();
                 mini.templates.insert(

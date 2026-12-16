@@ -74,7 +74,7 @@ pub fn sync_research_technologies(
     let mut index = 0usize;
     let mut prev_key: Option<u128> = None;
     let mut in_order = true;
-    let mut max_country = 0usize;
+    let mut counts: Vec<u32> = Vec::with_capacity(128);
     let mut total = 0usize;
     let mut prefix_ok = true;
     for slot in mirror.rows() {
@@ -83,9 +83,10 @@ pub fn sync_research_technologies(
         if country >= MAX_BUCKETS {
             return Ok(false);
         }
-        if country > max_country {
-            max_country = country;
+        if country >= counts.len() {
+            counts.resize(country + 1, 0);
         }
+        counts[country] += 1;
         if let Some(prev) = prev_key
             && key <= prev
         {
@@ -148,12 +149,7 @@ pub fn sync_research_technologies(
         made.rows = previous.len();
         return Ok(true);
     }
-    let num_buckets = max_country + 1;
-    let mut counts = vec![0u32; num_buckets];
-    for slot in mirror.rows() {
-        let key = mirror.key(slot).ok_or_else(|| io::Error::other("ResearchTechnologies is held without keys"))?;
-        counts[(key >> 32) as usize] += 1;
-    }
+    let num_buckets = counts.len();
     let mut offsets = vec![0usize; num_buckets + 1];
     let mut acc = 0usize;
     for c in 0..num_buckets {

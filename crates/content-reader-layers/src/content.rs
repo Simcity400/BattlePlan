@@ -4420,18 +4420,11 @@ impl ResolvedLayers {
                 Ok(ResolvedItem::Fallback(out_idx))
             }
         };
-        let resolved: Vec<io::Result<ResolvedItem>> = if paths.len() >= 32 {
-            let indexed: Vec<(usize, &P)> = paths.iter().enumerate().collect();
-            crate::parallel::map(&indexed, |&(out_idx, raw_path)| {
-                resolve_one(out_idx, raw_path.as_ref())
-            })
-        } else {
-            paths
-                .iter()
-                .enumerate()
-                .map(|(out_idx, raw_path)| resolve_one(out_idx, raw_path.as_ref()))
-                .collect()
-        };
+        let resolved: Vec<io::Result<ResolvedItem>> = paths
+            .iter()
+            .enumerate()
+            .map(|(out_idx, raw_path)| resolve_one(out_idx, raw_path.as_ref()))
+            .collect();
         let mut by_chunk: std::collections::BTreeMap<(usize, usize), Vec<ChunkItem>> =
             std::collections::BTreeMap::new();
         let mut multi_items: Vec<MultiChunkItem> = Vec::new();
@@ -4525,13 +4518,18 @@ impl ResolvedLayers {
                 }
             }
         } else {
+            let share_chunks = n_chunks <= 2;
             let raw_chunks: Vec<io::Result<Arc<Vec<u8>>>> =
                 crate::parallel::map(&groups, |((layer_idx, chunk_idx), _)| {
                     let facts = self.layers[*layer_idx]
                         .facts
                         .as_ref()
                         .expect("carried fact layer");
-                    facts.pack.decompress_chunk_uncached(*chunk_idx)
+                    if share_chunks {
+                        facts.pack.decompress_chunk_shared(*chunk_idx)
+                    } else {
+                        facts.pack.decompress_chunk_uncached(*chunk_idx)
+                    }
                 });
             let raw_chunks: Vec<Arc<Vec<u8>>> = raw_chunks.into_iter().collect::<io::Result<Vec<_>>>()?;
             for (group_idx, &(key, _)) in groups.iter().enumerate() {

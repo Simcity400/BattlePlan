@@ -920,6 +920,14 @@ impl Pack {
         self.decompressed(index, chunk, false)
     }
 
+    pub(super) fn decompress_chunk_shared(&self, index: usize) -> io::Result<Arc<Vec<u8>>> {
+        let chunk = *self
+            .chunks
+            .get(index)
+            .ok_or_else(|| invalid("fact pack chunk index is out of range"))?;
+        self.decompressed(index, chunk, true)
+    }
+
     pub(super) fn with_chunk_uncached<R>(
         &self,
         index: usize,

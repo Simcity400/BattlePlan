@@ -112,6 +112,21 @@ const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Witnesses(pub(crate) Vec<Witness>);
 
+impl Witnesses {
+    pub fn split_by_lower_path(self) -> std::collections::HashMap<Vec<u8>, Self> {
+        let mut by_path: std::collections::HashMap<Vec<u8>, Vec<Witness>> =
+            std::collections::HashMap::with_capacity(self.0.len());
+        for w in self.0 {
+            let key = w.path.to_ascii_lowercase();
+            by_path.entry(key).or_default().push(w);
+        }
+        by_path
+            .into_iter()
+            .map(|(k, v)| (k, Self(v)))
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) struct Witness {
     pub path: Vec<u8>,

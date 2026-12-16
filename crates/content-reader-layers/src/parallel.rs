@@ -60,9 +60,8 @@ impl HelperPool {
                 }),
                 cv: std::sync::Condvar::new(),
             }));
-            let helpers = job_priority::usable_processors().clamp(2, 24) - 1;
-            for idx in 0..helpers {
-                let pool_ref = pool;
+            let helpers = job_priority::usable_processors().clamp(2, 16) - 1;
+            let spawn_helper = move |pool_ref: &'static HelperPool, idx: usize| {
                 let _ = std::thread::Builder::new()
                     .name(format!("content-helper-{idx}"))
                     .spawn(move || {
@@ -88,9 +87,17 @@ impl HelperPool {
                             unsafe { (&*run_ptr)() };
                         }
                     });
-            }
-            // Brief yield so newly spawned helpers can register before first call.
-            std::thread::yield_now();
+            };
+            // Spawn the rest of the helper pool asynchronously so the very first caller
+            // never blocks for 10+ ms on 15+ CreateThread calls inside OnceLock.
+            let pool_ref = pool;
+            let _ = std::thread::Builder::new()
+                .name("content-helper-boot".to_owned())
+                .spawn(move || {
+                    for idx in 0..helpers {
+                        spawn_helper(pool_ref, idx);
+                    }
+                });
             pool
         })
     }
