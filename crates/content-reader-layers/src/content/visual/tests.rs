@@ -156,6 +156,7 @@ fn replace_path_hides_recorded_artwork_in_lookups_and_listings() {
     let machine = Machine::new("replace");
     machine.write("base/map/terrain/atlas0.dds", b"recorded atlas");
     machine.write("base/map/terrain/strait.dds", b"recorded strait");
+    machine.write("base/map/terrain/deep/kept.dds", b"recorded below");
     machine.local(
         "art.mod",
         "name=\"Art\"\nreplace_path=\"map/terrain/\"",
@@ -180,18 +181,23 @@ fn replace_path_hides_recorded_artwork_in_lookups_and_listings() {
         io::ErrorKind::NotFound
     );
     assert!(!presentation.has_file("map/terrain/strait.dds").unwrap());
+    assert_eq!(text(presentation, "map/terrain/deep/kept.dds"), "recorded below");
+    assert!(presentation.has_file("map/terrain/deep/kept.dds").unwrap());
     assert_eq!(
         presentation.listed_paths("map/terrain"),
-        BTreeSet::from(["map/terrain/atlas0.dds".to_owned()])
+        BTreeSet::from([
+            "map/terrain/atlas0.dds".to_owned(),
+            "map/terrain/deep/kept.dds".to_owned()
+        ])
     );
     assert_eq!(
         presentation
             .descriptor_paths("map/terrain", &[".dds"])
             .unwrap(),
-        ["map/terrain/atlas0.dds"]
+        ["map/terrain/deep/kept.dds", "map/terrain/atlas0.dds"]
     );
     assert_eq!(text(&layers, "map/terrain/strait.dds"), "recorded strait");
-    assert_eq!(layers.listed_paths("map/terrain").len(), 2);
+    assert_eq!(layers.listed_paths("map/terrain").len(), 3);
 }
 
 #[test]

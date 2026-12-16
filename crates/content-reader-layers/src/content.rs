@@ -1275,6 +1275,12 @@ fn below(path: &[u8], directory: &[u8]) -> bool {
             .is_some_and(|tail| tail.starts_with(b"/"))
 }
 
+fn replaced_by(path: &[u8], replace_path: &[u8]) -> bool {
+    path.strip_prefix(replace_path)
+        .and_then(|tail| tail.strip_prefix(b"/"))
+        .is_some_and(|name| !name.is_empty() && !name.contains(&b'/'))
+}
+
 const DESCRIPTOR_ROOT: &str = "gfx";
 
 fn is_descriptor(lower: &[u8]) -> bool {
@@ -3383,6 +3389,9 @@ impl ResolvedLayers {
         if self.layers.iter().any(|layer| layer.overlay.is_some()) {
             context.update(b"visual-mods-show-presentation-files/v2");
         }
+        if self.layers.iter().any(|layer| !layer.replace_paths.is_empty()) {
+            context.update(b"replace-path-hides-direct-children/v1");
+        }
         let digests = crate::parallel::map(&self.layers, |layer| {
             let mut hash = blake3::Hasher::new();
             hash.update(b"resolved-layer-content/v3");
@@ -3648,7 +3657,7 @@ impl ResolvedLayers {
                 if lower.starts_with(&prefix)
                     && !self.hides(layer, &lower)
                     && !hidden.iter().any(|(root, overlay)| {
-                        below(&lower, root) && (!overlay || self.overlay_sees(&lower))
+                        replaced_by(&lower, root) && (!overlay || self.overlay_sees(&lower))
                     })
                 {
                     listed.insert(path.to_vec());
@@ -3759,7 +3768,7 @@ impl ResolvedLayers {
                 if layer
                     .replace_paths
                     .iter()
-                    .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                    .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
                 {
                     return None;
                 }
@@ -3774,7 +3783,7 @@ impl ResolvedLayers {
                 let lower = path.to_ascii_lowercase();
                 if self.hides(layer, &lower)
                     || hidden.iter().any(|(root, overlay)| {
-                        below(&lower, root) && (!overlay || self.overlay_sees(&lower))
+                        replaced_by(&lower, root) && (!overlay || self.overlay_sees(&lower))
                     })
                     || !seen.insert(path.clone())
                 {
@@ -4094,7 +4103,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
             {
                 return None;
             }
@@ -4841,7 +4850,7 @@ impl ResolvedLayers {
                 if layer
                     .replace_paths
                     .iter()
-                    .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                    .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
                 {
                     break;
                 }
@@ -4879,7 +4888,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
             {
                 break;
             }
@@ -4963,7 +4972,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
             {
                 break;
             }
@@ -5012,7 +5021,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
             {
                 break;
             }
@@ -5035,7 +5044,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
             {
                 break;
             }
@@ -5064,7 +5073,7 @@ impl ResolvedLayers {
             if layer
                 .replace_paths
                 .iter()
-                .any(|path| below(&lower, &path.to_ascii_lowercase()))
+                .any(|path| replaced_by(&lower, &path.to_ascii_lowercase()))
             {
                 break;
             }
@@ -5311,7 +5320,7 @@ fn apply_overlay<'a>(
     let shows = |lower: &[u8]| sees.is_none_or(|sees| sees(lower));
     for replaced in replace_paths {
         let replaced = replaced.to_ascii_lowercase();
-        effective.retain(|path, _| !(below(path, &replaced) && shows(path)));
+        effective.retain(|path, _| !(replaced_by(path, &replaced) && shows(path)));
     }
     for path in paths {
         let lower = path.to_ascii_lowercase();

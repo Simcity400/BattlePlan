@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     LayerPath, LayerRole, LayerSource, ResolveOptions, ResolvedLayer, ResolvedLayers, below,
-    display, invalid, physfs_zip, record_digest,
+    display, invalid, physfs_zip, record_digest, replaced_by,
 };
 
 pub const EQUIPMENT_VERSION: u32 = 1;
@@ -924,7 +924,7 @@ fn visible_files(planned: &[Planned<'_>], excluded: impl Fn(usize) -> bool) -> V
             }
             if !higher_replaces.is_empty() {
                 let lower = path.to_ascii_lowercase();
-                if higher_replaces.iter().any(|root| below(&lower, root)) {
+                if higher_replaces.iter().any(|root| replaced_by(&lower, root)) {
                     continue;
                 }
             }
@@ -1562,6 +1562,7 @@ mod tests {
                 ("common/kept.txt", b"vanilla kept"),
                 ("common/overridden.txt", b"vanilla overridden payload"),
                 ("events/replaced_out.txt", b"vanilla replaced payload"),
+                ("events/deeper/kept_below.txt", b"vanilla below the replaced folder"),
             ],
         );
         vanilla.role = LayerRole::Vanilla;
@@ -1609,9 +1610,9 @@ mod tests {
             |_| Err("none".to_owned()),
         )
         .unwrap();
-        assert_eq!(stats.files, 3);
+        assert_eq!(stats.files, 4);
         let opened = Arc::new(Pack::open(Arc::new(bytes), 0, stats.pack_bytes).unwrap());
-        assert_eq!(opened.stats().0, 3);
+        assert_eq!(opened.stats().0, 4);
         let options = ResolveOptions {
             game_dir: root.join("empty_game"),
             user_dir: root.join("empty_user"),
@@ -1627,6 +1628,10 @@ mod tests {
             playback.layers.read("events/replaced_out.txt").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+        assert_eq!(
+            playback.layers.read("events/deeper/kept_below.txt").unwrap(),
+            b"vanilla below the replaced folder"
+        );
         let withheld_source = Source {
             layers: &layers,
             withheld: BTreeMap::from([(1, "mod withheld".to_owned())]),
@@ -1640,7 +1645,7 @@ mod tests {
             |_| Err("none".to_owned()),
         )
         .unwrap();
-        assert_eq!(withheld_stats.files, 3);
+        assert_eq!(withheld_stats.files, 4);
         let withheld = Arc::new(Pack::open(Arc::new(withheld), 0, withheld_stats.pack_bytes).unwrap());
         let partial = super::super::playback(&identity, Ok(withheld), &options).unwrap();
         let cached_mod = |layers: &ResolvedLayers| {
