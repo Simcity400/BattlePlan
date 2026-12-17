@@ -340,7 +340,71 @@ value_struct!(ProvinceModifierEntry {
 pub struct ProvinceWeatherModifiers {
     pub entries: Vec<ProvinceModifierEntry>,
 }
-value_struct!(ProvinceWeatherModifiers { entries: Vec<ProvinceModifierEntry> });
+replay_rows::structure!(ProvinceWeatherModifiers {
+    entries: Vec<ProvinceModifierEntry>,
+});
+
+impl Value for ProvinceWeatherModifiers {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 1;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.entries)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let count = u32::try_from(self.entries.len())
+            .map_err(|_| invalid("nested collection count exceeds u32"))?;
+        let mut size = replay_rows::codec::varint_len(u128::from(count));
+        let mut prev_key = 0_u32;
+        for entry in &self.entries {
+            let delta = i64::from(entry.key) - i64::from(prev_key);
+            prev_key = entry.key;
+            size = allocation::add(
+                size,
+                replay_rows::codec::zigzag_i64_len(delta)
+                    + replay_rows::codec::zigzag_i64_len(entry.value),
+            )?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            entries: Value::try_clone(&self.entries)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_usize(output, self.entries.len())?;
+        let mut prev_key = 0_u32;
+        for entry in &self.entries {
+            let delta = i64::from(entry.key) - i64::from(prev_key);
+            prev_key = entry.key;
+            replay_rows::codec::put_zigzag_i64(output, delta);
+            replay_rows::codec::put_zigzag_i64(output, entry.value);
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let count = input.varint_count(2)?;
+        let mut entries = allocation::vec(count)?;
+        let mut prev_key = 0_u32;
+        for _ in 0..count {
+            let delta = input.zigzag_i64()?;
+            let key = i64::from(prev_key)
+                .checked_add(delta)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| invalid("province weather modifier key out of range"))?;
+            prev_key = key;
+            let value = input.zigzag_i64()?;
+            entries.push(ProvinceModifierEntry { key, value });
+        }
+        Ok(Self { entries })
+    }
+}
 
 impl ProvinceWeatherModifiers {
     pub fn canonical(&self) -> Result<(), &'static str> {
@@ -455,8 +519,88 @@ pub struct TemperaturePass {
     pub hours: Vec<Option<u32>>,
     pub witness: TemperatureWitness,
 }
-value_struct!(TemperaturePass { anchor: i32, cursor: i32, anchor_seed: Option<u32>,
-    hours: Vec<Option<u32>>, witness: TemperatureWitness });
+replay_rows::structure!(TemperaturePass {
+    anchor: i32,
+    cursor: i32,
+    anchor_seed: Option<u32>,
+    hours: Vec<Option<u32>>,
+    witness: TemperatureWitness,
+});
+
+impl Value for TemperaturePass {
+    #[cfg(feature = "test-support")]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 18;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.hours)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = allocation::add(4, Value::encoded_bytes(&self.anchor_seed)?)?;
+        for hour in &self.hours {
+            size = allocation::add(size, if hour.is_some() { 5 } else { 1 })?;
+        }
+        allocation::add(size, 1 + 4 + Value::encoded_bytes(&self.witness)?)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            anchor: self.anchor,
+            cursor: self.cursor,
+            anchor_seed: self.anchor_seed,
+            hours: Value::try_clone(&self.hours)?,
+            witness: self.witness,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        output.extend_from_slice(&self.anchor.to_le_bytes());
+        self.anchor_seed.encode_reserved(output)?;
+        for hour in &self.hours {
+            match hour {
+                None => output.push(0),
+                Some(seed) => {
+                    output.push(1);
+                    output.extend_from_slice(&seed.to_le_bytes());
+                }
+            }
+        }
+        output.push(2);
+        output.extend_from_slice(&self.cursor.to_le_bytes());
+        self.witness.encode_reserved(output)
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let anchor = input.i32()?;
+        let anchor_seed = <Option<u32> as Value>::decode(input)?;
+        let mut hours = Vec::new();
+        loop {
+            match input.u8()? {
+                0 => {
+                    allocation::reserve(&mut hours, 1)?;
+                    hours.push(None);
+                }
+                1 => {
+                    let seed = input.u32()?;
+                    allocation::reserve(&mut hours, 1)?;
+                    hours.push(Some(seed));
+                }
+                2 => break,
+                _ => return Err(invalid("invalid temperature pass hour tag")),
+            }
+        }
+        let cursor = input.i32()?;
+        let witness = TemperatureWitness::decode(input)?;
+        Ok(Self {
+            anchor,
+            cursor,
+            anchor_seed,
+            hours,
+            witness,
+        })
+    }
+}
 impl OpaqueValue for TemperaturePass {}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

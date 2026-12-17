@@ -1,13 +1,16 @@
 use crate::bits::{Bytes, Out};
 use crate::cell::{ColumnKind, State};
 use crate::envelope::{SectionKind, open_section, section};
-use crate::epoch::{CHUNK, ChangeRun, RUN_KEY_MAJOR_D1, RUN_KEY_MAJOR_D2};
+use crate::epoch::{CHUNK, ChangeRun, RUN_KEY_MAJOR_D1, RUN_KEY_MAJOR_D2, RUN_KEY_MAJOR_HOUR_DELTA};
 use crate::ids::{Hour, Ordinal};
 use crate::refused::Refused;
 
 pub(crate) const MAX_BUNDLE_COLS: usize = 64;
 
 const VALUE: u8 = State::Value as u8;
+const COL_MODE_D1: u8 = 0;
+const COL_MODE_D2: u8 = 1;
+const COL_MODE_HOUR_DELTA: u8 = 2;
 
 fn carries(state: u8) -> bool {
     state <= State::Missing as u8
@@ -19,7 +22,7 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
     let span = (through - first).max(0) as u32;
 
     let mut per_col: Vec<Vec<(Ordinal, Hour, u8, i64)>> = Vec::with_capacity(num_cols);
-    let mut use_d2 = vec![false; num_cols];
+    let mut col_mode = vec![COL_MODE_D1; num_cols];
     let mut max_key = 0usize;
     let mut any_changes = false;
 
@@ -32,11 +35,16 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
         }
         let mut d1_size = 0usize;
         let mut d2_size = 0usize;
+        let mut hd_size = 0usize;
+        let mut hd_saved = 0usize;
+        let mut hour_delta_ok = true;
         let mut pos = 0usize;
         while pos < evs.len() {
             let ord = evs[pos].0;
             let mut prev_d1 = 0i64;
+            let mut prev_val_h: Option<i64> = None;
             while pos < evs.len() && evs[pos].0 == ord {
+                let h = evs[pos].1;
                 let st = evs[pos].2;
                 let val = evs[pos].3;
                 if st == VALUE {
@@ -46,18 +54,40 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
                     d1_size += Out::varint_len(u1);
                     d2_size += Out::varint_len(u2);
                     prev_d1 = val;
+                    let h_i64 = i64::from(h);
+                    match prev_val_h {
+                        Some(ph) => {
+                            if val == h_i64 - ph {
+                                hd_saved += 1;
+                            } else {
+                                hour_delta_ok = false;
+                            }
+                        }
+                        None => hd_size += Out::varint_len(u1),
+                    }
+                    prev_val_h = Some(h_i64);
                 } else if carries(st) {
                     let u1 = ((val << 1) ^ (val >> 63)) as u64;
-                    d1_size += Out::varint_len(u1);
-                    d2_size += Out::varint_len(u1);
+                    let len1 = Out::varint_len(u1);
+                    d1_size += len1;
+                    d2_size += len1;
+                    hd_size += len1;
                     prev_d1 = 0;
+                    prev_val_h = None;
                 } else {
                     prev_d1 = 0;
+                    prev_val_h = None;
                 }
                 pos += 1;
             }
         }
-        use_d2[col_idx] = d2_size < d1_size;
+        col_mode[col_idx] = if hour_delta_ok && hd_saved > 0 && hd_size < d1_size && hd_size < d2_size {
+            COL_MODE_HOUR_DELTA
+        } else if d2_size < d1_size {
+            COL_MODE_D2
+        } else {
+            COL_MODE_D1
+        };
         per_col.push(evs);
     }
 
@@ -163,16 +193,30 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
                 st_out.plane(&col_states);
             }
             let mut val_out = Out::new();
-            let d2 = use_d2[c];
+            let mode = col_mode[c];
             let mut i = 0usize;
             while i < evs.len() {
                 let ord = evs[i].0;
                 let mut prev_d1 = 0i64;
+                let mut prev_val_h: Option<i64> = None;
                 while i < evs.len() && evs[i].0 == ord {
+                    let h = evs[i].1;
                     let st = evs[i].2;
                     let val = evs[i].3;
-                    if st == VALUE {
-                        if d2 {
+                    if mode == COL_MODE_HOUR_DELTA {
+                        if st == VALUE {
+                            if prev_val_h.is_none() {
+                                val_out.zigzag(val);
+                            }
+                            prev_val_h = Some(i64::from(h));
+                        } else if carries(st) {
+                            prev_val_h = None;
+                            val_out.zigzag(val);
+                        } else {
+                            prev_val_h = None;
+                        }
+                    } else if st == VALUE {
+                        if mode == COL_MODE_D2 {
                             val_out.zigzag(val.wrapping_sub(prev_d1));
                             prev_d1 = val;
                         } else {
@@ -209,7 +253,7 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
     for (col_idx, (snap, run)) in columns.iter().enumerate() {
         out.varint(run.len() as u64);
         out.varint(snap.len() as u64);
-        out.u8(u8::from(use_d2[col_idx]));
+        out.u8(col_mode[col_idx]);
     }
     out.varint(num_chunks as u64);
     for &(ev_count, ref cb) in &chunk_bufs {
@@ -239,11 +283,15 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
 
     let mut col_changes = Vec::with_capacity(num_cols);
     let mut snap_lens = Vec::with_capacity(num_cols);
-    let mut col_d2 = Vec::with_capacity(num_cols);
+    let mut col_modes = Vec::with_capacity(num_cols);
     for _ in 0..num_cols {
         col_changes.push(bytes.count()?);
         snap_lens.push(bytes.count()?);
-        col_d2.push(bytes.u8()? != 0);
+        let mode = bytes.u8()?;
+        if mode > COL_MODE_HOUR_DELTA {
+            return Err(bad("names an unknown column value mode"));
+        }
+        col_modes.push(mode);
     }
 
     let num_chunks = bytes.count()?;
@@ -264,7 +312,7 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
     }
 
     let target_changes = col_changes[slot_idx];
-    let target_d2 = col_d2[slot_idx];
+    let target_mode = col_modes[slot_idx];
     let target_bit = 1u64 << slot_idx;
 
     let mut epoch_out = Out::new();
@@ -278,7 +326,11 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
     epoch_out.raw(slot_snap);
 
     if target_changes > 0 {
-        epoch_out.u8(if target_d2 { RUN_KEY_MAJOR_D2 } else { RUN_KEY_MAJOR_D1 });
+        epoch_out.u8(match target_mode {
+            COL_MODE_D1 => RUN_KEY_MAJOR_D1,
+            COL_MODE_D2 => RUN_KEY_MAJOR_D2,
+            _ => RUN_KEY_MAJOR_HOUR_DELTA,
+        });
         epoch_out.varint(num_chunks as u64);
     }
 
