@@ -73,7 +73,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::TerritoryRegionTotals, columns: &REGION_COLUMNS, keyed: false },
         Input { table: TableId::TerritoryTotals, columns: &TOTAL_COLUMNS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {

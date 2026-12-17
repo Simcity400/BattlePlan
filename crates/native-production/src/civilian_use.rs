@@ -59,7 +59,7 @@ const LEXICAL: usize = 3;
 pub static DATASET: Dataset = Dataset {
     descriptor: &CIVILIAN_USE,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| key == FACTORIES, named: &NAMED, descriptor: &CIVILIAN_USE }), facts, DATASET.inputs),

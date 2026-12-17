@@ -62,7 +62,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
         Input { table: TableId::CountryAppearance, columns: &["original_tag", "original_tag_reference"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(CountryLeaders::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

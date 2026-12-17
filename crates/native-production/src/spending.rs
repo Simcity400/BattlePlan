@@ -90,7 +90,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProductionCountryTotals, columns: &COUNTRY_FIELDS, keyed: true },
         Input { table: TableId::ProductionCoverage, columns: &COVERAGE_FIELDS, keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key", "reworks"])),
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {

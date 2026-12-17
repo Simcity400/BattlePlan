@@ -61,7 +61,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
         Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {

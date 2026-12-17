@@ -27,7 +27,7 @@ pub static RULING_PARTIES: Descriptor = Descriptor {
 
 const PARTIES: Input = Input { table: TableId::PoliticalParties, columns: &["is_ruling", "token"], keyed: false };
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &RULING_PARTIES, inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], PARTIES], kind: Kind::History, seed: Seed::HourBefore, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &RULING_PARTIES, inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], PARTIES], kind: Kind::History, seed: Seed::HourBefore, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(RulingParties::new(Arc::clone(&facts.definitions)))

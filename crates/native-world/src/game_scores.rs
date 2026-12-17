@@ -38,7 +38,7 @@ const FIELDS: [&str; 12] = ["total", "army", "navy", "air", "industry", "land", 
 pub static DATASET: Dataset = Dataset {
     descriptor: &GAME_SCORES,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryGameScores, columns: &FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(GameScores::new(), facts, DATASET.inputs),

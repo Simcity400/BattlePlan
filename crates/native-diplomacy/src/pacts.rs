@@ -51,12 +51,12 @@ const KINDS_INPUTS: [Input; 2] = [
     definitions::LEXICON,
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &PACTS, inputs: &PACTS_INPUTS, kind: Kind::History, seed: Seed::HourBefore, open: open_pacts };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &PACTS, inputs: &PACTS_INPUTS, kind: Kind::History, seed: Seed::HourBefore, open: open_pacts, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
 pub static KINDS_DATASET: Dataset = Dataset {
     descriptor: &PACT_KINDS,
     inputs: &KINDS_INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(PactKinds::new(Arc::clone(&facts.names))),

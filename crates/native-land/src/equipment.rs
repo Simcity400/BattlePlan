@@ -72,7 +72,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DivisionEquipmentByType, columns: &TYPE_FIELDS, keyed: true },
         Input { table: TableId::DivisionEquipmentByDesign, columns: &["held"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Equipment::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

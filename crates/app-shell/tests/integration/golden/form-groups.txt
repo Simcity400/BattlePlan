@@ -1,0 +1,676 @@
+air.aces version 65541, carried across a branch
+  air.aces
+  air.aces#table
+air.bombing-totals version 65544, carried across a branch
+  air.bombing-totals
+  air.bombing-totals#table
+air.bombing?direction=dealt version 65543, carried across a branch
+  air.bombing?direction=dealt
+  air.bombing?direction=dealt#table
+air.bombing?direction=taken version 65543, carried across a branch
+  air.bombing?direction=taken
+  air.bombing?direction=taken#table
+air.force-parts?measure=equipment&ownership=effective version 65538
+  air.force-parts?measure=equipment&ownership=effective#series
+  air.force-parts?measure=equipment&ownership=effective#series#gone (optional)
+air.force-parts?measure=equipment&ownership=roster version 65538
+  air.force-parts?measure=equipment&ownership=roster#series
+  air.force-parts?measure=equipment&ownership=roster#series#gone (optional)
+air.force-parts?measure=manpower&ownership=effective version 65538
+  air.force-parts?measure=manpower&ownership=effective#series
+  air.force-parts?measure=manpower&ownership=effective#series#gone (optional)
+air.force-parts?measure=manpower&ownership=roster version 65538
+  air.force-parts?measure=manpower&ownership=roster#series
+  air.force-parts?measure=manpower&ownership=roster#series#gone (optional)
+air.force-parts?measure=planes&ownership=effective version 65538
+  air.force-parts?measure=planes&ownership=effective#series
+  air.force-parts?measure=planes&ownership=effective#series#gone (optional)
+air.force-parts?measure=planes&ownership=roster version 65538
+  air.force-parts?measure=planes&ownership=roster#series
+  air.force-parts?measure=planes&ownership=roster#series#gone (optional)
+air.force-parts?measure=wings&ownership=effective version 65538
+  air.force-parts?measure=wings&ownership=effective#series
+  air.force-parts?measure=wings&ownership=effective#series#gone (optional)
+air.force-parts?measure=wings&ownership=roster version 65538
+  air.force-parts?measure=wings&ownership=roster#series
+  air.force-parts?measure=wings&ownership=roster#series#gone (optional)
+air.losses?causes=&regions= version 65544, carried across a branch
+  air.losses?causes=&regions=
+  air.losses?causes=&regions=#table
+  air.losses?causes=&regions=#series
+  air.losses?causes=&regions=#series#gone (optional)
+air.superiority version 65539
+  air.superiority#series
+  air.superiority#series#gone (optional)
+air.superiority-sides version 65539
+  air.superiority-sides#series
+  air.superiority-sides#series#gone (optional)
+diplomacy.autonomy version 2
+  diplomacy.autonomy
+  diplomacy.autonomy#gone (optional)
+diplomacy.civil-wars version 2
+  diplomacy.civil-wars
+diplomacy.pacts version 3
+  diplomacy.pacts
+diplomacy.peace-log version 3
+  diplomacy.peace-log
+  diplomacy.peace-log#children
+  diplomacy.peace-log#counts
+  diplomacy.peace-log#amended (optional)
+diplomacy.subjects version 3
+  diplomacy.subjects
+economy.fuel-branches version 3
+  economy.fuel-branches
+  economy.fuel-branches#gone (optional)
+economy.licence-totals version 65538, carried across a branch
+  economy.licence-totals
+  economy.licence-totals#table
+economy.market-ledger version 9, carried across a branch
+  economy.market-ledger
+  economy.market-ledger#children
+  economy.market-ledger#counts
+  economy.market-ledger#amended (optional)
+economy.resource-series version 2
+  economy.resource-series
+  economy.resource-series#gone (optional)
+economy.trade-totals version 65538, carried across a branch
+  economy.trade-totals
+  economy.trade-totals#table
+intelligence.agency-upgrades version 65540, carried across a branch
+  intelligence.agency-upgrades
+  intelligence.agency-upgrades#table
+intelligence.decryption version 65539, carried across a branch
+  intelligence.decryption
+  intelligence.decryption#table
+intelligence.operations-log version 7, carried across a branch
+  intelligence.operations-log
+  intelligence.operations-log#children
+  intelligence.operations-log#counts
+  intelligence.operations-log#amended (optional)
+intelligence.raid-log version 7, carried across a branch
+  intelligence.raid-log
+  intelligence.raid-log#children
+  intelligence.raid-log#counts
+  intelligence.raid-log#amended (optional)
+intelligence.raids version 3, carried across a branch
+  intelligence.raids
+  intelligence.raids#gone (optional)
+land.army?count=host&parts=equipment version 65540
+  land.army?count=host&parts=equipment#series
+  land.army?count=host&parts=equipment#series#gone (optional)
+land.army?count=host&parts=group-divisions version 65540
+  land.army?count=host&parts=group-divisions#series
+  land.army?count=host&parts=group-divisions#series#gone (optional)
+land.army?count=host&parts=group-manpower version 65540
+  land.army?count=host&parts=group-manpower#series
+  land.army?count=host&parts=group-manpower#series#gone (optional)
+land.army?count=host&parts=group-strength version 65540
+  land.army?count=host&parts=group-strength#series
+  land.army?count=host&parts=group-strength#series#gone (optional)
+land.army?count=host&parts=line version 65540
+  land.army?count=host&parts=line#series
+  land.army?count=host&parts=line#series#gone (optional)
+land.army?count=host&parts=none version 65540
+  land.army?count=host&parts=none#series
+  land.army?count=host&parts=none#series#gone (optional)
+land.army?count=host&parts=support version 65540
+  land.army?count=host&parts=support#series
+  land.army?count=host&parts=support#series#gone (optional)
+land.army?count=owner&parts=equipment version 65540
+  land.army?count=owner&parts=equipment#series
+  land.army?count=owner&parts=equipment#series#gone (optional)
+land.army?count=owner&parts=group-divisions version 65540
+  land.army?count=owner&parts=group-divisions#series
+  land.army?count=owner&parts=group-divisions#series#gone (optional)
+land.army?count=owner&parts=group-manpower version 65540
+  land.army?count=owner&parts=group-manpower#series
+  land.army?count=owner&parts=group-manpower#series#gone (optional)
+land.army?count=owner&parts=group-strength version 65540
+  land.army?count=owner&parts=group-strength#series
+  land.army?count=owner&parts=group-strength#series#gone (optional)
+land.army?count=owner&parts=line version 65540
+  land.army?count=owner&parts=line#series
+  land.army?count=owner&parts=line#series#gone (optional)
+land.army?count=owner&parts=none version 65540
+  land.army?count=owner&parts=none#series
+  land.army?count=owner&parts=none#series#gone (optional)
+land.army?count=owner&parts=support version 65540
+  land.army?count=owner&parts=support#series
+  land.army?count=owner&parts=support#series#gone (optional)
+land.battle-details version 6
+  land.battle-details
+  land.battle-details#children
+  land.battle-details#counts
+  land.battle-details#amended (optional)
+land.battle-links version 4
+  land.battle-links
+  land.battle-links#children
+  land.battle-links#counts
+  land.battle-links#amended (optional)
+land.battles-log version 8, carried across a branch
+  land.battles-log
+  land.battles-log#children
+  land.battles-log#counts
+  land.battles-log#amended (optional)
+land.division-choices version 65539, carried across a branch
+  land.division-choices
+  land.division-choices#table
+land.division-log version 5
+  land.division-log#counts
+land.equipment-losses-months?ledger=attrition&stack=army-group version 65546, carried across a branch
+  land.equipment-losses-months?ledger=attrition&stack=army-group
+  land.equipment-losses-months?ledger=attrition&stack=army-group#table
+land.equipment-losses-months?ledger=attrition&stack=type version 65546, carried across a branch
+  land.equipment-losses-months?ledger=attrition&stack=type
+  land.equipment-losses-months?ledger=attrition&stack=type#table
+land.equipment-losses-months?ledger=combat&stack=army-group version 65546, carried across a branch
+  land.equipment-losses-months?ledger=combat&stack=army-group
+  land.equipment-losses-months?ledger=combat&stack=army-group#table
+land.equipment-losses-months?ledger=combat&stack=type version 65546, carried across a branch
+  land.equipment-losses-months?ledger=combat&stack=type
+  land.equipment-losses-months?ledger=combat&stack=type#table
+land.equipment-losses-months?ledger=enemy&stack=army-group version 65546, carried across a branch
+  land.equipment-losses-months?ledger=enemy&stack=army-group
+  land.equipment-losses-months?ledger=enemy&stack=army-group#table
+land.equipment-losses-months?ledger=enemy&stack=type version 65546, carried across a branch
+  land.equipment-losses-months?ledger=enemy&stack=type
+  land.equipment-losses-months?ledger=enemy&stack=type#table
+land.equipment-losses-months?ledger=recovered&stack=army-group version 65546, carried across a branch
+  land.equipment-losses-months?ledger=recovered&stack=army-group
+  land.equipment-losses-months?ledger=recovered&stack=army-group#table
+land.equipment-losses-months?ledger=recovered&stack=type version 65546, carried across a branch
+  land.equipment-losses-months?ledger=recovered&stack=type
+  land.equipment-losses-months?ledger=recovered&stack=type#table
+land.leader-career version 65542, carried across a branch
+  land.leader-career
+  land.leader-career#table
+land.leader-choices version 65542, carried across a branch
+  land.leader-choices
+  land.leader-choices#table
+land.leader-command-names version 65538
+  land.leader-command-names
+  land.leader-command-names#table
+land.leader-commands version 2, carried across a branch
+  land.leader-commands
+land.losses-month-totals?stack=army-group version 65546, carried across a branch
+  land.losses-month-totals?stack=army-group
+  land.losses-month-totals?stack=army-group#table
+land.losses-month-totals?stack=source version 65546, carried across a branch
+  land.losses-month-totals?stack=source
+  land.losses-month-totals?stack=source#table
+land.losses-months version 7, carried across a branch
+  land.losses-months
+  land.losses-months#gone (optional)
+land.service-record version 5, carried across a branch
+  land.service-record
+  land.service-record#children
+  land.service-record#counts
+  land.service-record#amended (optional)
+map.engaged version 1
+  map.engaged
+naval.battle-details version 4
+  naval.battle-details
+  naval.battle-details#children
+  naval.battle-details#counts
+  naval.battle-details#amended (optional)
+naval.battle-links version 4
+  naval.battle-links
+  naval.battle-links#children
+  naval.battle-links#counts
+  naval.battle-links#amended (optional)
+naval.battles-log version 4
+  naval.battles-log
+  naval.battles-log#children
+  naval.battles-log#counts
+  naval.battles-log#amended (optional)
+naval.convoys version 65538
+  naval.convoys#series
+  naval.convoys#series#gone (optional)
+naval.losses?period=month version 65544, carried across a branch
+  naval.losses?period=month
+  naval.losses?period=month#table
+  naval.losses?period=month#series
+  naval.losses?period=month#series#gone (optional)
+naval.losses?period=running version 65544, carried across a branch
+  naval.losses?period=running
+  naval.losses?period=running#table
+  naval.losses?period=running#series
+  naval.losses?period=running#series#gone (optional)
+naval.refit-history version 65544, carried across a branch
+  naval.refit-history
+  naval.refit-history#table
+naval.sinkings-log version 4, carried across a branch
+  naval.sinkings-log
+  naval.sinkings-log#children
+  naval.sinkings-log#counts
+  naval.sinkings-log#amended (optional)
+naval.sunk-classes?attribution=lost&period=month version 65543, carried across a branch
+  naval.sunk-classes?attribution=lost&period=month
+  naval.sunk-classes?attribution=lost&period=month#table
+naval.sunk-classes?attribution=lost&period=running version 65543, carried across a branch
+  naval.sunk-classes?attribution=lost&period=running
+  naval.sunk-classes?attribution=lost&period=running#table
+naval.sunk-classes?attribution=sunkBy&period=month version 65543, carried across a branch
+  naval.sunk-classes?attribution=sunkBy&period=month
+  naval.sunk-classes?attribution=sunkBy&period=month#table
+naval.sunk-classes?attribution=sunkBy&period=running version 65543, carried across a branch
+  naval.sunk-classes?attribution=sunkBy&period=running
+  naval.sunk-classes?attribution=sunkBy&period=running#table
+naval.supremacy version 65539
+  naval.supremacy#series
+  naval.supremacy#series#gone (optional)
+players.apm?axis=game&paused=counted version 65539
+  players.apm?axis=game&paused=counted
+players.apm?axis=game&paused=left-out version 65539
+  players.apm?axis=game&paused=left-out
+players.apm?axis=real&paused=counted version 65539
+  players.apm?axis=real&paused=counted
+players.apm?axis=real&paused=left-out version 65539
+  players.apm?axis=real&paused=left-out
+players.clock version 65540
+  players.clock
+players.clock-changes version 65540
+  players.clock-changes
+players.player-apm?paused=counted version 65540
+  players.player-apm?paused=counted
+players.player-apm?paused=left-out version 65540
+  players.player-apm?paused=left-out
+politics.active-ideas version 65539, carried across a branch
+  politics.active-ideas
+  politics.active-ideas#table
+politics.command-power version 2
+  politics.command-power
+  politics.command-power#gone (optional)
+politics.decisions version 9
+  politics.decisions
+  politics.decisions#children
+  politics.decisions#counts
+  politics.decisions#amended (optional)
+politics.event-choices version 18, carried across a branch
+  politics.event-choices
+  politics.event-choices#children
+  politics.event-choices#counts
+  politics.event-choices#amended (optional)
+politics.feed version 13
+  politics.feed
+  politics.feed#children
+  politics.feed#counts
+  politics.feed#amended (optional)
+politics.focus version 65542, carried across a branch
+  politics.focus
+  politics.focus#table
+politics.government-changes version 3
+  politics.government-changes
+  politics.government-changes#children
+  politics.government-changes#counts
+  politics.government-changes#amended (optional)
+politics.idea-names version 65539
+  politics.idea-names
+  politics.idea-names#table
+politics.ideas version 3
+  politics.ideas
+politics.parties version 65538
+  politics.parties#series
+  politics.parties#series#gone (optional)
+politics.power-balance version 65539
+  politics.power-balance#series
+  politics.power-balance#series#gone (optional)
+politics.power-spending?currency=command version 65546, carried across a branch
+  politics.power-spending?currency=command
+  politics.power-spending?currency=command#table
+politics.power-spending?currency=political version 65546, carried across a branch
+  politics.power-spending?currency=political
+  politics.power-spending?currency=political#table
+politics.ruling-party version 2
+  politics.ruling-party
+production.civilian-use version 65539, carried across a branch
+  production.civilian-use
+  production.civilian-use#table
+production.construction version 65544, carried across a branch
+  production.construction
+  production.construction#table
+production.construction-log version 7, carried across a branch
+  production.construction-log
+  production.construction-log#children
+  production.construction-log#counts
+  production.construction-log#amended (optional)
+production.conversions version 65544, carried across a branch
+  production.conversions
+  production.conversions#table
+production.lines version 65547, carried across a branch
+  production.lines
+  production.lines#table
+production.losses?source=combat-log version 65546, carried across a branch
+  production.losses?source=combat-log
+  production.losses?source=combat-log#table
+production.losses?source=destruction version 65546, carried across a branch
+  production.losses?source=destruction
+  production.losses?source=destruction#table
+production.produced-models version 65542, carried across a branch
+  production.produced-models
+  production.produced-models#table
+production.produced-types?refits=with version 65542, carried across a branch
+  production.produced-types?refits=with
+  production.produced-types?refits=with#table
+production.produced-types?refits=without version 65542, carried across a branch
+  production.produced-types?refits=without
+  production.produced-types?refits=without#table
+production.produced?count=ic&measure=day&refits=with version 8, carried across a branch
+  production.produced?count=ic&measure=day&refits=with
+  production.produced?count=ic&measure=day&refits=with#gone (optional)
+production.produced?count=ic&measure=day&refits=without version 8, carried across a branch
+  production.produced?count=ic&measure=day&refits=without
+  production.produced?count=ic&measure=day&refits=without#gone (optional)
+production.produced?count=ic&measure=month&refits=with version 8, carried across a branch
+  production.produced?count=ic&measure=month&refits=with
+  production.produced?count=ic&measure=month&refits=with#gone (optional)
+production.produced?count=ic&measure=month&refits=without version 8, carried across a branch
+  production.produced?count=ic&measure=month&refits=without
+  production.produced?count=ic&measure=month&refits=without#gone (optional)
+production.produced?count=ic&measure=total&refits=with version 8, carried across a branch
+  production.produced?count=ic&measure=total&refits=with
+  production.produced?count=ic&measure=total&refits=with#gone (optional)
+production.produced?count=ic&measure=total&refits=without version 8, carried across a branch
+  production.produced?count=ic&measure=total&refits=without
+  production.produced?count=ic&measure=total&refits=without#gone (optional)
+production.produced?count=ic&measure=week&refits=with version 8, carried across a branch
+  production.produced?count=ic&measure=week&refits=with
+  production.produced?count=ic&measure=week&refits=with#gone (optional)
+production.produced?count=ic&measure=week&refits=without version 8, carried across a branch
+  production.produced?count=ic&measure=week&refits=without
+  production.produced?count=ic&measure=week&refits=without#gone (optional)
+production.produced?count=units&measure=day&refits=with version 8, carried across a branch
+  production.produced?count=units&measure=day&refits=with
+  production.produced?count=units&measure=day&refits=with#gone (optional)
+production.produced?count=units&measure=day&refits=without version 8, carried across a branch
+  production.produced?count=units&measure=day&refits=without
+  production.produced?count=units&measure=day&refits=without#gone (optional)
+production.produced?count=units&measure=month&refits=with version 8, carried across a branch
+  production.produced?count=units&measure=month&refits=with
+  production.produced?count=units&measure=month&refits=with#gone (optional)
+production.produced?count=units&measure=month&refits=without version 8, carried across a branch
+  production.produced?count=units&measure=month&refits=without
+  production.produced?count=units&measure=month&refits=without#gone (optional)
+production.produced?count=units&measure=total&refits=with version 8, carried across a branch
+  production.produced?count=units&measure=total&refits=with
+  production.produced?count=units&measure=total&refits=with#gone (optional)
+production.produced?count=units&measure=total&refits=without version 8, carried across a branch
+  production.produced?count=units&measure=total&refits=without
+  production.produced?count=units&measure=total&refits=without#gone (optional)
+production.produced?count=units&measure=week&refits=with version 8, carried across a branch
+  production.produced?count=units&measure=week&refits=with
+  production.produced?count=units&measure=week&refits=with#gone (optional)
+production.produced?count=units&measure=week&refits=without version 8, carried across a branch
+  production.produced?count=units&measure=week&refits=without
+  production.produced?count=units&measure=week&refits=without#gone (optional)
+production.repairs version 65539, carried across a branch
+  production.repairs
+  production.repairs#table
+production.spending-month-totals?scope=air version 65543, carried across a branch
+  production.spending-month-totals?scope=air
+  production.spending-month-totals?scope=air#table
+production.spending-month-totals?scope=dockyards version 65543, carried across a branch
+  production.spending-month-totals?scope=dockyards
+  production.spending-month-totals?scope=dockyards#table
+production.spending-month-totals?scope=land version 65543, carried across a branch
+  production.spending-month-totals?scope=land
+  production.spending-month-totals?scope=land#table
+production.spending-months?scope=air version 5, carried across a branch
+  production.spending-months?scope=air
+  production.spending-months?scope=air#gone (optional)
+production.spending-months?scope=dockyards version 5, carried across a branch
+  production.spending-months?scope=dockyards
+  production.spending-months?scope=dockyards#gone (optional)
+production.spending-months?scope=land version 5, carried across a branch
+  production.spending-months?scope=land
+  production.spending-months?scope=land#gone (optional)
+production.spending?refits=with&scope=air version 65544, carried across a branch
+  production.spending?refits=with&scope=air
+  production.spending?refits=with&scope=air#table
+production.spending?refits=with&scope=dockyard-purposes version 65544, carried across a branch
+  production.spending?refits=with&scope=dockyard-purposes
+  production.spending?refits=with&scope=dockyard-purposes#table
+production.spending?refits=with&scope=dockyards version 65544, carried across a branch
+  production.spending?refits=with&scope=dockyards
+  production.spending?refits=with&scope=dockyards#table
+production.spending?refits=with&scope=land version 65544, carried across a branch
+  production.spending?refits=with&scope=land
+  production.spending?refits=with&scope=land#table
+production.spending?refits=with&scope=military version 65544, carried across a branch
+  production.spending?refits=with&scope=military
+  production.spending?refits=with&scope=military#table
+production.spending?refits=without&scope=air version 65544, carried across a branch
+  production.spending?refits=without&scope=air
+  production.spending?refits=without&scope=air#table
+production.spending?refits=without&scope=dockyard-purposes version 65544, carried across a branch
+  production.spending?refits=without&scope=dockyard-purposes
+  production.spending?refits=without&scope=dockyard-purposes#table
+production.spending?refits=without&scope=dockyards version 65544, carried across a branch
+  production.spending?refits=without&scope=dockyards
+  production.spending?refits=without&scope=dockyards#table
+production.spending?refits=without&scope=land version 65544, carried across a branch
+  production.spending?refits=without&scope=land
+  production.spending?refits=without&scope=land#table
+production.spending?refits=without&scope=military version 65544, carried across a branch
+  production.spending?refits=without&scope=military
+  production.spending?refits=without&scope=military#table
+production.stockpile version 65548
+  production.stockpile#series
+  production.stockpile#series#gone (optional)
+production.type-names version 65537
+  production.type-names
+  production.type-names#table
+research.history version 2
+  research.history
+research.project-history version 2
+  research.project-history
+research.project-names version 65539
+  research.project-names
+  research.project-names#table
+research.projects version 65540
+  research.projects
+  research.projects#table
+research.technologies version 65538
+  research.technologies
+  research.technologies#table
+wars.casualty-breakdown version 65540, carried across a branch
+  wars.casualty-breakdown
+  wars.casualty-breakdown#table
+wars.casualty-pairs version 65539, carried across a branch
+  wars.casualty-pairs
+  wars.casualty-pairs#table
+wars.casualty-totals version 65539, carried across a branch
+  wars.casualty-totals
+  wars.casualty-totals#table
+wars.contributions version 65538, carried across a branch
+  wars.contributions
+  wars.contributions#table
+wars.faction-history version 2
+  wars.faction-history
+wars.faction-names version 65538, carried across a branch
+  wars.faction-names
+  wars.faction-names#table
+wars.faction-rules version 65541, carried across a branch
+  wars.faction-rules
+  wars.faction-rules#table
+wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=area version 2
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=area
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=provinces version 2
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=provinces
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=states version 2
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=states
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=victoryPoints
+  wars.faction-strength?count=built&measure=factories&rule=controlled&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=area version 2
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=area
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=provinces version 2
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=provinces
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=states version 2
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=states
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=victoryPoints
+  wars.faction-strength?count=built&measure=factories&rule=owned&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=area version 2
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=area
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=provinces version 2
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=provinces
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=states version 2
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=states
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=victoryPoints
+  wars.faction-strength?count=built&measure=territory&rule=controlled&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=area version 2
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=area
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=provinces version 2
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=provinces
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=states version 2
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=states
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=victoryPoints
+  wars.faction-strength?count=built&measure=territory&rule=owned&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=area version 2
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=area
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=provinces version 2
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=provinces
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=states version 2
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=states
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=victoryPoints
+  wars.faction-strength?count=free&measure=factories&rule=controlled&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=area version 2
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=area
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=provinces version 2
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=provinces
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=states version 2
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=states
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=victoryPoints
+  wars.faction-strength?count=free&measure=factories&rule=owned&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=area version 2
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=area
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=provinces version 2
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=provinces
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=states version 2
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=states
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=victoryPoints
+  wars.faction-strength?count=free&measure=territory&rule=controlled&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=area version 2
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=area
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=provinces version 2
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=provinces
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=states version 2
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=states
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=victoryPoints
+  wars.faction-strength?count=free&measure=territory&rule=owned&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=area version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=area
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=provinces version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=provinces
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=states version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=states
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=victoryPoints
+  wars.faction-strength?count=topBar&measure=factories&rule=controlled&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=area version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=area
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=provinces version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=provinces
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=states version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=states
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=victoryPoints
+  wars.faction-strength?count=topBar&measure=factories&rule=owned&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=area version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=area
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=provinces version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=provinces
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=states version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=states
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=victoryPoints
+  wars.faction-strength?count=topBar&measure=territory&rule=controlled&territoryMeasure=victoryPoints#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=area version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=area
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=area#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=provinces version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=provinces
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=provinces#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=states version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=states
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=states#gone (optional)
+wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=victoryPoints version 2
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=victoryPoints
+  wars.faction-strength?count=topBar&measure=territory&rule=owned&territoryMeasure=victoryPoints#gone (optional)
+wars.occupation-reserve version 3
+  wars.occupation-reserve
+  wars.occupation-reserve#gone (optional)
+wars.occupiers version 2
+  wars.occupiers
+  wars.occupiers#gone (optional)
+wars.participants version 2, carried across a branch
+  wars.participants
+wars.scoreboard version 65542, carried across a branch
+  wars.scoreboard
+  wars.scoreboard#table
+wars.territory-transfers version 65538, carried across a branch
+  wars.territory-transfers
+  wars.territory-transfers#table
+wars.war-labels version 65538, carried across a branch
+  wars.war-labels
+  wars.war-labels#table
+world.factories version 65539
+  world.factories#series
+  world.factories#series#gone (optional)
+world.tension version 3
+  world.tension
+  world.tension#gone (optional)
+world.threat-events version 3
+  world.threat-events
+  world.threat-events#children
+  world.threat-events#counts
+  world.threat-events#amended (optional)
+world.weather version 65538
+  world.weather#series
+  world.weather#series#gone (optional)
+world.weather-modifiers version 65538
+  world.weather-modifiers#series
+  world.weather-modifiers#series#gone (optional)
+world.weather-temperature version 65537
+  world.weather-temperature#series
+  world.weather-temperature#series#gone (optional)

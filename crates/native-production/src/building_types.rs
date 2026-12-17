@@ -21,7 +21,7 @@ pub static BUILDING_TYPES: Descriptor = Descriptor {
     missing: "Refused, naming why, while the recording's building definitions are unavailable; a building the localisation does not name keeps its reason",
 };
 
-pub static DATASET: Dataset = Dataset { descriptor: &BUILDING_TYPES, inputs: &[], stored: Stored::Chain, seed: Seed::HourBefore, series: false, open: |_, facts| Box::new(BuildingTypes::new(facts)) };
+pub static DATASET: Dataset = Dataset { descriptor: &BUILDING_TYPES, inputs: &[], stored: Stored::Nothing, seed: Seed::HourBefore, series: false, open: |_, facts| Box::new(BuildingTypes::new(facts)) };
 
 pub struct BuildingTypes {
     names: Arc<Names>,

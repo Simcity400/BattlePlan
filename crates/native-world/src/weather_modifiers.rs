@@ -55,7 +55,7 @@ const FIELDS: [&str; 6] = ["air_detection", "map_modifiers_known", "naval_detect
 pub static DATASET: Dataset = Dataset {
     descriptor: &WEATHER_MODIFIERS,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| Box::new(RegionModifiers::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),
@@ -81,7 +81,7 @@ const DEFINITION_FIELDS: [&str; 2] = ["name_key", "argument"];
 pub static NAMES_DATASET: Dataset = Dataset {
     descriptor: &MODIFIER_NAMES,
     inputs: &[Input { table: TableId::ModifierDefinitions, columns: &DEFINITION_FIELDS, keyed: true }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(ModifierNames::new(Arc::clone(&facts.names))),

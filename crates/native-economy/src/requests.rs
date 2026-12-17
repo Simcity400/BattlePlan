@@ -36,7 +36,7 @@ const INPUTS: [Input; 15] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5
 pub static DATASET: Dataset = Dataset {
     descriptor: &REQUESTS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Market::new(Requests::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),

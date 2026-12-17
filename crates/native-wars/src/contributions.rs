@@ -131,7 +131,7 @@ pub const INPUTS: [Input; 11] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &CONTRIBUTIONS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(WarContributions::new(facts), facts, &INPUTS),

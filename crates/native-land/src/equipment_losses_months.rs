@@ -76,7 +76,7 @@ pub static DATASET: Dataset = Dataset {
         LOGGING_INPUTS[2],
         dataset::campaign::INPUT,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {

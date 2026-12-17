@@ -56,7 +56,7 @@ const INPUTS: [Input; 5] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &AUTONOMY_LEVELS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(AutonomyLevels::new(Arc::clone(&facts.names)), facts, DATASET.inputs),

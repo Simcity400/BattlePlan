@@ -83,7 +83,7 @@ const INPUTS: [Input; 16] = [
     Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &LEDGER, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LEDGER, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["equipment"])) };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(Ledger::new(facts))

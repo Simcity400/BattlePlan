@@ -34,7 +34,7 @@ const INPUTS: [Input; 2] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &TYPE_NAMES,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Union, dataset::form::Served::Hours)),
     seed: Seed::RunStart,
     series: false,
     open: |_, facts| Box::new(TypeNames::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

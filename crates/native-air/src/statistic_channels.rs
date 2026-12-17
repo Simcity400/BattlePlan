@@ -31,7 +31,7 @@ pub static CHANNELS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &CHANNELS,
     inputs: &[Input { table: TableId::AirStatistics, columns: &[], keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(StatisticChannels::new(Arc::clone(&facts.names))),

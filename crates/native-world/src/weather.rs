@@ -55,7 +55,7 @@ const WEATHER_FIELDS: [&str; 6] = ["light_rain", "heavy_rain", "snow", "blizzard
 pub static DATASET: Dataset = Dataset {
     descriptor: &WEATHER,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &WEATHER_FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| Box::new(RegionalWeather::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),

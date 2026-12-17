@@ -20,6 +20,7 @@ pub const PAUSED_UNKNOWN: &str = "Paused player orders were not recorded for thi
 pub const BELOW: &str = "The rate is above zero but below the smallest step this figure keeps.";
 const RATE_OVERFLOW: &str = "The exact rate exceeds the supported range.";
 const NO_NAME: &str = "The game reported no name for this player.";
+const WALKED: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
 
 pub const WINDOW_SECONDS: u128 = 60;
 
@@ -68,7 +69,7 @@ pub static APM: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &APM,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked(WALKED)),
     seed: Seed::RunStart,
     series: true,
     open,
@@ -90,7 +91,7 @@ pub static PLAYER_APM: Descriptor = Descriptor {
 pub static PLAYER_DATASET: Dataset = Dataset {
     descriptor: &PLAYER_APM,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked(WALKED)),
     seed: Seed::RunStart,
     series: false,
     open: open_players,

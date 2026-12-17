@@ -40,7 +40,7 @@ const UNSCALED: &str = "This multiplier is too large to show";
 pub static DATASET: Dataset = Dataset {
     descriptor: &SCORE_MULTIPLIERS,
     inputs: &[Input { table: TableId::GameScoreMultipliers, columns: &FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, _| Box::new(Multipliers::new()),

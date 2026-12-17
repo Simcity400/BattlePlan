@@ -68,7 +68,7 @@ const INPUTS: [Input; 5] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &RESOURCES,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Resources::new(facts), facts, DATASET.inputs),

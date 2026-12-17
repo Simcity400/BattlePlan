@@ -119,6 +119,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |instance, _| Box::new(FactionStrength::of(instance)),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 const MEMBERS_AT: usize = 2;

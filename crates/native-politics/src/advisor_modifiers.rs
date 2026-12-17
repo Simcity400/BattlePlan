@@ -41,7 +41,7 @@ pub static DATASET: Dataset = Dataset {
         definitions::LEXICON,
         modifier_values::FEATURES,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(AdvisorModifiers::new(Arc::clone(&facts.names))),

@@ -28,7 +28,7 @@ const INPUTS: [Input; 4] = [
     Input { table: TableId::Autonomy, columns: &["state"], keyed: false },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &SUBJECTS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &SUBJECTS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
 pub const UNREADABLE: &str = "When a subject relation began or ended was not recorded at this hour";
 

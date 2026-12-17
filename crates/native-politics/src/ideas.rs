@@ -71,7 +71,7 @@ pub static IDEAS: Descriptor = Descriptor {
     missing: "An hour is dark, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete, and through hours no session recorded; a run open on both sides of a dark stretch is ended and begun again, the second as held before; an idea whose start was not seen is held before",
 };
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &IDEAS, inputs: &RUN_INPUTS, kind: Kind::History, seed: Seed::HourBefore, open: open_runs };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &IDEAS, inputs: &RUN_INPUTS, kind: Kind::History, seed: Seed::HourBefore, open: open_runs, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Text, "Law, Advisor, Idea (an idea filling a slot of an idea category), National spirit (from an authored national_spirit category) or Other idea; not recorded naming why where the recording's content does not define the idea or its category").label("Kind");
 pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Text, "The localised name of the idea category holding the idea's slot or advisor seat; not recorded naming why").label("Category");
@@ -106,7 +106,7 @@ pub static NAMES: Descriptor = Descriptor {
 pub static NAMES_DATASET: Dataset = Dataset {
     descriptor: &NAMES,
     inputs: &TABLE_INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Union, dataset::form::Served::Hours).display(&["category", "slot", "description"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Names, facts), facts, NAMES_DATASET.inputs),
@@ -131,7 +131,7 @@ pub static ACTIVE: Descriptor = Descriptor {
 pub static ACTIVE_DATASET: Dataset = Dataset {
     descriptor: &ACTIVE,
     inputs: &TABLE_INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["category", "slot", "description"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Held, facts), facts, ACTIVE_DATASET.inputs),
@@ -162,7 +162,7 @@ pub static CATEGORIES: Descriptor = Descriptor {
 pub static CATEGORIES_DATASET: Dataset = Dataset {
     descriptor: &CATEGORIES,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(IdeaCategoriesFold::new(facts)),

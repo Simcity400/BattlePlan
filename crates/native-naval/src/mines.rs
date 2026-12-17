@@ -50,7 +50,7 @@ const INPUTS: &[Input] = &[
 pub static DATASET: Dataset = Dataset {
     descriptor: &MINES,
     inputs: INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open,

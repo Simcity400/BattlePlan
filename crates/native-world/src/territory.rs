@@ -252,7 +252,7 @@ pub const SERIES: CountrySeries = CountrySeries {
     skip: &[TerritoryTotalRow::WORLD as u64],
 };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
+pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open(), series_for);
 
 const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, FOLLOW, COUNTRIES];
 pub const READS: &[Read] = &[

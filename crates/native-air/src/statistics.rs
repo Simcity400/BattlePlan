@@ -82,7 +82,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::AirStatistics, columns: &CHANNEL_FIELDS, keyed: false },
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(AirStatistics::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

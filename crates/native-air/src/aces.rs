@@ -66,7 +66,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::AirWings, columns: &["name"], keyed: true },
         Input { table: TableId::WingEquipment, columns: &["variant"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["country", "aircraft", "killer"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.identities)), facts, DATASET.inputs),

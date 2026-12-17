@@ -67,6 +67,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Stability::new()),
+    stored: dataset::Stored::Rows(|_| SERIES),
 };
 
 fn read_pair(rows: &In<'_>, stab_col: usize, war_col: usize, row: u32) -> (Reading, Reading) {

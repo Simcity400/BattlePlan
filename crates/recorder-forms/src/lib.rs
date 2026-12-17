@@ -38,40 +38,6 @@ pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
 pub const COUNTS: &str = "#counts";
 
-const CORE: &[Registration] = &[Registration::Chain(&dataset::army::DATASET), Registration::Chain(&dataset::factories::DATASET)];
-
-pub fn registration(name: &str) -> Option<Registration> {
-    registrations().find(|registration| registration.name() == name)
-}
-
-pub fn input_tables() -> Vec<RecordedTable> {
-    let mut tables: Vec<RecordedTable> = registrations().flat_map(|r| r.inputs().iter().map(|i| i.table)).collect();
-    tables.sort_unstable();
-    tables.dedup();
-    tables
-}
-
-pub fn registrations() -> impl Iterator<Item = Registration> {
-    [
-        CORE,
-        native_air::DATASETS,
-        native_diplomacy::DATASETS,
-        native_economy::DATASETS,
-        native_intelligence::DATASETS,
-        native_land::DATASETS,
-        native_naval::DATASETS,
-        native_players::DATASETS,
-        native_politics::DATASETS,
-        native_production::DATASETS,
-        native_production::detail::QUERIES,
-        native_research::DATASETS,
-        native_wars::DATASETS,
-        native_world::DATASETS,
-    ]
-    .into_iter()
-    .flat_map(|datasets| datasets.iter().copied())
-}
-
 pub fn instances(descriptor: &'static Descriptor) -> Vec<Instance> {
     let mut chosen: Vec<Vec<(&'static str, &'static str)>> = vec![Vec::new()];
     for param in descriptor.params {
@@ -293,8 +259,7 @@ impl RecordedForms {
     fn keeping(facts: Facts, keep: impl Fn(&'static Decl, Registration) -> bool) -> RecordedForms {
         let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts };
         let mut datasets = Vec::new();
-        for decl in decl::written() {
-            let Some(registration) = registration(decl.name).filter(|&registration| keep(decl, registration)) else { continue };
+        for (decl, registration) in decl::written().filter(|&(decl, registration)| keep(decl, registration)) {
             for instance in instances(registration.descriptor()) {
                 datasets.push(Recorded {
                     decl,

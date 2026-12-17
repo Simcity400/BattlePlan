@@ -64,7 +64,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Decorated::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

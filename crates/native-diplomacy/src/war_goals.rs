@@ -79,7 +79,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
         fold::LINKS,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(WarGoals::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

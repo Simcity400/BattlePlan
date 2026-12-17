@@ -76,7 +76,7 @@ pub const INPUTS: [Input; 19] = {
 pub static DATASET: Dataset = Dataset {
     descriptor: &CASUALTY_BREAKDOWN,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(CasualtyBreakdownFold::new(facts), facts, &INPUTS),

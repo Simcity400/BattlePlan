@@ -50,7 +50,7 @@ const MEMBER_FIELDS: [&str; 6] = ["owner_country", "assignment", "action_variant
 pub static DATASET: Dataset = Dataset {
     descriptor: &PAIRS,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::OperativeMemberships, columns: &MEMBER_FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Pairs::new(Arc::clone(&facts.names)), facts, DATASET.inputs),

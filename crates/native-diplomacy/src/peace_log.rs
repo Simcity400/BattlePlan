@@ -71,7 +71,7 @@ const INPUTS: [Input; 4] = [
     Input { table: TableId::States, columns: &STATE_COLUMNS, keyed: true },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &PEACE_LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::HourBefore, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &PEACE_LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::HourBefore, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Concatenate, dataset::form::Served::Windows).display(&["winner", "loser", "terms"])) };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(PeaceLog::new(facts))

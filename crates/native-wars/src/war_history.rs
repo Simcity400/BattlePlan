@@ -37,6 +37,7 @@ pub static HISTORY: StreamDataset = StreamDataset {
     kind: Kind::History,
     seed: Seed::BranchStart,
     open: |_, _| Box::new(WarParticipants::default()),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
 
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Text, "war for a war's own row; capitulation for a country that capitulated while taking part in the war").label("Row");
@@ -115,7 +116,7 @@ pub const LABEL_INPUTS: [Input; 17] = [
 pub static LABELS: Dataset = Dataset {
     descriptor: &WAR_LABELS,
     inputs: &LABEL_INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["label"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(WarLabels::new(facts), facts, &LABEL_INPUTS),

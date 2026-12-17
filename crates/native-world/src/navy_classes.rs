@@ -66,7 +66,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::NavyClasses, columns: &["ships", "strength_raw"], keyed: false },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {

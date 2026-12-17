@@ -576,15 +576,11 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     let recording = root.path.join("stale.battleplan");
     let campaign = format!("refresh-folders-{}", std::process::id());
     common::cached_fixture_recording(&recording, campaign.as_bytes(), 4);
-    let dataset = recorder_forms::cache::expected_groups()
-        .into_iter()
-        .flat_map(|group| group.mandatory)
-        .filter_map(|form_name| {
-            let ds = form_name.split(['?', '#']).next()?.to_owned();
-            app_shell::details::reading::registered(&ds).map(|_| ds)
-        })
-        .next()
-        .expect("registered derived dataset");
+    let dataset = String::from("wars.casualty-totals");
+    assert!(
+        recorder_forms::decl::written_of(&dataset).is_some() && app_shell::details::reading::registered(&dataset).is_some(),
+        "{dataset} is a registered dataset the recorder writes a form of"
+    );
     let stale = std::fs::read(&recording).unwrap();
 
     let (caller, _, game) = profile(&root, "caller");

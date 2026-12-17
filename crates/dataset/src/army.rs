@@ -109,7 +109,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ArmyGroupTotals, columns: &GROUP_COLUMNS, keyed: false },
         Input { table: TableId::OrdersGroups, columns: &["name"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(crate::form::Form::new(crate::form::Shape::Series, crate::form::Carry::Local, crate::form::Served::Windows)),
     seed: Seed::Hour,
     series: true,
     open: |instance, facts| fold::lent(Army::new(facts, instance.params.get(COUNT.name) == Some("host"), Split::of(instance.params.get(PARTS.name).unwrap_or(PARTS.default))), facts, DATASET.inputs),

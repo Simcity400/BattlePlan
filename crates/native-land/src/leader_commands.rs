@@ -35,6 +35,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::History,
     seed: Seed::BranchStart,
     open: |_, _| Box::new(LeaderCommandsFold::new()),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
 
 pub const KIND_COL: ColumnSpec = ColumnSpec::new("kind", CellKind::Text, "army, army-group, fleet, or trait").label("Kind");
@@ -59,7 +60,7 @@ pub static NAMES_DATASET: Dataset = Dataset {
         Input { table: TableId::LeaderCommandSpans, columns: &["kind", "name"], keyed: false },
         Input { table: TableId::LeaderTraitGains, columns: &["spelling"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Union, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| Box::new(LeaderCommandNamesFold::new(Arc::clone(&facts.names))),

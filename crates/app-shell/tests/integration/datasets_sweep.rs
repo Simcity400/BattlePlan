@@ -241,3 +241,64 @@ fn text(bytes: &[u8]) -> String {
 fn envelope(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("the reply is one JSON envelope: {e}\n{}", text(&output.stdout)))
 }
+
+fn form_declarations() -> String {
+    recorder_forms::decl::written()
+        .map(|(decl, _)| {
+            let mut line = format!("{} {:?}, carry {:?}, serves {:?}", decl.name, decl.shape, decl.carry, decl.served);
+            if !decl.display.is_empty() {
+                line.push_str(&format!(", display {}", decl.display.join(" ")));
+            }
+            if let Some(why) = decl.not_live {
+                line.push_str(&format!(", walked: {why}"));
+            }
+            line.push('\n');
+            line
+        })
+        .collect()
+}
+
+fn form_groups() -> String {
+    let mut groups = recorder_forms::cache::expected_groups();
+    groups.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut text = String::new();
+    for group in groups {
+        text.push_str(&format!("{} version {}{}\n", group.name, group.version, if group.branch_carried { ", carried across a branch" } else { "" }));
+        for form in group.mandatory {
+            text.push_str(&format!("  {form}\n"));
+        }
+        for form in group.optional {
+            text.push_str(&format!("  {form} (optional)\n"));
+        }
+    }
+    text
+}
+
+fn kept_as_before(file: &str, now: &str) {
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/integration/golden").join(file);
+    if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
+        std::fs::write(&golden, now).expect("the golden file is written");
+        return;
+    }
+    let expected = std::fs::read_to_string(&golden).unwrap_or_else(|e| panic!("{} could not be read ({e}); run this test once with BATTLEPLAN_BLESS=1 to write it", golden.display())).replace("\r\n", "\n");
+    let (was, is): (BTreeSet<&str>, BTreeSet<&str>) = (expected.lines().collect(), now.lines().collect());
+    let gone: Vec<&str> = was.difference(&is).copied().collect();
+    let new: Vec<&str> = is.difference(&was).copied().collect();
+    assert!(
+        expected == now,
+        "The dataset forms differ from {}.\nNo longer there:\n  {}\nNew:\n  {}\nWhen both lists are empty, the same lines stand in another order or under another group.\nEvery user's form cache is keyed by form name, group and version. A new group or version rebuilds the analytics of every recording they open; a form that now holds something else under the same name and version is read from their old cache as if nothing changed, so raise its dataset's version. If the change is meant, run with BATTLEPLAN_BLESS=1 and commit the file.",
+        golden.display(),
+        gone.join("\n  "),
+        new.join("\n  ")
+    );
+}
+
+#[test]
+fn every_dataset_form_is_declared_as_last_time() {
+    kept_as_before("form-declarations.txt", &form_declarations());
+}
+
+#[test]
+fn every_form_group_and_version_is_the_same_as_last_time() {
+    kept_as_before("form-groups.txt", &form_groups());
+}

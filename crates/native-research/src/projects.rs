@@ -137,7 +137,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CharacterPortraits, columns: &PORTRAIT_FIELDS, keyed: true },
         LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::Local, dataset::form::Served::Hours).display(&["scientist", "specialization"])),
     seed: Seed::RunStart,
     series: false,
     open: |_, facts| fold::lent(Projects::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
@@ -157,6 +157,7 @@ pub static HISTORY_DATASET: StreamDataset = StreamDataset {
     kind: Kind::History,
     seed: Seed::HourBefore,
     open: open_history,
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 const NAMES_INPUTS: [Input; 2] = [
@@ -167,7 +168,7 @@ const NAMES_INPUTS: [Input; 2] = [
 pub static NAMES_DATASET: Dataset = Dataset {
     descriptor: &PROJECT_NAMES,
     inputs: &NAMES_INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Local, dataset::form::Served::Hours).display(&["specialization"])),
     seed: Seed::RunStart,
     series: false,
     open: |_, facts| Box::new(ProjectNames::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

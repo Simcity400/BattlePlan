@@ -28,7 +28,7 @@ pub static SEA_REGIONS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &SEA_REGIONS,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &[], keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(SeaRegions::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

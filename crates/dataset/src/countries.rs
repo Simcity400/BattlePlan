@@ -23,7 +23,7 @@ pub static COUNTRIES: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &COUNTRIES,
     inputs: &HOLDER_TABLES,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Countries::new(), facts, DATASET.inputs),

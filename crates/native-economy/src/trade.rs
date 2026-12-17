@@ -71,7 +71,7 @@ pub static TRADE_TOTALS: Descriptor = Descriptor {
 pub static TOTALS_DATASET: Dataset = Dataset {
     descriptor: &TRADE_TOTALS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[], descriptor: &TRADE_TOTALS }), facts, TOTALS_DATASET.inputs),
@@ -90,7 +90,7 @@ const INPUTS: [Input; 7] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &TRADE,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Trade::new(facts), facts, DATASET.inputs),

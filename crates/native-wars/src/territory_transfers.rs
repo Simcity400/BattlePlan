@@ -126,7 +126,7 @@ pub const INPUTS: [Input; 6] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &TERRITORY_TRANSFERS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| Box::new(TerritoryTransfers::new(facts)),

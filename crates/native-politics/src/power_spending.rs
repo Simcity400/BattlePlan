@@ -155,7 +155,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryAppearance, columns: &APPEARANCE_FIELDS, keyed: true },
         Input { table: TableId::PoliticalParties, columns: &PARTY_FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {

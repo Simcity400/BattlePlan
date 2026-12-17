@@ -52,7 +52,7 @@ const INPUTS: [Input; 2] = [Input { table: TableId::ProducedValues, columns: &FI
 pub static DATASET: Dataset = Dataset {
     descriptor: &TYPES,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key", "type-key"])),
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| Box::new(ProducedTypes::new(instance.params.get(REFITS.name) == Some("with"), Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

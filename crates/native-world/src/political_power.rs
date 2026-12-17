@@ -31,4 +31,4 @@ pub const SERIES: CountrySeries = CountrySeries {
     skip: &[],
 };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
+pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open(), |_| SERIES);

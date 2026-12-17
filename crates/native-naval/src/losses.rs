@@ -74,7 +74,7 @@ pub(crate) const FIELDS: [&str; 5] = ["total", "unknown", "counted_from", "known
 pub static DATASET: Dataset = Dataset {
     descriptor: &LOSSES,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::NavalLossTotals, columns: &FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: true,
     open: |instance, facts| {

@@ -43,7 +43,7 @@ pub static THEATRE_REGIONS: Descriptor = Descriptor {
 pub static THEATRES_DATASET: Dataset = Dataset {
     descriptor: &THEATRES,
     inputs: &[Input { table: TableId::AirTheatres, columns: &["name"], keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, _| Box::new(Theatres::new()),
@@ -56,7 +56,7 @@ pub static REGIONS_DATASET: Dataset = Dataset {
         Input { table: TableId::AirTheatreMembers, columns: &[], keyed: false },
         Input { table: TableId::AirWings, columns: &["mission_region"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, _| Box::new(TheatreRegions::new()),

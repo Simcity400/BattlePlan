@@ -104,7 +104,7 @@ pub const SERIES: CountrySeries = CountrySeries {
     skip: &[],
 };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
+pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open(), series_for);
 
 fn race(options: &Options) -> Bind {
     let counted = counted_by(options);

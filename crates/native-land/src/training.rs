@@ -89,7 +89,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
         Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Training::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

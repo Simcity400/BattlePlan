@@ -135,7 +135,7 @@ const INPUTS: [Input; 4] = [
     Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::BranchStart, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["building", "place"])) };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(ConstructionLog::new(facts))

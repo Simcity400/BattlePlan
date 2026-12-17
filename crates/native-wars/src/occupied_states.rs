@@ -59,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::StateAssignedManpower, columns: &["occupied", "amount"], keyed: true },
         Input { table: TableId::PoliticalParties, columns: &["is_ruling", "token"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(OccupiedStates::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

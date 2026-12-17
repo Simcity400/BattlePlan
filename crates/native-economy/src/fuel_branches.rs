@@ -39,6 +39,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(SubSeries::new(ABSENT, &CONSUMERS, "Fuel consumers", share)),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 pub fn received_share(requested: i64, received: i64) -> Result<i64, &'static str> {

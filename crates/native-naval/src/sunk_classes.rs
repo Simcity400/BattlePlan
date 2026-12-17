@@ -72,7 +72,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| fold::lent(SunkClasses::new(instance, facts), facts, DATASET.inputs),

@@ -69,6 +69,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Fuel::new()),
+    stored: dataset::Stored::Rows(|_| SERIES),
 };
 
 pub struct Fuel {

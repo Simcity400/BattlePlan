@@ -98,6 +98,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Log,
     seed: Seed::BranchStart,
     open: |_, facts| Box::new(OperationsLog::new(facts)),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["operation", "outcome"])),
 };
 
 fn parties(owner: Option<u64>, target: Option<u64>) -> Vec<(u8, u64)> {

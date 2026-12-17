@@ -55,7 +55,7 @@ pub static TRAIT_VALUES: Descriptor = Descriptor {
 pub static TRAIT_DATASET: Dataset = Dataset {
     descriptor: &TRAIT_VALUES,
     inputs: &[modifier_values::DEFINITIONS, definitions::LEXICON, modifier_values::FEATURES],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(ValuesFold::new(Kind::Traits, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
@@ -83,7 +83,7 @@ pub static SKILL_VALUES: Descriptor = Descriptor {
 pub static SKILL_DATASET: Dataset = Dataset {
     descriptor: &SKILL_VALUES,
     inputs: &[modifier_values::DEFINITIONS, definitions::LEXICON, modifier_values::FEATURES],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(ValuesFold::new(Kind::Skills, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

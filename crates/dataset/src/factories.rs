@@ -225,7 +225,7 @@ const RECEIVED_FIELDS: usize = USE_FIELDS + CIVILIAN_USES.len();
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTORIES,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryFactories, columns: &FIELDS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Form(crate::form::Form::new(crate::form::Shape::Series, crate::form::Carry::Local, crate::form::Served::Windows)),
     seed: Seed::Hour,
     series: true,
     open: |_, facts| fold::lent(Factories::new(labelled(&facts.names, &facts.definitions)), facts, DATASET.inputs),

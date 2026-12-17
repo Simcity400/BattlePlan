@@ -22,9 +22,11 @@ pub enum Seed {
     BranchStart,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum Stored {
-    Chain,
+    Nothing,
+    Form(crate::form::Form),
+    Rows(fn(&crate::descriptor::Instance) -> crate::country_series::CountrySeries),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

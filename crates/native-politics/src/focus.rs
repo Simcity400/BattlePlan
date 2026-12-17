@@ -67,7 +67,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Focus, columns: &FOCUS_FIELDS, keyed: false },
         Input { table: TableId::CompletedFocuses, columns: &DONE_FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Focuses::new(facts), facts, DATASET.inputs),

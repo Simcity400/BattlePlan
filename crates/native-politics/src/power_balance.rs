@@ -50,7 +50,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::PowerBalances, columns: &["value_raw", "balance"], keyed: false },
         Input { table: TableId::PowerBalanceMembers, columns: &["country"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| fold::lent(PowerBalance::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),

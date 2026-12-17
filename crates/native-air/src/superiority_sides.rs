@@ -73,7 +73,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::WarRelations, columns: &["start_hour", "end_hour"], keyed: false },
         definitions::LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| fold::lent(AirSuperioritySides::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
