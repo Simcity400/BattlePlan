@@ -86,11 +86,30 @@ fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
     assert_eq!(hour() - before, 15);
 }
 
+fn the_committed_schema_is(printed: &Value) {
+    let mut printed = printed.clone();
+    printed["build"] = json!("");
+    let text = format!("{}\n", serde_json::to_string_pretty(&printed).unwrap());
+    let committed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("app-agent").join(format!("schema-v{}.json", app_agent::SCHEMA_VERSION));
+    if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
+        std::fs::write(&committed, &text).unwrap_or_else(|e| panic!("the schema file {} could not be written: {e}", committed.display()));
+        return;
+    }
+    let was = std::fs::read_to_string(&committed).unwrap_or_else(|e| panic!("the schema file {} could not be read ({e}); run this test once with BATTLEPLAN_BLESS=1 to write it", committed.display())).replace("\r\n", "\n");
+    if was != text {
+        let fresh = std::env::temp_dir().join("battleplan-agent-schema.json");
+        std::fs::write(&fresh, &text).unwrap_or_else(|e| panic!("the printed schema could not be written to {}: {e}", fresh.display()));
+        let line = was.lines().zip(text.lines()).take_while(|(was, now)| was == now).count() + 1;
+        panic!("`battleplan-cli schema` no longer prints what {} says; they first differ at line {line}. What it prints now is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace the file; tools/check-agent-schema.py then decides whether the change only adds.", committed.display(), fresh.display());
+    }
+}
+
 #[test]
 fn every_command_answers_its_help_and_the_schema_lists_it() {
     let root = dir("schema");
     let schema = ok(&root, &["schema"]);
     assert_eq!(schema["schemaVersion"], app_agent::SCHEMA_VERSION);
+    the_committed_schema_is(&schema);
     let names: Vec<&str> = schema["commands"].as_array().unwrap().iter().map(|command| command["name"].as_str().unwrap()).collect();
     for wanted in ["data read", "render", "export", "session start", "app click", "record status", "dev record"] {
         assert!(names.contains(&wanted), "{wanted} is in the schema");
