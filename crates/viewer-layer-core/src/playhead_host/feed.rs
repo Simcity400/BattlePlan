@@ -443,7 +443,7 @@ impl ReaderFeed {
         let cap = Instant::now() + DEFERRED_BUDGET;
         let deferred_deadline = Some(deadline.map_or(cap, |until| until.min(cap)));
         self.tables.lend(mirrors);
-        let extra = self.tables.advance_with(head, &self.generation, deferred_deadline, notes, Some(scope.deferred), &[], false);
+        let extra = self.tables.advance_with(head, &self.generation, deferred_deadline, notes, Some(scope.deferred), &[], false, &mut || Ok(()));
         self.tables.lend(mirrors);
         match extra {
             Ok(Moved::Step { step, reset: extra_reset, widened: extra_widened, behind: next_behind, .. }) => {
@@ -598,15 +598,14 @@ impl ReaderFeed {
             let generation = &self.generation;
             let tables = &mut self.tables;
             std::thread::scope(|s| {
-                let handle = job_priority::spawn_in(s, move || {
-                    engaged.fill(&reader, &line, branch, head, generation, deadline)
-                });
-                let moved = tables.advance_with(head, generation, deadline, notes, only, &moving_list, sought);
-                let engaged_res = handle.join().expect("engaged fill thread");
-                (Some(engaged_res), moved)
+                let mut filling = Some(job_priority::spawn_in(s, move || engaged.fill(&reader, &line, branch, head, generation, deadline)));
+                let mut join = || filling.take().map_or(Ok(()), |handle| handle.join().expect("engaged fill thread"));
+                let mut engaged_res = None;
+                let moved = tables.advance_with(head, generation, deadline, notes, only, &moving_list, sought, &mut || engaged_res.insert(join()).clone());
+                (Some(engaged_res.unwrap_or_else(join)), moved)
             })
         } else {
-            (None, self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought))
+            (None, self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought, &mut || Ok(())))
         };
         self.tables.lend(mirrors);
         if let Some(engaged_res) = engaged_res {
@@ -701,7 +700,10 @@ impl ReaderFeed {
                         None => match (moving, shown) {
                             (Some((layers, reads, ready)), Some(from)) => match super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline) {
                                 Ok(moved) => moved,
-                                Err(unread) if self.strict => return Err(unreadable(head, &unread)),
+                                Err(unread) if self.strict => {
+                                    self.tables.forget();
+                                    return Err(unreadable(head, &unread));
+                                }
                                 Err(_) => MovedHours::default(),
                             },
                             _ => MovedHours::default(),
