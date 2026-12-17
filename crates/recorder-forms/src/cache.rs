@@ -93,6 +93,34 @@ pub fn version_of(form: &str) -> Option<u32> {
     versions.get(form).copied()
 }
 
+pub fn groups_for_dataset(dataset: &str) -> Vec<String> {
+    if dataset == engagement_fold::form::NAME {
+        return vec![engagement_fold::form::NAME.to_owned()];
+    }
+    let Some(decl) = decl::written().find(|d| d.name == dataset) else {
+        return Vec::new();
+    };
+    let Some(reg) = registration(decl.name) else {
+        return Vec::new();
+    };
+    instances(reg.descriptor()).into_iter().map(|instance| form_name(&instance)).collect()
+}
+
+pub fn group_for_instance(instance: &dataset::Instance) -> Option<String> {
+    if instance.name() == engagement_fold::form::NAME {
+        return Some(engagement_fold::form::NAME.to_owned());
+    }
+    if decl::written().any(|d| d.name == instance.name()) {
+        Some(form_name(instance))
+    } else {
+        None
+    }
+}
+
+pub fn all_group_names() -> BTreeSet<String> {
+    expected_groups().into_iter().map(|g| g.name).collect()
+}
+
 pub fn stored(reader: &Reader, form: &str) -> Stored {
     version_of(form).map_or(Stored::Absent, |version| reader.form(form, version))
 }

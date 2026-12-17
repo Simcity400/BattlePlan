@@ -5,7 +5,7 @@ use super::{
 };
 use crate::recording_name::{self, Contents};
 use replay_recording::records::RecoveryNote;
-use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::{Recorded, Which}};
+use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::{Recorded, Threads, Which}};
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
@@ -1208,7 +1208,7 @@ fn place(
     let unsaved = is_unsaved_recording(path);
     let current = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
     let name = |path: &Path| -> Result<recording_name::RecordingName> {
-        let recorded = Recorded::open_path(path).map_err(|error| failure(path, error))?;
+        let recorded = Recorded::open_path_immediate(path, Threads::Global).map_err(|error| failure(path, error))?;
         let observed = match named {
             Named::Ended { observed: Some(observed), .. } => observed.complete_roster(&recorded),
             _ => None,
@@ -1527,7 +1527,7 @@ pub fn unsaved(replay_dir: &Path, campaign: &str) -> Result<Option<Unsaved>> {
     }
     let saved: BTreeMap<u32, Hour> = match newest.saved_revision() {
         None => BTreeMap::new(),
-        Some(_) => Recorded::open_path(&path)
+        Some(_) => Recorded::open_path_immediate(&path, Threads::Global)
             .map_err(|error| failure(&path, error))?
             .index
             .iter()

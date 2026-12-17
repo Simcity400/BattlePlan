@@ -1,0 +1,42 @@
+# 1448. Format 2 compact recordings and persistent local form cache
+
+## Context
+
+Format 1 embedded every derived analytics form (~200 form groups), its companion tables, its `Carry` tables, and its derived BLAKE3 key blocks inside every `.battleplan` file. Measurements on long campaigns showed that:
+
+- Derived forms, `Carry` tables, and derived key blocks accounted for **45% of file size** (273 MB of 608 MB on a 4.2-year Millennium Dawn campaign; ~470 MB of 1,044 MB on a 7.4-year Spain campaign) and forced long finalization stalls while rebuilding and compacting derived sections.
+- In-place refresh rewrote the entire `.battleplan` file on disk whenever any form changed, broke persistence for read-only/shared `.battleplan` files, and blocked single-dataset CLI queries behind a full 200-group rebuild.
+- On the remaining raw tables, Format 1's fixed-width bitpacking (`pack_signed`) was poisoned by `OPTIONAL_NONE = i64::MIN` and single outliers, hour-major change runs broke temporal locality for high-churn hourly numeric columns, byte-edit payloads repeated identical values verbatim, `CloseRules::LIVE` split columns into tiny epochs (e.g. 24-hour epochs on busy tables), and `layout_background`'s 256 KiB Zstd window skipped compressing large raw epochs.
+
+## Decision
+
+### 1. Format 2 (`FORMAT = 2`)
+
+- Bump `recording_format::FORMAT` from `1` to `2` under `BPRECORD`. Pre-release Format 1 files (`format < FORMAT`) are refused by name as `Refused::DevelopmentBuild`.
+- Raw recorded table schemas remain monotonic extensions of `schema-v1.json` (`recording-schema` CI check).
+- Every recorded fact remains strictly lossless at exact hourly resolution.
+
+### 2. Compact lossless Format 2 codecs and epoch cadence
+
+- **Key-major numeric change runs (`RUN_KEY_MAJOR_D1` / `RUN_KEY_MAJOR_D2`)**: When a numeric change run has at least 64 changes and at least 3 changes per active ordinal, group changes by 1,024-key chunk and key ordinal, storing per-key hour delta-of-deltas (`hd - prev_hd`) and adaptive first-order (`d1`) or second-order (`d2`) zigzag-varint value deltas. Narrow `ChunkRange` reads skip untouched chunks entirely during both snapshot and change-run decode; point-in-time `cells()` reads stop at the requested hour (`epoch_into_chunks_upto`).
+- **Hour-major improvements (`RUN_HOUR_MAJOR`)**: Key deltas use varint streams instead of fixed-width bitpacking; numeric streams adaptively pick the smallest of fixed-width `NUM_PACKED`, `NUM_VARINT_D1`, and per-key `NUM_VARINT_D2`; byte-edit streams adaptively pick `EDITS_INLINE` or a per-epoch deduplicated middle-slice dictionary (`EDITS_DICT`).
+- **Adaptive snapshot numbers (`VARINT_NUMS`)**: Snapshot chunks adaptively choose zigzag-varint over fixed-width `pack_signed` whenever outliers make bitpacking larger.
+- **No `i64::MIN` sentinel poisoning**: `OptionalI32`, `OptionalU32`, `OptionalI64`, and `OptionalU64` `None` cells are written as `Cell::Missing(NONE)` instead of `OPTIONAL_NONE = i64::MIN`.
+- **Longer epochs and settled compression**: `CloseRules::LIVE` uses `(r: 32, floor: 720h, ceiling: HOURS_A_YEAR)`. `SETTLED_WINDOW_LOG` is raised to `22` (4 MiB), and finalization (`Cycles::end`) uses parallel Zstd level 12 (`layout_settled`).
+
+### 3. Raw-only `.battleplan` files + persistent, lazy local sidecar cache
+
+- **Raw-only recording**: `LiveWriter` uses `NoForms`, writing only raw `TableId::Recorded(_)` tables, `Root.facts`, `recorder.records`, lexicons, and `derived: false` recorder marks (`recorder.reads`, `recorder.timings`). Derived forms and `Carry` tables are never embedded in `.battleplan` files, eliminating derived-form overhead during live recording and keeping finalization fast.
+- **Content-addressed local cache (`LocalFormCache`)**: Derived forms live in per-recording directories under `%LOCALAPPDATA%\BattlePlan\form-cache\<root_digest_hex>\` on Windows (`$XDG_CACHE_HOME/battleplan/form-cache/<root_digest_hex>/` on Unix, overridable via `BATTLEPLAN_FORM_CACHE`), keyed by the verified 16-byte BLAKE3 root digest in `RecordingFile::revision().root` and LRU-evicted at a 2 GiB cap (`BATTLEPLAN_FORM_CACHE_MAX_BYTES`).
+- **Overlay reading (`OverlaySource`)**: `recording::OverlaySource` merges the primary `.battleplan` file with any number of cached `.form` shard files in memory, remapping overlay `FormId`s cleanly and shifting overlay lexicon `StringId`s at decode time so overlays are independently buildable and collision-free. `.battleplan` files are never mutated on open—read-only and shared files receive identical persistent caching.
+- **Priority-scheduled, incremental streaming build**:
+  - Desktop (`Shell`) opens recordings immediately, loads any already-cached `.form` overlays, prioritizes the form groups required by the active page's visible widgets (and `map.engaged` when a map is visible), and attaches each `.form` shard live via `attach_overlay_paths` as its bucket finishes so widgets pop in progressively.
+  - CLI `data read` / `data export` build only the 1–2 form groups needed by the requested dataset instead of rebuilding all ~200 groups.
+
+## Links
+
+- [Header version](../../crates/recording-format/src/header.rs)
+- [Format 2 epoch codecs](../../crates/recording-format/src/epoch.rs)
+- [OverlaySource](../../crates/recording/src/overlay.rs)
+- [LocalFormCache](../../crates/recorder-forms/src/local_cache.rs)
+- [Per-group cache builder](../../crates/recorder-forms/src/rebuild.rs)

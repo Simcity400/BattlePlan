@@ -30,7 +30,7 @@ pub use directory::{
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
 };
 pub use envelope::{Extent, SectionKind};
-pub use epoch::{ChunkRange, Column, Epoch, EpochCursor, EpochSink, chunks_of, decode_parts_into, number_cell};
+pub use epoch::{ALL_CHUNKS, ChunkRange, Column, Epoch, EpochCursor, EpochSink, chunks_of, decode_parts_into, number_cell};
 pub use file::RecordingFile;
 pub use forms::{Carry, FormDecl, FormKind, Seed};
 pub use ids::{ColumnId, Field, FormId, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonId, RunId, StringId, TableId};

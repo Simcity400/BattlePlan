@@ -2,7 +2,7 @@ use crate::refused::Refused;
 
 pub const MAGIC: &[u8; 8] = b"BPRECORD";
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 pub const HEADER_BYTES: usize = 12;
 
@@ -29,6 +29,9 @@ pub fn check(header: &[u8]) -> Result<u32, Refused> {
     let format = format_of(header)?;
     if format == 0 {
         return Err(Refused::NotARecording);
+    }
+    if format < FORMAT {
+        return Err(Refused::DevelopmentBuild);
     }
     if format > FORMAT {
         return Err(Refused::NewerFormat { format });

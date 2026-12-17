@@ -211,10 +211,21 @@ fn recording_of(request: &Request) -> Result<PathBuf, Failure> {
     data::recording_path(request.path("recording").ok_or_else(|| Failure::usage("args.missing", "A recording is needed."))?)
 }
 
+fn cache_root_for(request: &Request) -> Option<PathBuf> {
+    if request.data.is_none()
+        && std::env::var_os(recorder_forms::local_cache::FORM_CACHE_ENV).is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    let folders = user_folders(request.data.as_deref());
+    dashboard_core::config::Config::content_cache_dir_in(&folders).ok().map(|dir| dir.join("form-cache"))
+}
+
 fn recording_details(request: &Request) -> Result<Reply, Failure> {
     use replay::campaign::recorded::{Recorded, Threads};
     let path = recording_of(request)?;
-    let recorded = Recorded::open_path_immediate(&path, Threads::Global).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
+    let cache_root = cache_root_for(request);
+    let recorded = Recorded::open_path_immediate_in(&path, Threads::Global, cache_root.as_deref()).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of(&error)))?;
     let result = if request.command.name == "recording info" {
         recording_info(request, &path, &recorded)
     } else {
@@ -331,6 +342,7 @@ struct ReaderKey {
     branch: Option<u64>,
     joins: BTreeMap<u64, u64>,
     show_hidden: bool,
+    cache_root: Option<PathBuf>,
 }
 
 struct PreparedData {
@@ -370,7 +382,8 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         after: data::cursor(request.str("after"))?,
     };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
-    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("showHidden") };
+    let cache_root = cache_root_for(request);
+    let key = ReaderKey { path, branch, joins: joins(request)?, show_hidden: request.flag("showHidden"), cache_root: cache_root.clone() };
     let path = &key.path;
     let held = {
         let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -386,6 +399,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
                 cancel: Some(Arc::clone(ctx.cancel)),
                 can_write_in: Some(refresh_guard(request, session)),
                 replaced_in_place: Some(Arc::clone(&replaced)),
+                cache_root,
                 ..Default::default()
             };
             let opened = data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some((&instance, [from, to])), &control, &|| {

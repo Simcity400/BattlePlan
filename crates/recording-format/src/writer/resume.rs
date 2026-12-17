@@ -114,7 +114,7 @@ impl Place<'_> {
             if entry.closed {
                 self.file.epoch_into_upto(&entry, self.through, &mut sink)?;
             } else {
-                self.file.epoch_into(&entry, entry.chunks(), &mut sink)?;
+                self.file.epoch_into(&entry, crate::epoch::ALL_CHUNKS, &mut sink)?;
             }
             let applied = sink.applied;
             let writer = &mut table.columns[column];

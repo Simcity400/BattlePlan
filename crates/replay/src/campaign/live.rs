@@ -310,15 +310,6 @@ fn records_chunk(records: &Records, runs: &[RunEntry]) -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-fn forms(pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
-    let withheld = identity.and_then(|identity| recording_facts::unverified(identity, [identity]));
-    Box::new(recorder_forms::RecordedForms::new(recording_facts::facts_from_slice(
-        pack.map(|pack| (SESSION_FACTS_FORMAT, pack.clone())),
-        identity,
-        withheld.as_deref(),
-    )))
-}
-
 fn hour_settings(mode: CaptureMode) -> HourSettings {
     HourSettings { codec: CODEC, rules: CloseRules::LIVE, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(mode) }
 }
@@ -350,7 +341,7 @@ fn revise_held(file: File, recording: RecordingFile, records: Option<&Records>, 
     let (held_records, _) = read_records(&recording)?;
     let settings = match held_records.sessions.last() {
         Some(session) => hour_settings(session.capture_mode),
-        None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
+        None => HourSettings { codec: CODEC, rules: CloseRules::LIVE, cadence: Cadence::RECORDING, tables: Vec::new() },
     };
     let has_facts = recording.fact(SESSION_FACTS)?.is_some();
     let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(KeptForms::default()))?;
@@ -799,7 +790,8 @@ impl LiveWriter {
     }
 
     fn make_forms(&self, pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
-        forms(pack, identity)
+        let _ = (pack, identity);
+        Box::new(NoForms)
     }
 
     fn settings(&self) -> io::Result<HourSettings> {
@@ -895,7 +887,7 @@ impl LiveWriter {
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
         let mut settings = match self.known.sessions.last() {
             Some(session) => hour_settings(session.capture_mode),
-            None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
+            None => HourSettings { codec: CODEC, rules: CloseRules::LIVE, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
         settings.cadence = self.cadence;
         let forms_box = self.make_forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity));

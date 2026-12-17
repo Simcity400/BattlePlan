@@ -207,8 +207,9 @@ impl Native {
         Ok((Self::from_recorded(path, campaign, joins, recorded)?, replaced_in_place))
     }
 
-    pub fn open_immediate(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
-        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_immediate(path, replay::campaign::recorded::Threads::bounded())).map_err(|error| error.to_string())?;
+
+    pub fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
+        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_immediate_in(path, replay::campaign::recorded::Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
         Self::from_recorded(path, campaign, joins, recorded)
     }
 
@@ -227,6 +228,51 @@ impl Native {
             },
             replay::campaign::recorded::Refreshed::Kept(views) => Ok(Err(views)),
         }
+    }
+
+    pub fn attach_overlay_path(
+        &self,
+        shard_path: &Path,
+        groups: &[String],
+    ) -> Option<Self> {
+        let updated = self.recorded().attach_overlay_path_for_groups(shard_path, groups)?;
+        let tables = recording_facts::Scope::of(updated.reader());
+        let mut next_lives = HashMap::new();
+        for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            if let Ok((old_live, facts)) = held {
+                let line = old_live.reader().line().clone();
+                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()));
+                next_lives.insert(
+                    branch,
+                    Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts.clone())),
+                );
+            }
+        }
+        let memberships = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let map_changed = groups.iter().any(|group| group == "map.engaged");
+        let map = if map_changed {
+            None
+        } else {
+            self.map.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        };
+        let commands = OnceLock::new();
+        if let Some(held) = self.commands.get() {
+            let _ = commands.set(Arc::clone(held));
+        }
+        let recorded = Arc::new(updated);
+        OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
+        Some(Self {
+            recorded,
+            choices: self.choices.clone(),
+            main: self.main,
+            withheld: self.withheld.clone(),
+            tables,
+            lives: Mutex::new(next_lives),
+            show_hidden: self.show_hidden,
+            memberships: Mutex::new(memberships),
+            map: Mutex::new(map),
+            commands,
+        })
     }
 
     fn from_recorded(path: &Path, campaign: RecordingId, joins: &Joins, recorded: Recorded) -> Result<Opened, String> {
