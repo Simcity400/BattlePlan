@@ -1272,6 +1272,45 @@ fn a_refused_hand_off_records_its_hour_and_returns_the_frame() {
 }
 
 #[test]
+fn a_frame_built_from_a_parked_pack_has_the_published_core_sizes() {
+    const ROWS: usize = 442;
+    let shared =
+    // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
+    unsafe { Shared::new(0, 0, 1) };
+    shared.frame_capacities.lock().core = [ROWS; 12];
+    let core = |frame: &Captured| {
+        [
+            frame.countries.len(),
+            frame.provinces.rows.len(),
+            frame.links.len(),
+            frame.states.len(),
+            frame.divisions.len(),
+            frame.wars.len(),
+            frame.factions.len(),
+            frame.faction_members.len(),
+            frame.faction_names.len(),
+            frame.state_names.len(),
+        ]
+    };
+    let mut whole = shared.new_frame().expect("a frame at the published sizes");
+    assert_eq!(core(&whole), [ROWS; 10]);
+    let parked = whole.extended.take_parked_packs().expect("the frame's packs");
+    shared.park_pack_with_prior(parked, 0);
+
+    let claim = shared.try_claim_frame_growth().expect("room for one more frame");
+    let index = shared.install_ready_frame(claim).expect("a frame built from the parked pack");
+    assert!(shared.take_parked_pack().is_none(), "the frame took the parked pack");
+    // SAFETY: This fixture exclusively owns the slot it just installed.
+    let built = unsafe { &*shared.frames[index].load(Ordering::Acquire) };
+    assert!(!built.extended.is_parked());
+    let short: Vec<usize> = core(built).into_iter().filter(|&len| len < ROWS).collect();
+    assert!(short.is_empty(), "core buffers shorter than the published {ROWS} rows: {short:?}");
+    shared.frames.built_ahead(index);
+    shared.frame_priority.publish();
+    assert!(shared.frames.push(index).is_ok());
+}
+
+#[test]
 fn idle_parking_allocates_nothing_and_parked_eviction_keeps_priority_free_count_exact() {
     use crate::frame_pool::{STEADY, STEADY_IDLE_STREAK};
     let shared =
