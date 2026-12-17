@@ -384,6 +384,19 @@ fn metadata_in(
     Ok(product)
 }
 
+pub(super) fn digest_file(path: &Path) -> io::Result<([u8; 32], u64)> {
+    let Some(graph) = current() else {
+        return super::digest_reader(&mut File::open(path)?);
+    };
+    graph.witnesses.directory(path)?;
+    let mut file = File::open(path)?;
+    graph.witnesses.file(path, &file)?;
+    let (hash, size) = super::digest_reader(&mut file)?;
+    graph.witnesses.file(path, &file)?;
+    super::io_counts::external_digest(path, hash, size);
+    Ok((hash, size))
+}
+
 pub(super) fn document(path: &Path) -> io::Result<super::Document> {
     Generation::parse_file(path, "descriptor grammar", 1, &[], |bytes| {
         super::parser::parse(bytes)

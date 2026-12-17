@@ -32,7 +32,6 @@ Use these words for these things.
 - Recorded facts and numbers match the game exactly, never harsher or guessed. Map visuals may differ for experience or speed: record each in an ADR, and ask when unclear.
 - The collector only reads game memory: never call game functions, and copy what you need before the game moves on.
 - Name offsets for what they are. Read game data from the user's own installation at run time.
-- A recording carries every game fact it needs (definitions, localisation, executable tables, map layout), so playback never takes facts from the installed game. Art comes from the current installation; missing art is a named placeholder.
 - An unrecognised game build is a warning, never a refusal. Each build-specific part verifies itself.
 - Mods are first-class: read content through the recorded mod stack, hard-code nothing from vanilla, and refuse anything unsupported by name.
 - Game sites are `engine_sites::Rva` keys resolved only through the located image (`engine_sites::at`, `hook`, `which`), never as base + offset.

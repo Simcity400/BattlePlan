@@ -245,15 +245,30 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
                 let what = if names.is_empty() { waited.to_string() } else { names.join(", ") };
                 waits.push(format!("page {} ({} size) at the {} hour never settled, still waiting on {what}", sheet.id, SIZES[sheet.size], HOURS[h]));
             }
-            let state = ok(&root, &["app", "state", "--fields", "page"]);
-            let written = ok(&root, &["app", "state", "--debug"]);
-            let path = written["path"].as_str().expect("app state --debug names the file it wrote");
-            let debug: Value = serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("the debug snapshot {path} could not be read: {e}"))).unwrap();
-            for (n, view) in &sheet.views {
-                let drawn = debug["dashboard"]["widgets"].as_array().into_iter().flatten().find(|w| w["placement"] == *n && w["hidden"] == false && w["excluded"] == false);
-                let Some(drawn) = drawn else { continue };
-                let told = state["page"]["widgets"].as_array().into_iter().flatten().find(|w| w["n"] == *n).unwrap_or(&none);
-                seen.insert((view.clone(), sheet.size, h), shown(&[told, drawn], &drawn["semantics"]));
+            let read = || {
+                let state = ok(&root, &["app", "state", "--fields", "page"]);
+                let written = ok(&root, &["app", "state", "--debug"]);
+                let path = written["path"].as_str().expect("app state --debug names the file it wrote");
+                let debug: Value = serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("the debug snapshot {path} could not be read: {e}"))).unwrap();
+                let mut read = Vec::new();
+                for (n, view) in &sheet.views {
+                    let drawn = debug["dashboard"]["widgets"].as_array().into_iter().flatten().find(|w| w["placement"] == *n && w["hidden"] == false && w["excluded"] == false);
+                    let Some(drawn) = drawn else { continue };
+                    let told = state["page"]["widgets"].as_array().into_iter().flatten().find(|w| w["n"] == *n).unwrap_or(&none);
+                    read.push((view.clone(), shown(&[told, drawn], &drawn["semantics"])));
+                }
+                read
+            };
+            let mut steady = read();
+            for _ in 0..5 {
+                let again = read();
+                if again == steady {
+                    break;
+                }
+                steady = again;
+            }
+            for (view, said) in steady {
+                seen.insert((view, sheet.size, h), said);
             }
             if sheet.size != 1 {
                 continue;

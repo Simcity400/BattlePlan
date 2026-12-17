@@ -23,6 +23,7 @@ pub const EQUIPMENT_VERSION: u32 = 1;
 const MAGIC: &[u8; 4] = b"H4FP";
 const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
+pub const INSTALL_BACKED_POLICY: u32 = 2;
 const CHUNK_BYTES: usize = 2 << 20;
 const HELD_BYTES: usize = 16 * CHUNK_BYTES;
 const LEVEL: i32 = 19;
@@ -524,9 +525,9 @@ impl Pack {
         let manifest = decompress_fact(&manifest, raw)?;
         let mut input = Input(&manifest);
         let art_policy = input.u32()?;
-        if art_policy != ART_POLICY {
+        if art_policy != ART_POLICY && art_policy != INSTALL_BACKED_POLICY {
             return Err(invalid(format!(
-                "fact pack art rule {art_policy} is not one this build reads (1)"
+                "fact pack art rule {art_policy} is not one this build reads (1 or 2)"
             )));
         }
         let exe_hash = input.digest()?;
@@ -824,6 +825,10 @@ impl Pack {
 
     pub fn is_art(&self, path: &[u8]) -> bool {
         is_art_under(self.art_policy, path)
+    }
+
+    pub fn is_install_backed(&self) -> bool {
+        self.art_policy == INSTALL_BACKED_POLICY
     }
 
     pub(super) fn is_art_lower(&self, lower: &[u8]) -> bool {
@@ -1230,6 +1235,80 @@ pub fn write_to(
     out: &mut dyn Write,
 ) -> io::Result<WriteStats> {
     write_holding(source, identity, executable, cache_dir, cancelled, gather_equipment_section, HELD_BYTES, out)
+}
+
+pub fn write_manifest_only(
+    source: &Source<'_>,
+    identity: &Identity,
+    executable: Result<Vec<u8>, String>,
+    equipment_reason: &str,
+) -> io::Result<(Vec<u8>, WriteStats)> {
+    let mut pack = Vec::new();
+    let stats = write_manifest_only_to(source, identity, executable, equipment_reason, &mut pack)?;
+    Ok((pack, stats))
+}
+
+pub fn write_manifest_only_to(
+    source: &Source<'_>,
+    identity: &Identity,
+    executable: Result<Vec<u8>, String>,
+    equipment_reason: &str,
+    out: &mut dyn Write,
+) -> io::Result<WriteStats> {
+    let mut planned = Vec::new();
+    for (index, layer) in source.layers.layers.iter().enumerate() {
+        if matches!(layer.role, LayerRole::UserDirectory | LayerRole::Visual) {
+            continue;
+        }
+        planned.push((index, layer));
+    }
+    let mut head = Vec::new();
+    put_u32(&mut head, INSTALL_BACKED_POLICY);
+    head.extend_from_slice(&identity.exe_hash);
+    head.extend_from_slice(&identity.vanilla_hash);
+    put_bytes(&mut head, identity.language.as_bytes())?;
+    put_u32(&mut head, count(planned.len())?);
+    let mut withheld_layers = 0usize;
+    for &(index, layer) in &planned {
+        head.push(layer.role.byte());
+        put_bytes(&mut head, layer.id.as_bytes())?;
+        head.push(u8::from(matches!(layer.source, LayerSource::Archive(_))));
+        head.extend_from_slice(&layer_identity_hash(layer, identity)?);
+        put_u32(&mut head, count(layer.replace_paths.len())?);
+        for path in &layer.replace_paths {
+            put_bytes(&mut head, path)?;
+        }
+        match layer.dlc_name()? {
+            Some(name) => {
+                head.push(1);
+                put_bytes(&mut head, name.as_bytes())?;
+            }
+            None => head.push(0),
+        }
+        match source.withheld.get(&index) {
+            Some(reason) => {
+                withheld_layers += 1;
+                head.push(1);
+                put_bytes(&mut head, reason.as_bytes())?;
+            }
+            None => {
+                head.push(0);
+                put_u32(&mut head, 0);
+            }
+        }
+    }
+    let equipment: Result<u32, String> = Err(equipment_reason.to_owned());
+    let pack = prefix(&head, &[], &[], &executable, &equipment, LEVEL)?;
+    out.write_all(&pack)?;
+    Ok(WriteStats {
+        files: 0,
+        raw_bytes: 0,
+        pack_bytes: pack.len() as u64,
+        cached_chunks: 0,
+        chunks: 0,
+        withheld_layers,
+        held_bytes: pack.len() as u64,
+    })
 }
 
 fn stopped() -> io::Error {

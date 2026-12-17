@@ -10,7 +10,8 @@ pub use content_reader_parser::fields::{invalid as content_error, is_content_err
 pub use content::{
     ChangedLayer, GameExecutable, GatherOptions, GatheredContent, HashStats, LayerRole, NATIVE_EXECUTABLE,
     NATIVE_EXECUTABLE_UNPROVEN, ResolveOptions, WINDOWS_EXECUTABLE,
-    ResolvedContent, ResolvedLayer, ResolvedLayers, gather, gather_cancellable, playback,
-    playback_shared, release_playback_caches, resolve,
-    resolve_cancellable,
+    ResolvedContent, ResolvedLayer, ResolvedLayers, gather, gather_cancellable, hash_cache_dir,
+    install_dirs, install_dirs_epoch, playback, playback_shared, release_playback_caches, resolve,
+    resolve_cancellable, scoped_install_dirs, set_hash_cache_dir, set_install_dirs,
+    with_install_dirs,
 };

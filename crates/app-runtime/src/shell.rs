@@ -573,7 +573,7 @@ fn prewarm_analytics(
 
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<Box<(Recording, Arc<Reader>, Option<Prewarmed>, Option<PrewarmedArt>)>, Unopened> },
-    IdeaPresets { key: (Role, usize), presets: Vec<app_state::layout::PresetEntry> },
+    IdeaPresets { key: (Role, usize, u64), presets: Vec<app_state::layout::PresetEntry> },
     FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
     CachesReleased(Vec<usize>),
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
@@ -583,7 +583,7 @@ pub enum Done {
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
-    Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
+    Groups { role: Role, reader: std::sync::Weak<io::Reader>, content_gen: u64, branch: u64, result: crate::groups::Held },
     Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     InvalidGame,
@@ -1082,8 +1082,8 @@ pub struct Shell {
     arrangement_version: u64,
     arrangement_cache: Option<(u64, u32, Option<crate::arrange::Lift>, u64, Arc<app_state::layout::Arrangement>)>,
     rects_cache: Option<(u64, scene_marks::Rect, u32, BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>)>,
-    presets_loaded: Option<(Role, usize)>,
-    presets_asked: Option<(Role, usize)>,
+    presets_loaded: Option<(Role, usize, u64)>,
+    presets_asked: Option<(Role, usize, u64)>,
     caches_releasing: std::collections::HashSet<usize>,
     feed_counts_asked: Option<(Role, usize, u64)>,
     startup_listing: bool,
@@ -1263,6 +1263,7 @@ pub fn present_mode(vsync: bool) -> wgpu::PresentMode {
 pub struct CountryScope {
     pub role: Role,
     reader: std::sync::Weak<io::Reader>,
+    content_gen: u64,
     pub branch: u64,
     pub hour: i32,
     pub first: i32,
@@ -1271,12 +1272,13 @@ pub struct CountryScope {
 
 impl CountryScope {
     fn at(role: Role, reader: &Arc<io::Reader>, branch: u64, hour: i32) -> Self {
-        Self { role, reader: Arc::downgrade(reader), branch, hour, first: hour, last: hour }
+        Self { role, reader: Arc::downgrade(reader), content_gen: reader.content_generation(), branch, hour, first: hour, last: hour }
     }
 
     fn covers(&self, other: &Self) -> bool {
         self.role == other.role
             && self.reader.ptr_eq(&other.reader)
+            && self.content_gen == other.content_gen
             && self.branch == other.branch
             && (self.first..=self.last).contains(&other.hour)
     }
@@ -1284,7 +1286,7 @@ impl CountryScope {
 
 impl PartialEq for CountryScope {
     fn eq(&self, other: &Self) -> bool {
-        self.role == other.role && self.reader.ptr_eq(&other.reader) && self.branch == other.branch && self.hour == other.hour
+        self.role == other.role && self.reader.ptr_eq(&other.reader) && self.content_gen == other.content_gen && self.branch == other.branch && self.hour == other.hour
     }
 }
 
@@ -1530,6 +1532,11 @@ impl Shell {
         crate::native::show_hidden(app.settings().value().show_hidden);
         recording_facts::set_cache_dir(folders.content_cache.clone());
         recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
+        content_reader_layers::set_hash_cache_dir(folders.content_cache.clone());
+        content_reader_layers::set_install_dirs(
+            effective_folders.game.clone().unwrap_or_default(),
+            effective_folders.user.clone().unwrap_or_default(),
+        );
         for effect in effects {
             match effect {
                 AppEffect::Library(LibraryEffect::List { token, folder }) => {
@@ -2028,7 +2035,7 @@ impl Shell {
         if let Some((role, token)) = opened {
             let warmed = Prewarmed { branch, hour, countries, groups, deliveries: Vec::new(), art_loader: None };
             self.reply(Done::Opened { role, token, result: Ok(Box::new((recording, Arc::clone(&reader), Some(warmed), art))) });
-            self.presets_loaded = Some((role, Arc::as_ptr(&reader) as usize));
+            self.presets_loaded = Some((role, Arc::as_ptr(&reader) as usize, reader.content_generation()));
             self.app.set_recording_presets(presets);
         }
         self.drain(queue);
@@ -3121,7 +3128,7 @@ impl Shell {
         self.sweep_chrome_art();
         let header = self.header_shown();
         if let Some((role, reader)) = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role).map(|reader| (role, Arc::clone(reader)))) {
-            let key = (role, Arc::as_ptr(&reader) as usize);
+            let key = (role, Arc::as_ptr(&reader) as usize, reader.content_generation());
             if self.presets_loaded != Some(key) {
                 if let Some(presets) = reader.cached_idea_presets() {
                     self.presets_loaded = Some(key);
@@ -3754,8 +3761,9 @@ impl Shell {
         if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
             return;
         }
+        let content_gen = reader.content_generation();
         let (weak, failed) = (Arc::downgrade(&reader), Arc::downgrade(&reader));
-        self.pool.run(move || Done::Groups { role, reader: weak, branch, result: reader.groups(branch) }, move |why| Done::Groups { role, reader: failed, branch, result: Err(why) });
+        self.pool.run(move || Done::Groups { role, reader: weak, content_gen, branch, result: reader.groups(branch) }, move |why| Done::Groups { role, reader: failed, content_gen, branch, result: Err(why) });
     }
 
     pub(crate) fn groups_of(&self, role: Role) -> Option<&crate::groups::Held> {
@@ -9120,6 +9128,33 @@ impl Shell {
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
                 self.share_folders(&document.0.folders);
+                let effective = self.app.folders();
+                let next_dirs = (
+                    effective.game.unwrap_or_default(),
+                    effective.user.unwrap_or_default(),
+                );
+                if content_reader_layers::install_dirs() != next_dirs {
+                    content_reader_layers::set_install_dirs(next_dirs.0, next_dirs.1);
+                    content_reader_layers::release_playback_caches();
+                    for reader in self.readers.values() {
+                        reader.reload_content();
+                    }
+                    self.readers_rev = self.readers_rev.wrapping_add(1);
+                    self.countries.clear();
+                    self.countries_failed.clear();
+                    self.countries_asked.clear();
+                    self.picker_countries = None;
+                    self.groups.clear();
+                    self.groups_asked.clear();
+                    self.presets_loaded = None;
+                    self.presets_asked = None;
+                    self.dashboard.forget();
+                    self.details.forget();
+                    self.battles.forget();
+                    self.games.forget();
+                    self.art.retry();
+                    self.redraw = true;
+                }
                 self.write(Doc::Settings, token, *document);
             }
             AppEffect::RetryArt => {
@@ -9329,7 +9364,7 @@ impl Shell {
                     self.prewarmed.remove(&role);
                     if let Some(warmed) = prewarmed {
                         if let Some((list, (first, last))) = warmed.countries {
-                            let scope = CountryScope { role, reader: Arc::downgrade(&reader), branch: warmed.branch, hour: warmed.hour, first, last };
+                            let scope = CountryScope { role, reader: Arc::downgrade(&reader), content_gen: reader.content_generation(), branch: warmed.branch, hour: warmed.hour, first, last };
                             self.countries_failed.remove(&role);
                             answered(&mut self.countries, scope, Some(list));
                         }
@@ -9368,7 +9403,7 @@ impl Shell {
                     self.presets_asked = None;
                 }
                 self.caches_releasing.remove(&key.1);
-                if self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role).map(|reader| (role, Arc::as_ptr(reader) as usize))) == Some(key) {
+                if self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role).map(|reader| (role, Arc::as_ptr(reader) as usize, reader.content_generation()))) == Some(key) {
                     self.presets_loaded = Some(key);
                     self.app.set_recording_presets(presets);
                     self.redraw = true;
@@ -9580,9 +9615,9 @@ impl Shell {
                 self.redraw = true;
             }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
-            Done::Groups { role, reader, branch, result } => {
+            Done::Groups { role, reader, content_gen, branch, result } => {
                 self.groups_asked.remove(&(role, branch));
-                if self.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current))) {
+                if self.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current)) && current.content_generation() == content_gen) {
                     self.groups.insert(role, (reader, branch, result));
                 }
                 self.redraw = true;
@@ -9591,7 +9626,11 @@ impl Shell {
                 if self.countries_asked.get(&scope.role) == Some(&scope) {
                     self.countries_asked.remove(&scope.role);
                 }
-                let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)) && !reader.superseded());
+                let current = self.readers.get(&scope.role).is_some_and(|reader| {
+                    scope.reader.ptr_eq(&Arc::downgrade(reader))
+                        && reader.content_generation() == scope.content_gen
+                        && !reader.superseded()
+                });
                 match result {
                     _ if !current => {}
                     Ok((list, (first, last))) => {

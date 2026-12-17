@@ -1,6 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use app_state::document::{Document, Stored};
@@ -38,6 +38,7 @@ pub struct Reader {
     countries: Mutex<Option<(u64, BranchCountries)>>,
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
     feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
+    content_generation: AtomicU64,
     pub unheld: Arc<unheld::Unheld>,
     dlc: Vec<String>,
     native: crate::native::Native,
@@ -60,6 +61,18 @@ impl Reader {
 
     pub fn native(&self) -> &crate::native::Native {
         &self.native
+    }
+
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation.load(Ordering::Acquire)
+    }
+
+    pub fn reload_content(&self) {
+        self.content_generation.fetch_add(1, Ordering::AcqRel);
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.native.reload_content();
     }
 
     pub fn path(&self) -> PathBuf {
@@ -381,6 +394,7 @@ pub fn attach_overlay_path(
         countries: Mutex::new(countries),
         idea_presets: Mutex::new(idea_presets),
         feed_counts: Mutex::new(feed_counts),
+        content_generation: AtomicU64::new(reader.content_generation()),
         unheld: Arc::clone(&reader.unheld),
         dlc: reader.dlc.clone(),
         native,
@@ -390,7 +404,7 @@ pub fn attach_overlay_path(
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
     let dlc = dashboard_base::stamps::span("open: dlc names", || app_base::art::dlc_names(native.recorded()));
-    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), dlc, native };
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), content_generation: AtomicU64::new(0), unheld: Arc::default(), dlc, native };
     (recording, reader)
 }
 
