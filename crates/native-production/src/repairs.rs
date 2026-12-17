@@ -57,7 +57,7 @@ pub static DATASET: Dataset = Dataset {
         DEFINITIONS_INPUT,
         Input { table: TableId::DockyardRepairRates, columns: &RATE_FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Repairs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

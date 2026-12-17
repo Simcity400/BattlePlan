@@ -56,7 +56,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
         definitions::LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["subtitle"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(FactionRules::new(facts), facts, DATASET.inputs),

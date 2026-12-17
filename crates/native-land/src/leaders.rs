@@ -69,7 +69,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {

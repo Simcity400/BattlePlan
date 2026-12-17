@@ -95,6 +95,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Log,
     seed: Seed::HourBefore,
     open,
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Counts, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {

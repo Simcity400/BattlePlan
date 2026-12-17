@@ -82,12 +82,13 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::History,
     seed: Seed::HourBefore,
     open: open_history,
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 pub static TECHNOLOGIES_DATASET: Dataset = Dataset {
     descriptor: &TECHNOLOGIES,
     inputs: &TECH_INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Union, dataset::form::Served::Hours).display(&["folder-name"])),
     seed: Seed::RunStart,
     series: false,
     open: |_, facts| Box::new(Technologies::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

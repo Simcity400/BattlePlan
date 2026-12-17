@@ -30,7 +30,7 @@ pub static AUTONOMY_TIERS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &AUTONOMY_TIERS,
     inputs: &[Input { table: TableId::Autonomy, columns: &["state"], keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| Box::new(AutonomyTiers::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

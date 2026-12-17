@@ -50,6 +50,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Occupiers::new()),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 pub fn reading(sum: Option<i64>, states: Option<i64>, unrecorded: &str, saturated: &str) -> Option<Reading> {

@@ -39,7 +39,7 @@ pub static AGENCY_UPGRADE_DEFINITIONS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &AGENCY_UPGRADE_DEFINITIONS,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(AgencyUpgradeDefinitions::new(facts)),

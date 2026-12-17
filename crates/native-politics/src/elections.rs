@@ -54,7 +54,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Politics, columns: &POLITICS_FIELDS, keyed: false },
         Input { table: TableId::CountryCounterInputs, columns: &COUNTER_FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Elections::new(), facts, DATASET.inputs),

@@ -38,7 +38,7 @@ pub static DATASET: Dataset = Dataset {
         definitions::LEXICON,
         Input { table: TableId::FactionGoalStatus, columns: &["manifest"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| Box::new(FactionGoals::new(facts)),

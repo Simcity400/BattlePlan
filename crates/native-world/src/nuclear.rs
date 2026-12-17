@@ -43,7 +43,7 @@ pub const SERIES: CountrySeries = CountrySeries {
     skip: &[],
 };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
+pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open(), |_| SERIES);
 
 pub const SHOW_TYPES: OptionSpec = OptionSpec { name: "split", label: "Show Weapon Types", kind: OptionKind::Toggle { default: true } };
 const RACE_OPTIONS: &[OptionSpec] = &[SHOW_TYPES, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SHOW_TYPES.name), views::chart::HIDDEN];

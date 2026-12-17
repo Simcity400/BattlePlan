@@ -104,7 +104,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Operations, columns: &OPERATION_FIELDS, keyed: true },
         LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Operatives::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

@@ -44,7 +44,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::FactionDoctrine, columns: &["token"], keyed: false },
         Input { table: TableId::ReservedCountryNaming, columns: &["tag"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(FactionPools::new(facts), facts, DATASET.inputs),

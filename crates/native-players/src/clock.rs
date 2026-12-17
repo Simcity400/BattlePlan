@@ -40,7 +40,7 @@ pub static CLOCK: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &CLOCK,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked("The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it")),
     seed: Seed::RunStart,
     series: false,
     open,

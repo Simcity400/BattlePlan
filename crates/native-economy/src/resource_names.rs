@@ -25,7 +25,7 @@ const INPUTS: [Input; 2] = [Input { table: TableId::ResourceDefinitions, columns
 pub static DATASET: Dataset = Dataset {
     descriptor: &RESOURCE_NAMES,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(ResourceNames::new(facts)),

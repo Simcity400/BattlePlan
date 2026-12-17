@@ -25,7 +25,7 @@ pub static REGION_WINGS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &REGION_WINGS,
     inputs: &[Input { table: TableId::AirRegionWings, columns: &[WINGS.key], keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, _| Box::new(RegionWings::new()),

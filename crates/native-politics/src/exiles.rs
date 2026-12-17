@@ -56,7 +56,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryDeployedManpower, columns: &DEPLOYED_FIELDS, keyed: false },
         Input { table: TableId::SliceReads, columns: &SLICE_FIELDS, keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Exiles::new(), facts, DATASET.inputs),

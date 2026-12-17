@@ -84,7 +84,7 @@ const INPUTS: [Input; 4] = [HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: T
 pub static DATASET: Dataset = Dataset {
     descriptor: &FUEL_DAY,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(FuelDay::new(), facts, DATASET.inputs),

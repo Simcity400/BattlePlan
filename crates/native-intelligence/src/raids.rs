@@ -51,6 +51,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::BranchStart,
     open: |_, _| Box::new(Raids::new()),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

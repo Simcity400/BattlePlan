@@ -45,7 +45,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CasualtyLifetimes, columns: &["taken_a", "taken_b"], keyed: false },
         Input { table: TableId::CasualtyTotals, columns: &casualty_totals::FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(CasualtyPairs::new(facts), facts, DATASET.inputs),

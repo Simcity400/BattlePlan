@@ -40,7 +40,7 @@ const INPUTS: [Input; 1] = [Input { table: TableId::MilitaryAid, columns: &["div
 pub static DATASET: Dataset = Dataset {
     descriptor: &VOLUNTEERS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, _| Box::new(Volunteers::new()),

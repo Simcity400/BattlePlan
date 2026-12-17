@@ -104,6 +104,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Log,
     seed: Seed::BranchStart,
     open: |_, facts| Box::new(RaidLog::new(facts)),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["raid-type", "place"])),
 };
 
 fn known_text(s: &str) -> TextValue {
