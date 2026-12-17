@@ -62,7 +62,7 @@ pub const SERIES: CountrySeries = CountrySeries {
     skip: &[],
 };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
+pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open(), |_| SERIES);
 
 fn count(value: i64) -> Result<i64, &'static str> {
     if value < 0 { Err(NEGATIVE_COUNT) } else { Ok(value) }

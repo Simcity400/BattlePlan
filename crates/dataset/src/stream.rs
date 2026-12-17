@@ -421,6 +421,7 @@ pub struct StreamDataset {
     pub inputs: &'static [Input],
     pub kind: Kind,
     pub seed: Seed,
+    pub stored: crate::fold::Stored,
     pub open: fn(&Instance, &Facts) -> Box<dyn Stream>,
 }
 
@@ -453,6 +454,20 @@ impl Registration {
         match self {
             Registration::Chain(d) => d.seed,
             Registration::Stream(d) => d.seed,
+        }
+    }
+
+    pub fn stored(self) -> crate::fold::Stored {
+        match self {
+            Registration::Chain(d) => d.stored,
+            Registration::Stream(d) => d.stored,
+        }
+    }
+
+    pub fn form(self) -> Option<crate::form::Form> {
+        match self.stored() {
+            crate::fold::Stored::Form(form) => Some(form),
+            crate::fold::Stored::Nothing | crate::fold::Stored::Rows(_) => None,
         }
     }
 

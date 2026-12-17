@@ -57,7 +57,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::RaidAirScores, columns: &["friendly", "enemy"], keyed: false },
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| Box::new(AirSuperiority::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

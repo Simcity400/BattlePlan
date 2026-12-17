@@ -135,8 +135,8 @@ pub struct CountrySeries {
 }
 
 impl CountrySeries {
-    pub const fn dataset(self, open: fn(&Instance, &Facts) -> Box<dyn Stream>) -> StreamDataset {
-        StreamDataset { descriptor: self.descriptor, inputs: self.inputs, kind: Kind::Series, seed: Seed::HourBefore, open }
+    pub const fn dataset(self, open: fn(&Instance, &Facts) -> Box<dyn Stream>, series: fn(&Instance) -> CountrySeries) -> StreamDataset {
+        StreamDataset { descriptor: self.descriptor, inputs: self.inputs, kind: Kind::Series, seed: Seed::HourBefore, stored: fold::Stored::Rows(series), open }
     }
 
     pub fn open(self) -> Box<dyn Stream> {

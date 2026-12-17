@@ -91,7 +91,7 @@ const INPUTS: [Input; 18] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &LINES,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(ProductionLines::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),

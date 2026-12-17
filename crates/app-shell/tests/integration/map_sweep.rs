@@ -172,6 +172,7 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     for hour in [0, common::map::FLIP - 1, common::map::FLIP, last] {
         if hour > 0 {
             session.ok(&["app", "playback", "--seek", &(hour - 1).to_string(), "--timeout", "120"]);
+            session.loaded(hour - 1, &[]);
             session.ok(&["app", "playback", "--step", "1", "--timeout", "120"]);
         }
         for mode in MODES {

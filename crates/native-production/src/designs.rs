@@ -96,7 +96,7 @@ const INPUTS: [Input; 19] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &DESIGNS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),

@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 blake3.workspace = true
+catalogue.workspace = true
 dataset.workspace = true
 recording-line.workspace = true
 engine-allocation.workspace = true
@@ -25,7 +26,6 @@ native-economy.workspace = true
 native-intelligence.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
-native-players.workspace = true
 native-politics.workspace = true
 native-production.workspace = true
 native-research.workspace = true

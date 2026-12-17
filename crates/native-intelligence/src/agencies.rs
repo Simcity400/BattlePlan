@@ -92,7 +92,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::AgencyUpgradeLevels, columns: &LEVEL_FIELDS, keyed: false },
         LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Agencies::with_definitions(Arc::clone(&facts.names), &facts.definitions), facts, DATASET.inputs),

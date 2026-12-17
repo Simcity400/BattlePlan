@@ -87,7 +87,7 @@ const INPUTS: [Input; 18] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &LICENCES,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Licences::new(facts), facts, DATASET.inputs),
@@ -120,7 +120,7 @@ pub static LICENCE_TOTALS: Descriptor = Descriptor {
 pub static TOTALS_DATASET: Dataset = Dataset {
     descriptor: &LICENCE_TOTALS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Licences::new(facts)), crate::totals::Spec { measured: |key| key == COL_PRODUCTION || key == COL_PAID_IC, named: &[COL_DESIGN, COL_ART, COL_UNLINKED], descriptor: &LICENCE_TOTALS }), facts, TOTALS_DATASET.inputs),

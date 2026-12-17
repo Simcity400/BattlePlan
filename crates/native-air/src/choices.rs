@@ -47,7 +47,7 @@ const INPUTS: &[Input] = &[Input { table: TableId::AirLossTotals, columns: &[], 
 pub static REGIONS_DATASET: Dataset = Dataset {
     descriptor: &LOSS_REGIONS,
     inputs: INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(LossChoices::new(Axis::Region, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
@@ -56,7 +56,7 @@ pub static REGIONS_DATASET: Dataset = Dataset {
 pub static CAUSES_DATASET: Dataset = Dataset {
     descriptor: &LOSS_CAUSES,
     inputs: INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(LossChoices::new(Axis::Cause, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
@@ -112,7 +112,7 @@ pub static STRATEGIC_REGIONS: Descriptor = Descriptor {
 pub static STRATEGIC_DATASET: Dataset = Dataset {
     descriptor: &STRATEGIC_REGIONS,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &[], keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(LossChoices::new(Axis::Strategic, Arc::clone(&facts.names), Arc::clone(&facts.definitions)).showing(facts.show_hidden)),

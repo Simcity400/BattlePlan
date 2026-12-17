@@ -60,7 +60,7 @@ const INPUTS: [Input; 16] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &CONTRACTS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Market::new(Contracts::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),

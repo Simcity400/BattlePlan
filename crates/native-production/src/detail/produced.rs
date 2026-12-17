@@ -92,7 +92,7 @@ const INPUTS: [Input; 19] = [
 pub static QUERY: Dataset = Dataset {
     descriptor: &PRODUCED_MODELS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["type-name", "factory", "category", "category-key", "type-key", "reworks"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(ProducedModels::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),

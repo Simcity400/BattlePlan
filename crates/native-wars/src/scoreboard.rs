@@ -96,7 +96,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryStability, columns: &["stability", "war_support"], keyed: false },
         Input { table: TableId::CountryNukeTotals, columns: &["total"], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Scoreboard::default(), facts, DATASET.inputs),

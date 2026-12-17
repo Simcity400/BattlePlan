@@ -98,7 +98,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::NavalRefitShips, columns: &["line"], keyed: true },
         Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Refits::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

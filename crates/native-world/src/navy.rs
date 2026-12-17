@@ -80,7 +80,7 @@ pub fn series_for(instance: &Instance) -> CountrySeries {
 
 pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INPUTS, key: Key::Slot, parts: &[Part::new("roster_ships", "The ship count was not recorded").scaled(SHIP, TOO_MANY)], holders_first: false, absent: ABSENT, skip: &[] };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
+pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open(), series_for);
 
 pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
 pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Option(MEASURE.name)), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];

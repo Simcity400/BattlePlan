@@ -507,10 +507,12 @@ dependencies = [
  "game-model",
  "libc",
  "native-air",
+ "native-diplomacy",
  "native-economy",
  "native-intelligence",
  "native-land",
  "native-naval",
+ "native-players",
  "native-politics",
  "native-production",
  "native-research",
@@ -8620,6 +8622,7 @@ name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "catalogue",
  "dataset",
  "engagement-fold",
  "engine-allocation",
@@ -8630,7 +8633,6 @@ dependencies = [
  "native-intelligence",
  "native-land",
  "native-naval",
- "native-players",
  "native-politics",
  "native-production",
  "native-research",

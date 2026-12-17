@@ -54,7 +54,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::BuildingBombingDamage, columns: &["cause"], keyed: false },
         Input { table: TableId::CountryLinks, columns: &[], keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(BombingTotals::new(), facts, DATASET.inputs),

@@ -50,7 +50,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Nukes, columns: &["amount_raw"], keyed: false },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(NuclearTypes::new(facts), facts, DATASET.inputs),

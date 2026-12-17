@@ -94,7 +94,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::NavalRepairQueue, columns: &["ship"], keyed: false },
         Input { table: TableId::NavalRepairCountries, columns: &["max_allowed_dockyards_to_repair", "num_used_dockyards"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Repairs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

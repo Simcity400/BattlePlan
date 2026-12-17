@@ -93,7 +93,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DoctrineTracks, columns: &TRACK_FIELDS, keyed: false },
         LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
@@ -102,7 +102,7 @@ pub static DATASET: Dataset = Dataset {
 pub static DOCTRINE_FOLDERS_DATASET: Dataset = Dataset {
     descriptor: &DOCTRINE_FOLDERS,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(DoctrineFolders::new(facts)),
