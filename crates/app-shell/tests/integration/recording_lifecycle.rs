@@ -8,6 +8,7 @@ use replay::campaign::recorded::Recorded;
 const HOURS: i32 = 48;
 const STOPPED_AFTER: usize = 30;
 const LEAST_VALUED: usize = 20;
+const TRUNCATED: u64 = 3;
 
 struct Folder(PathBuf);
 
@@ -92,6 +93,26 @@ fn a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_
     assert_eq!(span, Some((0, HOURS - 1)), "the published recording holds every hour of the session once");
 
     answers_as_never_interrupted(&root.0, &campaign, &recovered);
+}
+
+#[test]
+fn a_session_whose_collector_counted_truncated_hours_says_how_many_when_it_is_finalized() {
+    app_shell::install();
+    let root = Folder::new("truncated");
+    let output = root.recordings();
+    let campaign = recorder::Campaign::new(&root.0);
+    let session = campaign.spool(&output, 0..HOURS, true);
+    let read = |file: &Path| -> serde_json::Value { serde_json::from_slice(&std::fs::read(file).unwrap_or_else(|why| panic!("{} could not be read: {why}", file.display()))).unwrap_or_else(|why| panic!("{} is not JSON: {why}", file.display())) };
+    let id = read(&session.join("bin").join("collector.json"))["session_id"].clone();
+    std::fs::write(session.join("status.json"), serde_json::to_vec(&serde_json::json!({ "session": id, "hours": HOURS, "truncated_hours": TRUNCATED })).unwrap()).unwrap();
+
+    recovery::finalize(&root.0, &session, &output);
+    let completed = read(&session.join("completed.json"));
+    let said = format!("{TRUNCATED} of {HOURS} recorded hours have a table the collector could not read whole");
+    let warnings: Vec<&str> = completed["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+    assert!(warnings.iter().any(|warning| warning.contains(&said)), "the finished session does not say that {said}: {completed:#}");
+    assert!(completed["partial"] == false, "truncated hours are a warning, and the recording is still whole: {completed:#}");
+    the_one_published(&output);
 }
 
 #[test]
