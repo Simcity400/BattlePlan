@@ -790,37 +790,55 @@ impl WatchRegistry {
     }
 
     #[inline]
-    pub fn notify_watched(&self, receiver: usize) -> Notification<'_> {
+    pub fn try_notify_watched(&self, receiver: usize) -> Option<Notification<'_>> {
+        if receiver == 0 {
+            return None;
+        }
         let admit = self.admit(false);
-        let (sequence, mark) = match (receiver != 0).then(|| self.table()).flatten() {
+        let (sequence, mark) = match self.table() {
             Some(table) => match table.find_read(receiver) {
                 Lookup::Watched(index, sequence) => (Some(sequence), table.mark_of(index)),
                 _ => (None, None),
             },
             None => (None, None),
         };
-        if sequence.is_some() || mark.is_some() {
-            if !self.synchronous && matches!(admit, Admission::Slot(..)) {
-                if !self.dirty.0.load(Relaxed) {
-                    self.dirty.0.store(true, Relaxed);
-                }
-            } else {
-                self.bump_revision_slow();
-            }
-            if self.sequences
-                && let Some(sequence) = sequence
-            {
-                self.bump_sequence(sequence);
-            }
-            if let Some((word, bit)) = mark {
-                mark_slot(word, bit);
-            }
+        if sequence.is_none() && mark.is_none() {
+            self.leave(admit);
+            return None;
         }
-        Notification {
+        if !self.synchronous && matches!(admit, Admission::Slot(..)) {
+            if !self.dirty.0.load(Relaxed) {
+                self.dirty.0.store(true, Relaxed);
+            }
+        } else {
+            self.bump_revision_slow();
+        }
+        if self.sequences
+            && let Some(sequence) = sequence
+        {
+            self.bump_sequence(sequence);
+        }
+        if let Some((word, bit)) = mark {
+            mark_slot(word, bit);
+        }
+        Some(Notification {
             registry: self,
             mark,
             every: false,
             admit,
+        })
+    }
+
+    #[inline]
+    pub fn notify_watched(&self, receiver: usize) -> Notification<'_> {
+        if let Some(notification) = self.try_notify_watched(receiver) {
+            return notification;
+        }
+        Notification {
+            registry: self,
+            mark: None,
+            every: false,
+            admit: Admission::None,
         }
     }
 

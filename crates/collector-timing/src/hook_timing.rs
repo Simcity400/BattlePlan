@@ -329,7 +329,7 @@ impl Family {
     }
     fn period_log2(self) -> u32 {
         match self {
-            Self::Hourly | Self::MarketChanges => 0,
+            Self::Hourly => 0,
             _ => DEFAULT_PERIOD_LOG2,
         }
     }

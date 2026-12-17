@@ -1,10 +1,8 @@
-use recorder_derive_framework::framework::{Definition, Hour, Output, Read, Rows, Uses, Writer};
+use recorder_derive_framework::framework::{Hour, Output, Read, Rows, Uses, Writer};
 use replay_columnar::leaf::Writer as Bytes;
-use replay_data::rows::{TableId, TemperatureFacts};
-use replay_data::value::EncodeValue as _;
+use replay_columnar::manifest::Status;
+use replay_data::rows::TableId;
 use std::io;
-
-const USES: &[Uses] = &[Uses { definition: Definition::Temperature, required: true }];
 
 pub struct TemperatureContent;
 
@@ -26,17 +24,13 @@ impl Writer for TemperatureContent {
     }
 
     fn definitions(&self) -> &'static [Uses] {
-        USES
+        &[]
     }
 
     fn start(&mut self) {}
 
-    fn hour(&mut self, hour: &Hour<'_>, out: &mut Rows) -> io::Result<()> {
-        let content = hour.definitions().temperature().map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why.to_owned()))?;
-        let mut bytes = Vec::new();
-        TemperatureFacts::of(content).encode_value(&mut bytes)?;
-        let cell = out.opaque(bytes);
-        out.set(TableId::TemperatureContent, 0, vec![cell]);
+    fn hour(&mut self, _hour: &Hour<'_>, out: &mut Rows) -> io::Result<()> {
+        out.status(TableId::TemperatureContent, Status::NotRecorded);
         Ok(())
     }
 

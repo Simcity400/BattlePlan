@@ -98,8 +98,8 @@ pub struct Watches {
 impl Watches {
     pub const fn new() -> Self {
         Self {
-            registry: WatchRegistry::new().with_synchronous(),
-            hq_registry: WatchRegistry::new().with_synchronous(),
+            registry: WatchRegistry::new(),
+            hq_registry: WatchRegistry::new(),
             log_cursor: AtomicU64::new(0),
             dirty_log: [const { DirtySlot::new() }; DIRTY_LOG_LEN],
             calls: collector_timing::hook_timing::CallCounters::new(),
@@ -964,13 +964,16 @@ unsafe extern "system-unwind" fn add_hq_manpower(
     third: usize,
     fourth: usize,
 ) -> usize {
+    let original: NativeFunction =
+        unsafe { std::mem::transmute(ORIGINAL[HQ_MANPOWER_SITE].load(Ordering::Acquire)) };
+    if (second as i32) <= 0 && !collector_timing::capture_gate::is_running() {
+        return unsafe { original(first, second, third, fourth) };
+    }
     let timing = collector_timing::hook_timing::enter(
         collector_timing::hook_timing::Family::TemplateChanges,
     );
     let notification =
         ManuallyDrop::new(((second as i32) > 0).then(|| WATCHES.notify(first, HQ_MANPOWER_SITE)));
-    let original: NativeFunction =
-        unsafe { std::mem::transmute(ORIGINAL[HQ_MANPOWER_SITE].load(Ordering::Acquire)) };
     let result = timing.original(|| unsafe { original(first, second, third, fourth) });
     drop(ManuallyDrop::into_inner(notification));
     result

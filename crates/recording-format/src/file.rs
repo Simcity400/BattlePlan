@@ -383,7 +383,7 @@ impl RecordingFile {
             None => self.held(extent.read_into(&*self.read, self.revision.length, raw))?,
             Some(slot) => {
                 let bundle = self.read_bundle(extent)?;
-                crate::bundle::extract_epoch(&bundle, slot, raw)?;
+                crate::bundle::extract_slot(&bundle, slot, raw)?;
             }
         }
         if raw.capacity() > raw.len().max(4096).saturating_mul(4) {
@@ -480,8 +480,10 @@ impl RecordingFile {
 
     pub fn keys(&self, table: &TableDir) -> Result<KeyMap, Refused> {
         let mut keys = KeyMap::new();
+        let mut raw = Vec::new();
         for block in &table.key_blocks {
-            keys.add_block(&self.section(&block.extent)?)?;
+            self.read_part_extent_into(&block.extent, block.slot, &mut raw)?;
+            keys.add_block(&raw)?;
         }
         Ok(keys)
     }
@@ -495,7 +497,9 @@ impl RecordingFile {
     }
 
     pub fn log_rows(&self, entry: &LogBlockEntry) -> Result<LogRows, Refused> {
-        let rows = LogRows::decode(&self.section(&entry.extent)?)?;
+        let mut raw = Vec::new();
+        self.read_part_extent_into(&entry.extent, entry.slot, &mut raw)?;
+        let rows = LogRows::decode(&raw)?;
         if rows.first_row != entry.first_row || rows.rows() != entry.rows as usize {
             return Err(Refused::damaged("a log block", format!("differs from its directory entry at row {}", entry.first_row)));
         }

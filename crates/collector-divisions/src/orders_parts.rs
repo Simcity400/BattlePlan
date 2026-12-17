@@ -20,7 +20,7 @@ use replay_data::rows::TableId;
 use std::{mem::size_of, ops::Range};
 
 pub const MAX_PARTS: usize = 8;
-pub const PART_NANOS: u64 = 250_000;
+pub const PART_NANOS: u64 = 1_000_000;
 const GROUP_WEIGHT: u64 = 10;
 const ORDER_WEIGHT: u64 = 17;
 

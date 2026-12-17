@@ -1807,7 +1807,10 @@ impl Shared {
                     && (self.frames.len() > self.frames.free_unparked() || !self.at_frame_limit())
             };
             if needs_ahead() {
-                if !grace.is_zero() && self.frames.live() >= crate::frame_pool::STEADY {
+                if !grace.is_zero()
+                    && self.frames.live() >= crate::frame_pool::STEADY
+                    && self.frames.free_unparked() > 0
+                {
                     let deadline = std::time::Instant::now() + grace;
                     loop {
                         let Some(remaining) =
@@ -3017,6 +3020,24 @@ pub(crate) unsafe fn capture(placement: Placement, full: bool) -> bool {
     }
     drop(admission);
     true
+}
+
+pub(crate) fn prepare_next_frame_off_gate() {
+    let shared = SHARED.load(Ordering::Acquire);
+    if shared.is_null() {
+        return;
+    }
+    let Some(_admission) = crate::hourly_admission::admit_hourly_capture() else {
+        return;
+    };
+    // SAFETY: `admit_hourly_capture` pins `SHARED` until `_admission` drops.
+    let shared = unsafe { &*shared };
+    if !shared.recording.load(Ordering::Acquire) || shared.acquisition_failed() {
+        return;
+    }
+    if shared.frames.free_unparked() < crate::frame_pool::AHEAD && !shared.frames.spool_stalled() {
+        shared.wake_builder();
+    }
 }
 
 /// # Safety

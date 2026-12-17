@@ -2132,7 +2132,9 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
         if let Some(claim) = state.take_ready(&shared, None) {
             let relay = if state.ready.is_empty() {
                 if shared.burst_peers.load(Ordering::Relaxed) != 0 {
-                    shared.burst_peers.store(0, Ordering::Release);
+                    if shared.burst_peers.load(Ordering::Relaxed) != 0 {
+                shared.burst_peers.store(0, Ordering::Release);
+            }
                 }
                 false
             } else {
@@ -2201,7 +2203,9 @@ fn worker_loop<J: Send + 'static, R: Copy + Send + 'static, O: Observer>(
                     continue;
                 }
             }
-            shared.burst_peers.store(0, Ordering::Release);
+            if shared.burst_peers.load(Ordering::Relaxed) != 0 {
+                shared.burst_peers.store(0, Ordering::Release);
+            }
             if shared.active.load(Ordering::Acquire) == 0 {
                 crate::private_heap::PRIVATE_HEAP.maybe_flush_thread_cache();
             }

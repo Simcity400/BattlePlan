@@ -30,7 +30,7 @@ const DETOURS: usize = 20;
 const EXTEND_MISSION_TIMEOUT: usize = 14;
 const EXTEND_DECISION_REMOVAL: usize = 15;
 const REPLACE_EVENT_RETIREMENT: usize = 16;
-std::thread_local! {static REENABLE:Cell<usize>=const {Cell::new(0)};static REACTIVATION:Cell<(usize,i32)>=const {Cell::new((0,0))};}
+std::thread_local! {static REENABLE:Cell<usize>=const {Cell::new(0)};static REACTIVATION:Cell<(usize,i32)>=const {Cell::new((0,0))};static IN_HOURLY:Cell<u32>=const {Cell::new(0)};}
 fn count(status: usize, container: u8) -> Result<u32, &'static str> {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let offset = *runtime::HEADERS
@@ -80,58 +80,44 @@ impl Drop for Anchor {
 /// every object they reach stays valid for the reads its site makes; one the original destroys
 /// is an identity only once it returns.
 unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize {
+    type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
+    let original: Original =
+        unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
+    let in_hourly = IN_HOURLY.get() != 0;
+    if (in_hourly || !collector_timing::capture_gate::is_running())
+        && let Ok(0) = count(status, container)
+    {
+        return unsafe { original(status, arg) };
+    }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let count_res = if container != rows::REMOVAL {
         count(status, container)
-    } else if let (Some(active_addr), Some(count_addr)) = (
-        status.checked_add(runtime::REMOVAL_PASS_ACTIVE),
-        runtime::HEADERS
-            .get(container as usize)
-            .and_then(|offset| status.checked_add(offset + engine_native_memory::cpdx_array::COUNT)),
-    ) {
-        let mut active_byte = [0_u8; 1];
-        let mut count_bytes = [0_u8; 4];
-        if memory.copy_scattered(
-            [active_addr, count_addr],
-            &mut [&mut active_byte[..], &mut count_bytes[..]],
-        ) == 2
-        {
-            if active_byte[0] != 0 {
-                Ok(0)
-            } else {
-                u32::try_from(i32::from_le_bytes(count_bytes))
-                    .map_err(|_| "decision pass count is negative")
-            }
-        } else {
-            match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
-                Ok(0) => count(status, container),
+    } else {
+        match count(status, container) {
+            Ok(0) => Ok(0),
+            Ok(n) => match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
+                Ok(0) => Ok(n),
                 Ok(_) => Ok(0),
                 Err(reason) => Err(reason),
-            }
-        }
-    } else {
-        match field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE) {
-            Ok(0) => count(status, container),
-            Ok(_) => Ok(0),
+            },
             Err(reason) => Err(reason),
         }
     };
-    type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
-    let original: Original =
-        unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
     let n = match count_res {
         Ok(0) => return timing.original(|| unsafe { original(status, arg) }),
         Ok(n) => n,
         Err(reason) => {
-            let mut flight = Flight::enter();
+            let mut flight = (!in_hourly).then(Flight::enter);
             feed::refuse(reason);
             let result = timing.original(|| unsafe { original(status, arg) });
-            flight.returned();
+            if let Some(flight) = flight.as_mut() {
+                flight.returned();
+            }
             return result;
         }
     };
-    let mut flight = Flight::enter();
+    let mut flight = (!in_hourly).then(Flight::enter);
     let pass_guard = feed::decisions::pass_begin_deferred(status, container, n);
     let mut anchor = Anchor {
         guard: Some(pass_guard),
@@ -142,7 +128,9 @@ unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize 
         feed::decisions::pass_end_deferred(status, container, n, guard);
     }
     anchor.completed = true;
-    flight.returned();
+    if let Some(flight) = flight.as_mut() {
+        flight.returned();
+    }
     result
 }
 macro_rules! pass_entry {
@@ -529,6 +517,13 @@ unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let mut flight = Flight::enter();
     let _hourly_quiet = feed::decisions::enter_hourly_quiet();
+    struct HourlyGuard(u32);
+    impl Drop for HourlyGuard {
+        fn drop(&mut self) {
+            IN_HOURLY.set(self.0);
+        }
+    }
+    let _in_hourly = HourlyGuard(IN_HOURLY.replace(IN_HOURLY.get().wrapping_add(1)));
     let previous = REENABLE.get();
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =
@@ -871,6 +866,9 @@ unsafe extern "system-unwind" fn tap_timed_selection_postern(r: &Registers, inde
 
 fn observe_tap(r: &Registers, index: usize, timed_selection: usize) {
     TAP_CALLS[index].fetch_add(1, Ordering::Relaxed);
+    if index == 0 && REENABLE.get() == 0 && matches!(count(r.rbp, rows::REENABLE), Ok(0)) {
+        return;
+    }
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     match index {
         0 | 1 => {

@@ -480,6 +480,7 @@ fn run() {
                         full,
                     )
                 });
+                sampling::prepare_next_frame_off_gate();
             }
             _ => {
                 unsafe {

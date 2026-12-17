@@ -1490,9 +1490,12 @@ unsafe extern "system" fn research_progress(
     third: usize,
     fourth: usize,
 ) -> usize {
-    let timing = crate::hook_timing::enter(crate::hook_timing::Family::CountryInputChanges);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[sites::RESEARCH_PROGRESS].load(Ordering::Acquire)) };
+    if third as u32 != sites::EFFECT_PROGRESS_SOURCE && !collector_timing::capture_gate::is_running() {
+        return unsafe { original(first, second, third, fourth) };
+    }
+    let timing = crate::hook_timing::enter(crate::hook_timing::Family::CountryInputChanges);
     DOMAIN.research_progress(first, third, || {
         timing.original(|| unsafe { original(first, second, third, fourth) })
     })

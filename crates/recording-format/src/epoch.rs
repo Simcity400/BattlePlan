@@ -26,9 +26,134 @@ const ALL_ABSENT: u8 = 2;
 const VARINT_NUMS: u8 = 4;
 const BYTES_SPLIT_4: u8 = 8;
 const BYTES_SPLIT_8: u8 = 16;
+const BYTES_TRANS_LIST: u8 = BYTES_SPLIT_4 | BYTES_SPLIT_8;
 const DELTA_NUMS: u8 = 32;
 const BYTES_SNAP_VDICT: u8 = 64;
-const KNOWN_SNAP_FLAGS: u8 = PLANE | ALL_ABSENT | VARINT_NUMS | BYTES_SPLIT_4 | BYTES_SPLIT_8 | DELTA_NUMS | BYTES_SNAP_VDICT;
+const SCALED_NUMS: u8 = 128;
+const KNOWN_SNAP_FLAGS: u8 = PLANE | ALL_ABSENT | VARINT_NUMS | BYTES_SPLIT_4 | BYTES_SPLIT_8 | DELTA_NUMS | BYTES_SNAP_VDICT | SCALED_NUMS;
+
+const TRANS_U32_DELTA: u8 = 0;
+const TRANS_U64_HANDLE: u8 = 1;
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    if a == 0 {
+        return b;
+    }
+    if b == 0 {
+        return a;
+    }
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a << shift;
+        }
+    }
+}
+
+pub(crate) fn affine_scale_of(dense: &[i64]) -> Option<(i64, u64)> {
+    if dense.len() < 4 {
+        return None;
+    }
+    let base = dense[0];
+    let mut g = 0u128;
+    for &v in &dense[1..] {
+        let d = i128::from(v) - i128::from(base);
+        if d != 0 {
+            g = gcd_u128(g, d.unsigned_abs());
+            if g == 1 {
+                return None;
+            }
+        }
+    }
+    if g <= 1 {
+        return None;
+    }
+    let scale = u64::try_from(g).ok()?;
+    Some((base, scale))
+}
+
+pub(crate) fn delta_gcd_of<I: Iterator<Item = i64>>(values: I) -> Option<u64> {
+    let mut g = 0u128;
+    let mut count = 0usize;
+    for v in values {
+        if v != 0 {
+            count += 1;
+            g = gcd_u128(g, i128::from(v).unsigned_abs());
+            if g == 1 {
+                return None;
+            }
+        }
+    }
+    if g <= 1 || count < 2 {
+        return None;
+    }
+    u64::try_from(g).ok()
+}
+
+fn try_encode_u64_handle_list<'a, I>(slices: I, total: usize) -> Option<Vec<u8>>
+where
+    I: Iterator<Item = &'a [u8]> + Clone,
+{
+    let words = total / 8;
+    let mut lo_deltas = Vec::with_capacity(words);
+    let mut hi_deltas = Vec::with_capacity(words);
+    let mut prev_lo = 0u32;
+    let mut prev_hi = 0u32;
+    for slice in slices {
+        for w in slice.chunks_exact(8) {
+            let lo = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+            let hi = u32::from_le_bytes([w[4], w[5], w[6], w[7]]);
+            lo_deltas.push(i64::from(lo.wrapping_sub(prev_lo) as i32));
+            hi_deltas.push(i64::from(hi.wrapping_sub(prev_hi) as i32));
+            prev_lo = lo;
+            prev_hi = hi;
+        }
+    }
+    let lo_sz = Out::zigzag_varint_size(&lo_deltas);
+    let hi_sz = Out::zigzag_varint_size(&hi_deltas);
+    let est = 1 + Out::varint_len(lo_sz as u64) + lo_sz + Out::varint_len(hi_sz as u64) + hi_sz;
+    if est + Out::varint_len(est as u64) >= total.saturating_mul(3) / 4 {
+        return None;
+    }
+    let mut buf = Out::new();
+    buf.bytes.reserve(est);
+    buf.u8(TRANS_U64_HANDLE);
+    buf.pack_zigzag_varint(&lo_deltas);
+    buf.pack_zigzag_varint(&hi_deltas);
+    Some(buf.bytes)
+}
+
+fn try_encode_u32_delta_list<'a, I>(slices: I, total: usize) -> Option<Vec<u8>>
+where
+    I: Iterator<Item = &'a [u8]> + Clone,
+{
+    let words = total / 4;
+    let mut deltas = Vec::with_capacity(words);
+    let mut prev = 0u32;
+    for slice in slices {
+        for w in slice.chunks_exact(4) {
+            let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+            deltas.push(i64::from(v.wrapping_sub(prev) as i32));
+            prev = v;
+        }
+    }
+    let sz = Out::zigzag_varint_size(&deltas);
+    let est = 1 + Out::varint_len(sz as u64) + sz;
+    if est + Out::varint_len(est as u64) >= total.saturating_mul(3) / 4 {
+        return None;
+    }
+    let mut buf = Out::new();
+    buf.bytes.reserve(est);
+    buf.u8(TRANS_U32_DELTA);
+    buf.pack_zigzag_varint(&deltas);
+    Some(buf.bytes)
+}
 
 fn write_snapshot_bytes<'a, I>(out: &mut Out, slices: I) -> u8
 where
@@ -45,6 +170,19 @@ where
             if len & 3 != 0 {
                 mod4 = false;
             }
+        }
+    }
+    if total >= 32 && mod8 {
+        if let Some(encoded) = try_encode_u64_handle_list(slices.clone(), total) {
+            out.varint(encoded.len() as u64);
+            out.raw(&encoded);
+            return BYTES_TRANS_LIST;
+        }
+    } else if total >= 32 && mod4 {
+        if let Some(encoded) = try_encode_u32_delta_list(slices.clone(), total) {
+            out.varint(encoded.len() as u64);
+            out.raw(&encoded);
+            return BYTES_TRANS_LIST;
         }
     }
     let (flag, stride) = if total >= 64 && mod8 {
@@ -105,6 +243,58 @@ where
     flag
 }
 
+fn append_snapshot_bytes_list(heap: &mut Vec<u8>, encoded: &[u8], total_bytes: usize) -> Result<u32, Refused> {
+    let heap_base = u32::try_from(heap.len()).map_err(|_| Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"))?;
+    let next_len = heap.len().checked_add(total_bytes).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes heap overflow"))?;
+    if next_len > u32::MAX as usize {
+        return Err(Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"));
+    }
+    let mut sub = Bytes::new(encoded);
+    let tag = sub.u8()?;
+    match tag {
+        TRANS_U32_DELTA => {
+            if !total_bytes.is_multiple_of(4) {
+                return Err(Refused::damaged("an epoch's snapshot", "u32 list length is not aligned"));
+            }
+            let words = total_bytes / 4;
+            let mut deltas = Vec::with_capacity(words.min(sub.remaining()));
+            sub.unpack_zigzag_varint(words, &mut deltas)?;
+            sub.finish("a u32 list snapshot")?;
+            heap.reserve(total_bytes);
+            let mut prev = 0u32;
+            for d in deltas {
+                let step = i32::try_from(d).map_err(|_| Refused::damaged("an epoch's snapshot", "u32 list delta out of range"))?;
+                prev = prev.wrapping_add(step as u32);
+                heap.extend_from_slice(&prev.to_le_bytes());
+            }
+        }
+        TRANS_U64_HANDLE => {
+            if !total_bytes.is_multiple_of(8) {
+                return Err(Refused::damaged("an epoch's snapshot", "u64 list length is not aligned"));
+            }
+            let words = total_bytes / 8;
+            let mut lo_deltas = Vec::with_capacity(words.min(sub.remaining()));
+            let mut hi_deltas = Vec::with_capacity(words.min(sub.remaining()));
+            sub.unpack_zigzag_varint(words, &mut lo_deltas)?;
+            sub.unpack_zigzag_varint(words, &mut hi_deltas)?;
+            sub.finish("a u64 handle list snapshot")?;
+            heap.reserve(total_bytes);
+            let mut prev_lo = 0u32;
+            let mut prev_hi = 0u32;
+            for (dl, dh) in lo_deltas.into_iter().zip(hi_deltas) {
+                let sl = i32::try_from(dl).map_err(|_| Refused::damaged("an epoch's snapshot", "u64 lo delta out of range"))?;
+                let sh = i32::try_from(dh).map_err(|_| Refused::damaged("an epoch's snapshot", "u64 hi delta out of range"))?;
+                prev_lo = prev_lo.wrapping_add(sl as u32);
+                prev_hi = prev_hi.wrapping_add(sh as u32);
+                heap.extend_from_slice(&prev_lo.to_le_bytes());
+                heap.extend_from_slice(&prev_hi.to_le_bytes());
+            }
+        }
+        _ => return Err(Refused::damaged("an epoch's snapshot", "names an unknown bytes list transform")),
+    }
+    Ok(heap_base)
+}
+
 fn append_snapshot_bytes(heap: &mut Vec<u8>, chunk_bytes: &[u8], flags: u8) -> Result<u32, Refused> {
     let split = flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8);
     let heap_base = u32::try_from(heap.len()).map_err(|_| Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"))?;
@@ -140,6 +330,8 @@ pub(crate) const RUN_KEY_MAJOR_D1: u8 = 1;
 pub(crate) const RUN_KEY_MAJOR_D2: u8 = 2;
 const RUN_KEY_MAJOR_BYTES: u8 = 3;
 pub(crate) const RUN_KEY_MAJOR_HOUR_DELTA: u8 = 4;
+pub(crate) const RUN_KEY_MAJOR_D1_SCALED: u8 = 5;
+pub(crate) const RUN_KEY_MAJOR_D2_SCALED: u8 = 6;
 
 const BYTES_KM_FBM: u8 = 0;
 const BYTES_KM_VDICT: u8 = 1;
@@ -179,7 +371,7 @@ fn snapshot_nums_size(dense: &[i64]) -> usize {
     packed_len.min(varint_total).min(delta_total)
 }
 
-fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
+fn write_snapshot_nums_inner(out: &mut Out, dense: &[i64]) -> u8 {
     let packed_len = Out::pack_signed_size(dense);
     let varint_len = Out::zigzag_varint_size(dense);
     let varint_total = varint_len + Out::varint_len(varint_len as u64);
@@ -202,6 +394,36 @@ fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
     }
 }
 
+fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
+    if let Some((base, scale)) = affine_scale_of(dense) {
+        let raw_cost = snapshot_nums_size(dense);
+        let scale_i128 = i128::from(scale);
+        let base_i128 = i128::from(base);
+        let mut scaled = Vec::with_capacity(dense.len());
+        let mut fits = true;
+        for &v in dense {
+            let q = (i128::from(v) - base_i128) / scale_i128;
+            match i64::try_from(q) {
+                Ok(qv) => scaled.push(qv),
+                Err(_) => {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        if fits {
+            let zz_base = ((base << 1) ^ (base >> 63)) as u64;
+            let hdr_cost = Out::varint_len(zz_base) + Out::varint_len(scale);
+            if hdr_cost + snapshot_nums_size(&scaled) < raw_cost {
+                out.zigzag(base);
+                out.varint(scale);
+                return SCALED_NUMS | write_snapshot_nums_inner(out, &scaled);
+            }
+        }
+    }
+    write_snapshot_nums_inner(out, dense)
+}
+
 fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], vals: &[(&[u8], usize)]) {
     let total_raw: usize = vals.iter().map(|&(s, _)| s.len()).sum();
     if vals.len() >= 4 && total_raw >= 32 {
@@ -215,7 +437,7 @@ fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], val
                 unique.push(slice);
             }
         }
-        if dict_expanded <= MAX_VDICT_BYTES {
+        if unique.len().saturating_mul(4) <= vals.len().saturating_mul(3) && dict_expanded <= MAX_VDICT_BYTES {
             unique.sort_unstable();
             for (i, &slice) in unique.iter().enumerate() {
                 seen.insert(slice, i as u32);
@@ -238,14 +460,14 @@ fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], val
             let vdict_cost = snapshot_nums_size(&dict_nums) + dict_out.len();
             let raw_cost = snapshot_nums_size(nums) + total_raw;
             if vdict_cost < raw_cost {
-                let num_flag = write_snapshot_nums(part, &dict_nums);
+                let num_flag = write_snapshot_nums_inner(part, &dict_nums);
                 part.raw(&dict_out.bytes);
                 part.bytes[flag_pos] |= num_flag | BYTES_SNAP_VDICT;
                 return;
             }
         }
     }
-    let num_flag = write_snapshot_nums(part, nums);
+    let num_flag = write_snapshot_nums_inner(part, nums);
     let split_flag = write_snapshot_bytes(part, vals.iter().map(|&(s, _)| s));
     part.bytes[flag_pos] |= num_flag | split_flag;
 }
@@ -695,6 +917,9 @@ impl Prior {
             if flags & DELTA_NUMS != 0 && flags & VARINT_NUMS == 0 {
                 return Err(Refused::damaged("an epoch's snapshot", "uses delta flag without varint"));
             }
+            if flags & SCALED_NUMS != 0 && self.kind == ColumnKind::Bytes {
+                return Err(Refused::damaged("an epoch's snapshot", "uses scaled flag on a bytes column"));
+            }
             let start = self.numbers.len();
             if flags & (PLANE | ALL_ABSENT) != 0 && !planes {
                 self.states.resize(start, VALUE);
@@ -708,6 +933,16 @@ impl Prior {
             }
             if flags & PLANE != 0 {
                 part.plane(held, &mut self.states)?;
+                let affine = if flags & SCALED_NUMS != 0 {
+                    let base = part.zigzag()?;
+                    let scale = part.varint()?;
+                    if scale <= 1 {
+                        return Err(Refused::damaged("an epoch's snapshot", "holds an invalid affine scale"));
+                    }
+                    Some((i128::from(base), i128::from(scale)))
+                } else {
+                    None
+                };
                 let numbered = self.states[start..start + held].iter().filter(|&&state| carries(state)).count();
                 self.dense.clear();
                 if flags & VARINT_NUMS != 0 {
@@ -722,6 +957,16 @@ impl Prior {
                 } else {
                     part.unpack_signed(numbered, &mut self.dense)?;
                 }
+                if let Some((base, scale)) = affine {
+                    for v in &mut self.dense {
+                        let raw = i128::from(*v)
+                            .checked_mul(scale)
+                            .and_then(|p| base.checked_add(p))
+                            .and_then(|r| i64::try_from(r).ok())
+                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "scaled number overflows i64"))?;
+                        *v = raw;
+                    }
+                }
                 let mut dense = self.dense.iter();
                 for &state in &self.states[start..start + held] {
                     self.numbers.push(if carries(state) { dense.next().copied().unwrap_or(0) } else { 0 });
@@ -730,6 +975,16 @@ impl Prior {
                 if planes {
                     self.states.resize(start + held, VALUE);
                 }
+                let affine = if flags & SCALED_NUMS != 0 {
+                    let base = part.zigzag()?;
+                    let scale = part.varint()?;
+                    if scale <= 1 {
+                        return Err(Refused::damaged("an epoch's snapshot", "holds an invalid affine scale"));
+                    }
+                    Some((i128::from(base), i128::from(scale)))
+                } else {
+                    None
+                };
                 if flags & VARINT_NUMS != 0 {
                     part.unpack_zigzag_varint(held, &mut self.numbers)?;
                     if flags & DELTA_NUMS != 0 {
@@ -741,6 +996,16 @@ impl Prior {
                     }
                 } else {
                     part.unpack_signed(held, &mut self.numbers)?;
+                }
+                if let Some((base, scale)) = affine {
+                    for v in &mut self.numbers[start..start + held] {
+                        let raw = i128::from(*v)
+                            .checked_mul(scale)
+                            .and_then(|p| base.checked_add(p))
+                            .and_then(|r| i64::try_from(r).ok())
+                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "scaled number overflows i64"))?;
+                        *v = raw;
+                    }
                 }
             }
             if self.kind == ColumnKind::Bytes {
@@ -806,8 +1071,14 @@ impl Prior {
                         let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
                         total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
                     }
-                    let chunk_bytes = part.raw(total_bytes)?;
-                    let heap_base = append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?;
+                    let heap_base = if flags & BYTES_TRANS_LIST == BYTES_TRANS_LIST {
+                        let enc_len = part.count()?;
+                        let enc = part.raw(enc_len)?;
+                        append_snapshot_bytes_list(&mut self.heap, enc, total_bytes)?
+                    } else {
+                        let chunk_bytes = part.raw(total_bytes)?;
+                        append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?
+                    };
                     self.spans.reserve(held);
                     let mut cursor = heap_base;
                     for at in start..start + held {
@@ -827,8 +1098,14 @@ impl Prior {
                             value_count += 1;
                         }
                     }
-                    let chunk_bytes = part.raw(total_bytes)?;
-                    let heap_base = append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?;
+                    let heap_base = if flags & BYTES_TRANS_LIST == BYTES_TRANS_LIST {
+                        let enc_len = part.count()?;
+                        let enc = part.raw(enc_len)?;
+                        append_snapshot_bytes_list(&mut self.heap, enc, total_bytes)?
+                    } else {
+                        let chunk_bytes = part.raw(total_bytes)?;
+                        append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?
+                    };
                     self.spans.reserve(value_count);
                     let mut cursor = heap_base;
                     for at in start..start + held {
@@ -1061,12 +1338,21 @@ impl Run {
                 bytes.finish("an epoch's change run")?;
                 Ok(())
             }
-            RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_HOUR_DELTA => {
+            RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_HOUR_DELTA | RUN_KEY_MAJOR_D1_SCALED | RUN_KEY_MAJOR_D2_SCALED => {
                 if kind != ColumnKind::Number {
                     return Err(bad("uses key-major layout on a non-number column"));
                 }
-                let use_d2 = mode == RUN_KEY_MAJOR_D2;
+                let use_d2 = mode == RUN_KEY_MAJOR_D2 || mode == RUN_KEY_MAJOR_D2_SCALED;
                 let use_hour_delta = mode == RUN_KEY_MAJOR_HOUR_DELTA;
+                let scale = if mode == RUN_KEY_MAJOR_D1_SCALED || mode == RUN_KEY_MAJOR_D2_SCALED {
+                    let s = bytes.varint()?;
+                    if s <= 1 {
+                        return Err(bad("holds an invalid key-major value scale"));
+                    }
+                    Some(i128::from(s))
+                } else {
+                    None
+                };
                 let num_chunks = bytes.count()?;
                 let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
                 let mut total = 0usize;
@@ -1173,16 +1459,24 @@ impl Run {
                                 }
                             } else if carries(st) {
                                 let raw_v = cb.zigzag()?;
-                                if use_d2 {
-                                    if st == VALUE {
+                                if st == VALUE {
+                                    let d1_unscaled = if use_d2 {
                                         let d1 = prev_d1.wrapping_add(raw_v);
                                         prev_d1 = d1;
                                         d1
                                     } else {
-                                        prev_d1 = 0;
                                         raw_v
+                                    };
+                                    if let Some(s) = scale {
+                                        i128::from(d1_unscaled)
+                                            .checked_mul(s)
+                                            .and_then(|v| i64::try_from(v).ok())
+                                            .ok_or_else(|| bad("scaled key-major delta overflows i64"))?
+                                    } else {
+                                        d1_unscaled
                                     }
                                 } else {
+                                    prev_d1 = 0;
                                     raw_v
                                 }
                             } else {
@@ -2558,11 +2852,79 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
     }
     let mut has_shifted = false;
     let limit = if has_same { scratch.same_buf.bytes.len() } else { 1 + fbm_slice.len() };
+    if prev.len() >= 16 && next.len() >= 16 && limit >= 24 && !(has_same && limit.saturating_mul(8) <= next.len()) {
+        // O(N) zero-hash shifted-head/tail matcher for append-only Vec<T> blobs (arbitrary size, e.g. > 64 KiB)
+        let mut best: Option<(usize, usize, usize, usize)> = None;
+        for p_off in 0..=5usize {
+            if p_off + 8 > prev.len() {
+                break;
+            }
+            for n_off in 0..=5usize {
+                if n_off + 8 > next.len() || (p_off == 0 && n_off == 0) {
+                    continue;
+                }
+                if prev[p_off..p_off + 8] == next[n_off..n_off + 8] {
+                    let head_match = 8
+                        + prev[p_off + 8..]
+                            .iter()
+                            .zip(&next[n_off + 8..])
+                            .take_while(|(a, b)| a == b)
+                            .count();
+                    let p_rem = prev.len() - (p_off + head_match);
+                    let n_rem = next.len() - (n_off + head_match);
+                    let tail_match = prev[prev.len() - p_rem..]
+                        .iter()
+                        .rev()
+                        .zip(next[next.len() - n_rem..].iter().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let total_match = head_match + tail_match;
+                    if total_match >= prev.len() / 2 && best.is_none_or(|b| total_match > b.2 + b.3) {
+                        best = Some((p_off, n_off, head_match, tail_match));
+                    }
+                }
+            }
+        }
+        if let Some((p_off, n_off, head_match, tail_match)) = best {
+            scratch.ops.clear();
+            if n_off > 0 {
+                scratch.ops.push((false, 0, n_off));
+            }
+            scratch.ops.push((true, p_off, head_match));
+            let mid_start = n_off + head_match;
+            let mid_end = next.len() - tail_match;
+            if mid_end > mid_start {
+                scratch.ops.push((false, mid_start, mid_end - mid_start));
+            }
+            if tail_match > 0 {
+                scratch.ops.push((true, prev.len() - tail_match, tail_match));
+            }
+            scratch.shift_buf.bytes.clear();
+            scratch.shift_buf.u8(2);
+            scratch.shift_buf.varint(scratch.ops.len() as u64);
+            let mut prev_pos = 0i64;
+            for &(is_copy, pos, len) in &scratch.ops {
+                if is_copy {
+                    scratch.shift_buf.varint(((len as u64) << 1) | 1);
+                    scratch.shift_buf.zigzag(pos as i64 - prev_pos);
+                    prev_pos = (pos + len) as i64;
+                } else {
+                    scratch.shift_buf.varint((len as u64) << 1);
+                    scratch.shift_buf.raw(&next[pos..pos + len]);
+                }
+            }
+            if scratch.shift_buf.bytes.len() < limit {
+                has_shifted = true;
+            }
+        }
+    }
+    let eff_limit = if has_shifted { scratch.shift_buf.bytes.len() } else { limit };
     let try_shifted = prev.len() >= 16
-        && prev.len() <= (16 << 10)
+        && prev.len() <= (64 << 10)
         && next.len() >= 16
-        && next.len() <= (16 << 10)
-        && limit >= 24
+        && next.len() <= (64 << 10)
+        && eff_limit >= 24
+        && !(has_shifted && eff_limit.saturating_mul(8) <= next.len())
         && !(has_same && limit.saturating_mul(8) <= next.len());
     if try_shifted {
         const MIN_MATCH: usize = 6;
@@ -2651,7 +3013,7 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
                         scratch.shift_buf.raw(&next[pos..pos + len]);
                     }
                 }
-                if scratch.shift_buf.bytes.len() < limit {
+                if scratch.shift_buf.bytes.len() < eff_limit {
                     has_shifted = true;
                 }
             }
@@ -2698,7 +3060,7 @@ impl ChangeRun {
         self.memory_bytes()
     }
 
-    pub fn push(&mut self, hour: Hour, key: Ordinal, cell: Cell<'_>, prior: Cell<'_>) {
+    pub fn push(&mut self, hour: Hour, key: Ordinal, cell: Cell<'_>, prior: Cell<'_>) -> u64 {
         debug_assert!(hour > self.first, "a change run holds hours after its snapshot");
         match self.groups.last_mut() {
             Some((at, held)) if *at == hour => {
@@ -2714,9 +3076,9 @@ impl ChangeRun {
         let state = cell.state() as u8;
         self.marked |= state != VALUE;
         self.states.push(state);
-        let number = match (cell, prior) {
-            (Cell::Value(Value::Number(now)), Cell::Value(Value::Number(before))) => now.wrapping_sub(before),
-            (Cell::Value(Value::Number(now)), _) => now,
+        let (number, delta_cost) = match (cell, prior) {
+            (Cell::Value(Value::Number(now)), Cell::Value(Value::Number(before))) => (now.wrapping_sub(before), crate::close::CloseRule::NUMBER_BYTES),
+            (Cell::Value(Value::Number(now)), _) => (now, crate::close::CloseRule::NUMBER_BYTES),
             (Cell::Value(Value::Bytes(now)), prior) => {
                 let before: &[u8] = match prior {
                     Cell::Value(Value::Bytes(before)) => before,
@@ -2724,15 +3086,17 @@ impl ChangeRun {
                 };
                 let front = now.iter().zip(before).take_while(|(a, b)| a == b).count();
                 let back = now[front..].iter().rev().zip(before[front..].iter().rev()).take_while(|(a, b)| a == b).count();
+                let mid = &now[front..now.len() - back];
                 self.edits.varint(front as u64);
                 self.edits.varint(back as u64);
-                self.edits.blob(&now[front..now.len() - back]);
-                0
+                self.edits.blob(mid);
+                (0, (mid.len() as u64).saturating_add(8).max(crate::close::CloseRule::NUMBER_BYTES))
             }
-            (Cell::Missing(reason), _) => crate::cell::reason_slot(reason),
-            (Cell::Unrecorded | Cell::Absent, _) => return,
+            (Cell::Missing(reason), _) => (crate::cell::reason_slot(reason), crate::close::CloseRule::NUMBER_BYTES),
+            (Cell::Unrecorded | Cell::Absent, _) => return crate::close::CloseRule::NUMBER_BYTES,
         };
         self.numbers.push(number);
+        delta_cost
     }
 
     fn encode_key_major(&self, out: &mut Out) -> bool {
@@ -2828,13 +3192,18 @@ impl ChangeRun {
             (spans, entries)
         };
 
+        let scale_opt = delta_gcd_of(entries.iter().filter_map(|&(_, st, val)| (st == VALUE).then_some(val)));
+        let scale_i128 = scale_opt.map(i128::from);
         let mut d1_size = 0usize;
         let mut d2_size = 0usize;
+        let mut d1_scaled_size = scale_opt.map_or(usize::MAX, Out::varint_len);
+        let mut d2_scaled_size = scale_opt.map_or(usize::MAX, Out::varint_len);
         let mut hd_size = 0usize;
         let mut hd_saved = 0usize;
         let mut hour_delta_ok = true;
         for &(_, start, len) in &key_spans {
             let mut prev_d1 = 0i64;
+            let mut prev_sd1 = 0i64;
             let mut prev_val_h: Option<i64> = None;
             for &(h, st, val) in &entries[start..start + len] {
                 if st == VALUE {
@@ -2844,6 +3213,15 @@ impl ChangeRun {
                     d1_size += Out::varint_len(u1);
                     d2_size += Out::varint_len(u2);
                     prev_d1 = val;
+                    if let Some(s) = scale_i128 {
+                        let sv = (i128::from(val) / s) as i64;
+                        let su1 = ((sv << 1) ^ (sv >> 63)) as u64;
+                        let sd2 = sv.wrapping_sub(prev_sd1);
+                        let su2 = ((sd2 << 1) ^ (sd2 >> 63)) as u64;
+                        d1_scaled_size = d1_scaled_size.saturating_add(Out::varint_len(su1));
+                        d2_scaled_size = d2_scaled_size.saturating_add(Out::varint_len(su2));
+                        prev_sd1 = sv;
+                    }
                     let h_i64 = i64::from(h);
                     match prev_val_h {
                         Some(ph) => {
@@ -2861,24 +3239,39 @@ impl ChangeRun {
                     let len1 = Out::varint_len(u1);
                     d1_size += len1;
                     d2_size += len1;
+                    if scale_i128.is_some() {
+                        d1_scaled_size = d1_scaled_size.saturating_add(len1);
+                        d2_scaled_size = d2_scaled_size.saturating_add(len1);
+                    }
                     hd_size += len1;
                     prev_d1 = 0;
+                    prev_sd1 = 0;
                     prev_val_h = None;
                 } else {
                     prev_d1 = 0;
+                    prev_sd1 = 0;
                     prev_val_h = None;
                 }
             }
         }
-        let use_hour_delta = hour_delta_ok && hd_saved > 0 && hd_size < d1_size && hd_size < d2_size;
-        let use_d2 = !use_hour_delta && d2_size < d1_size;
-        out.u8(if use_hour_delta {
+        let best_unscaled = d1_size.min(d2_size);
+        let best_scaled = d1_scaled_size.min(d2_scaled_size);
+        let use_hour_delta = hour_delta_ok && hd_saved > 0 && hd_size < best_unscaled && hd_size < best_scaled;
+        let use_scaled = !use_hour_delta && scale_opt.is_some() && best_scaled < best_unscaled;
+        let use_d2 = if use_scaled { d2_scaled_size < d1_scaled_size } else { !use_hour_delta && d2_size < d1_size };
+        let mode = if use_hour_delta {
             RUN_KEY_MAJOR_HOUR_DELTA
+        } else if use_scaled {
+            if use_d2 { RUN_KEY_MAJOR_D2_SCALED } else { RUN_KEY_MAJOR_D1_SCALED }
         } else if use_d2 {
             RUN_KEY_MAJOR_D2
         } else {
             RUN_KEY_MAJOR_D1
-        });
+        };
+        out.u8(mode);
+        if use_scaled {
+            out.varint(scale_opt.expect("scale present"));
+        }
         out.varint(num_chunks as u64);
 
         let mut chunk_bufs: Vec<(usize, Out)> = Vec::with_capacity(num_chunks);
@@ -2948,11 +3341,12 @@ impl ChangeRun {
                             prev_val_h = None;
                         }
                     } else if st == VALUE {
+                        let v = if use_scaled { (i128::from(val) / scale_i128.expect("scale")) as i64 } else { val };
                         if use_d2 {
-                            cb.zigzag(val.wrapping_sub(prev_d1));
-                            prev_d1 = val;
+                            cb.zigzag(v.wrapping_sub(prev_d1));
+                            prev_d1 = v;
                         } else {
-                            cb.zigzag(val);
+                            cb.zigzag(v);
                         }
                     } else if carries(st) {
                         prev_d1 = 0;

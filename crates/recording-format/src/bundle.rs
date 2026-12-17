@@ -1,40 +1,101 @@
 use crate::bits::{Bytes, Out};
 use crate::cell::{ColumnKind, State};
 use crate::envelope::{SectionKind, open_section, section};
-use crate::epoch::{CHUNK, ChangeRun, RUN_KEY_MAJOR_D1, RUN_KEY_MAJOR_D2, RUN_KEY_MAJOR_HOUR_DELTA};
+use crate::epoch::{
+    CHUNK, ChangeRun, RUN_KEY_MAJOR_D1, RUN_KEY_MAJOR_D1_SCALED, RUN_KEY_MAJOR_D2, RUN_KEY_MAJOR_D2_SCALED, RUN_KEY_MAJOR_HOUR_DELTA, delta_gcd_of,
+};
 use crate::ids::{Hour, Ordinal};
 use crate::refused::Refused;
 
 pub(crate) const MAX_BUNDLE_COLS: usize = 64;
+pub(crate) const MAX_PACK_SLOTS: usize = 512;
 
 const VALUE: u8 = State::Value as u8;
 const COL_MODE_D1: u8 = 0;
 const COL_MODE_D2: u8 = 1;
 const COL_MODE_HOUR_DELTA: u8 = 2;
+const COL_MODE_D1_SCALED: u8 = 3;
+const COL_MODE_D2_SCALED: u8 = 4;
 
 fn carries(state: u8) -> bool {
     state <= State::Missing as u8
 }
 
-pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(Vec<u8>, ChangeRun)]) -> Vec<u8> {
+pub(crate) fn encode_pack(items: &[&[u8]]) -> Vec<u8> {
+    debug_assert!((2..=MAX_PACK_SLOTS).contains(&items.len()));
+    let mut out = Out::new();
+    out.varint(items.len() as u64);
+    for item in items {
+        out.varint(item.len() as u64);
+    }
+    for item in items {
+        out.raw(item);
+    }
+    section(SectionKind::Pack, &out.bytes)
+}
+
+pub(crate) fn extract_pack(pack_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("a section pack", detail);
+    let mut bytes = open_section(SectionKind::Pack, pack_raw)?;
+    let count = bytes.count()?;
+    if !(2..=MAX_PACK_SLOTS).contains(&count) || usize::from(slot) >= count {
+        return Err(bad("names an invalid pack slot"));
+    }
+    let slot_idx = usize::from(slot);
+    let mut skip = 0usize;
+    let mut target_len = 0usize;
+    let mut total = 0usize;
+    for i in 0..count {
+        let len = bytes.count()?;
+        if i < slot_idx {
+            skip = skip.checked_add(len).ok_or_else(|| bad("overflows pack offset"))?;
+        } else if i == slot_idx {
+            target_len = len;
+        }
+        total = total.checked_add(len).ok_or_else(|| bad("overflows pack length"))?;
+    }
+    if total != bytes.remaining() {
+        return Err(bad("payload length differs from header"));
+    }
+    let body = bytes.raw(total)?;
+    bytes.finish("a section pack")?;
+    let slice = &body[skip..skip + target_len];
+    out.clear();
+    out.extend_from_slice(slice);
+    Ok(())
+}
+
+pub(crate) fn extract_slot(section_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> Result<(), Refused> {
+    if section_raw.first().copied() == Some(SectionKind::Pack.tag()) {
+        extract_pack(section_raw, slot, out)
+    } else {
+        extract_epoch(section_raw, slot, out)
+    }
+}
+
+pub(crate) fn encode_bundle(first: Hour, keys: u32, columns: &[(Hour, Vec<u8>, ChangeRun)]) -> Vec<u8> {
     let num_cols = columns.len();
     debug_assert!((2..=MAX_BUNDLE_COLS).contains(&num_cols));
-    let span = (through - first).max(0) as u32;
 
     let mut per_col: Vec<Vec<(Ordinal, Hour, u8, i64)>> = Vec::with_capacity(num_cols);
     let mut col_mode = vec![COL_MODE_D1; num_cols];
+    let mut col_scale = vec![0u64; num_cols];
     let mut max_key = 0usize;
     let mut any_changes = false;
 
-    for (col_idx, (_, run)) in columns.iter().enumerate() {
+    for (col_idx, (_, _, run)) in columns.iter().enumerate() {
         let mut evs = run.extract_numeric_events();
         evs.sort_unstable_by_key(|&(ord, hour, _, _)| (ord, hour));
         if let Some(&(last_ord, ..)) = evs.last() {
             max_key = max_key.max(last_ord as usize);
             any_changes = true;
         }
+        let scale_opt = delta_gcd_of(evs.iter().filter_map(|&(_, _, st, val)| (st == VALUE).then_some(val)));
+        let scale_i128 = scale_opt.map(i128::from);
         let mut d1_size = 0usize;
         let mut d2_size = 0usize;
+        let mut d1_scaled_size = scale_opt.map_or(usize::MAX, Out::varint_len);
+        let mut d2_scaled_size = scale_opt.map_or(usize::MAX, Out::varint_len);
         let mut hd_size = 0usize;
         let mut hd_saved = 0usize;
         let mut hour_delta_ok = true;
@@ -42,6 +103,7 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
         while pos < evs.len() {
             let ord = evs[pos].0;
             let mut prev_d1 = 0i64;
+            let mut prev_sd1 = 0i64;
             let mut prev_val_h: Option<i64> = None;
             while pos < evs.len() && evs[pos].0 == ord {
                 let h = evs[pos].1;
@@ -54,6 +116,15 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
                     d1_size += Out::varint_len(u1);
                     d2_size += Out::varint_len(u2);
                     prev_d1 = val;
+                    if let Some(s) = scale_i128 {
+                        let sv = (i128::from(val) / s) as i64;
+                        let su1 = ((sv << 1) ^ (sv >> 63)) as u64;
+                        let sd2 = sv.wrapping_sub(prev_sd1);
+                        let su2 = ((sd2 << 1) ^ (sd2 >> 63)) as u64;
+                        d1_scaled_size = d1_scaled_size.saturating_add(Out::varint_len(su1));
+                        d2_scaled_size = d2_scaled_size.saturating_add(Out::varint_len(su2));
+                        prev_sd1 = sv;
+                    }
                     let h_i64 = i64::from(h);
                     match prev_val_h {
                         Some(ph) => {
@@ -71,23 +142,36 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
                     let len1 = Out::varint_len(u1);
                     d1_size += len1;
                     d2_size += len1;
+                    if scale_i128.is_some() {
+                        d1_scaled_size = d1_scaled_size.saturating_add(len1);
+                        d2_scaled_size = d2_scaled_size.saturating_add(len1);
+                    }
                     hd_size += len1;
                     prev_d1 = 0;
+                    prev_sd1 = 0;
                     prev_val_h = None;
                 } else {
                     prev_d1 = 0;
+                    prev_sd1 = 0;
                     prev_val_h = None;
                 }
                 pos += 1;
             }
         }
-        col_mode[col_idx] = if hour_delta_ok && hd_saved > 0 && hd_size < d1_size && hd_size < d2_size {
-            COL_MODE_HOUR_DELTA
+        let best_unscaled = d1_size.min(d2_size);
+        let best_scaled = d1_scaled_size.min(d2_scaled_size);
+        if hour_delta_ok && hd_saved > 0 && hd_size < best_unscaled && hd_size < best_scaled {
+            col_mode[col_idx] = COL_MODE_HOUR_DELTA;
+        } else if let Some(s) = scale_opt
+            && best_scaled < best_unscaled
+        {
+            col_mode[col_idx] = if d2_scaled_size < d1_scaled_size { COL_MODE_D2_SCALED } else { COL_MODE_D1_SCALED };
+            col_scale[col_idx] = s;
         } else if d2_size < d1_size {
-            COL_MODE_D2
+            col_mode[col_idx] = COL_MODE_D2;
         } else {
-            COL_MODE_D1
-        };
+            col_mode[col_idx] = COL_MODE_D1;
+        }
         per_col.push(evs);
     }
 
@@ -194,6 +278,9 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
             }
             let mut val_out = Out::new();
             let mode = col_mode[c];
+            let scale = col_scale[c];
+            let is_scaled = mode == COL_MODE_D1_SCALED || mode == COL_MODE_D2_SCALED;
+            let is_d2 = mode == COL_MODE_D2 || mode == COL_MODE_D2_SCALED;
             let mut i = 0usize;
             while i < evs.len() {
                 let ord = evs[i].0;
@@ -216,11 +303,12 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
                             prev_val_h = None;
                         }
                     } else if st == VALUE {
-                        if mode == COL_MODE_D2 {
-                            val_out.zigzag(val.wrapping_sub(prev_d1));
-                            prev_d1 = val;
+                        let v = if is_scaled { (i128::from(val) / i128::from(scale)) as i64 } else { val };
+                        if is_d2 {
+                            val_out.zigzag(v.wrapping_sub(prev_d1));
+                            prev_d1 = v;
                         } else {
-                            val_out.zigzag(val);
+                            val_out.zigzag(v);
                         }
                     } else if carries(st) {
                         prev_d1 = 0;
@@ -245,22 +333,30 @@ pub(crate) fn encode_bundle(first: Hour, through: Hour, keys: u32, columns: &[(V
         chunk_bufs.push((union_events.len() as u32, cb));
     }
 
+    let max_through = columns.iter().map(|&(t, _, _)| t).max().unwrap_or(first);
+    let max_span = (max_through - first).max(0) as u32;
     let mut out = Out::new();
     out.zigzag(i64::from(first));
-    out.varint(u64::from(span));
+    out.varint(u64::from(max_span));
     out.varint(u64::from(keys));
     out.varint(num_cols as u64);
-    for (col_idx, (snap, run)) in columns.iter().enumerate() {
+    for (col_idx, (col_through, snap, run)) in columns.iter().enumerate() {
+        let col_span = (*col_through - first).max(0) as u32;
+        out.varint(u64::from(col_span));
         out.varint(run.len() as u64);
         out.varint(snap.len() as u64);
-        out.u8(col_mode[col_idx]);
+        let mode = col_mode[col_idx];
+        out.u8(mode);
+        if mode == COL_MODE_D1_SCALED || mode == COL_MODE_D2_SCALED {
+            out.varint(col_scale[col_idx]);
+        }
     }
     out.varint(num_chunks as u64);
     for &(ev_count, ref cb) in &chunk_bufs {
         out.varint(u64::from(ev_count));
         out.varint(cb.len() as u64);
     }
-    for (snap, _) in columns {
+    for (_, snap, _) in columns {
         out.raw(snap);
     }
     for (_, cb) in chunk_bufs {
@@ -273,25 +369,42 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
     let bad = |detail: &'static str| Refused::damaged("a table bundle", detail);
     let mut bytes = open_section(SectionKind::Bundle, bundle_raw)?;
     let first = bytes.hour()?;
-    let span = bytes.varint_u32()?;
-    let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| bad("ends out of range"))?;
+    let max_span = bytes.varint_u32()?;
+    let max_through = Hour::try_from(i64::from(first) + i64::from(max_span)).map_err(|_| bad("ends out of range"))?;
     let keys = bytes.varint_u32()?;
     let num_cols = bytes.count()?;
     if !(2..=MAX_BUNDLE_COLS).contains(&num_cols) || usize::from(slot) >= num_cols {
         return Err(bad("names an invalid column slot"));
     }
 
+    let mut col_spans = Vec::with_capacity(num_cols);
     let mut col_changes = Vec::with_capacity(num_cols);
     let mut snap_lens = Vec::with_capacity(num_cols);
     let mut col_modes = Vec::with_capacity(num_cols);
+    let mut col_scales = Vec::with_capacity(num_cols);
     for _ in 0..num_cols {
+        let col_span = bytes.varint_u32()?;
+        if col_span > max_span {
+            return Err(bad("column span exceeds bundle span"));
+        }
+        col_spans.push(col_span);
         col_changes.push(bytes.count()?);
         snap_lens.push(bytes.count()?);
         let mode = bytes.u8()?;
-        if mode > COL_MODE_HOUR_DELTA {
+        if mode > COL_MODE_D2_SCALED {
             return Err(bad("names an unknown column value mode"));
         }
+        let scale = if mode == COL_MODE_D1_SCALED || mode == COL_MODE_D2_SCALED {
+            let s = bytes.varint()?;
+            if s <= 1 {
+                return Err(bad("holds an invalid column value scale"));
+            }
+            s
+        } else {
+            0
+        };
         col_modes.push(mode);
+        col_scales.push(scale);
     }
 
     let num_chunks = bytes.count()?;
@@ -311,8 +424,11 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
         }
     }
 
+    let span = col_spans[slot_idx];
+    let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| bad("ends out of range"))?;
     let target_changes = col_changes[slot_idx];
     let target_mode = col_modes[slot_idx];
+    let target_scale = col_scales[slot_idx];
     let target_bit = 1u64 << slot_idx;
 
     let mut epoch_out = Out::new();
@@ -329,8 +445,13 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
         epoch_out.u8(match target_mode {
             COL_MODE_D1 => RUN_KEY_MAJOR_D1,
             COL_MODE_D2 => RUN_KEY_MAJOR_D2,
-            _ => RUN_KEY_MAJOR_HOUR_DELTA,
+            COL_MODE_HOUR_DELTA => RUN_KEY_MAJOR_HOUR_DELTA,
+            COL_MODE_D1_SCALED => RUN_KEY_MAJOR_D1_SCALED,
+            _ => RUN_KEY_MAJOR_D2_SCALED,
         });
+        if target_mode == COL_MODE_D1_SCALED || target_mode == COL_MODE_D2_SCALED {
+            epoch_out.varint(target_scale);
+        }
         epoch_out.varint(num_chunks as u64);
     }
 
@@ -400,7 +521,7 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
                 let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
                 let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
                 let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
-                if h <= first || h > through || h_i64 <= prev_h {
+                if h <= first || h > max_through || h_i64 <= prev_h {
                     return Err(bad("holds an event outside its epoch or out of order"));
                 }
                 prev_h = h_i64;
@@ -459,7 +580,11 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
             let h_start = slot_hours.len();
             for j in 0..kcnt {
                 if (shared_masks[u_at + j] & target_bit) != 0 {
-                    slot_hours.push(shared_hours[u_at + j]);
+                    let h = shared_hours[u_at + j];
+                    if h > through {
+                        return Err(bad("holds an event past its column span"));
+                    }
+                    slot_hours.push(h);
                 }
             }
             u_at += kcnt;
