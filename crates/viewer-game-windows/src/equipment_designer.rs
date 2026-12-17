@@ -2625,7 +2625,12 @@ fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> Str
 pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
     localisation
         .get(key)
-        .map(|raw| expand_loc_refs(localisation, raw, 4))
+        .map(|raw| {
+            if raw.contains('$') && localisation.reaches_withheld(key) {
+                return content_reader_localisation::localisation::WITHHELD_TEXT.to_owned();
+            }
+            expand_loc_refs(localisation, raw, 4)
+        })
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| key.to_owned())
 }

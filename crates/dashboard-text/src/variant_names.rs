@@ -557,8 +557,9 @@ impl Texts for Catalogue {
 }
 
 pub fn withheld_inside(localisation: &content_reader_localisation::localisation::Localisation, key: &str) -> Option<String> {
-    use content_reader_localisation::localisation::{Cause, Unlocalised, WITHHELD_TEXT};
-    matches!(localisation.localise(key.as_bytes()), Err(Unlocalised { cause: Cause::Withheld(_), .. })).then(|| WITHHELD_TEXT.to_owned())
+    localisation
+        .reaches_withheld(key)
+        .then(|| content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())
 }
 
 fn stored(texts: Option<&dyn Texts>, text: &str, what: &str) -> Result<String, String> {

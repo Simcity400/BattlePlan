@@ -524,7 +524,7 @@ fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
         expand_loc_refs(&loc, "$UNKNOWN_TOKEN$ + $ARMOR_ENGINE_LABEL$", 4),
         "$UNKNOWN_TOKEN$ + \u{11}YEngine\u{11}!"
     );
-    let tagged = [("GER_tank_chassis", "$ARMOR_PLATE_LABEL$ Panzer"), ("tank_chassis", "Chassis")]
+    let tagged = [("GER_tank_chassis", "$ARMOR_PLATE_LABEL$ Panzer"), ("tank_chassis", "Chassis"), ("tank_turret", "$ARMOR_PLATE_LABEL$ Turret")]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect::<Localisation>()
@@ -533,6 +533,11 @@ fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
         loc_for_tag(&tagged, "ger", "tank_chassis"),
         content_reader_localisation::localisation::WITHHELD_TEXT,
         "a country name built on a withheld text is withheld, never shown with its raw reference"
+    );
+    assert_eq!(
+        loc_for_tag(&tagged, "ger", "tank_turret"),
+        content_reader_localisation::localisation::WITHHELD_TEXT,
+        "a generic name built on a withheld text is withheld whole, never partly filled in"
     );
 }
 

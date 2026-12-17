@@ -312,17 +312,23 @@ fn history_reads_only_its_organisation_and_names_a_missing_design() {
 
 #[test]
 fn text_the_shared_resolver_cannot_expand_shows_its_key_and_says_why() {
-    let localisation: Localisation = [(
-        "SYNTHETIC_SCOPED".to_owned(),
-        "Owner [From.GetTag]".to_owned(),
-    )]
+    let localisation: Localisation = [
+        ("SYNTHETIC_SCOPED".to_owned(), "Owner [From.GetTag]".to_owned()),
+        ("SYNTHETIC_NESTED".to_owned(), "$SYNTHETIC_DROPPED$ Works".to_owned()),
+    ]
     .into_iter()
     .collect();
+    let localisation = localisation.withholding("SYNTHETIC_DROPPED", "the text is not recorded: Utility replaced localisation/english/mio_l_english.yml");
     let frame = empty_frame();
     let scripted = unread_scripted_text();
     let failures = RefCell::new(Vec::new());
     let data = unread_organisation("synthetic_works_organisation");
     let loc = Loc::new(&localisation, &frame, &scripted, &data, &failures);
+    assert_eq!(
+        loc.get("SYNTHETIC_NESTED"),
+        content_reader_localisation::localisation::WITHHELD_TEXT,
+        "a name built on a withheld text is withheld, never shown with its raw reference"
+    );
     assert_eq!(loc.get("SYNTHETIC_SCOPED"), "SYNTHETIC_SCOPED");
     assert_eq!(loc.get("SYNTHETIC_ABSENT"), "SYNTHETIC_ABSENT");
     let failures = failures.borrow();

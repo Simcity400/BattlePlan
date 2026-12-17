@@ -193,6 +193,10 @@ impl Localisation {
         self.entries.get(key).is_some() || (!key.is_empty() && self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)).is_ok())
     }
 
+    pub fn reaches_withheld(&self, key: &str) -> bool {
+        matches!(self.localise(key.as_bytes()), Err(Unlocalised { cause: Cause::Withheld(_), .. }))
+    }
+
     pub fn withheld(&self, key: &str) -> Option<&str> {
         if key.is_empty() {
             return None;

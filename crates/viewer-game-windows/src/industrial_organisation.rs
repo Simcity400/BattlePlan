@@ -759,6 +759,9 @@ impl<'a> Loc<'a> {
             .localisation
             .get(key)
             .ok_or_else(|| "the recorded mod stack has no localisation for it".to_owned())?;
+        if raw.contains('$') && self.localisation.reaches_withheld(key) {
+            return Ok(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+        }
         self.expand(raw)
     }
 
