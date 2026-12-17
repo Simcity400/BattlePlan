@@ -64,14 +64,24 @@ fn read_key_chunk_from_disk(disk: &dyn ReadAt, blocks: &[KeyBlockEntry], base: O
 
 #[derive(Clone, Debug)]
 pub(super) struct DiskEpoch {
-    pub(super) parts: Box<[Extent]>,
+    pub(super) parts: Box<[(Extent, Option<u16>)]>,
     pub(super) through: Hour,
 }
 
 impl DiskEpoch {
     pub(super) fn from_entry(entry: &EpochEntry, through: Hour) -> Self {
-        let parts: Box<[Extent]> = entry.parts.iter().map(|p| p.extent).collect();
+        let parts: Box<[(Extent, Option<u16>)]> = entry.parts.iter().map(|p| (p.extent, p.slot)).collect();
         Self { parts, through }
+    }
+}
+
+fn read_disk_part(disk: &dyn ReadAt, extent: Extent, slot: Option<u16>, buf: &mut Vec<u8>) -> io::Result<()> {
+    match slot {
+        None => extent.read_into(disk, u64::MAX, buf).map_err(io::Error::from),
+        Some(slot) => {
+            let bundle = extent.read_from(disk, u64::MAX).map_err(io::Error::from)?;
+            crate::bundle::extract_epoch(&bundle, slot, buf).map_err(io::Error::from)
+        }
     }
 }
 
@@ -196,7 +206,8 @@ fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wante
         de.through,
         chunks,
         |idx, buf| {
-            de.parts[idx].read_into(disk, u64::MAX, buf).expect("epoch part reads from disk");
+            let (extent, slot) = de.parts[idx];
+            read_disk_part(disk, extent, slot, buf).expect("epoch part reads from disk");
             Ok(())
         },
         &mut sink,
@@ -231,7 +242,14 @@ fn close_before_last_hour<S: Sink>(entry: &mut EpochEntry, sink: &mut S, codec: 
     entry.closed = true;
     let tail = entry.parts.len() - 1;
     let Some(part) = entry.parts.last_mut().filter(|part| part.through == last) else { return Ok(()) };
-    let raw = part.extent.read_from(&SinkRead(sink), sink.len())?;
+    let mut raw = Vec::new();
+    match part.slot {
+        None => part.extent.read_into(&SinkRead(sink), sink.len(), &mut raw)?,
+        Some(slot) => {
+            let bundle = part.extent.read_from(&SinkRead(sink), sink.len())?;
+            crate::bundle::extract_epoch(&bundle, slot, &mut raw)?;
+        }
+    }
     let mut stored = stored_run(&raw)?;
     stored.run.discard_last_hour(last, stored.kind)?;
     entry.changes -= part.changes;
@@ -244,6 +262,7 @@ fn close_before_last_hour<S: Sink>(entry: &mut EpochEntry, sink: &mut S, codec: 
         encode_part(stored.kind, part.after, entry.last, &stored.run)
     };
     part.extent = put(sink, codec, encoded)?;
+    part.slot = None;
     part.through = entry.last;
     part.changes = stored.run.len() as u32;
     entry.changes += part.changes;
@@ -2588,11 +2607,13 @@ impl ColumnWriter {
         let cached_raws: Option<Vec<Vec<u8>>> = if has_disk_chunks {
             let disk = self.disk.as_ref().expect("disk reader for OnDisk snapshot");
             let de = self.disk_epoch.as_ref().expect("disk epoch for OnDisk snapshot");
-            let total_raw: u64 = de.parts.iter().map(|p| u64::from(p.raw)).sum();
+            let total_raw: u64 = de.parts.iter().map(|(p, _)| u64::from(p.raw)).sum();
             if total_raw <= (32 << 20) {
                 let mut raws = Vec::with_capacity(de.parts.len());
-                for part in &de.parts {
-                    raws.push(part.read_from(&*disk.0, u64::MAX).expect("epoch part reads from disk"));
+                for &(part, slot) in &de.parts {
+                    let mut buf = Vec::new();
+                    read_disk_part(&*disk.0, part, slot, &mut buf).expect("epoch part reads from disk");
+                    raws.push(buf);
                 }
                 Some(raws)
             } else {
@@ -2807,14 +2828,7 @@ impl ColumnWriter {
             ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
             ColumnKind::Bytes => self.held,
         };
-        let floor = self.rule.floor.max(1);
-        let floor_hour = open.first.saturating_add(floor - 1).max(open.first.saturating_add(1));
-        if open.applied >= u64::from(self.rule.r) * CloseRule::held_for(held).max(1) {
-            floor_hour
-        } else {
-            let ceiling = self.rule.ceiling.min(crate::ids::HOURS_A_YEAR).max(floor);
-            open.first.saturating_add(ceiling - 1).max(floor_hour)
-        }
+        self.rule.next_close_hour(open.first, open.applied, CloseRule::held_for(held))
     }
 
     fn open_at(&mut self, hour: Hour, keys: usize) {
@@ -4266,13 +4280,13 @@ impl RunWriter {
         let extent = placed.unwrap_or(Extent::EMPTY);
         match pending {
             Pending::Epoch { table, column, piece: Piece::Head { first, through, keys, changes, closed, .. } } => {
-                let part = EpochPart { after: first, through, changes, extent };
+                let part = EpochPart { after: first, through, changes, extent, slot: None };
                 let entry = EpochEntry { first, last: through, closed, keys, changes, parts: EpochParts::from_one(part) };
                 self.track_delta(table, |delta| delta.epochs.push((column, entry.clone())));
                 self.dir.tables[table as usize].columns[column as usize].recent.push(entry);
             }
             Pending::Epoch { table, column, piece: Piece::Part { first, after, through, changes, closed, .. } } => {
-                let part = placed.map(|extent| EpochPart { after, through, changes, extent });
+                let part = placed.map(|extent| EpochPart { after, through, changes, extent, slot: None });
                 let held = &mut self.dir.tables[table as usize].columns[column as usize].recent;
                 if let Some(entry) = held.iter_mut().rev().find(|entry| entry.first == first) {
                     entry.continue_with(part, through, closed);
@@ -6117,6 +6131,7 @@ impl<S: Sink> FileWriter<S> {
         for block in &table.key_blocks {
             out.key_blocks.push(KeyBlockEntry { first: block.first, count: block.count, extent: self.copy_extent_buf(src, &block.extent, buf)? });
         }
+        let mut copied_extents: HashMap<Extent, Extent> = HashMap::new();
         for (col_idx, col) in table.columns.iter().enumerate() {
             let years = vec![None; col.years.len()];
             for (year_idx, year) in col.years.iter().enumerate() {
@@ -6124,7 +6139,14 @@ impl<S: Sink> FileWriter<S> {
                     let mut page = src.year_page(extent).map_err(io::Error::from)?;
                     for entry in &mut page.epochs {
                         for part in &mut entry.parts {
-                            part.extent = self.copy_extent_buf(src, &part.extent, buf)?;
+                            part.extent = match copied_extents.get(&part.extent) {
+                                Some(&copied) => copied,
+                                None => {
+                                    let copied = self.copy_extent_buf(src, &part.extent, buf)?;
+                                    copied_extents.insert(part.extent, copied);
+                                    copied
+                                }
+                            };
                         }
                     }
                     pending_pages.push((table_idx, col_idx, year_idx, page.encode()));
@@ -6134,7 +6156,14 @@ impl<S: Sink> FileWriter<S> {
             for entry in &col.recent {
                 let mut copied = entry.clone();
                 for part in &mut copied.parts {
-                    part.extent = self.copy_extent_buf(src, &part.extent, buf)?;
+                    part.extent = match copied_extents.get(&part.extent) {
+                        Some(&existing) => existing,
+                        None => {
+                            let new_ext = self.copy_extent_buf(src, &part.extent, buf)?;
+                            copied_extents.insert(part.extent, new_ext);
+                            new_ext
+                        }
+                    };
                 }
                 recent.push(copied);
             }
@@ -6355,15 +6384,23 @@ impl<S: Sink> FileWriter<S> {
                 }
                 buf.resize((win_end - win_start) as usize, 0);
                 reader.read_at(win_start, &mut buf)?;
+                let mut last_src: Option<(Extent, Extent)> = None;
                 for (ext, target) in &jobs[i..j] {
-                    let rel = (ext.offset - win_start) as usize;
-                    let slice = &buf[rel..rel + ext.stored as usize];
-                    if check(slice) != ext.check {
-                        return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} differs from its check", ext.offset))));
-                    }
-                    let offset = self.sink.len();
-                    self.sink.append(slice)?;
-                    let copied = Extent { offset, stored: ext.stored, raw: ext.raw, codec: ext.codec, check: ext.check };
+                    let copied = match last_src {
+                        Some((prev_ext, prev_copied)) if prev_ext == *ext => prev_copied,
+                        _ => {
+                            let rel = (ext.offset - win_start) as usize;
+                            let slice = &buf[rel..rel + ext.stored as usize];
+                            if check(slice) != ext.check {
+                                return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} differs from its check", ext.offset))));
+                            }
+                            let offset = self.sink.len();
+                            self.sink.append(slice)?;
+                            let c = Extent { offset, stored: ext.stored, raw: ext.raw, codec: ext.codec, check: ext.check };
+                            last_src = Some((*ext, c));
+                            c
+                        }
+                    };
                     match *target {
                         CopyTarget::Lexicon(idx) => lexicon[idx] = copied,
                         CopyTarget::KeyBlock(tidx, idx) => tables[tidx].key_blocks[idx].extent = copied,

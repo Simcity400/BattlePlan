@@ -2334,6 +2334,7 @@ mod tests {
         assert!(decode_memo(&written, (build.0 + 1, build.1), "english").is_none());
         assert!(decode_memo(&written[..written.len() - 1], build, "english").is_none());
 
+        content_reader_layers::disk_cache::flush_async();
         write("key:0 \"changed\"");
         assert!(read(&layers, "english").is_err());
         assert_eq!(

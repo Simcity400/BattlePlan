@@ -601,7 +601,7 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                         closed: true,
                         keys: epoch.snapshot.len() as u32,
                         changes: epoch.changes.len() as u32,
-                        parts: crate::source::EpochParts::from_one(EpochPart { after: epoch.first, through: epoch.last, changes: epoch.changes.len() as u32, extent }),
+                        parts: crate::source::EpochParts::from_one(EpochPart { after: epoch.first, through: epoch.last, changes: epoch.changes.len() as u32, extent, slot: None }),
                     });
                 }
                 epochs.insert((run.info.id, column), cut);

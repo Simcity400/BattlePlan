@@ -51,9 +51,24 @@ impl CloseRule {
         held.max(Self::LEAST_LIVE * Self::NUMBER_BYTES)
     }
 
+    pub fn threshold(&self, live: u64) -> u64 {
+        u64::from(self.r).saturating_mul(live.max(1))
+    }
+
+    pub fn next_close_hour(&self, first: Hour, changes: u64, live: u64) -> Hour {
+        let floor = self.floor.max(1);
+        let floor_hour = first.saturating_add(floor - 1).max(first.saturating_add(1));
+        if changes >= self.threshold(live) {
+            floor_hour
+        } else {
+            let ceiling = self.ceiling.max(floor);
+            first.saturating_add(ceiling - 1).max(floor_hour)
+        }
+    }
+
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
         let span = hour - first + 1;
-        span >= self.floor.max(1) && (span >= self.ceiling.min(HOURS_A_YEAR) || changes >= u64::from(self.r) * live.max(1))
+        span >= self.floor.max(1) && (span >= self.ceiling || changes >= self.threshold(live))
     }
 }
 
@@ -69,8 +84,8 @@ impl CloseRules {
 
     pub const LIVE: CloseRules = CloseRules {
         hourly: CloseRule { r: 32, floor: 720, ceiling: HOURS_A_YEAR },
-        daily: CloseRule { r: 32, floor: 720, ceiling: HOURS_A_YEAR },
-        rare: CloseRule { r: 32, floor: 720, ceiling: HOURS_A_YEAR },
+        daily: CloseRule { r: 48, floor: 1440, ceiling: HOURS_A_YEAR * 4 },
+        rare: CloseRule { r: 64, floor: 2160, ceiling: HOURS_A_YEAR * 20 },
     };
 
     pub fn of(&self, class: Class) -> CloseRule {
