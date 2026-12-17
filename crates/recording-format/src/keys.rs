@@ -43,15 +43,25 @@ pub(crate) fn write_keys_split(keys: &[Key], out: &mut Out) {
     }
 }
 
-pub(crate) fn read_keys_split(bytes: &mut crate::bits::Bytes<'_>, count: usize, keys: &mut Vec<Key>, what: &'static str) -> Result<(), Refused> {
+pub(crate) fn read_keys_split(
+    bytes: &mut crate::bits::Bytes<'_>,
+    count: usize,
+    unique: bool,
+    keys: &mut Vec<Key>,
+    what: &'static str,
+) -> Result<(), Refused> {
     let mask = bytes.u8()?;
     if (mask & !0x0F) != 0 {
         return Err(Refused::damaged(what, "holds an unknown key lane mask"));
     }
-    if mask == 0 && count > (1 << 24) {
-        return Err(Refused::damaged(what, "counts more keys than a block may hold"));
-    }
-    if mask != 0 && count > bytes.remaining().saturating_mul(8) {
+    if mask == 0 {
+        if unique && count > 1 {
+            return Err(Refused::damaged(what, "holds duplicate zero keys"));
+        }
+        if count > (1 << 24) {
+            return Err(Refused::damaged(what, "counts more keys than a block may hold"));
+        }
+    } else if count > bytes.remaining().saturating_mul(8) {
         return Err(Refused::damaged(what, "counts more keys than its bytes can hold"));
     }
     let start = keys.len();
@@ -66,7 +76,8 @@ pub(crate) fn read_keys_split(bytes: &mut crate::bits::Bytes<'_>, count: usize, 
         bytes.unpack_zigzag_varint(count, &mut deltas)?;
         let mut prev = 0u32;
         for (dst, &delta) in keys[start..].iter_mut().zip(&deltas) {
-            let word = prev.wrapping_add(delta as i32 as u32);
+            let step = i32::try_from(delta).map_err(|_| Refused::damaged(what, "holds a key lane delta out of range"))?;
+            let word = prev.wrapping_add(step as u32);
             prev = word;
             *dst |= u128::from(word) << shift;
         }
@@ -93,7 +104,7 @@ fn decode_keys_into(raw: &[u8], keys: &mut Vec<Key>) -> Result<Ordinal, Refused>
     let first = bytes.varint_u32()?;
     let count = bytes.count()?;
     keys.reserve(count.min(bytes.remaining()));
-    read_keys_split(&mut bytes, count, keys, "a key block")?;
+    read_keys_split(&mut bytes, count, true, keys, "a key block")?;
     bytes.finish("a key block")?;
     Ok(first)
 }

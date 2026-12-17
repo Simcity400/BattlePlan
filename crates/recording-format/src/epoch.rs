@@ -1095,6 +1095,9 @@ impl Run {
                     let c_marked = cb.u8()? != 0;
                     any_marked |= c_marked;
                     let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
+                    if c_count > cb.remaining() {
+                        return Err(bad("counts more chunk changes than its bytes can hold"));
+                    }
                     let mut states_out = Vec::with_capacity(c_count);
                     let mut reasons_out = Vec::new();
                     let mut value_events = 0usize;
@@ -1595,10 +1598,16 @@ fn apply_sparse_patch(prev: &[u8], raw_patch: &[u8], out: &mut Vec<u8>) -> Resul
             for _ in 0..ops {
                 let code = patch.varint()?;
                 let len = usize::try_from(code >> 1).map_err(|_| bad("op length overflow"))?;
+                if out.len().checked_add(len).is_none_or(|n| n > MAX_VDICT_BYTES) {
+                    return Err(bad("patch output exceeds size limit"));
+                }
                 if (code & 1) == 0 {
                     out.extend_from_slice(patch.raw(len)?);
                 } else {
                     let delta = patch.zigzag()?;
+                    if delta < 0 {
+                        return Err(bad("rewinds prior copy cursor"));
+                    }
                     let src_i64 = prev_pos.checked_add(delta).ok_or_else(|| bad("copy offset overflow"))?;
                     let src = usize::try_from(src_i64).map_err(|_| bad("copy offset negative"))?;
                     let end = src.checked_add(len).ok_or_else(|| bad("copy range overflow"))?;

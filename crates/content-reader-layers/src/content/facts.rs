@@ -77,8 +77,6 @@ pub(super) fn unused_by_playback(path: &[u8]) -> bool {
         || below(&lower, b"common/scripted_guis")
         || below(&lower, b"common/bookmarks")
         || below(&lower, b"common/units/names")
-        || below(&lower, b"map/supplyareas")
-        || lower == b"map/supply_nodes.txt"
     {
         return true;
     }
@@ -2793,11 +2791,11 @@ mod tests {
         assert!(unused_by_playback(b"common/scripted_guis/mod_gui.txt"));
         assert!(unused_by_playback(b"common/bookmarks/the_gathering_storm.txt"));
         assert!(unused_by_playback(b"common/units/names/00_GER_names.txt"));
-        assert!(unused_by_playback(b"map/supplyareas/1-SupplyArea.txt"));
-        assert!(unused_by_playback(b"map/supply_nodes.txt"));
         assert!(unused_by_playback(b"interface/sound.sfx"));
         assert!(unused_by_playback(b"localisation/readme.txt"));
 
+        assert!(!unused_by_playback(b"map/supplyareas/1-SupplyArea.txt"));
+        assert!(!unused_by_playback(b"map/supply_nodes.txt"));
         assert!(!unused_by_playback(b"history/states/1-Corsica.txt"));
         assert!(!unused_by_playback(b"history/countries/GER - Germany.txt"));
         assert!(!unused_by_playback(b"common/units/names_divisions/GER_names_divisions.txt"));

@@ -1927,4 +1927,14 @@ fn format_3_multi_year_rare_epoch_and_split_keys_and_logs_roundtrip() {
     let rows = crate::scan::log_at(&file, &dir, lg, last_hour).expect("log");
     assert_eq!(rows.len(), wide_keys.len() * check_hours.len());
     assert_eq!(rows[4].key, u128::MAX);
+    assert_eq!(
+        CloseRules::LIVE.rare.next_close_hour(0, 0, CloseRule::held_for(8)),
+        crate::ids::HOURS_A_YEAR * 20 - 1,
+        "multi-year close deadline must not clamp to one year"
+    );
+    assert_eq!(
+        CloseRules::LIVE.daily.next_close_hour(0, 0, CloseRule::held_for(8)),
+        crate::ids::HOURS_A_YEAR * 4 - 1,
+        "daily multi-year close deadline must not clamp to one year"
+    );
 }

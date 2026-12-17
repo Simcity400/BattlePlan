@@ -120,7 +120,7 @@ impl LogRows {
         let count = bytes.count()?;
         let born = read_hours(&mut bytes, count, "a log block")?;
         let mut keys = Vec::with_capacity(count.min(bytes.remaining()));
-        read_keys_split(&mut bytes, count, &mut keys, "a log block")?;
+        read_keys_split(&mut bytes, count, false, &mut keys, "a log block")?;
         let fields = bytes.count()?;
         let mut rows = LogRows { first_row, born, keys, kinds: Vec::new(), fields: Vec::new(), heap: Vec::new(), spans: Vec::new() };
         for _ in 0..fields {

@@ -2828,14 +2828,7 @@ impl ColumnWriter {
             ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
             ColumnKind::Bytes => self.held,
         };
-        let floor = self.rule.floor.max(1);
-        let floor_hour = open.first.saturating_add(floor - 1).max(open.first.saturating_add(1));
-        if open.applied >= u64::from(self.rule.r) * CloseRule::held_for(held).max(1) {
-            floor_hour
-        } else {
-            let ceiling = self.rule.ceiling.min(crate::ids::HOURS_A_YEAR).max(floor);
-            open.first.saturating_add(ceiling - 1).max(floor_hour)
-        }
+        self.rule.next_close_hour(open.first, open.applied, CloseRule::held_for(held))
     }
 
     fn open_at(&mut self, hour: Hour, keys: usize) {
@@ -6138,7 +6131,7 @@ impl<S: Sink> FileWriter<S> {
         for block in &table.key_blocks {
             out.key_blocks.push(KeyBlockEntry { first: block.first, count: block.count, extent: self.copy_extent_buf(src, &block.extent, buf)? });
         }
-        let mut copied_extents: HashMap<u64, Extent> = HashMap::new();
+        let mut copied_extents: HashMap<Extent, Extent> = HashMap::new();
         for (col_idx, col) in table.columns.iter().enumerate() {
             let years = vec![None; col.years.len()];
             for (year_idx, year) in col.years.iter().enumerate() {
@@ -6146,11 +6139,11 @@ impl<S: Sink> FileWriter<S> {
                     let mut page = src.year_page(extent).map_err(io::Error::from)?;
                     for entry in &mut page.epochs {
                         for part in &mut entry.parts {
-                            part.extent = match copied_extents.get(&part.extent.offset) {
+                            part.extent = match copied_extents.get(&part.extent) {
                                 Some(&copied) => copied,
                                 None => {
                                     let copied = self.copy_extent_buf(src, &part.extent, buf)?;
-                                    copied_extents.insert(part.extent.offset, copied);
+                                    copied_extents.insert(part.extent, copied);
                                     copied
                                 }
                             };
@@ -6163,11 +6156,11 @@ impl<S: Sink> FileWriter<S> {
             for entry in &col.recent {
                 let mut copied = entry.clone();
                 for part in &mut copied.parts {
-                    part.extent = match copied_extents.get(&part.extent.offset) {
+                    part.extent = match copied_extents.get(&part.extent) {
                         Some(&existing) => existing,
                         None => {
                             let new_ext = self.copy_extent_buf(src, &part.extent, buf)?;
-                            copied_extents.insert(part.extent.offset, new_ext);
+                            copied_extents.insert(part.extent, new_ext);
                             new_ext
                         }
                     };

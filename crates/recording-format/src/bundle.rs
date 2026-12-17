@@ -277,21 +277,12 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
     epoch_out.varint(slot_snap.len() as u64);
     epoch_out.raw(slot_snap);
 
-    if target_changes == 0 {
-        for &(_, c_len) in &chunk_meta {
-            bytes.raw(c_len)?;
-        }
-        bytes.finish("a table bundle")?;
-        ChangeRun::new(first).encode(ColumnKind::Number, through, &mut epoch_out);
-        out.clear();
-        out.extend_from_slice(&epoch_out.bytes);
-        return Ok(());
+    if target_changes > 0 {
+        epoch_out.u8(if target_d2 { RUN_KEY_MAJOR_D2 } else { RUN_KEY_MAJOR_D1 });
+        epoch_out.varint(num_chunks as u64);
     }
 
-    epoch_out.u8(if target_d2 { RUN_KEY_MAJOR_D2 } else { RUN_KEY_MAJOR_D1 });
-    epoch_out.varint(num_chunks as u64);
-
-    let mut slot_chunks: Vec<(usize, Out)> = Vec::with_capacity(num_chunks);
+    let mut slot_chunks: Vec<(usize, Out)> = Vec::with_capacity(if target_changes > 0 { num_chunks } else { 0 });
     let mut key_counts: Vec<(Ordinal, usize)> = Vec::new();
     let mut shared_hours: Vec<Hour> = Vec::new();
     let mut shared_masks: Vec<u64> = Vec::new();
@@ -305,7 +296,9 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
             if !slice.is_empty() {
                 return Err(bad("has bytes in an empty chunk"));
             }
-            slot_chunks.push((0, Out::new()));
+            if target_changes > 0 {
+                slot_chunks.push((0, Out::new()));
+            }
             continue;
         }
         let mut cb = Bytes::new(slice);
@@ -314,6 +307,9 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
             .checked_mul(CHUNK)
             .and_then(|v| Ordinal::try_from(v).ok())
             .ok_or_else(|| bad("names a chunk out of range"))?;
+        if ev_count > cb.remaining() {
+            return Err(bad("counts more chunk events than its bytes can hold"));
+        }
         key_counts.clear();
         key_counts.reserve(active_keys.min(ev_count).min(cb.remaining()));
         let mut ord = base_ord;
@@ -375,8 +371,13 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
         }
 
         if (present_mask & target_bit) == 0 {
-            slot_chunks.push((0, Out::new()));
+            if target_changes > 0 {
+                slot_chunks.push((0, Out::new()));
+            }
             continue;
+        }
+        if target_changes == 0 {
+            return Err(bad("extracted a different change count than declared"));
         }
 
         let mut plane_lens: Vec<(usize, usize, usize)> = Vec::new();
@@ -448,12 +449,16 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
         return Err(bad("extracted a different change count than declared"));
     }
 
-    for &(c_count, ref scb) in &slot_chunks {
-        epoch_out.varint(c_count as u64);
-        epoch_out.varint(scb.len() as u64);
-    }
-    for (_, scb) in slot_chunks {
-        epoch_out.raw(&scb.bytes);
+    if target_changes == 0 {
+        ChangeRun::new(first).encode(ColumnKind::Number, through, &mut epoch_out);
+    } else {
+        for &(c_count, ref scb) in &slot_chunks {
+            epoch_out.varint(c_count as u64);
+            epoch_out.varint(scb.len() as u64);
+        }
+        for (_, scb) in slot_chunks {
+            epoch_out.raw(&scb.bytes);
+        }
     }
 
     out.clear();

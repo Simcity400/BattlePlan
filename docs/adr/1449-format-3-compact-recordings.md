@@ -38,7 +38,7 @@ Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) 
 - `KeyBlock` and `LogRows` encode 128-bit keys as a 4-bit active-lane mask plus four independent 32-bit delta zigzag-varint streams (`write_keys_split`).
 - `LogRows` and `Amendments` adaptively choose fixed-width `pack_signed`, zigzag-varint, or row-delta zigzag-varint per numeric field.
 - `layout_settled` recompresses standalone single-part Zstd `Role::Final` epochs (>= 4 KiB) in parallel at `ZSTD_FINAL_LEVEL`, keeping the smaller of recompressed or original bytes.
-- `H4FP` (`content-reader-layers`) omits directories verified unread across playback (`history/units`, `history/general`, `common/ai_*`, `common/scripted_guis`, `common/bookmarks`, `common/units/names`, `map/supplyareas`, `map/supply_nodes.txt`, `interface/**/*.sfx`, non-`.yml` under `localisation/`) and sorts the packed file stream by `(extension, lowercase_path)` within the existing `H4FP` v1 container.
+- `H4FP` (`content-reader-layers`) omits directories verified unread across playback (`history/units`, `history/general`, `common/ai_*`, `common/scripted_guis`, `common/bookmarks`, `common/units/names`, `interface/**/*.sfx`, non-`.yml` under `localisation/`) and sorts the packed file stream by `(extension, lowercase_path)` within the existing `H4FP` v1 container.
 
 ## Links
 

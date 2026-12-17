@@ -610,7 +610,7 @@ struct Laying<'f, 'h> {
     settled: bool,
     image: Image,
     works: Vec<(usize, Work)>,
-    copied: HashMap<(u64, u8), Extent>,
+    copied: HashMap<(Extent, u8), Extent>,
     queued_raw_bytes: u64,
 }
 
@@ -624,7 +624,7 @@ impl Laying<'_, '_> {
     fn work(&mut self, role: Role, work: Work) -> Extent {
         match work {
             Work::Copy(extent) => {
-                let key = (extent.offset, role as u8);
+                let key = (extent, role as u8);
                 if let Some(&existing) = self.copied.get(&key) {
                     return existing;
                 }
@@ -633,7 +633,7 @@ impl Laying<'_, '_> {
                 return placed;
             }
             Work::Recompress(extent) => {
-                let key = (extent.offset, role as u8 | 0x80);
+                let key = (extent, role as u8 | 0x80);
                 if let Some(&existing) = self.copied.get(&key) {
                     return existing;
                 }

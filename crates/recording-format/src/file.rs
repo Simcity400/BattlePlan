@@ -1,5 +1,5 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cell::{Cell, ColumnKind};
@@ -21,27 +21,33 @@ pub type FactLoader = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
 const BUNDLE_CACHE_ENTRIES: usize = 8;
 const BUNDLE_CACHE_BYTES: usize = 8 << 20;
 
+struct BundleFlight {
+    done: Mutex<Option<Option<Arc<Vec<u8>>>>>,
+    wake: Condvar,
+}
+
 #[derive(Default)]
 struct BundleCache {
-    entries: VecDeque<(u64, Arc<Vec<u8>>)>,
+    entries: VecDeque<(Extent, Arc<Vec<u8>>)>,
     bytes: usize,
+    in_flight: HashMap<Extent, Arc<BundleFlight>>,
 }
 
 impl BundleCache {
-    fn get(&mut self, offset: u64) -> Option<Arc<Vec<u8>>> {
-        let pos = self.entries.iter().position(|(off, _)| *off == offset)?;
+    fn get(&mut self, extent: Extent) -> Option<Arc<Vec<u8>>> {
+        let pos = self.entries.iter().position(|(ext, _)| *ext == extent)?;
         let item = self.entries.remove(pos)?;
         let hit = Arc::clone(&item.1);
         self.entries.push_back(item);
         Some(hit)
     }
 
-    fn insert(&mut self, offset: u64, raw: Arc<Vec<u8>>) {
+    fn insert(&mut self, extent: Extent, raw: Arc<Vec<u8>>) {
         let size = raw.len();
         if size > BUNDLE_CACHE_BYTES {
             return;
         }
-        if let Some(pos) = self.entries.iter().position(|(off, _)| *off == offset)
+        if let Some(pos) = self.entries.iter().position(|(ext, _)| *ext == extent)
             && let Some((_, old)) = self.entries.remove(pos)
         {
             self.bytes = self.bytes.saturating_sub(old.len());
@@ -53,7 +59,25 @@ impl BundleCache {
             self.bytes = self.bytes.saturating_sub(evicted.len());
         }
         self.bytes = self.bytes.saturating_add(size);
-        self.entries.push_back((offset, raw));
+        self.entries.push_back((extent, raw));
+    }
+}
+
+struct FlightGuard<'a> {
+    cache: &'a Mutex<BundleCache>,
+    extent: Extent,
+    flight: Arc<BundleFlight>,
+    finished: bool,
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).in_flight.remove(&self.extent);
+        *self.flight.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(None);
+        self.flight.wake.notify_all();
     }
 }
 
@@ -314,14 +338,44 @@ impl RecordingFile {
     }
 
     fn read_bundle(&self, extent: &Extent) -> Result<Arc<Vec<u8>>, Refused> {
-        if let Some(hit) = self.bundles.lock().unwrap_or_else(PoisonError::into_inner).get(extent.offset) {
-            return Ok(hit);
+        let key = *extent;
+        loop {
+            let wait_on = {
+                let mut cache = self.bundles.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(hit) = cache.get(key) {
+                    return Ok(hit);
+                }
+                if let Some(existing) = cache.in_flight.get(&key) {
+                    Some(Arc::clone(existing))
+                } else {
+                    let flight = Arc::new(BundleFlight { done: Mutex::new(None), wake: Condvar::new() });
+                    cache.in_flight.insert(key, Arc::clone(&flight));
+                    drop(cache);
+                    let mut guard = FlightGuard { cache: &self.bundles, extent: key, flight: Arc::clone(&flight), finished: false };
+                    let mut raw = Vec::new();
+                    self.held(extent.read_into(&*self.read, self.revision.length, &mut raw))?;
+                    let arc = Arc::new(raw);
+                    {
+                        let mut cache = self.bundles.lock().unwrap_or_else(PoisonError::into_inner);
+                        cache.in_flight.remove(&key);
+                        cache.insert(key, Arc::clone(&arc));
+                    }
+                    *flight.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(Some(Arc::clone(&arc)));
+                    flight.wake.notify_all();
+                    guard.finished = true;
+                    return Ok(arc);
+                }
+            };
+            if let Some(flight) = wait_on {
+                let mut done = flight.done.lock().unwrap_or_else(PoisonError::into_inner);
+                while done.is_none() {
+                    done = flight.wake.wait(done).unwrap_or_else(PoisonError::into_inner);
+                }
+                if let Some(Some(arc)) = done.as_ref() {
+                    return Ok(Arc::clone(arc));
+                }
+            }
         }
-        let mut raw = Vec::new();
-        self.held(extent.read_into(&*self.read, self.revision.length, &mut raw))?;
-        let arc = Arc::new(raw);
-        self.bundles.lock().unwrap_or_else(PoisonError::into_inner).insert(extent.offset, Arc::clone(&arc));
-        Ok(arc)
     }
 
     pub(crate) fn read_part_extent_into(&self, extent: &Extent, slot: Option<u16>, raw: &mut Vec<u8>) -> Result<(), Refused> {
