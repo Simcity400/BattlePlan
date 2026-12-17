@@ -75,6 +75,28 @@ fn invalid_for_capture(message: &'static str, capture_active: bool) -> io::Error
     }
 }
 
+#[cfg(test)]
+#[test]
+fn spool_validation_worker_details_do_not_enable_callback_diagnostics() {
+    let growths = engine_allocation::growths();
+    assert!(
+        invalid_for_capture("callback refusal", true)
+            .get_ref()
+            .is_none()
+    );
+    assert_eq!(engine_allocation::growths(), growths);
+    let error = {
+        let _details = error_details_scope();
+        with_error_details(|| with_error_details(|| invalid_for_capture("worker refusal", true)))
+    };
+    assert_eq!(error.to_string(), "worker refusal");
+    assert!(
+        invalid_for_capture("callback refusal", true)
+            .get_ref()
+            .is_none()
+    );
+}
+
 pub fn put_fixed(out: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     engine_allocation::reserve(out, bytes.len())?;
     out.extend_from_slice(bytes);
@@ -325,5 +347,126 @@ impl<'a> Decoder<'a> {
     }
     pub fn string(&mut self) -> io::Result<String> {
         String::from_utf8(self.bytes()?).map_err(|_| invalid_static("invalid UTF-8 string"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hostile_lengths_and_tags_fail_before_allocation() {
+        assert!(Decoder::new(&u32::MAX.to_le_bytes()).bytes().is_err());
+        assert!(Decoder::new(&u32::MAX.to_le_bytes()).count(1).is_err());
+        assert!(Decoder::new(&[2]).bool().is_err());
+        assert!(Decoder::new(&[0]).finish().is_err());
+    }
+
+    #[test]
+    fn varints_preserve_full_width_values_with_canonical_bytes() {
+        let mut u64_max_bytes = vec![0xff; 9];
+        u64_max_bytes.push(1);
+        let mut difference_max_bytes = vec![0xff; 9];
+        difference_max_bytes.push(3);
+        let mut u128_max_bytes = vec![0xff; 18];
+        u128_max_bytes.push(3);
+        for (value, expected) in [
+            (0, vec![0]),
+            (127, vec![127]),
+            (128, vec![0x80, 1]),
+            (u128::from(u64::MAX), u64_max_bytes),
+            ((1_u128 << 65) - 1, difference_max_bytes),
+            (u128::MAX, u128_max_bytes),
+        ] {
+            let mut encoded = Vec::new();
+            put_varint(&mut encoded, value);
+            assert_eq!(encoded, expected);
+            encoded.push(0xff);
+            let mut decoder = Decoder::new(&encoded);
+            assert_eq!(decoder.varint().unwrap(), value);
+            assert_eq!(decoder.u8().unwrap(), 0xff);
+            decoder.finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn varints_refuse_truncation_overflow_and_redundant_groups() {
+        let mut overflow = vec![0xff; 18];
+        overflow.push(4);
+        let mut continued_final_group = vec![0xff; 18];
+        continued_final_group.push(0x83);
+        let mut overlong_zero = vec![0x80; 18];
+        overlong_zero.push(0);
+        for malformed in [
+            Vec::new(),
+            vec![0x80],
+            vec![0xff; 9],
+            vec![0x80, 0],
+            vec![0x81, 0],
+            overflow,
+            continued_final_group,
+            vec![0x80; 19],
+            overlong_zero,
+        ] {
+            assert_eq!(
+                Decoder::new(&malformed).varint().unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "accepted malformed varint {malformed:02x?}",
+            );
+        }
+    }
+
+    #[test]
+    fn single_group_varints_match_the_group_loop_in_value_error_and_position() {
+        let mut inputs = vec![Vec::new(), vec![0xff; 9], vec![0x80; 19]];
+        for first in 0..=u8::MAX {
+            inputs.push(vec![first]);
+            for second in [0, 1, 0x7f, 0x80, 0xff] {
+                inputs.push(vec![first, second]);
+                inputs.push(vec![first, second, 0x7f]);
+            }
+        }
+        for value in [0, 127, 128, 16_383, 16_384, u128::from(u64::MAX), u128::MAX] {
+            let mut encoded = Vec::new();
+            put_varint(&mut encoded, value);
+            encoded.push(5);
+            inputs.push(encoded);
+        }
+        for input in inputs {
+            let mut shortcut = Decoder::new(&input);
+            let mut groups = Decoder::new(&input);
+            let outcome = |result: io::Result<u128>| result.map_err(|e| (e.kind(), e.to_string()));
+            assert_eq!(
+                outcome(shortcut.varint()),
+                outcome(groups.varint_groups()),
+                "{input:02x?}"
+            );
+            assert_eq!(shortcut.remaining(), groups.remaining(), "{input:02x?}");
+        }
+    }
+
+    #[test]
+    fn zigzag_and_varint_helpers_round_trip_extremes_and_reject_hostile_counts() {
+        for value in [0_i64, 1, -1, 63, -64, 100_000, -100_000, i64::MIN, i64::MAX] {
+            let mut out = Vec::new();
+            put_zigzag_i64(&mut out, value);
+            assert_eq!(out.len(), zigzag_i64_len(value));
+            let mut dec = Decoder::new(&out);
+            assert_eq!(dec.zigzag_i64().unwrap(), value);
+            dec.finish().unwrap();
+        }
+        for value in [0_i32, 1, -1, 63, -64, i32::MIN, i32::MAX] {
+            let mut out = Vec::new();
+            put_zigzag_i32(&mut out, value);
+            assert_eq!(out.len(), zigzag_i32_len(value));
+            let mut dec = Decoder::new(&out);
+            assert_eq!(dec.zigzag_i32().unwrap(), value);
+            dec.finish().unwrap();
+        }
+        let mut huge = Vec::new();
+        put_varint_u32(&mut huge, u32::MAX);
+        assert!(Decoder::new(&huge).varint_count(1).is_err());
+        let mut zero_min = Vec::new();
+        put_varint_u32(&mut zero_min, 1);
+        assert!(Decoder::new(&zero_min).varint_count(0).is_err());
     }
 }

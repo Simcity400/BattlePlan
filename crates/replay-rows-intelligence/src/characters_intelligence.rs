@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CachedModifier {
     pub definition: u32,
     pub value: i64,
@@ -12,7 +12,7 @@ value_struct!(CachedModifier {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AdvisorModifierCache {
     pub entries: Vec<CachedModifier>,
 }
@@ -20,7 +20,7 @@ value_struct!(AdvisorModifierCache { entries: Vec<CachedModifier> });
 impl OpaqueValue for AdvisorModifierCache {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperativeEffect {
     pub owned_states: i32,
     pub network_gain_scale: i32,
@@ -31,7 +31,7 @@ value_struct!(OperativeEffect { owned_states: i32, network_gain_scale: i32, trad
 impl OpaqueValue for OperativeEffect {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperativeEffectModifier {
     pub key: u32,
     pub value: i64,
@@ -40,7 +40,7 @@ pub struct OperativeEffectModifier {
 value_struct!(OperativeEffectModifier { key: u32, value: i64, sources: Option<[std::sync::Arc<Vec<ModifierBreakdownNode>>; 3]> });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TradeInfluence {
     pub owner: u32,
     pub value: i64,
@@ -52,7 +52,7 @@ value_struct!(TradeInfluence {
 impl OpaqueValue for TradeInfluence {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DiplomaticPressure {
     pub owner: u32,
     pub acceptance: i64,
@@ -66,7 +66,7 @@ value_struct!(DiplomaticPressure {
 impl OpaqueValue for DiplomaticPressure {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationRequirement {
     pub amount: i64,
     pub days: i32,
@@ -84,7 +84,7 @@ value_struct!(OperationRequirement {
 impl OpaqueValue for OperationRequirement {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationEquipment {
     pub variant: u64,
     pub archetype: u32,
@@ -98,7 +98,7 @@ value_struct!(OperationEquipment {
 impl OpaqueValue for OperationEquipment {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OperationEquipmentTotal {
     pub archetype: u32,
     pub amount: i64,
@@ -110,7 +110,7 @@ value_struct!(OperationEquipmentTotal {
 impl OpaqueValue for OperationEquipmentTotal {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ScientistTemplateOrigin {
     pub file: Vec<u8>,
     pub line: u32,
@@ -119,7 +119,7 @@ value_struct!(ScientistTemplateOrigin { file: Vec<u8>, line: u32 });
 impl OpaqueValue for ScientistTemplateOrigin {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AgencyBufferedOffer {
     pub definition: u32,
     pub country: u32,
@@ -130,7 +130,7 @@ value_struct!(AgencyBufferedOffer { definition: u32, country: u32, state: Option
 impl OpaqueValue for AgencyBufferedOffer {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AgencyBufferedOperation {
     pub operation: u64,
     pub state: Option<u32>,

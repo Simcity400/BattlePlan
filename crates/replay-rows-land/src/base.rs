@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionRow {
     pub id: u64,
     pub roster_owner: u32,
@@ -22,7 +22,7 @@ impl DivisionRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct LandCombatRow {
     pub id: u64,
     pub province: u32,
@@ -35,7 +35,7 @@ pub struct LandCombatRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ArmyOrderRow {
     pub owner_group: u64,
     pub instance: u32,
@@ -47,9 +47,9 @@ pub struct ArmyOrderRow {
     pub paradrop_target: u32,
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionRowAt141 {
     pub id: u64,
     pub roster_owner: u32,
@@ -69,5 +69,5 @@ row_codec!(LandCombatRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0
 
 row_codec!(ArmyOrderRow, 96, |row| (row.owner_group as u128) << 32 | row.instance as u128, |key| { owner_group: (key >> 32) as u64, instance: key as u32 }, {0 => country: U32, 1 => order_type: I32, 2 => active: U8, 3 => paradrop_target: U32, 4 => path: U32List, 5 => target_states: U32List}, |_row| Ok(()));
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 row_codec!(DivisionRowAt141, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 => roster_owner: U32, 1 => logical_owner: U32, 2 => expeditionary_owner: U32, 3 => province: U32, 4 => template: U64, 5 => hit_points: I64 @ DivisionRow::HIT_POINTS_STEP, 6 => organisation: I64 @ DivisionRow::ORGANISATION_STEP, 7 => orders_group: U64, 8 => reveal_skip: U8}, |_row| Ok(()));

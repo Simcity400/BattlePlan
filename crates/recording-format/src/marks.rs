@@ -68,3 +68,26 @@ pub fn read_owner(refresh: Refresh, hour: Hour, whole: bool, exception: Option<b
         other => read_at(other, hour, exception),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Refresh, read_at, read_owner, scheduled};
+
+    #[test]
+    fn a_table_is_read_by_its_rule_unless_an_exception_says_otherwise() {
+        for hour in -60..200 {
+            assert!(scheduled(Refresh::Hourly, hour) && scheduled(Refresh::Sliced, hour) && !scheduled(Refresh::Static, hour));
+            assert_eq!(scheduled(Refresh::Daily { slot: 5 }, hour), hour.rem_euclid(24) == 5, "hour {hour}");
+            assert_eq!(scheduled(Refresh::Daily { slot: 29 }, hour), hour.rem_euclid(24) == 5, "a slot past the period wraps, hour {hour}");
+            assert!(!read_at(Refresh::Hourly, hour, Some(false)) && read_at(Refresh::Static, hour, Some(true)));
+            for owner in 0..50 {
+                let slot = owner % 24 == hour.rem_euclid(24) as u32;
+                assert!(read_owner(Refresh::Sliced, hour, true, None, Some(hour - 3), owner), "a whole read reads every owner");
+                assert!(read_owner(Refresh::Sliced, hour, false, None, Some(hour), owner));
+                assert!(!read_owner(Refresh::Sliced, hour, false, None, Some(hour - 1), owner));
+                assert_eq!(read_owner(Refresh::Sliced, hour, false, None, None, owner), slot, "with no read hour, the owner's slot");
+                assert!(!read_owner(Refresh::Sliced, hour, false, Some(false), Some(hour), owner), "a table not read at all reads no owner");
+            }
+        }
+    }
+}

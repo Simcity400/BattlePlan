@@ -29,7 +29,7 @@ macro_rules! stored_bonus_source {
             }
         }
         impl crate::value::Value for VariantBonusSource {
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             const STRUCT_FIELDS: usize = [$(stringify!($field)),+].len();
             const MINIMUM_ENCODED_BYTES: usize = 0_usize $(.saturating_add(<$field_ty as crate::value::Value>::MINIMUM_ENCODED_BYTES))+;
             const HAS_STEPS: bool = crate::value::any(&[$(<$field_ty as crate::value::Value>::HAS_STEPS),+]);

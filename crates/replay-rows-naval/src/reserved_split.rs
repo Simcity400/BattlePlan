@@ -2,7 +2,7 @@ use super::*;
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReservedNearestNavyRow {
     pub slot: u32,
     pub present: bool,
@@ -12,7 +12,7 @@ typed_codec!(ReservedNearestNavyRow, 32, |row| row.slot as u128, |key| Self { sl
  { 0 => (present): Bool, 1 => (provinces): OptionalU32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReservedNearestBaseRow {
     pub slot: u32,
     pub province: u32,
@@ -22,7 +22,7 @@ typed_codec!(ReservedNearestBaseRow, 64, |row| (row.slot as u128) << 32 | row.pr
  { 0 => (base): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportNavyRow {
     pub ordinal: u32,
     pub slot: u32,
@@ -35,7 +35,7 @@ typed_codec!(TransportNavyRow, 32, |row| row.ordinal as u128, |key| Self { ordin
  { 0 => (slot): U32, 1 => (present): Bool, 2 => (region_slots): OptionalU32, 3 => (ledgers): Bool, 4 => (access_modes): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportLedgerRow {
     pub navy: u32,
     pub region: u32,
@@ -45,7 +45,7 @@ typed_codec!(TransportLedgerRow, 64, |row| (row.navy as u128) << 32 | row.region
  { 0 => (occurrences): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportReceiverRow {
     pub receiver: TransportMissionReceiver,
 }
@@ -53,7 +53,7 @@ typed_codec!(TransportReceiverRow, 64, |row| row.receiver.task_force as u128, |k
  { 0 => (receiver.mission_owner): OptionalU32, 1 => (receiver.logical_owner): OptionalU32, 2 => (receiver.in_regions): Opaque, 3 => (receiver.combat_references): OptionalI32, 4 => (receiver.combined_detection): OptionalI64, 5 => (receiver.detection_cache): Opaque, 6 => (receiver.received_supply_ratio): OptionalI64, 7 => (receiver.risk): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportSearchRegionRow {
     pub ordinal: u32,
     pub region: Option<TransportNavalRegion>,
@@ -62,7 +62,7 @@ typed_codec!(TransportSearchRegionRow, 32, |row| row.ordinal as u128, |key| Self
  { 0 => (region): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum SpottingLanes {
     Copied(Vec<i64>),
     CountryIntel,
@@ -116,7 +116,7 @@ impl Value for SpottingLanes {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct SpottingNavyIntel {
     pub owner_raw_id: Option<u32>,
     pub owner_slot: Option<u32>,
@@ -131,7 +131,7 @@ value_struct!(SpottingNavyIntel {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportSpottingOwnerRow {
     pub owner_slot: u32,
     pub occurrence: u32,
@@ -144,7 +144,7 @@ typed_codec!(TransportSpottingOwnerRow, 64, |row| (row.owner_slot as u128) << 32
  { 0 => (owner_raw_id): U32, 1 => (target_owned_states): OptionalI32, 2 => (radar): Opaque, 3 => (navy_intel): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportSpottingRegionRow {
     pub ordinal: u32,
     pub region: TransportSpottingRegion,
@@ -154,7 +154,7 @@ typed_codec!(TransportSpottingRegionRow, 32, |row| row.ordinal as u128, |key| Se
  |row| if row.region.sample == SpottingSample::Derived { Ok(()) } else { Err(invalid("split spotting regions derive their sample")) });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportAirRootRow {
     pub ordinal: u32,
     pub country: Option<u32>,
@@ -167,7 +167,7 @@ typed_codec!(TransportAirRootRow, 32, |row| row.ordinal as u128, |key| Self { or
  { 0 => (country): OptionalU32, 1 => (slot): U32, 2 => (present): Bool, 3 => (regions): OptionalU32, 4 => (factors): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportAirRegionRow {
     pub root: u32,
     pub ordinal: u32,
@@ -187,7 +187,7 @@ impl TransportAirRegionRow {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TransportRiskShipsRow {
     pub receiver: TransportReceiverShips,
 }

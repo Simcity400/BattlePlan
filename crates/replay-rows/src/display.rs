@@ -175,3 +175,123 @@ impl Step {
         text
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TENTH: Step = Step::fixed5(10_000, Rounding::TowardZero);
+    const NONZERO_TENTH: Step = Step::fixed5(10_000, Rounding::TowardZeroNonzero);
+    const HALF_TENTH: Step = Step::fixed5(10_000, Rounding::HalfAwayFromZero);
+
+    #[test]
+    fn toward_zero_matches_the_fixed5_formatter_at_every_boundary() {
+        for (value, stored) in [
+            (0, 0),
+            (1, 0),
+            (9_999, 0),
+            (10_000, 10_000),
+            (129_999, 120_000),
+            (130_000, 130_000),
+            (-1, 0),
+            (-9_999, 0),
+            (-10_000, -10_000),
+            (-129_999, -120_000),
+            (i64::MAX - 1, (i64::MAX - 1) / 10_000 * 10_000),
+            (i64::MIN + 2, (i64::MIN + 2) / 10_000 * 10_000),
+        ] {
+            assert_eq!(TENTH.round(value), stored, "{value}");
+            assert_eq!(TENTH.units(value) * 10_000, stored, "{value}");
+            assert_eq!(TENTH.round(stored), stored, "idempotent at {value}");
+        }
+    }
+
+    #[test]
+    fn nonzero_values_keep_one_step_and_their_sign() {
+        for (value, stored) in [
+            (0, 0),
+            (1, 10_000),
+            (9_999, 10_000),
+            (10_000, 10_000),
+            (19_999, 10_000),
+            (-1, -10_000),
+            (-9_999, -10_000),
+            (-19_999, -10_000),
+            (-20_000, -20_000),
+        ] {
+            assert_eq!(NONZERO_TENTH.round(value), stored, "{value}");
+            assert_eq!(NONZERO_TENTH.round(stored), stored, "idempotent at {value}");
+        }
+    }
+
+    #[test]
+    fn half_away_from_zero_rounds_halves_outward_and_stays_in_range() {
+        for (value, stored) in [
+            (0, 0),
+            (4_999, 0),
+            (5_000, 10_000),
+            (-4_999, 0),
+            (-5_000, -10_000),
+            (14_999, 10_000),
+            (15_000, 20_000),
+            (-15_000, -20_000),
+            (i64::MAX - 1, (i64::MAX - 1) / 10_000 * 10_000),
+            (i64::MIN + 2, (i64::MIN + 2) / 10_000 * 10_000),
+        ] {
+            assert_eq!(HALF_TENTH.round(value), stored, "{value}");
+        }
+    }
+
+    #[test]
+    fn half_away_nonzero_keeps_one_step_below_half_a_step_and_its_sign() {
+        const NONZERO_HUNDREDTH: Step = Step::fixed5(1_000, Rounding::HalfAwayFromZeroNonzero);
+        for (value, stored) in [
+            (0, 0),
+            (1, 1_000),
+            (499, 1_000),
+            (500, 1_000),
+            (1_499, 1_000),
+            (1_500, 2_000),
+            (-1, -1_000),
+            (-499, -1_000),
+            (-1_499, -1_000),
+            (-1_500, -2_000),
+            (i64::MAX - 1, (i64::MAX - 1) / 1_000 * 1_000),
+            (i64::MIN + 2, (i64::MIN + 2) / 1_000 * 1_000),
+        ] {
+            assert_eq!(NONZERO_HUNDREDTH.round(value), stored, "{value}");
+            assert_eq!(
+                NONZERO_HUNDREDTH.round(stored),
+                stored,
+                "idempotent at {value}"
+            );
+        }
+        assert_eq!(
+            NONZERO_HUNDREDTH.describe(),
+            "0.01 (fixed5, half away from zero, nonzero kept)"
+        );
+    }
+
+    #[test]
+    fn sentinel_words_pass_through_exactly() {
+        for step in [TENTH, NONZERO_TENTH, HALF_TENTH] {
+            for value in SENTINELS {
+                assert_eq!(step.round(value), value);
+                assert_eq!(step.units(value), value);
+                assert_eq!(step.value(value).unwrap(), value);
+            }
+        }
+    }
+
+    #[test]
+    fn units_multiply_back_and_refuse_overflow() {
+        assert_eq!(TENTH.value(TENTH.units(-129_999)).unwrap(), -120_000);
+        assert_eq!(
+            TENTH.value(i64::MAX / 10_000).unwrap(),
+            i64::MAX / 10_000 * 10_000
+        );
+        assert!(TENTH.value(i64::MAX / 10_000 + 1).is_err());
+        assert!(TENTH.value(i64::MIN + 2).is_err());
+    }
+
+}

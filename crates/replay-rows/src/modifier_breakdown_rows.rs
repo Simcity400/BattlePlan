@@ -9,7 +9,7 @@ crate::checkpoint::values::structure!(ModifierBreakdownNode {
 });
 
 impl Value for ModifierBreakdownNode {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 3;
     const MINIMUM_ENCODED_BYTES: usize = 3;
 
@@ -123,4 +123,24 @@ pub fn check_tree(nodes: &[ModifierBreakdownNode]) -> io::Result<()> {
         return Err(invalid("modifier breakdown is incomplete"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifier_breakdown_node_compact_round_trip() {
+        let node = ModifierBreakdownNode {
+            children: 2,
+            value: -15_000,
+            name: b"factory_output".to_vec(),
+        };
+        let mut out = Vec::new();
+        node.encode(&mut out).unwrap();
+        assert_eq!(out.len(), Value::encoded_bytes(&node).unwrap());
+        let mut dec = Decoder::new(&out);
+        assert_eq!(ModifierBreakdownNode::decode(&mut dec).unwrap(), node);
+        dec.finish().unwrap();
+    }
 }

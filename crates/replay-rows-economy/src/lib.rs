@@ -20,6 +20,8 @@ mod market;
 pub use market::*;
 mod production_modifier_rows;
 pub use production_modifier_rows::*;
+#[cfg(test)]
+mod ranges_tests;
 
 pub use schema::*;
 mod schema;

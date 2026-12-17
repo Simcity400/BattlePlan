@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryAppearanceRow {
     pub country: u32,
     pub subjects: Recorded<Vec<i32>>,
@@ -37,7 +37,7 @@ typed_codec!(CountryAppearanceRow, 32, |row| row.country as u128, |key| Self { c
  { 0 => (red): U32, 1 => (green): U32, 2 => (blue): U32, 3 => (alpha): U32, 4 => (cosmetic_tag): Bytes, 5 => (name_tag): Bytes, 6 => (leader_ideology): Bytes, 7 => (overlord): I32, 8 => (graphical_culture): Bytes, 9 => (leader_character): OptionalU32, 10 => (old_name): Opaque, 11 => (old_adjective): Opaque, 12 => (old_definite_name): Opaque, 13 => (ui_red): U32, 14 => (ui_green): U32, 15 => (ui_blue): U32, 16 => (ui_alpha): U32, 17 => (graphical_culture_2d): Bytes, 18 => (subjects): Opaque, 19 => (original_tag): Opaque, 20 => (original_tag_reference): OptionalI32, 21 => (transport_convoys): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ArmyIconInputRow {
     pub division: u64,
     pub separate_counter: u8,
@@ -47,7 +47,7 @@ typed_codec!(ArmyIconInputRow, 64, |row| row.division as u128, |key| Self { divi
  { 0 => (separate_counter): U8, 1 => (alternate_template): U64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ShipCounterInputs {
     pub roster_ordinal: u32,
     pub definition_valid: u8,
@@ -68,7 +68,7 @@ value_struct!(ShipCounterInputs {
 });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct HullVariantInputs {
     pub definition_index: Option<i32>,
     pub module_count: Option<i32>,
@@ -85,7 +85,7 @@ impl OpaqueValue for HullVariantInputs {}
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ShipModelRow {
     pub ship: u64,
     pub variant: u64,
@@ -105,7 +105,7 @@ typed_codec!(ShipModelRow, 64, |row| row.ship as u128, |key| Self { ship: key as
  { 0 => (variant): U64, 1 => (hull_sprite): Bytes, 2 => (fallback_sprite): Bytes, 3 => (model_number): I32, 4 => (formation_flags): U64, 5 => (counter): Opaque, 6 => (subunit_index): OptionalI32, 7 => (strike): Opaque, 8 => (hull_variant): Opaque, 9 => (has_criticals): OptionalU32, 10 => (air_capacity_kind): OptionalU32, 11 => (naval_power): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProvinceUnitOrderRow {
     pub province: u32,
     pub mixed: Vec<u64>,
@@ -115,7 +115,7 @@ typed_codec!(ProvinceUnitOrderRow,32,|r| r.province as u128,|k| Self { province:
  {0 => (mixed): U64List,1 => (naval): U64List},|_r| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CharacterPortrait {
     pub category: u32,
     pub size: u32,
@@ -125,7 +125,7 @@ pub struct CharacterPortrait {
 }
 value_struct!(CharacterPortrait {category:u32,size:u32,is_set:u8,kind:u32,identity:Vec<u8>});
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CharacterPortraitRow {
     pub character: u32,
     pub portraits: Vec<CharacterPortrait>,
@@ -167,7 +167,7 @@ pub fn portrait_entry(
 typed_codec!(CharacterPortraitRow,32,|r| r.character as u128,|k| Self {character:k as u32,..Default::default()},
  {0 => (portraits): Opaque},|_r| Ok(()));
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct LeaderPortraitRow {
     pub leader: u64,
     pub character: u64,
@@ -179,7 +179,7 @@ typed_codec!(LeaderPortraitRow,64,|r| r.leader as u128,|k| Self {leader:k as u64
  {0 => (character): U64,1 => (portrait_c0): Bytes,2 => (portrait_e0): Bytes,3 => (portrait_100): Bytes},|_r| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalSearcher {
     pub reference: Option<u64>,
     pub resolves: Option<bool>,
@@ -188,7 +188,7 @@ pub struct NavalSearcher {
 value_struct!(NavalSearcher { reference: Option<u64>, resolves: Option<bool>, roster_owner: Option<u32> });
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalEngagementTarget {
     pub reference: u64,
     pub resolves: Option<bool>,
@@ -196,7 +196,7 @@ pub struct NavalEngagementTarget {
 value_struct!(NavalEngagementTarget { reference: u64, resolves: Option<bool> });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalPortMissionInputs {
     pub sample_hour: PacketHour,
     pub searching: Option<Vec<NavalSearcher>>,
@@ -210,7 +210,7 @@ value_struct!(NavalPortMissionInputs {
 impl OpaqueValue for NavalPortMissionInputs {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct TaskForceCounterInputRow {
     pub task_force: u64,
     pub is_in_regions: u8,
@@ -231,7 +231,7 @@ typed_codec!(TaskForceCounterInputRow, 64, |r| r.task_force as u128, |k| Self { 
  { 0 => (is_in_regions): U8, 1 => (running_away): U8, 2 => (engagement_rule): I32, 3 => (mission_region_count): I32, 4 => (bombardment_region): U32, 5 => (repair_parent): U64, 6 => (detached_activity): I32, 7 => (repair_last_mission): I32, 8 => (received_supply_ratio): I64, 9 => (attached_headquarters): I32, 10 => (name): Opaque, 11 => (supply): Opaque, 12 => (port_mission): Opaque }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RailwayGunCounterInputRow {
     pub gun: u64,
     pub roster_owner: u32,
@@ -269,7 +269,7 @@ pub struct RailwayGunCounterInputRow {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RailwayGunEtaOperands {
     pub numerator: i64,
     pub current_speed: i64,
@@ -281,7 +281,7 @@ value_struct!(RailwayGunEtaOperands {
 impl OpaqueValue for RailwayGunEtaOperands {}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FreshRailwayCounterEta {
     pub sample_hour: PacketHour,
     pub maximum_speed: Option<i64>,
@@ -300,7 +300,7 @@ typed_codec!(RailwayGunCounterInputRow, 64, |r| r.gun as u128, |k| Self { gun: k
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FleetCounterInputRow {
     pub fleet: u64,
     pub red: u32,
@@ -315,7 +315,7 @@ typed_codec!(FleetCounterInputRow, 64, |r| r.fleet as u128, |k| Self { fleet: k 
  { 0 => (red): U32, 1 => (green): U32, 2 => (blue): U32, 3 => (alpha): U32, 4 => (mission_region_count): I32, 5 => (task_forces): U64List, 6 => (mission_regions): Opaque }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ZeroSubjectInputs {
     pub relation_type: Option<u32>,
     pub parties: Option<[Option<u32>; 2]>,
@@ -324,7 +324,7 @@ value_struct!(ZeroSubjectInputs { relation_type: Option<u32>, parties: Option<[O
 impl OpaqueValue for ZeroSubjectInputs {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ManpowerReferences(Option<std::sync::Arc<Vec<u64>>>);
 
 impl ManpowerReferences {
@@ -382,7 +382,7 @@ replay_rows::checkpoint::values::wire_value!(ManpowerReferences);
 impl OpaqueValue for ManpowerReferences {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryCounterInputRow {
     pub sent_expeditionaries: Recorded<Option<ManpowerReferences>>,
     pub country: u32,
@@ -463,7 +463,7 @@ impl CountryCounterInputRow {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct LaunchNavalBase {
     pub base_province: u32,
     pub country: u32,
@@ -474,7 +474,7 @@ value_struct!(LaunchNavalBase {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum LaunchNavalBases {
     #[default]
     Unavailable,
@@ -526,7 +526,7 @@ impl Value for LaunchNavalBases {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReservedLaunchSources {
     pub sample_hour: PacketHour,
     pub naval_bases: LaunchNavalBases,
@@ -540,7 +540,7 @@ value_struct!(ReservedLaunchSources {
 impl OpaqueValue for ReservedLaunchSources {}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReverseZeroVisibilityInputs {
     pub target: Option<u32>,
     pub war: Option<[u8; 2]>,
@@ -556,7 +556,7 @@ value_struct!(ReverseZeroVisibilityInputs {
 impl OpaqueValue for ReverseZeroVisibilityInputs {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReservedReverseVisibilityInputs {
     pub sample_hour: PacketHour,
     pub cells: Vec<Option<ReverseZeroVisibilityInputs>>,
@@ -568,7 +568,7 @@ value_struct!(ReservedReverseVisibilityInputs {
 impl OpaqueValue for ReservedReverseVisibilityInputs {}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReservedCountryIntelSample {
     pub sample_hour: i32,
     pub vector_count: u32,
@@ -589,7 +589,7 @@ impl replay_rows::value::Value for ReservedCountryIntelSample {
         0
     }
     const MINIMUM_ENCODED_BYTES: usize = 8;
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 2;
 
     fn encoded_bytes(&self) -> io::Result<usize> {
@@ -617,7 +617,7 @@ impl replay_rows::value::Value for ReservedCountryIntelSample {
 impl OpaqueValue for ReservedCountryIntelSample {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ReservedCountryNamingRow {
     pub tag: Vec<u8>,
     pub name_tag: Vec<u8>,
@@ -653,7 +653,7 @@ typed_codec!(ReservedCountryNamingRow, 0, |_row| 0, |_key| Self::default(),
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct OrdersGroupCounterInputRow {
     pub group: u64,
     pub withdrawing: u8,
@@ -675,7 +675,7 @@ typed_codec!(OrdersGroupCounterInputRow, 64, |r| r.group as u128, |k| Self { gro
      8 => (hq_nearest_front): OptionalI32, 9 => (template_context): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct LeaderPortraitPathRow {
     pub leader: u64,
     pub country: u32,
@@ -686,7 +686,7 @@ typed_codec!(LeaderPortraitPathRow, 64, |r| r.leader as u128, |k| Self { leader:
  { 0 => (country): U32, 1 => (tag_reference): U32, 2 => (tag): Bytes }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct LocalPlayerRow {
     pub country: u32,
     pub observer_country: u32,
@@ -706,7 +706,7 @@ typed_codec!(LocalPlayerRow, 0, |_row| 0, |_key| Self::default(),
  { 0 => (country): U32, 1 => (observer_country): U32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct LandUnitOrderRow {
     pub units: Recorded<Option<Vec<u64>>>,
 }
@@ -714,7 +714,7 @@ typed_codec!(LandUnitOrderRow, 0, |_row| 0, |_key| Self::default(),
  { 0 => (units): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct SimulationFeatureRow {
     pub dlc_mask: u32,
     pub human_ai: u8,
@@ -728,7 +728,7 @@ typed_codec!(SimulationFeatureRow, 0, |_row| 0, |_key| Self::default(),
  { 0 => (dlc_mask): U32, 1 => (human_ai): U8, 2 => (weather_suspend): Opaque, 3 => (instant_decisions): Opaque, 4 => (runtime_scalars): Opaque, 5 => (movement_defines): Opaque, 6 => (state_array_len): OptionalU32 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct MovementDefines {
     pub out_of_supply_speed: Option<i64>,
     pub retreat_speed: Option<i64>,
@@ -754,7 +754,7 @@ opaque_value!(MovementDefines);
 
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct CountryVisibilityRow {
     pub country: u32,
     pub unit_modifier: i64,
@@ -764,7 +764,7 @@ typed_codec!(CountryVisibilityRow, 32, |row| row.country as u128,
  { 0 => (unit_modifier): I64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct StateVisibilityRow {
     pub state: u32,
     pub country: u32,
@@ -775,7 +775,7 @@ typed_codec!(StateVisibilityRow, 32, |row| row.state as u128,
  { 0 => (country): U32, 1 => (network_modifier): I64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct DivisionTemplateIconRow {
     pub manpower_exile: Recorded<bool>,
     pub template: u64,
@@ -805,7 +805,7 @@ typed_codec!(DivisionTemplateIconRow, 64, |row| row.template as u128,
  { 0 => (priority_unit): U32, 1 => (priority_unit_name): Bytes, 2 => (custom_icon): I32, 3 => (custom_icon_nato): U8, 4 => (representative): U32, 5 => (representative_local): U8, 6 => (subunits): Opaque, 7 => (country): I32, 8 => (foreign_country): I32, 9 => (model_category): OptionalU64, 10 => (model_entity): Bytes, 11 => (excluded_variants): U64List, 12 => (model_unreadable): U8, 13 => (formation_division_count): OptionalI32, 14 => (display_name): Opaque, 15 => (grids): Opaque, 16 => (manpower_exile): Bool, 17 => (base_width): OptionalI64, 18 => (layout): Opaque, 19 => (settings): Opaque, 20 => (speed_keys): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProvinceNameRow {
     pub province: u32,
     pub name: Vec<u8>,
@@ -815,7 +815,7 @@ typed_codec!(ProvinceNameRow, 32, |row| row.province as u128,
  { 0 => (name): Bytes }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct NavalBaseRow {
     pub province: u32,
     pub country: u32,
@@ -829,7 +829,7 @@ typed_codec!(NavalBaseRow, 32, |row| row.province as u128, |key| Self { province
  { 0 => (country): U32, 1 => (level): I32, 2 => (healthy_level): I32, 3 => (countries): U32List, 4 => (countries_unreadable): Bool, 5 => (country_tags): Opaque }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct BattleSoundRow {
     pub ordinal: u32,
     pub center_x: u32,
@@ -843,7 +843,7 @@ typed_codec!(BattleSoundRow, 32, |row| row.ordinal as u128, |key| Self { ordinal
  { 0 => (center_x): U32, 1 => (center_z): U32, 2 => (radius): U32, 3 => (provinces): U32List, 4 => (sounding): Bool, 5 => (object): U64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FloatingHarborDeploymentRow {
     pub country: u32,
     pub ordinal: u32,
@@ -854,7 +854,7 @@ typed_codec!(FloatingHarborDeploymentRow, 64, |row| (row.country as u128) << 32 
  { 0 => (province): I32, 1 => (status): U8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct FacilityMapFlagRow {
     pub province: u32,
     pub flag: u8,
@@ -863,7 +863,7 @@ typed_codec!(FacilityMapFlagRow, 32, |row| row.province as u128, |key| Self { pr
  { 0 => (flag): U8 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RadarCoverageRow {
     pub country: u32,
     pub ordinal: u32,
@@ -882,3 +882,21 @@ replay_rows::wire_value!(
     LaunchNavalBases,
     ReservedCountryIntelSample,
 );
+
+#[cfg(test)]
+mod country_appearance_tests {
+    use super::CountryAppearanceRow;
+
+    #[test]
+    fn recorded_colour_is_truncated_without_reapplying_hsv() {
+        let row = |[red, green, blue]: [f32; 3]| CountryAppearanceRow {
+            red: red.to_bits(),
+            green: green.to_bits(),
+            blue: blue.to_bits(),
+            ..Default::default()
+        };
+        assert_eq!(row([0.4, 0.6, 0.8]).map_color(), [102, 153, 204]);
+        assert_eq!(row([0.5; 3]).map_color(), [127; 3]);
+        assert_eq!(row([1.5, -0.5, 0.0]).map_color(), [255, 0, 0]);
+    }
+}

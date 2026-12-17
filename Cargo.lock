@@ -1143,6 +1143,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "rand_core",
+]
+
+[[package]]
 name = "chrome-controls"
 version = "0.1.0"
 dependencies = [
@@ -4551,6 +4562,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
 name = "coreaudio-rs"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6010,6 +6027,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fold-shapes"
+version = "0.1.0"
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6207,6 +6228,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+ "rand_core",
 ]
 
 [[package]]
@@ -8203,6 +8225,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8253,6 +8291,31 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "rand"
+version = "0.10.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
+dependencies = [
+ "getrandom 0.4.3",
+ "rand_core",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core",
+]
 
 [[package]]
 name = "range-alloc"
@@ -9369,7 +9432,9 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "engine-allocation",
+ "fold-shapes",
  "lz4_flex",
+ "proptest",
  "replay-data",
 ]
 
@@ -9434,6 +9499,12 @@ name = "regex-lite"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "region"
@@ -9600,6 +9671,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "engine-allocation",
+ "recorder-derive",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -9633,6 +9705,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "game-base",
+ "proptest",
  "replay-spool",
  "serde",
 ]
@@ -9645,6 +9718,7 @@ dependencies = [
  "engine-reference-values",
  "game-base",
  "replay-rows",
+ "replay-rows-air",
  "replay-spool",
 ]
 
@@ -9666,6 +9740,7 @@ dependencies = [
  "engine-reference-values",
  "game-base",
  "replay-rows",
+ "replay-rows-economy",
  "replay-spool",
 ]
 
@@ -9675,8 +9750,10 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "replay-rows",
+ "replay-rows-events",
  "replay-spool",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -9685,6 +9762,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "replay-rows",
+ "replay-rows-intelligence",
  "replay-spool",
 ]
 
@@ -9696,6 +9774,7 @@ dependencies = [
  "engine-reference-values",
  "game-base",
  "replay-rows",
+ "replay-rows-land",
  "replay-rows-weather",
  "replay-rows-world",
  "replay-spool",
@@ -9708,6 +9787,7 @@ dependencies = [
  "engine-allocation",
  "engine-reference-values",
  "replay-rows",
+ "replay-rows-naval",
  "replay-spool",
  "serde",
 ]
@@ -9718,6 +9798,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "replay-rows",
+ "replay-rows-politics",
  "replay-rows-presentation",
  "replay-rows-world",
  "replay-spool",
@@ -9731,6 +9812,7 @@ dependencies = [
  "engine-reference-values",
  "replay-rows",
  "replay-rows-land",
+ "replay-rows-presentation",
  "replay-rows-world",
  "replay-spool",
 ]
@@ -9741,6 +9823,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "replay-rows",
+ "replay-rows-projects",
  "replay-spool",
 ]
 
@@ -9751,6 +9834,7 @@ dependencies = [
  "engine-allocation",
  "game-base",
  "replay-rows",
+ "replay-rows-wars",
  "replay-spool",
 ]
 
@@ -9761,6 +9845,7 @@ dependencies = [
  "engine-allocation",
  "game-base",
  "replay-rows",
+ "replay-rows-weather",
  "replay-rows-world",
  "replay-spool",
  "weather-period",
@@ -9773,6 +9858,7 @@ dependencies = [
  "engine-allocation",
  "game-base",
  "replay-rows",
+ "replay-rows-world",
  "replay-spool",
 ]
 
@@ -10952,6 +11038,12 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unheld"

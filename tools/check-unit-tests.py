@@ -4,8 +4,11 @@ usage: python tools/check-unit-tests.py [--root DIR]
 
 The product is checked end to end: the tests in crates/app-shell/tests drive the real app and
 command line. Unit tests live only in the collector and engine crates, whose game-memory readers
-no end-to-end test can reach without the game (crates/test-unify is the generated crate that gives
-their test builds one feature set). Anywhere else this fails, by file and line, on:
+no end-to-end test can reach without the game, and in the recording format crates
+(recording-format, recording-writer, replay-rows*, replay-journal), whose codecs, compaction and
+recovery have more byte-level cases than a recorded campaign meets (crates/test-unify is the
+generated crate that gives the collector and engine test builds one feature set). Anywhere else
+this fails, by file and line, on:
 
   a test, bench or test-only item in Rust source (`#[test]`, `#[cfg(test)]`, `cfg!(test)`,
   `#[bench]`, `proptest!`);
@@ -23,12 +26,12 @@ import sys
 import tomllib
 from pathlib import Path
 
-KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify")
+KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify", "recording-format", "recording-writer", "replay-rows", "replay-journal")
 END_TO_END = "app-shell"
 ATTRIBUTE = re.compile(r"#!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]")
 TEST_ATTRIBUTE = re.compile(r"^#!?\[(?:[a-z_]+::)*test\]$|^#!?\[bench\]$|^#!?\[cfg(?:_attr)?\(.*(?<![\w\"-])test(?![\w-])")
 TEST_MACRO = re.compile(r"\bcfg!\([^\n]*?(?<![\w\"-])test(?![\w-])|\bproptest!\s*[{(]")
-MESSAGE = "unit tests live only in the collector and engine crates; test this through crates/app-shell/tests, or delete it"
+MESSAGE = "unit tests live only in the collector, engine and recording format crates; test this through crates/app-shell/tests, or delete it"
 
 
 def keeps_unit_tests(crate):
@@ -45,9 +48,9 @@ def manifest_findings(relative, manifest, has_library):
     found = []
     tables = [manifest] + list((manifest.get("target") or {}).values())
     if any("dev-dependencies" in table for table in tables):
-        found.append(f"{relative}: dev-dependencies outside the collector and engine crates; {MESSAGE}")
+        found.append(f"{relative}: dev-dependencies outside the crates that keep unit tests; {MESSAGE}")
     if "test" in manifest or "bench" in manifest:
-        found.append(f"{relative}: a [[test]] or [[bench]] target outside the collector and engine crates; {MESSAGE}")
+        found.append(f"{relative}: a [[test]] or [[bench]] target outside the crates that keep unit tests; {MESSAGE}")
     library = manifest.get("lib") or {}
     if has_library and not (library.get("test") is False and library.get("bench") is False):
         found.append(f"{relative}: [lib] must say `test = false` and `bench = false`; {MESSAGE}")
@@ -83,7 +86,7 @@ def main():
     for line in found:
         print(line)
     if found:
-        print(f"FAIL {len(found)} unit test(s) or test wiring outside the collector and engine crates")
+        print(f"FAIL {len(found)} unit test(s) or test wiring outside the crates that keep unit tests")
         return 1
     print("ok unit tests: only where they are kept")
     return 0

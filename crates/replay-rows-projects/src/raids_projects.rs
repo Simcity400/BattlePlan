@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectState {
     pub current_offset: u32,
     pub state_enums: [u32; 4],
@@ -22,7 +22,7 @@ value_struct!(ProjectState {
 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectContext {
     pub province: i32,
     pub progress: i32,
@@ -37,7 +37,7 @@ pub struct ProjectContext {
 value_struct!(ProjectContext {province: i32, progress: i32, character_reference: u64, country_present: u8, country_reference: Option<u32>, scientist_present: u8, scientist_reference: Option<u32>, state_present: u8, state_reference: Option<u32>});
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RaidSource {
     pub kind: Option<u32>,
     pub kind_present: u8,
@@ -52,7 +52,7 @@ pub struct RaidSource {
 value_struct!(RaidSource {kind: Option<u32>, kind_present: u8, province: u32, ship_reference_type: u32, ship_reference_id: u32, country: i32, building_type: u32, building_location: i32, building_country: i32});
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RaidScope {
     pub province: u32,
     pub state: u32,
@@ -116,7 +116,7 @@ impl RaidScope {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectFacilityOperand {
     pub kind: u32,
     pub scientist: u64,
@@ -153,7 +153,7 @@ pub mod facility_operand {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectScientistAssignment {
     pub scientist: u64,
     pub target: i32,
@@ -169,7 +169,7 @@ value_struct!(ProjectScientistAssignment {
 impl OpaqueValue for ProjectScientistAssignment {}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectVariable {
     pub name: Vec<u8>,
     pub value_raw: i64,
@@ -177,7 +177,7 @@ pub struct ProjectVariable {
 value_struct!(ProjectVariable { name: Vec<u8>, value_raw: i64 });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectVariableStore {
     pub seed: u32,
     pub entries: Vec<ProjectVariable>,
@@ -185,7 +185,7 @@ pub struct ProjectVariableStore {
 value_struct!(ProjectVariableStore { seed: u32, entries: Vec<ProjectVariable> });
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct ProjectRuntime {
     pub pending_known: bool,
     pub pending_reward: Option<u32>,
@@ -197,7 +197,7 @@ opaque_value!(ProjectRuntime);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub enum RaidPathDispatcher {
     #[default]
     Land,
@@ -205,7 +205,7 @@ pub enum RaidPathDispatcher {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RaidCounterOperative {
     pub handle: u64,
     pub defense: i64,

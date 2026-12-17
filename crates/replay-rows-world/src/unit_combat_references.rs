@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct UnitCombatReference {
     pub combat: u64,
     pub kind: u8,
@@ -21,7 +21,7 @@ impl Value for UnitCombatReference {
         0
     }
     const MINIMUM_ENCODED_BYTES: usize = 9;
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     const STRUCT_FIELDS: usize = 2;
 
     fn encoded_bytes(&self) -> io::Result<usize> {
@@ -48,7 +48,7 @@ impl Value for UnitCombatReference {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct UnitCombatReferences {
     pub sample_hour: PacketHour,
     pub entries: Vec<UnitCombatReference>,
