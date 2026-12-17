@@ -94,6 +94,21 @@ impl IdentityCodec for Identity {
                 encode_roster(launcher, out)?;
                 encode_roster(memory, out)?;
             }
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                loaded,
+            } => {
+                out.push(3);
+                put_string(out, reason)?;
+                encode_roster(launcher, out)?;
+                encode_roster(memory, out)?;
+                encode_roster(&loaded.unproven, out)?;
+                encode_roster(&loaded.absent, out)?;
+                encode_roster(&loaded.order, out)?;
+                encode_roster(&loaded.shadowed, out)?;
+            }
         }
         Ok(())
     }
@@ -140,6 +155,17 @@ impl IdentityCodec for Identity {
                 reason: decoder.string()?,
                 launcher: decode_roster(decoder)?,
                 memory: decode_roster(decoder)?,
+            },
+            3 => Verification::Partial {
+                reason: decoder.string()?,
+                launcher: decode_roster(decoder)?,
+                memory: decode_roster(decoder)?,
+                loaded: Loaded {
+                    unproven: decode_roster(decoder)?,
+                    absent: decode_roster(decoder)?,
+                    order: decode_roster(decoder)?,
+                    shadowed: decode_roster(decoder)?,
+                },
             },
             _ => return Err(invalid("unknown identity verification tag")),
         };
@@ -362,6 +388,46 @@ mod tests {
             Identity::decode(&mut Decoder::new(&bytes)).unwrap(),
             identity
         );
+        let whole = bytes;
+
+        let Verification::Unverified { launcher, memory, .. } = identity.verification.clone() else {
+            unreachable!()
+        };
+        assert!(identity.mods.len() >= 2, "the case needs two mods");
+        let ids: Vec<String> = identity.mods.iter().map(|layer| layer.id.clone()).collect();
+        identity.verification = Verification::Partial {
+            reason: "mod mounted out of order".into(),
+            launcher,
+            memory,
+            loaded: Loaded {
+                unproven: Roster { dlc: Vec::new(), mods: vec![ids[0].clone()] },
+                absent: Roster { dlc: Vec::new(), mods: vec![ids[1].clone()] },
+                order: Roster { dlc: Vec::new(), mods: ids.iter().filter(|id| **id != ids[1]).rev().cloned().collect() },
+                shadowed: Roster { dlc: Vec::new(), mods: vec![ids[0].clone()] },
+            },
+        };
+        identity.validate().unwrap();
+        let mut bytes = Vec::new();
+        identity.encode(&mut bytes).unwrap();
+        assert_eq!(Identity::decode(&mut Decoder::new(&bytes)).unwrap(), identity, "what the game left out and the order it mounted in round-trip");
+        assert_ne!(bytes, whole);
+        let held = identity.clone();
+        let held_shadow = identity.clone();
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.unproven.mods = vec!["not-recorded".into()];
+        assert!(identity.validate().is_err(), "an unproven layer must be one the session recorded");
+        let mut identity = held.clone();
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.order.mods.push(ids[1].clone());
+        assert!(identity.validate().is_err(), "the game's order never names a layer it did not mount");
+        let mut identity = held;
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.absent.mods.push(ids[0].clone());
+        assert!(identity.validate().is_err(), "a layer is either left out by the game or unproven, never both");
+        let mut identity = held_shadow;
+        let Verification::Partial { loaded, .. } = &mut identity.verification else { unreachable!() };
+        loaded.unproven.mods.clear();
+        assert!(identity.validate().is_err(), "a layer packed before it became unproven is unproven");
     }
 
     #[test]
@@ -398,7 +464,7 @@ mod tests {
     fn unknown_verification_tags_and_missing_required_metadata_are_refused() {
         let mut bytes = Vec::new();
         fixture().encode(&mut bytes).unwrap();
-        *bytes.last_mut().unwrap() = 3;
+        *bytes.last_mut().unwrap() = 4;
         assert!(Identity::decode(&mut Decoder::new(&bytes)).is_err());
         let mut identity = fixture();
         identity.language.clear();

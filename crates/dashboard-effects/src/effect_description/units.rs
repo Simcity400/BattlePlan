@@ -68,19 +68,43 @@ fn variant_version(variant: &VariantDefinitionRow) -> Result<u8, String> {
         .copied()
 }
 
-struct EquipmentTexts<'a>(&'a Localisation, &'a str);
+struct EquipmentTexts<'a> {
+    localisation: &'a Localisation,
+    language: &'a str,
+    refused: std::cell::RefCell<Option<String>>,
+}
+
+impl<'a> EquipmentTexts<'a> {
+    fn new(localisation: &'a Localisation, language: &'a str) -> Self {
+        Self { localisation, language, refused: std::cell::RefCell::new(None) }
+    }
+
+    fn refusal(&self) -> Option<String> {
+        self.refused.take()
+    }
+}
 
 impl crate::variant_names::Texts for EquipmentTexts<'_> {
     fn has(&self, key: &str) -> bool {
-        self.0.get(key).is_some()
+        self.localisation.get(key).is_some()
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.localisation.defines(key)
     }
 
     fn text(&self, key: &str) -> Option<String> {
-        self.0.localise_with(key.as_bytes(), &[]).ok()
+        match self.localisation.localise_with(key.as_bytes(), &[]) {
+            Ok(text) => Some(text),
+            Err(why) => {
+                self.refused.replace(Some(why.to_string()));
+                None
+            }
+        }
     }
 
     fn stored_text(&self, text: &str, what: &str) -> Result<String, String> {
-        crate::scripted_text::stored_text(self.0, self.1, text.as_bytes(), what)
+        crate::scripted_text::stored_text(self.localisation, self.language, text.as_bytes(), what)
     }
 }
 
@@ -204,8 +228,10 @@ impl Renderer<'_, '_, '_> {
         }
         let database = self.units_equipment()?;
         let mut cached = None;
+        let mut selected = b"".as_slice();
         let mut input = b"".as_slice();
         let mut queued = false;
+        let mut uncertain = None;
         for field in fields {
             let value =
                 parser::c_string(field.value.scalar().ok_or(
@@ -213,14 +239,24 @@ impl Renderer<'_, '_, '_> {
                 )?);
             if !content_reader_parser::tokens::Token::c_str(value).is_rejected() {
                 cached = database.get(value);
+                selected = value;
+                if cached.is_none() {
+                    uncertain = (!value.starts_with(b"var:")).then(|| self.withheld("equipment", value).and_then(|()| self.absent("equipment")).err()).flatten();
+                }
             }
             if cached.is_none() {
                 input = value;
                 queued |= input.starts_with(b"var:");
             }
         }
+        if let Some(why) = uncertain
+            && (queued || cached.is_none())
+        {
+            return Err(why);
+        }
         if queued {
             cached = database.get(input);
+            selected = input;
         }
         if cached.is_none() && queued {
             let token = (self.scoped_value(input, scopes)? / 100_000) as u32;
@@ -233,7 +269,21 @@ impl Renderer<'_, '_, '_> {
                 .token(token)
                 .map_err(|why| why.to_string())?
                 .ok_or_else(|| format!("lexical tokens lacks equipment variable token {token}"))?;
-            return Ok(database.get(literal));
+            self.withheld("equipment", &literal)?;
+            cached = database.get(literal);
+        }
+        match cached {
+            Some(index) => {
+                if !selected.is_empty() && !selected.starts_with(b"var:") {
+                    self.withheld("equipment", selected)?;
+                }
+                self.withheld("equipment", &database.equipment[index].name)?;
+            }
+            None if !input.starts_with(b"var:") => {
+                self.withheld("equipment", input)?;
+                self.absent("equipment")?;
+            }
+            None => self.absent("equipment")?,
         }
         Ok(cached)
     }
@@ -247,7 +297,7 @@ impl Renderer<'_, '_, '_> {
         let name = parser::text(parser::c_string(name)).map_err(|why| why.to_string())?;
         let prefixed = format!("{tag}_{name}");
         self.localised(
-            if self.context.localisation.get(&prefixed).is_some() {
+            if self.context.localisation.defines(&prefixed) {
                 prefixed.as_bytes()
             } else {
                 name.as_bytes()
@@ -280,9 +330,13 @@ impl Renderer<'_, '_, '_> {
         }
         let name = if version.is_empty() {
             let database = self.units_equipment()?;
-            let name = database
-                .named(kind)
-                .map_or(b"".as_slice(), |kind| kind.name.as_slice());
+            self.withheld("equipment", kind)?;
+            let found = database.named(kind);
+            match found {
+                Some(found) => self.withheld("equipment", &found.name)?,
+                None => self.absent("equipment")?,
+            }
+            let name = found.map_or(b"".as_slice(), |kind| kind.name.as_slice());
             let creator = parser::text(parser::c_string(creator)).map_err(|why| why.to_string())?;
             let defined = creator == "---"
                 || self.context.text.recorded().country(creator).is_some()
@@ -422,14 +476,12 @@ impl Renderer<'_, '_, '_> {
     }
 
     fn units_variant_name(&self, variant: &VariantDefinitionRow) -> Result<String, String> {
-        crate::variant_names::variant_name(
-            &self.units_variant_raw(variant)?,
-            Some(&EquipmentTexts(
-                self.context.localisation,
-                self.context.text.recorded_language(),
-            )),
-        )?
-        .ok_or_else(|| "shared equipment variant-name formatter cannot represent the name".into())
+        let texts = EquipmentTexts::new(self.context.localisation, self.context.text.recorded_language());
+        crate::variant_names::variant_name(&self.units_variant_raw(variant)?, Some(&texts))?.ok_or_else(|| {
+            texts
+                .refusal()
+                .unwrap_or_else(|| "shared equipment variant-name formatter cannot represent the name".into())
+        })
     }
 
     fn units_available_variants(
@@ -570,7 +622,7 @@ impl Renderer<'_, '_, '_> {
         let name = parser::text(name).map_err(|why| why.to_string())?;
         let short = format!("{name}_short");
         let country_short = format!("{tag}_{short}");
-        if self.context.localisation.get(&country_short).is_some() {
+        if self.context.localisation.defines(&country_short) {
             self.localised(country_short.as_bytes(), &[], scopes, false)
         } else if self.context.localisation.get(&short).is_some() {
             self.localised(short.as_bytes(), &[], scopes, false)
@@ -825,7 +877,7 @@ impl Renderer<'_, '_, '_> {
                 scopes,
             )?;
             let raw = self.units_variant_raw(&variant)?;
-            let name = match raw.own_name(Some(&EquipmentTexts(
+            let name = match raw.own_name(Some(&EquipmentTexts::new(
                 self.context.localisation,
                 self.context.text.recorded_language(),
             )))? {

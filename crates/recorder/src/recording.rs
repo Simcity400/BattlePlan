@@ -472,6 +472,7 @@ impl FinalizingAhead {
             stop.clone(),
         );
         let layers = content.layers.clone();
+        let naming_session = session.to_owned();
         let language = localisation_language(&content.language).to_owned();
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
@@ -507,10 +508,11 @@ impl FinalizingAhead {
                         while facts_for_loc.load(Ordering::Acquire) && !stop_for_loc.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(50));
                         }
+                        let named = naming_layers(&layers, &naming_session, || !stop_for_loc.load(Ordering::Acquire));
                         let scratch = engine_allocation::Arena::new();
                         let raw_loc = {
                             let _g = scratch.enter();
-                            content_reader_localisation::localisation::read_cached(&layers, &language, &cache)
+                            named.map_err(std::io::Error::other).and_then(|layers| content_reader_localisation::localisation::read_cached(&layers, &language, &cache))
                         };
                         let loc = raw_loc
                             .and_then(|loc| loc.packed())
@@ -2268,8 +2270,16 @@ pub(crate) fn capture(
     if let Some(unsaved) = &content.stats.cache_unsaved {
         println!("Content hash cache was not saved: {unsaved}");
     }
-    if let Some(note) = &content.order_note {
+    if let Some(note) = content.order_note() {
         println!("Content order is unverified: {note}");
+    }
+    for (index, reason) in &content.withheld {
+        let layer = &content.layers.layers[*index];
+        println!(
+            "Mod {} is recorded without its game facts, which are withheld: {}",
+            layer.display_name().unwrap_or(&layer.id),
+            content.withheld_causes.get(index).unwrap_or(reason)
+        );
     }
     let (directory, session, events, config, game_facts) = match taken {
         Some((orphan, events)) => {
@@ -2358,10 +2368,9 @@ pub(crate) fn capture(
             let [ready_name, detach_name, done_name, idle_name] = &names;
             let cancel_file = bin.join("collector.cancel");
             let expected_mounts = &content.expected_mounts;
-            let scripted_maps = scripted_map_demand::read(&content.layers, &content.language)
-                .map_err(|error| format!("scripted map capture demand: {error}"))?;
+            let scripted_maps = scripted_map_capture(&content)?;
             create_failure_witness(&directory, session.id, session.process_start_time)?;
-            let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_note":content.order_note,"expected_mounts":expected_mounts,"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
+            let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_notes":order_notes(&content),"expected_mounts":expected_mounts,"mount_layers":mount_layers(&content),"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
             let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
@@ -3349,6 +3358,38 @@ fn session_discarded(directory: &Path) -> bool {
     read_status(&directory.join("completed.json")).is_some_and(|value| value["discarded"] == true)
 }
 
+fn content_loaded(session: &Path) -> Option<Option<replay_data::identity::Loaded>> {
+    use replay_data::identity::{Loaded, Roster};
+    let content = read_status(&session.join("content.json"))?;
+    let verification = &content["verification"];
+    let ids = |key: &str| -> Vec<String> {
+        verification[key].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect()
+    };
+    let roster = |kind: &str| Roster { dlc: ids(&format!("{kind}_dlc")), mods: ids(&format!("{kind}_mods")) };
+    match verification["state"].as_str()? {
+        "partial" => Some(Some(Loaded { unproven: roster("unproven"), absent: roster("absent"), order: roster("order"), shadowed: Roster::default() })),
+        "unchecked" => None,
+        _ => Some(None),
+    }
+}
+
+const NO_CONTENT_VERDICT: &str = "the collector's verdict on the loaded content is not available, so countries are named by tag";
+
+fn naming_layers(layers: &content_reader_layers::ResolvedLayers, session: &Path, waiting: impl Fn() -> bool) -> Result<content_reader_layers::ResolvedLayers, String> {
+    loop {
+        match content_loaded(session) {
+            Some(Some(loaded)) => {
+                return layers
+                    .as_loaded(&loaded)
+                    .map_err(|error| format!("the content cannot be resolved as the game loaded it: {error}"));
+            }
+            Some(None) => return Ok(layers.clone()),
+            None if !waiting() => return Err(NO_CONTENT_VERDICT.to_owned()),
+            None => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
 fn read_status(path: &Path) -> Option<Value> {
     let value = history_requests::open_shared(path)
         .and_then(std::io::read_to_string)
@@ -4226,6 +4267,49 @@ impl<'a> FinalizationProgress<'a> {
             );
         }
     }
+}
+
+fn scripted_map_capture(content: &GatheredContent) -> Result<Value, String> {
+    match scripted_map_demand::read(&content.layers, &content.language) {
+        Ok(demand) => Ok(demand),
+        Err(error) if !content.withheld.is_empty() => {
+            println!("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: {error}");
+            Ok(json!({"victory_point": true, "sharing_roster": true, "all_controllers": true, "controller_states": []}))
+        }
+        Err(error) => Err(format!("scripted map capture demand: {error}")),
+    }
+}
+
+fn order_notes(content: &GatheredContent) -> Value {
+    let withheld = content.withheld.iter().map(|(index, reason)| {
+        let layer = &content.layers.layers[*index];
+        json!({
+            "text": format!("mod {} is recorded without its game facts: {reason}", layer.display_name().unwrap_or(&layer.id)),
+            "mods": [layer.id],
+        })
+    });
+    content
+        .order_notes
+        .iter()
+        .map(|note| match &note.layers {
+            None => json!({"text": note.text, "whole": true}),
+            Some(layers) => json!({"text": note.text, "dlc": layers.dlc, "mods": layers.mods}),
+        })
+        .chain(withheld)
+        .collect()
+}
+
+fn mount_layers(content: &GatheredContent) -> Value {
+    use content_reader_layers::content::MountLayer;
+    content
+        .mount_layers
+        .iter()
+        .map(|layer| match layer {
+            Some(MountLayer::Dlc(id)) => json!({"dlc": id}),
+            Some(MountLayer::Mod(id)) => json!({"mod": id}),
+            None => Value::Null,
+        })
+        .collect()
 }
 
 const CONTENT_REFUSED: &str = "content verification failed";
@@ -5511,19 +5595,33 @@ impl WaitingNames {
         if self.installed {
             self.content = cached_installed_content();
         }
-        let identity = crate::controller::session_identity(session).map_err(|error| {
+        let mut identity = crate::controller::session_identity(session).map_err(|error| {
             format!(
                 "{}: its content stack could not be read: {error}",
                 session.display()
             )
         })?;
+        match content_loaded(session) {
+            Some(Some(loaded)) => {
+                identity.verification = replay_data::identity::Verification::Partial {
+                    reason: content_reader_layers::content::UNPROVEN_LAYER.to_owned(),
+                    launcher: identity.roster(),
+                    memory: identity.roster(),
+                    loaded,
+                };
+            }
+            Some(None) => {}
+            None => return Err(format!("{}: {NO_CONTENT_VERDICT}", session.display())),
+        }
         let installation = self
             .content
             .as_ref()
             .map(|content| (content.game_dir.clone(), content.user_dir.clone()))
             .map_err(String::clone);
         let at = match self.stacks.iter().position(|known| {
-            known.identity.same_content(&identity) && known.installation == installation
+            known.identity.same_content(&identity)
+                && known.identity.verification.loaded() == identity.verification.loaded()
+                && known.installation == installation
         }) {
             Some(at) => at,
             None => {
@@ -6036,6 +6134,12 @@ mod tests {
         let session = root.join("session");
         fs::create_dir_all(session.join("bin")).unwrap();
         let mut names = WaitingNames::new(Err(String::new()));
+        let mut bytes = Vec::new();
+        start.encode(&mut bytes).unwrap();
+        write_json(&session.join("bin/collector.json"), &json!({"session_start":bytes})).unwrap();
+        let unknown = names.localisation(&session).map(|_| ()).unwrap_err();
+        assert!(unknown.contains("named by tag"), "no country is named before the collector's verdict: {unknown}");
+        write_json(&session.join("content.json"), &json!({"verification": {"state": "verified"}})).unwrap();
         for language in ["l_sample", "sample"] {
             start.identity.language = language.into();
             let mut bytes = Vec::new();

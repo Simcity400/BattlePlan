@@ -497,6 +497,18 @@ fn state_content_descriptions_use_cached_names() {
             assert!(out.refusals.is_empty(), "{body}: {:?}", out.refusals);
         }
     }
+    let dropped = crate::effect_description::Withheld(vec![(
+        "resources",
+        content_reader_layers::content::reach::Catalogue::missing("Utility replaced common/resources/test.txt, and what it dropped is not recorded"),
+    )]);
+    let mut view = cache.view(None);
+    view.withheld = Some(&dropped);
+    let mut scopes = EventScopes::new(vec![EventScope::of(C(1))]);
+    let missed = fixture.render("fixture_building_resources={building=syn_mill amount=3 resource=syn_dropped}", &mut scopes, view);
+    assert!(missed.text.is_empty() && missed.refusals.keys().any(|why| why.contains("what it dropped is not recorded")), "a resource the mod's replaced file may have dropped is withheld, never drawn as frame zero: {missed:?}");
+    let mut scopes = EventScopes::new(vec![EventScope::of(C(1))]);
+    let kept = fixture.render("fixture_building_resources={building=syn_mill amount=3 resource=syn_ore}", &mut scopes, view);
+    assert_eq!(kept.text, "Modify Mill Alpha/3/9\n", "a resource that is there still shows: {:?}", kept.refusals);
 }
 
 #[test]

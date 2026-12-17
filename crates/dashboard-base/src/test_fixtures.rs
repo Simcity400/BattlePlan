@@ -108,6 +108,7 @@ fn facts_pack(
         &content_reader_layers::content::facts::Source {
             layers: &gathered.layers,
             withheld: Default::default(),
+            loaded: Default::default(),
         },
         identity,
         Ok(engine_executable::executable_tables::recorded::encode(tables)),

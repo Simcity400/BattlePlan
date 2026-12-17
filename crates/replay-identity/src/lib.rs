@@ -58,7 +58,177 @@ pub enum Verification {
         launcher: Roster,
         memory: Roster,
     },
+    Partial {
+        reason: String,
+        launcher: Roster,
+        memory: Roster,
+        loaded: Loaded,
+    },
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    pub unproven: Roster,
+    pub absent: Roster,
+    pub order: Roster,
+    pub shadowed: Roster,
+}
+
+impl Loaded {
+    pub fn unproven(&self, dlc: bool, id: &str) -> bool {
+        named(&self.unproven, dlc, id)
+    }
+
+    pub fn absent(&self, dlc: bool, id: &str) -> bool {
+        named(&self.absent, dlc, id)
+    }
+
+    pub fn shadowed(&self, dlc: bool, id: &str) -> bool {
+        named(&self.shadowed, dlc, id)
+    }
+
+    fn effective<'a>(&'a self, dlc: bool, expected: &'a [String], absent: &Self) -> Vec<&'a str> {
+        let order = if dlc { &self.order.dlc } else { &self.order.mods };
+        let order = if order.is_empty() { expected } else { order };
+        order
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !self.absent(dlc, id) && !absent.absent(dlc, id))
+            .collect()
+    }
+
+    fn settle(&mut self, theirs: &Self, dlc_ids: &[String], mod_ids: &[String], unsettled: &mut Vec<String>) {
+        for (dlc, ids) in [(true, dlc_ids), (false, mod_ids)] {
+            let before: Vec<String> = self.effective(dlc, ids, &Self::default()).into_iter().map(str::to_owned).collect();
+            let held: Vec<&str> = self.effective(dlc, ids, theirs);
+            let other: Vec<&str> = theirs.effective(dlc, ids, self);
+            let mut differing: Vec<String> = ids
+                .iter()
+                .filter(|id| self.absent(dlc, id) != theirs.absent(dlc, id))
+                .cloned()
+                .collect();
+            differing.extend(held.iter().zip(&other).filter(|(left, right)| left != right).flat_map(|(left, right)| [(*left).to_owned(), (*right).to_owned()]));
+            if !dlc {
+                differing.extend(theirs.unproven.mods.iter().filter(|id| ids.iter().any(|layer| same_mod_id(layer, id))).cloned());
+            } else {
+                differing.extend(theirs.unproven.dlc.iter().filter(|id| ids.contains(id)).cloned());
+            }
+            for id in differing {
+                let (absent, unproven, shadowed) = if dlc {
+                    (&mut self.absent.dlc, &mut self.unproven.dlc, &mut self.shadowed.dlc)
+                } else {
+                    (&mut self.absent.mods, &mut self.unproven.mods, &mut self.shadowed.mods)
+                };
+                let mounted = !absent.iter().any(|held| same_mod_id(held, &id));
+                absent.retain(|held| !same_mod_id(held, &id));
+                if !unproven.iter().any(|held| same_mod_id(held, &id)) {
+                    if !theirs.unproven(dlc, &id) {
+                        unsettled.push(format!("{} {id}", if dlc { "DLC" } else { "mod" }));
+                    }
+                    if mounted {
+                        shadowed.push(id.clone());
+                    }
+                    unproven.push(id);
+                }
+            }
+            let absent = if dlc { &self.absent.dlc } else { &self.absent.mods };
+            let order = if dlc { &mut self.order.dlc } else { &mut self.order.mods };
+            let observed = if dlc { &theirs.order.dlc } else { &theirs.order.mods };
+            if order.is_empty() {
+                if observed.is_empty() {
+                    continue;
+                }
+                order.extend(before);
+            }
+            let reference = if observed.is_empty() { ids } else { observed.as_slice() };
+            let held = |list: &[String], id: &str| list.iter().any(|held| if dlc { held == id } else { same_mod_id(held, id) });
+            for id in ids {
+                if held(absent, id) || held(order, id) {
+                    continue;
+                }
+                let at = reference.iter().position(|seen| if dlc { seen == id } else { same_mod_id(seen, id) }).unwrap_or(reference.len());
+                let after = reference[..at].iter().rev().find_map(|before| order.iter().position(|held| if dlc { held == before } else { same_mod_id(held, before) }));
+                order.insert(after.map_or(0, |after| after + 1), id.clone());
+            }
+        }
+    }
+}
+
+fn named(roster: &Roster, dlc: bool, id: &str) -> bool {
+    if dlc {
+        roster.dlc.iter().any(|held| held == id)
+    } else {
+        roster.mods.iter().any(|held| same_mod_id(held, id))
+    }
+}
+
+impl Verification {
+    pub fn unproven(&self) -> Option<&Roster> {
+        self.loaded().map(|loaded| &loaded.unproven)
+    }
+
+    pub fn loaded(&self) -> Option<&Loaded> {
+        match self {
+            Self::Partial { loaded, .. } => Some(loaded),
+            _ => None,
+        }
+    }
+
+    pub fn whole_stack_reason(&self) -> Option<&str> {
+        match self {
+            Self::Verified { .. } | Self::Partial { .. } => None,
+            Self::Unverified { reason, .. } => Some(reason),
+            Self::Unchecked => Some("the collector did not verify the loaded content roster"),
+        }
+    }
+}
+
+impl Identity {
+    pub fn with_sessions_loaded<'a>(&self, sessions: impl IntoIterator<Item = &'a Identity>) -> Self {
+        let mut merged = self.clone();
+        let dlc_ids: Vec<String> = self.dlc.iter().map(|layer| layer.id.clone()).collect();
+        let mod_ids: Vec<String> = self.mods.iter().map(|layer| layer.id.clone()).collect();
+        for session in sessions {
+            let (theirs, reason, launcher, memory) = match &session.verification {
+                Verification::Partial { reason, launcher, memory, loaded } => (loaded.clone(), Some(reason), launcher, memory),
+                Verification::Verified { launcher, memory } => (Loaded::default(), None, launcher, memory),
+                Verification::Unverified { .. } | Verification::Unchecked => continue,
+            };
+            let (held_reason, held) = match &mut merged.verification {
+                Verification::Partial { reason, loaded, .. } => (reason, loaded),
+                Verification::Verified { .. } if theirs == Loaded::default() => continue,
+                Verification::Verified { .. } => {
+                    merged.verification = Verification::Partial {
+                        reason: String::new(),
+                        launcher: launcher.clone(),
+                        memory: memory.clone(),
+                        loaded: Loaded::default(),
+                    };
+                    let Verification::Partial { reason, loaded, .. } = &mut merged.verification else { unreachable!() };
+                    (reason, loaded)
+                }
+                Verification::Unverified { .. } | Verification::Unchecked => continue,
+            };
+            let mut unsettled = Vec::new();
+            held.settle(&theirs, &dlc_ids, &mod_ids, &mut unsettled);
+            for text in reason.into_iter().map(String::as_str).chain(
+                (!unsettled.is_empty())
+                    .then(|| format!("sessions of this recording loaded {} differently, so what they carry is withheld", unsettled.join(", ")))
+                    .as_deref(),
+            ) {
+                if !held_reason.contains(text) {
+                    if !held_reason.is_empty() {
+                        held_reason.push_str("; ");
+                    }
+                    held_reason.push_str(text);
+                }
+            }
+        }
+        merged
+    }
+}
+
+pub const WITHHELD_LAYER_HASH: [u8; 32] = *b"withheld: content not hashed\0\0\0\0";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -187,6 +357,10 @@ fn logical_id(value: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub fn layer_id_is_valid(id: &str) -> bool {
+    logical_id(id).is_ok()
+}
+
 pub fn mod_id_key(id: &str) -> &str {
     if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
         let trimmed = id.trim_start_matches('0');
@@ -296,6 +470,22 @@ impl Identity {
                 launcher: launcher.try_clone()?,
                 memory: memory.try_clone()?,
             },
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                loaded,
+            } => Verification::Partial {
+                reason: allocation::string(reason)?,
+                launcher: launcher.try_clone()?,
+                memory: memory.try_clone()?,
+                loaded: Loaded {
+                    unproven: loaded.unproven.try_clone()?,
+                    absent: loaded.absent.try_clone()?,
+                    order: loaded.order.try_clone()?,
+                    shadowed: loaded.shadowed.try_clone()?,
+                },
+            },
         };
         Ok(Self {
             game_version: allocation::string(&self.game_version)?,
@@ -346,6 +536,21 @@ impl Identity {
                     bytes,
                     allocation::add(launcher.encoded_bytes()?, memory.encoded_bytes()?)?,
                 )?;
+            }
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                loaded,
+            } => {
+                bytes = allocation::add(bytes, string_bytes(reason)?)?;
+                bytes = allocation::add(
+                    bytes,
+                    allocation::add(launcher.encoded_bytes()?, memory.encoded_bytes()?)?,
+                )?;
+                for roster in [&loaded.unproven, &loaded.absent, &loaded.order, &loaded.shadowed] {
+                    bytes = allocation::add(bytes, roster.encoded_bytes()?)?;
+                }
             }
         }
         Ok(bytes)
@@ -401,6 +606,37 @@ impl Identity {
                 nonempty(reason, "unverified reason")?;
                 launcher.validate()?;
                 memory.validate()?;
+            }
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                loaded,
+            } => {
+                nonempty(reason, "partial verification reason")?;
+                launcher.validate()?;
+                memory.validate()?;
+                let dlc = |id: &String| self.dlc.iter().any(|layer| layer.id == *id);
+                let mods = |id: &String| self.mods.iter().any(|layer| same_mod_id(&layer.id, id));
+                for roster in [&loaded.unproven, &loaded.absent, &loaded.order, &loaded.shadowed] {
+                    roster.validate()?;
+                    if !roster.dlc.iter().all(dlc) || !roster.mods.iter().all(mods) {
+                        return Err(invalid("a content layer the game's loading names is not one of the session's layers"));
+                    }
+                }
+                if loaded.absent.dlc.iter().any(|id| loaded.unproven(true, id)) || loaded.absent.mods.iter().any(|id| loaded.unproven(false, id)) {
+                    return Err(invalid("a content layer is both absent and unproven"));
+                }
+                if !loaded.shadowed.dlc.iter().all(|id| loaded.unproven(true, id)) || !loaded.shadowed.mods.iter().all(|id| loaded.unproven(false, id)) {
+                    return Err(invalid("a layer packed before it became unproven is not unproven"));
+                }
+                let mounted_dlc = self.dlc.iter().filter(|layer| !loaded.absent(true, &layer.id)).count();
+                let mounted_mods = self.mods.iter().filter(|layer| !loaded.absent(false, &layer.id)).count();
+                if (!loaded.order.dlc.is_empty() && (loaded.order.dlc.len() != mounted_dlc || loaded.order.dlc.iter().any(|id| loaded.absent(true, id))))
+                    || (!loaded.order.mods.is_empty() && (loaded.order.mods.len() != mounted_mods || loaded.order.mods.iter().any(|id| loaded.absent(false, id))))
+                {
+                    return Err(invalid("the game's mount order does not name each mounted layer once"));
+                }
             }
         }
         Ok(())

@@ -53,7 +53,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
                 .slot(country)
                 .ok_or_else(|| format!("country links lacks scientist country {country}"))?;
             let candidate = format!("{}_{}", self.tag(slot)?, name);
-            if self.context.localisation.get(&candidate).is_some() {
+            if self.context.localisation.defines(&candidate) {
                 candidate
             } else {
                 name.to_owned()

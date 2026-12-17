@@ -43,7 +43,7 @@ impl Renderer<'_, '_, '_> {
             .slot(owner)
             .ok_or("country links lacks project owner")?;
         let tagged = format!("{}_{key}", self.tag(country)?);
-        let key = if self.context.localisation.get(&tagged).is_some() {
+        let key = if self.context.localisation.defines(&tagged) {
             &tagged
         } else {
             key
@@ -122,6 +122,7 @@ impl Renderer<'_, '_, '_> {
             self.context.text.recorded_language(),
             || {
                 let cached = self.context.text.content().effects()?;
+                self.withheld_whole("division name groups")?;
                 self.context
                     .content
                     .division_names

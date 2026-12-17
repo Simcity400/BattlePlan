@@ -113,9 +113,7 @@ fn state_columns(names: &Names) -> Vec<Column> {
     cols.push(Column::new(WINGS.key, WINGS.label).format(Format::Integer));
     for (bit, spec) in MISSION_SPECS.iter().enumerate() {
         let label = names
-            .get(MISSION_KEYS[bit])
-            .ok()
-            .flatten()
+            .shown(MISSION_KEYS[bit])
             .filter(|label| !label.trim().is_empty())
             .unwrap_or_else(|| spec.label.to_owned());
         cols.push(Column::new(spec.key, label).format(Format::Integer));

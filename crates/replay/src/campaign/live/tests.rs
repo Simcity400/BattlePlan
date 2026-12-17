@@ -1684,6 +1684,51 @@ mod definitions {
         writer.advance(&mut journal, host, stop).unwrap()
     }
 
+    fn levels_by_proof(facts: &recorder_derive_framework::framework::Facts, identity: &Identity, wanted: &[recorder_derive_framework::framework::Definition]) -> recorder_derive_framework::framework::Definitions {
+        if identity.verification.unproven().is_some() {
+            return recorder_derive_framework::framework::Definitions::read_none().with_define(LEVEL, Ok(8));
+        }
+        levels(facts, identity, wanted)
+    }
+
+    #[test]
+    fn a_later_session_the_game_proved_differently_derives_with_its_own_definitions() {
+        let folder = Folder::new("defined-by-proof");
+        let mut writer = opened_writer(&folder, false);
+        let (table, column) = level_table();
+        let columns = schema().unwrap()[table].len();
+        let mut writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+        writers.push(Box::new(Leveled { table: Box::leak(Box::new([recorder_derive_framework::framework::Output::State(TableId::ALL[table])])), column, columns }));
+        writers.read_definitions_with(levels_by_proof);
+        writer.writers = writers;
+        let Spooled::SessionStart(first) = session() else { unreachable!() };
+        writer.writers.define_from(&recorder_derive_framework::framework::Facts::held(Arc::new(PACK.to_vec())), &first.identity);
+        writer.defined_with = Some((recording_facts::FactSlice::Bytes(Arc::new(PACK.to_vec())), None));
+        writer.defined = true;
+        assert_eq!(writer.writers.definitions().define(LEVEL.section, LEVEL.name), Ok(7));
+        let mut later = first.clone();
+        later.id = SESSION + 1;
+        later.identity.verification = Verification::Partial {
+            reason: "a mod was mounted out of its expected priority order".into(),
+            launcher: Default::default(),
+            memory: Default::default(),
+            loaded: Default::default(),
+        };
+        let mut content = Vec::new();
+        later.identity.encode(&mut content).unwrap();
+        let identity = envelope::Identity { schema: envelope::schema_digest(&schema().unwrap()), campaign: CAMPAIGN.to_vec(), content, capture_mode: later.capture_mode.byte() };
+        writer.begin(identity, later).unwrap();
+        assert_eq!(
+            writer.writers.definitions().define(LEVEL.section, LEVEL.name),
+            Ok(8),
+            "a session whose content the game proved differently derives with definitions bound to it"
+        );
+        assert!(writer.stale_forms, "with no file open yet, its dashboard forms are renewed when its first run begins");
+        writer.file().unwrap();
+        writer.renew_stale_forms().unwrap();
+        assert!(!writer.stale_forms, "the forms its runs write are bound to the session's own verdict");
+    }
+
     #[test]
     fn a_killed_writer_reading_a_definition_takes_it_up_from_its_recording() {
         let template = Folder::new("defined-template");

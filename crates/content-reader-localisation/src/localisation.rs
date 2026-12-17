@@ -34,6 +34,8 @@ fn store(text: &str) -> String {
     out
 }
 
+pub const WITHHELD_TEXT: &str = "\u{2039}withheld\u{203a}";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Localisation {
     pub language: String,
@@ -41,6 +43,7 @@ pub struct Localisation {
     pub logged: Vec<String>,
     pub refused: Vec<String>,
     pub duplicates: Vec<String>,
+    withheld: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -172,7 +175,39 @@ impl Localisation {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.entries.get(key)
+        self.entries.get(key).or_else(|| self.withheld(key).map(|_| WITHHELD_TEXT))
+    }
+
+    pub fn withholding(mut self, key: &str, reason: &str) -> Self {
+        self.withheld.retain(|(held, _)| held != key);
+        self.withheld.push((key.to_owned(), reason.to_owned()));
+        self.withheld.sort();
+        self
+    }
+
+    pub fn withholds_any(&self) -> bool {
+        !self.withheld.is_empty()
+    }
+
+    pub fn defines(&self, key: &str) -> bool {
+        self.entries.get(key).is_some() || (!key.is_empty() && self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)).is_ok())
+    }
+
+    pub fn reaches_withheld(&self, key: &str) -> bool {
+        matches!(self.localise(key.as_bytes()), Err(Unlocalised { cause: Cause::Withheld(_), .. }))
+    }
+
+    pub fn withheld(&self, key: &str) -> Option<&str> {
+        if key.is_empty() {
+            return None;
+        }
+        if let Ok(at) = self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)) {
+            return Some(self.withheld[at].1.as_str());
+        }
+        match self.withheld.first() {
+            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() => Some(why.as_str()),
+            _ => None,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -180,7 +215,7 @@ impl Localisation {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.len() == 0
+        self.entries.len() == 0 && self.withheld.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -197,6 +232,7 @@ impl Localisation {
         put_texts(out, &self.logged);
         put_texts(out, &self.refused);
         put_texts(out, &self.duplicates);
+        put_withheld(out, &self.withheld);
         match &self.entries {
             Entries::Compressed(table) => table.write(out),
             _ => {
@@ -219,6 +255,7 @@ impl Localisation {
         let logged = input.texts()?;
         let refused = input.texts()?;
         let duplicates = input.texts()?;
+        let withheld = take_withheld(&mut input)?;
         let (table, end) = content_reader_layers::kept::CompressedTable::read(&shared, input.at())?;
         Ok((
             Self {
@@ -227,6 +264,7 @@ impl Localisation {
                 logged,
                 refused,
                 duplicates,
+                withheld,
             },
             at + end,
         ))
@@ -238,6 +276,7 @@ impl Localisation {
         put_texts(out, &self.logged);
         put_texts(out, &self.refused);
         put_texts(out, &self.duplicates);
+        put_withheld(out, &self.withheld);
         let entries: Vec<(&str, &str)> = self.iter().collect();
         Table::write(
             out,
@@ -253,6 +292,7 @@ impl Localisation {
         let logged = input.texts()?;
         let refused = input.texts()?;
         let duplicates = input.texts()?;
+        let withheld = take_withheld(&mut input)?;
         let (table, end) = content_reader_layers::kept::Table::read(bytes, input.at())?;
         Ok((
             Self {
@@ -261,6 +301,7 @@ impl Localisation {
                 logged,
                 refused,
                 duplicates,
+                withheld,
             },
             end,
         ))
@@ -416,9 +457,13 @@ impl Localisation {
         out: &mut Output,
         required_arguments: &[&str],
     ) {
+        if let Some(why) = std::str::from_utf8(key).ok().and_then(|key| self.withheld(key)) {
+            out.cause.get_or_insert_with(|| Cause::Withheld(why.to_owned()));
+            return;
+        }
         let Some(text) = std::str::from_utf8(key)
             .ok()
-            .and_then(|key| self.entries.get(key))
+            .and_then(|key| self.get(key))
         else {
             if let Some(fallbacks) = &mut out.fallbacks {
                 fallbacks.insert(format!(
@@ -504,6 +549,7 @@ pub enum Cause {
     CutInsideCharacter,
     NotText,
     Float32Precision { precision: u8 },
+    Withheld(String),
 }
 
 impl std::fmt::Display for Unlocalised {
@@ -514,6 +560,7 @@ impl std::fmt::Display for Unlocalised {
                 f.write_str(": the game's 0x1800-byte buffer ends inside a multi-byte character")
             }
             Cause::NotText => f.write_str(": its text is not UTF-8"),
+            Cause::Withheld(why) => write!(f, ": {why}"),
             Cause::Float32Precision { precision } => write!(
                 f,
                 ": Float32 precision {precision} selects an uninitialized native format"
@@ -1355,6 +1402,22 @@ fn merge_file(
     );
 }
 
+fn put_withheld(out: &mut Vec<u8>, withheld: &[(String, String)]) {
+    use content_reader_layers::kept::put_texts;
+    let (keys, reasons): (Vec<String>, Vec<String>) = withheld.iter().cloned().unzip();
+    put_texts(out, &keys);
+    put_texts(out, &reasons);
+}
+
+fn take_withheld(input: &mut content_reader_layers::kept::Input<'_>) -> io::Result<Vec<(String, String)>> {
+    let keys = input.texts()?;
+    let reasons = input.texts()?;
+    if keys.len() != reasons.len() {
+        return Err(invalid("kept localisation withholds texts without their reasons"));
+    }
+    Ok(keys.into_iter().zip(reasons).collect())
+}
+
 pub fn read(layers: &ResolvedLayers, language: &str) -> io::Result<Localisation> {
     let language = carried(layers, language);
     read_with(layers, language, &|bytes| parse_file(bytes, language))
@@ -1471,7 +1534,9 @@ fn localisation_files(
         return Err(invalid(format!("unsupported language name {language:?}")));
     }
     let mut files = Vec::new();
-    for (path, layer) in layers.effective_paths()? {
+    let unproven = layers.unproven_paths();
+    let listed = layers.effective_paths()?.chain(unproven.iter().map(|(path, layer)| (path.as_slice(), *layer)));
+    for (path, layer) in listed {
         if path.len() < 17
             || !path[..13].eq_ignore_ascii_case(b"localisation/")
             || !path[path.len() - 4..].eq_ignore_ascii_case(b".yml")
@@ -1487,8 +1552,11 @@ fn localisation_files(
 pub fn observe_files(layers: &ResolvedLayers, language: &str) -> io::Result<()> {
     let language = carried(layers, language);
     let files = localisation_files(layers, language)?;
-    let read = content_reader_layers::parallel::map(&files, |(_, _, path)| {
+    let read = content_reader_layers::parallel::map(&files, |(_, layer, path)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if layers.unproven_layer(*layer).is_some() {
+                return io::Result::Ok(());
+            }
             let bytes = layers.read_path(&normalize_path(path)?)?;
             content_reader_layers::content::Generation::release_source(&bytes);
             io::Result::Ok(())
@@ -1517,10 +1585,15 @@ fn read_map(
         ..Localisation::default()
     };
     let mut map: BTreeMap<Box<str>, (Option<u32>, Box<str>)> = BTreeMap::new();
+    let mut unproven: BTreeMap<usize, BTreeSet<Box<str>>> = BTreeMap::new();
     for (chunk_idx, chunk) in files.chunks(16).enumerate() {
         let base_idx = chunk_idx * 16;
-        let read = content_reader_layers::parallel::map(chunk, |(_, _, path)| {
+        let read = content_reader_layers::parallel::map(chunk, |(_, layer, path)| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if layers.unproven_layer(*layer).is_some() {
+                    let bytes = layers.read_unproven(*layer, &normalize_path(path)?)?;
+                    return io::Result::Ok(parse(&bytes));
+                }
                 let bytes = layers.read_path(&normalize_path(path)?)?;
                 let parsed = parse(&bytes);
                 content_reader_layers::content::Generation::release_source(&bytes);
@@ -1533,10 +1606,14 @@ fn read_map(
                 ))
             })
         });
-        for (offset, ((replace, _, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
+        for (offset, ((replace, layer, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
             let file_idx = (base_idx + offset) as u32;
             let parsed = parsed_res?;
             let current = String::from_utf8_lossy(path);
+            if layers.unproven_layer(*layer).is_some() {
+                unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
+                continue;
+            }
             for (key, value) in parsed.entries {
                 let key = key.into_boxed_str();
                 let value = value.into_boxed_str();
@@ -1581,6 +1658,40 @@ fn read_map(
             }
         }
     }
+    let reach = layers.unproven_reach();
+    for (layer, below, path) in reach.text_copies() {
+        let parsed = parse(&layers.read_copy(*below, path)?);
+        unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
+    }
+    let mut withheld = BTreeMap::new();
+    for missed in reach.text_misses() {
+        use content_reader_layers::content::reach::TextMiss;
+        let why = match missed {
+            TextMiss::Folder { why } => why,
+            TextMiss::File { path, layer, why } => {
+                let this_language = layers.read_unproven(layer, path).map_or(true, |bytes| {
+                    let mut headers = Vec::new();
+                    scan_file(&bytes, language, &mut headers);
+                    headers.is_empty() || headers.iter().any(|header| header.strip_prefix("l_") == Some(language))
+                });
+                if !this_language {
+                    continue;
+                }
+                why
+            }
+        };
+        withheld.entry(String::new()).or_insert_with(|| format!("the text is not recorded: {why}"));
+    }
+    for (layer, keys) in unproven {
+        let name = layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id));
+        let why = layers.unproven_layer(layer).unwrap_or_default();
+        for key in &keys {
+            map.remove(key);
+            withheld.entry(key.to_string()).or_insert_with(|| format!("the text {key} is withheld: {name} defines it, and {why}"));
+        }
+        localisation.refused.push(format!("{} texts that {name} defines are withheld: {why}", keys.len()));
+    }
+    localisation.withheld = withheld.into_iter().collect();
     Ok((localisation, map))
 }
 
@@ -1600,7 +1711,7 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
-const PACKED_LOC_VERSION: u32 = 2;
+const PACKED_LOC_VERSION: u32 = 4;
 
 fn packed_cache_key(
     context: &[u8; 32],
@@ -1823,6 +1934,209 @@ fn decode_memo(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_layer_the_game_did_not_prove_withholds_only_its_own_texts() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, ResolvedLayers, facts, fixtures::folder_of, playback};
+        use replay_identity::{Identity, Mod, Roster, Verification};
+        let root = std::env::temp_dir().join(format!("hoi4_localisation_unproven_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let layer = |id: &str, role, files: &[(&str, &[u8])]| {
+            let mut layer = folder_of(id, &root.join(id), files);
+            layer.role = role;
+            layer
+        };
+        let vanilla = layer("vanilla", LayerRole::Vanilla, &[
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n BASE:0 \"Base\"\n SHARED:0 \"Vanilla shared\"\n ALIAS:0 \"Alias of $UTILITY$\"\n".as_bytes()),
+            ("common/defines/base.txt", b"base"),
+        ]);
+        let utility = layer("utility", LayerRole::Mod, &[
+            ("localisation/english/utility_l_english.yml", "\u{feff}l_english:\n UTILITY:0 \"Utility\"\n SHARED:0 \"Utility shared\"\n".as_bytes()),
+        ]);
+        let overhaul = layer("overhaul", LayerRole::Mod, &[
+            ("localisation/english/overhaul_l_english.yml", "\u{feff}l_english:\n OVERHAUL:0 \"Overhaul\"\n".as_bytes()),
+        ]);
+        let recorded = |id: &str, hash| Mod { id: id.into(), display_name: id.into(), declared_version: String::new(), hash };
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [5; 32],
+            exe_size: 1,
+            vanilla_hash: [6; 32],
+            dlc: Vec::new(),
+            mods: vec![recorded("utility", [7; 32]), recorded("overhaul", [8; 32])],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility, overhaul]).unwrap();
+        let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Default::default() };
+        let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+        identity.verification = Verification::Partial {
+            reason: "mod utility was not mounted".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_identity::Loaded { unproven: Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
+        };
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache };
+        let played = playback(&identity, Ok(pack), &options).unwrap();
+        let localisation = super::read_packed(&played.layers, "english").unwrap();
+        assert_eq!(localisation.get("BASE"), Some("Base"), "a proven layer below keeps its names");
+        assert_eq!(localisation.get("OVERHAUL"), Some("Overhaul"), "a proven layer above keeps its names");
+        assert_eq!(localisation.get("UTILITY"), Some(super::WITHHELD_TEXT), "the unproven layer's own text is withheld by name");
+        assert_eq!(localisation.get("SHARED"), Some(super::WITHHELD_TEXT), "a text the unproven layer could change is withheld by name");
+        let why = localisation.withheld("SHARED").expect("a withheld text says why");
+        assert!(why.contains("utility") && why.contains("did not prove"), "{why}");
+        assert_eq!(localisation.withheld("BASE"), None);
+        let nested = localisation.localise(b"ALIAS").unwrap_err();
+        assert!(matches!(&nested.cause, super::Cause::Withheld(why) if why.contains("utility")), "a proven text naming a withheld one is withheld too: {nested}");
+        assert!(matches!(localisation.localise_with_deferred(b"ALIAS", &[], &[]), Ok(Err(_))), "deferred expansion refuses it the same way");
+        let mut kept = Vec::new();
+        localisation.keep(&mut kept);
+        let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();
+        assert_eq!(back.withheld("UTILITY"), localisation.withheld("UTILITY"), "a kept table keeps what it withholds");
+        assert!(localisation.refused.iter().any(|note| note.contains("2 texts that utility defines are withheld")), "{:?}", localisation.refused);
+        assert_eq!(played.layers.read("common/defines/base.txt").unwrap(), b"base", "a file the unproven layer does not carry reads through it");
+        let refused = played.layers.read("localisation/english/utility_l_english.yml").unwrap_err().to_string();
+        assert!(refused.contains("utility") && refused.contains("withheld"), "{refused}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_text_the_unproven_layers_copy_of_a_file_drops_never_reads_as_missing() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, ResolvedLayers, facts, fixtures::folder_of, playback};
+        use replay_identity::{Identity, Loaded, Mod, Roster, Verification};
+        let root = std::env::temp_dir().join(format!("hoi4_localisation_copied_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = folder_of("vanilla", &root.join("vanilla"), &[
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Kept\"\n DROPPED:0 \"Dropped\"\n".as_bytes()),
+            ("localisation/english/other_l_english.yml", "\u{feff}l_english:\n OTHER:0 \"Other\"\n".as_bytes()),
+            ("localisation/test.yml", "\u{feff}l_english:\n UNSUFFIXED:0 \"Unsuffixed\"\n".as_bytes()),
+            ("localisation/replaced/hidden_l_english.yml", "\u{feff}l_english:\n HIDDEN:0 \"Hidden\"\n".as_bytes()),
+        ]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of("utility", &root.join("utility"), &[
+            ("localisation/english/base_l_english.yml", "\u{feff}l_english:\n KEPT:0 \"Utility kept\"\n".as_bytes()),
+            ("localisation/test.yml", "\u{feff}l_english:\n KEPT:0 \"Utility kept\"\n".as_bytes()),
+        ]);
+        utility.role = LayerRole::Mod;
+        utility.replace_paths = vec![b"localisation/replaced".to_vec()];
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [5; 32],
+            exe_size: 1,
+            vanilla_hash: [6; 32],
+            dlc: Vec::new(),
+            mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [7; 32] }],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: Verification::Unchecked,
+        };
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+        let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+        let mut read = |packed: Loaded, verdict: Loaded| {
+            let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: packed };
+            let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+            let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+            identity.verification = Verification::Partial { reason: "the mod is unsettled".into(), launcher: identity.roster(), memory: identity.roster(), loaded: verdict };
+            super::read_packed(&playback(&identity, Ok(pack), &options).unwrap().layers, "english").unwrap()
+        };
+        let known = read(Loaded { unproven: utility_only.clone(), ..Default::default() }, Loaded { unproven: utility_only.clone(), ..Default::default() });
+        assert_eq!(known.get("DROPPED"), Some(super::WITHHELD_TEXT), "a text the base copy defines and the mod's copy drops is withheld, not missing");
+        assert_eq!(known.get("OTHER"), Some("Other"));
+        assert_eq!(known.get("NEVER"), None, "a text no layer defines stays absent when the pack knew the mod was unproven");
+        assert_eq!(known.get("UNSUFFIXED"), Some(super::WITHHELD_TEXT), "a file's language is its header, not its name");
+        assert_eq!(known.get("HIDDEN"), Some(super::WITHHELD_TEXT), "a text in a folder the mod replaces is withheld");
+        let after_packing = read(Loaded::default(), Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Default::default() });
+        assert_eq!(after_packing.get("DROPPED"), Some(super::WITHHELD_TEXT), "a text the mod's copy may have dropped is withheld when the pack lost the base copy");
+        assert!(after_packing.withheld("DROPPED").is_some_and(|why| why.contains("Utility") && why.contains("not recorded")), "{:?}", after_packing.withheld("DROPPED"));
+        assert_eq!(after_packing.get("OTHER"), Some("Other"), "a text from a file the mod did not replace still shows");
+        let mut kept = Vec::new();
+        after_packing.keep(&mut kept);
+        let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();
+        assert_eq!(back.get("DROPPED"), Some(super::WITHHELD_TEXT), "a kept table keeps withholding its misses");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_table_missing_what_a_mod_dropped_holds_only_its_own_texts_and_reads_every_other_text_as_withheld() {
+        let dropped = "the text is not recorded: Utility replaced localisation/english/units_l_english.yml, and what it dropped is not recorded";
+        let mut entries = std::collections::BTreeMap::new();
+        entries.insert("infantry".to_owned(), "Infantry".to_owned());
+        entries.insert("guerilla_warfare_desc".to_owned(), "Generic".to_owned());
+        let localisation = super::Localisation { entries: super::Entries::Read(entries), ..super::Localisation::default() }.withholding("", dropped);
+        assert!(!localisation.defines("GER_infantry"), "a variant probe sees the variant is not held, so it falls back to the generic name");
+        assert!(localisation.defines("infantry"));
+        assert_eq!(localisation.get("GER_infantry"), Some(super::WITHHELD_TEXT), "an ordinary lookup of a missing text stays withheld");
+        assert_eq!(localisation.get("PRC_guerilla_warfare_desc"), Some(super::WITHHELD_TEXT), "a description is never exempted because a generic one exists");
+        let kept = localisation.withholding("GER_infantry", "the text GER_infantry is withheld: Utility defines it");
+        assert!(kept.defines("GER_infantry"), "a variant the unproven mod defines is held, so it is never passed over");
+    }
+
+    #[test]
+    fn a_mod_packed_proven_withholds_missing_texts_only_for_the_languages_its_files_hold() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, ResolvedLayers, facts, fixtures::folder_of, playback};
+        use replay_identity::{Identity, Loaded, Mod, Roster, Verification};
+        let root = std::env::temp_dir().join(format!("hoi4_localisation_languages_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let after_packing = |name: &str, files: &[(&str, &[u8])]| {
+            let mut vanilla = folder_of("vanilla", &root.join(format!("{name}_vanilla")), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n DROPPED:0 \"Dropped\"\n".as_bytes())]);
+            vanilla.role = LayerRole::Vanilla;
+            let mut utility = folder_of("utility", &root.join(format!("{name}_utility")), files);
+            utility.role = LayerRole::Mod;
+            let mut identity = Identity {
+                game_version: "synthetic".into(),
+                exe_hash: [5; 32],
+                exe_size: 1,
+                vanilla_hash: [6; 32],
+                dlc: Vec::new(),
+                mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [7; 32] }],
+                coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+                language: "l_english".into(),
+                recorder_version: "test".into(),
+                collector_hash: [0; 32],
+                verification: Verification::Unchecked,
+            };
+            let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+            let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Loaded::default() };
+            let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+            let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+            let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+            identity.verification = Verification::Partial { reason: "sessions differ".into(), launcher: identity.roster(), memory: identity.roster(), loaded: Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Loaded::default() } };
+            let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+            super::read_packed(&playback(&identity, Ok(pack), &options).unwrap().layers, "english").unwrap()
+        };
+        let header_only = after_packing("header", &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n".as_bytes())]);
+        assert_eq!(header_only.get("DROPPED"), Some(super::WITHHELD_TEXT), "a copy holding only the English header can still have dropped English texts");
+        let headerless = after_packing("headerless", &[("localisation/english/base_l_english.yml", "\u{feff}".as_bytes())]);
+        assert_eq!(headerless.get("DROPPED"), Some(super::WITHHELD_TEXT), "a blanked copy with no header could have held any language");
+        let readme = after_packing("readme", &[("localisation/README.txt", b"notes")]);
+        assert_eq!(readme.get("NEVER"), None, "a file that holds no texts withholds nothing");
+        let mut vanilla = folder_of("vanilla", &root.join("german_vanilla"), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n DROPPED:0 \"Dropped\"\n".as_bytes())]);
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of("utility", &root.join("german_utility"), &[("localisation/german/base_l_german.yml", "\u{feff}l_german:\n".as_bytes())]);
+        utility.role = LayerRole::Mod;
+        let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+        let installed = ResolvedLayers::from_test_layers(vec![vanilla, utility])
+            .unwrap()
+            .as_loaded(&Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Loaded::default() })
+            .unwrap();
+        let german = super::read(&installed, "english").unwrap();
+        assert_eq!(german.get("NEVER"), None, "a file in another language withholds no English text");
+        assert_eq!(german.get("DROPPED"), Some("Dropped"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn an_expression_the_recording_cannot_evaluate_is_a_token_naming_what_is_missing_never_the_ellipsis_of_a_cut() {
         assert_eq!(super::elide_scripted("Eliminate [ROOT.GetAdjective] Guerrillas").as_deref(), Some("Eliminate \u{2039}adjective\u{203a} Guerrillas"));

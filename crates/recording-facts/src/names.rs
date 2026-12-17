@@ -28,13 +28,43 @@ fn is_plain_localisation(raw: &str) -> bool {
 
 impl Recorded {
     fn unlocalised_script<'k>(&self, key: &'k str) -> Option<&'k str> {
-        (self.0.get(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
+        (self.0.get(key).is_none() && self.0.withheld(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
     }
 }
 
 impl NameSource for Recorded {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
         self.format(key, &[])
+    }
+
+    fn withheld(&self, key: &str) -> Option<String> {
+        self.withheld_with(key, &[])
+    }
+
+    fn present(&self, key: &str) -> Option<bool> {
+        Some(self.0.get(key).is_some())
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.0.defines(key)
+    }
+
+    fn requires_argument(&self, key: &str, name: &str, args: &[(&str, Arg<'_>)]) -> Option<bool> {
+        let supplied: Vec<_> = arguments(args).into_iter().filter(|(supplied, _)| *supplied != name).collect();
+        Some(self.0.localise_with_deferred(key.as_bytes(), &supplied, &[name]).is_err())
+    }
+
+    fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        if let Some(why) = self.0.withheld(key) {
+            return Some(why.to_owned());
+        }
+        if !self.0.withholds_any() || self.0.get(key).is_none() {
+            return None;
+        }
+        match self.0.localise_with(key.as_bytes(), &arguments(args)) {
+            Err(localisation::Unlocalised { cause: localisation::Cause::Withheld(why), .. }) => Some(why),
+            _ => None,
+        }
     }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
@@ -117,6 +147,39 @@ mod tests {
 
     use content_reader_localisation::localisation::Localisation;
     use dataset::Arg;
+
+    #[test]
+    fn a_proven_text_naming_a_withheld_one_is_withheld_too() {
+        let localisation: Localisation = [("GER_infantry_equipment".to_owned(), "$UTILITY$ rifles".to_owned()), ("infantry_equipment".to_owned(), "Rifles".to_owned())].into_iter().collect();
+        let names = super::recorded(Arc::new(localisation.withholding("UTILITY", "the text UTILITY is withheld: mod Utility defines it")));
+        assert!(names.is_withheld("GER_infantry_equipment"), "a text whose expansion reaches a withheld one is withheld");
+        assert!(names.has("GER_infantry_equipment"), "and it is chosen over the generic name");
+        assert!(!names.is_withheld("infantry_equipment"));
+        let aces: Localisation = [("ACE_NAME".to_owned(), "$NAME$ the Ace".to_owned())].into_iter().collect();
+        let names = super::recorded(Arc::new(aces.withholding("NAME", "the text NAME is withheld: mod Utility defines it")));
+        assert_eq!(
+            names.format("ACE_NAME", &[("NAME", Arg::Text("Hans"))]),
+            Ok(Some("Hans the Ace".to_owned())),
+            "a supplied argument answers before a withheld key of the same name"
+        );
+        assert!(names.format("ACE_NAME", &[]).is_err());
+        assert!(names.requires_argument("ACE_NAME", "NAME", &[]), "an argument the template takes is known before expansion");
+        assert!(!names.requires_argument("ACE_NAME", "PROVINCE", &[]));
+        let titles: Localisation = [("TITLE".to_owned(), "$SUBJECT$ fought".to_owned()), ("SUBJECT".to_owned(), "near $PROVINCE$".to_owned())].into_iter().collect();
+        let names = super::recorded(Arc::new(titles));
+        assert!(!names.requires_argument("TITLE", "PROVINCE", &[("SUBJECT", Arg::Text("1st Division"))]), "a supplied argument is never followed into a key of the same name");
+        assert!(names.requires_argument("TITLE", "PROVINCE", &[]));
+    }
+
+    #[test]
+    fn a_table_whose_every_text_is_withheld_keeps_each_reason() {
+        let localisation = Localisation::default().withholding("GER", "the text GER is withheld: mod Translation defines it");
+        let names = super::recorded(Arc::new(localisation));
+        assert!(names.get("GER").unwrap_err().contains("Translation"));
+        assert_eq!(names.label("GER"), dataset::WITHHELD_LABEL);
+        let shown = format!("{:?}", names.text("GER"));
+        assert!(shown.contains("NotRecorded") && shown.contains("Translation"), "{shown}");
+    }
 
     #[test]
     fn recorded_names_fill_a_template_through_the_recorded_formatter() {

@@ -108,6 +108,9 @@ pub fn column_label(facts: &Facts, key: &NameKey) -> Option<String> {
 }
 
 fn localised_label(names: &Names, spelling: &str, canonical: &str) -> String {
+    if names.is_withheld(spelling) {
+        return dataset::WITHHELD_LABEL.to_owned();
+    }
     match names.get(spelling) {
         Ok(Some(name)) if !name.is_empty() => name,
         Err(_) => spelling.to_owned(),

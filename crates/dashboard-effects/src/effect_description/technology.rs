@@ -475,15 +475,18 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
     ) -> Result<Option<(&content_reader_military::technology::Definition, Option<i32>)>, String> {
         let catalog = self.technology_catalog()?;
+        self.withheld("technologies", operand)?;
         if let Some(template) = catalog.get(operand)? {
             return Ok(Some((template, None)));
         }
         if !operand.starts_with(b"var:") {
+            self.absent("technologies")?;
             return Ok(None);
         }
         let handle = (self.scoped_value(operand, scopes)? / 100_000) as u32;
         let rows = self.complete::<tables::TechnologyDefinitions>(TECHNOLOGY)?;
         let Some(row) = find(rows, |row| row.technology_handle == handle)? else { return Ok(None) };
+        self.withheld("technologies", &row.id)?;
         let template = catalog.template(row.database_index, &row.id)?.ok_or_else(|| {
             format!("technology {}: recorded template {} is absent from the content", String::from_utf8_lossy(&row.id), row.database_index)
         })?;
@@ -516,7 +519,7 @@ impl Renderer<'_, '_, '_> {
         candidate.extend_from_slice(key);
         let candidate_defined = std::str::from_utf8(&candidate)
             .ok()
-            .is_some_and(|candidate| self.context.localisation.get(candidate).is_some());
+            .is_some_and(|candidate| self.context.localisation.defines(candidate));
         self.localised(
             if candidate_defined { &candidate } else { key },
             &[],
@@ -711,10 +714,12 @@ impl Renderer<'_, '_, '_> {
             .content
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
-        database
-            .name(kind, operand)?
-            .map(|name| self.localised(&name.value, &[], scopes, false))
-            .transpose()
+        self.withheld("doctrines", operand)?;
+        let Some(name) = database.name(kind, operand)? else {
+            self.absent("doctrines")?;
+            return Ok(None);
+        };
+        self.localised(&name.value, &[], scopes, false).map(Some)
     }
 
 
@@ -814,8 +819,12 @@ impl Renderer<'_, '_, '_> {
                     .content
                     .doctrines
                     .ok_or_else(|| self.content_gap("doctrines"))?;
-                database
-                    .folder_exact(operand)?
+                self.withheld("doctrines", operand)?;
+                let folder = database.folder_exact(operand)?;
+                if folder.is_none() {
+                    self.absent("doctrines")?;
+                }
+                folder
                     .map(|folder| self.localised(&folder.name, &[], scopes, false))
                     .transpose()?
             } else {
@@ -979,6 +988,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
+        self.withheld("doctrines", value)?;
         let folder = database.folder(value)?.ok_or_else(|| {
             format!(
                 "doctrine folder {} is absent",
@@ -1015,6 +1025,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .doctrines
             .ok_or_else(|| self.content_gap("doctrines"))?;
+        self.withheld("doctrines", folder)?;
         let folder = database
             .folder_exact(folder)?
             .ok_or("mastery folder is absent")?;

@@ -86,7 +86,8 @@ impl MapIcons {
                         )
                     } else {
                         gfx::SpriteSet::new(&registry.files)
-                    };
+                    }
+                    .following(layers);
                     save_cached_spriteset(layers, &built);
                     built
                 }

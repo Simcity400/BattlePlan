@@ -4,6 +4,12 @@ use crate::{equipment::Database, unit_leader::needs::SubUnitNeeds};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{self, Input, put_bytes, put_u32};
 
+pub const AWAITING_VERDICT: &str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived";
+
+pub fn gather_awaiting_verdict(_: &ResolvedLayers) -> Result<Vec<u8>, String> {
+    Err(AWAITING_VERDICT.to_owned())
+}
+
 pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
     let database = Database::load_complete(layers)
         .map_err(|error| format!("the equipment database cannot be read: {error}"))?;
@@ -12,9 +18,42 @@ pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
     encode_needs(&needs)
 }
 
-pub fn sub_unit_needs(pack: &facts::Pack) -> Result<SubUnitNeeds, String> {
-    decode_needs(&pack.equipment_section()?)
-        .map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
+pub fn unproven_unit_definitions(layers: &ResolvedLayers) -> Option<String> {
+    const UNITS: [&[u8]; 2] = [b"common/units/", b"common/unit_tags/"];
+    let touches = |path: &[u8]| {
+        let mut lower = path.to_ascii_lowercase();
+        lower.push(b'/');
+        UNITS.iter().any(|units| lower.starts_with(units) || units.starts_with(&lower))
+    };
+    let replacing = (0..layers.layers.len()).find(|&index| {
+        layers.unproven_layer(index).is_some() && layers.layers[index].replace_paths.iter().any(|path| touches(path))
+    });
+    let index = replacing.or_else(|| {
+        layers.unproven_paths().into_iter().find(|(path, _)| {
+            let lower = path.to_ascii_lowercase();
+            UNITS.iter().any(|units| lower.starts_with(units))
+        }).map(|(_, index)| index)
+    })?;
+    let layer = &layers.layers[index];
+    Some(format!(
+        "the sub-unit equipment needs are withheld: {} carries unit definitions, and {}",
+        layer.display_name().unwrap_or(&layer.id),
+        layers.unproven_layer(index).unwrap_or_default()
+    ))
+}
+
+pub fn sub_unit_needs(pack: &facts::Pack, layers: &ResolvedLayers) -> Result<SubUnitNeeds, String> {
+    if let Some(why) = unproven_unit_definitions(layers) {
+        return Err(why);
+    }
+    let section = match pack.equipment_section() {
+        Err(why) if why == AWAITING_VERDICT => {
+            let tables = pack.tables()?;
+            engine_executable::executable_tables::scope(Some(tables), || gather(layers))?
+        }
+        section => section?,
+    };
+    decode_needs(&section).map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
 }
 
 pub fn encode_needs(needs: &SubUnitNeeds) -> Result<Vec<u8>, String> {
@@ -148,6 +187,7 @@ mod tests {
             let source = Source {
                 layers: &self.layers,
                 withheld: BTreeMap::new(),
+                loaded: Default::default(),
             };
             write(
                 &source,
@@ -199,7 +239,7 @@ mod tests {
             "a pack built twice from the same content"
         );
         let pack = opened(first.clone());
-        let why = sub_unit_needs(&pack).unwrap_err();
+        let why = sub_unit_needs(&pack, &fixture.layers).unwrap_err();
         assert_eq!(
             why,
             "the equipment database needs the executable's tables: no executable here"
@@ -209,7 +249,7 @@ mod tests {
         for word in [99_u32, 0] {
             other.extend_from_slice(&word.to_le_bytes());
         }
-        let refused = sub_unit_needs(&opened(reworked(&first, cut, &other, VERSION))).unwrap_err();
+        let refused = sub_unit_needs(&opened(reworked(&first, cut, &other, VERSION)), &fixture.layers).unwrap_err();
         assert!(
             refused.contains("version 99")
                 && refused.contains(&format!("version {}", EQUIPMENT_VERSION)),
@@ -237,7 +277,7 @@ mod tests {
             let database = crate::equipment::Database::load_complete(&fixture.layers).unwrap();
             crate::unit_leader::needs::SubUnitNeeds::read(&fixture.layers, &database).unwrap()
         });
-        assert_eq!(sub_unit_needs(&pack).unwrap(), needs);
+        assert_eq!(sub_unit_needs(&pack, &fixture.layers).unwrap(), needs);
         assert_eq!(
             needs.get("infantry").unwrap(),
             [
@@ -249,6 +289,110 @@ mod tests {
             needs.dropped,
             ["sub-unit infantry needs ghost, which is no equipment"]
         );
+    }
+
+    #[test]
+    fn unit_definitions_from_a_mod_the_game_did_not_prove_withhold_the_needs_by_name() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, fixtures::folder_of, playback};
+        let tables = content_reader_script::test_game::enter();
+        let executable = engine_executable::executable_tables::scope(Some(tables), engine_executable::executable_tables::recorded_facts).unwrap();
+        let root = std::env::temp_dir().join(format!("hoi4_facts_equipment_unproven_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut vanilla = folder_of(
+            "vanilla",
+            &root.join("vanilla"),
+            &[("common/units/equipment/infantry.txt", EQUIPMENT.as_bytes()), ("common/units/infantry.txt", UNITS.as_bytes())],
+        );
+        vanilla.role = LayerRole::Vanilla;
+        let mut utility = folder_of(
+            "utility",
+            &root.join("utility"),
+            &[("common/units/utility.txt", b"sub_units = { infantry = { need = { infantry_equipment_1 = 1 } } }")],
+        );
+        utility.role = LayerRole::Mod;
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+        let mut identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: tables.identity().sha256,
+            exe_size: 1,
+            vanilla_hash: [2; 32],
+            dlc: Vec::new(),
+            mods: vec![replay_identity::Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [3; 32] }],
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
+        let cache = root.join("cache");
+        let bytes = write(&source, &identity, Ok(executable.clone()), &cache, &|| false, gather).unwrap().0;
+        let pack = Arc::new(opened(bytes));
+        assert!(sub_unit_needs(&pack, &layers).is_ok(), "a proven stack gives its needs");
+        let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+        let absent = replay_identity::Loaded { absent: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() };
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: absent.clone() };
+        let left_out = Arc::new(opened(write(&source, &identity, Ok(executable.clone()), &cache, &|| false, gather).unwrap().0));
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
+        let unheard = Arc::new(opened(write(&source, &identity, Ok(executable), &cache, &|| false, gather_awaiting_verdict).unwrap().0));
+        assert_eq!(unheard.equipment_section().unwrap_err(), AWAITING_VERDICT);
+        assert_eq!(
+            sub_unit_needs(&unheard, &layers).unwrap().get("infantry").unwrap(),
+            [("infantry_equipment".to_owned(), 100_000)],
+            "needs packed before the collector's verdict are read when the recording opens, under its own verdict"
+        );
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "mod utility was not loaded by the game".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: absent,
+        };
+        let played = playback(&identity, Ok(Arc::clone(&left_out)), &options).unwrap();
+        let needs = sub_unit_needs(&left_out, &played.layers).unwrap();
+        assert_eq!(
+            needs.get("infantry").unwrap(),
+            [("infantry_equipment".to_owned(), 10_000_000), ("support_equipment".to_owned(), 50_000)],
+            "a mod the game left out never shapes the packed needs"
+        );
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "mod utility was mounted out of its expected priority order".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
+        };
+        let played = playback(&identity, Ok(Arc::clone(&pack)), &options).unwrap();
+        let refused = sub_unit_needs(&pack, &played.layers).unwrap_err();
+        assert!(refused.contains("Utility") && refused.contains("withheld"), "{refused}");
+        let refused = engine_executable::executable_tables::scope(Some(tables), || {
+            let database = crate::equipment::Database::load_complete(&played.layers).unwrap();
+            crate::unit_leader::needs::SubUnitNeeds::read(&played.layers, &database).map(|_| ()).unwrap_err().to_string()
+        });
+        assert!(refused.contains("Utility") && refused.contains("withheld"), "{refused}");
+
+        let mut vanilla = folder_of(
+            "vanilla",
+            &root.join("vanilla"),
+            &[("common/units/equipment/infantry.txt", EQUIPMENT.as_bytes()), ("common/units/infantry.txt", UNITS.as_bytes())],
+        );
+        vanilla.role = LayerRole::Vanilla;
+        let mut replacing = folder_of("utility", &root.join("replacing"), &[("common/ideas/utility.txt", b"ideas = {}")]);
+        replacing.role = LayerRole::Mod;
+        replacing.replace_paths = vec![b"common/units/equipment".to_vec()];
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla, replacing]).unwrap();
+        identity.verification = replay_identity::Verification::Unchecked;
+        let source = Source { layers: &layers, withheld: BTreeMap::new(), loaded: Default::default() };
+        let bytes = write(&source, &identity, Err("no executable here".to_owned()), &options.cache_dir, &|| false, gather).unwrap().0;
+        let pack = Arc::new(opened(bytes));
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "mod utility was not mounted".into(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: replay_identity::Loaded { unproven: replay_identity::Roster { dlc: Vec::new(), mods: vec!["utility".into()] }, ..Default::default() },
+        };
+        let played = playback(&identity, Ok(Arc::clone(&pack)), &options).unwrap();
+        let refused = unproven_unit_definitions(&played.layers).expect("a replaced equipment folder the game did not prove withholds the needs");
+        assert!(refused.contains("Utility"), "{refused}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn needs() -> SubUnitNeeds {
