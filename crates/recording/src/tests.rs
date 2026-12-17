@@ -1193,11 +1193,11 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
         (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&[]))),
     ] {
         let mut plane = crate::source::Plane::new(kind);
-        crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a none value reads");
+        crate::file::Convert { kind, alive: false, run_first: 0, reason_offset: 0 }.plane(&mut plane, cell).expect("a none value reads");
         assert_eq!(plane.cell(0), Cell::Missing(crate::NONE_REASON), "{kind:?}: none is missing");
     }
     let mut plane = crate::source::Plane::new(crate::Kind::OptionalI32);
-    crate::file::Convert { kind: crate::Kind::OptionalI32, alive: false, run_first: 0 }.plane(&mut plane, Written::Value(Number::Number(-4))).expect("a value reads");
+    crate::file::Convert { kind: crate::Kind::OptionalI32, alive: false, run_first: 0, reason_offset: 0 }.plane(&mut plane, Written::Value(Number::Number(-4))).expect("a value reads");
     assert_eq!(plane.cell(0), Cell::Value(Scalar::Int(-4)));
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
@@ -1211,7 +1211,7 @@ fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
     let (states, numbers): (Vec<u8>, Vec<i64>) = written.iter().copied().unzip();
     let ordinals: Vec<u32> = (0..written.len() as u32).collect();
     for kind in [crate::Kind::OptionalI32, crate::Kind::OptionalU32, crate::Kind::I32, crate::Kind::U8, crate::Kind::I64, crate::Kind::OptionalU64] {
-        let convert = || crate::file::Convert { kind, alive: false, run_first: 0 };
+        let convert = || crate::file::Convert { kind, alive: false, run_first: 0, reason_offset: 0 };
         let mut sink = crate::file::Sink { convert: convert(), epoch: None };
         sink.begin(recording_format::ColumnKind::Number, 0, 1, written.len(), written.len()).expect("an epoch begins");
         sink.snapshot_numbers(&states, &numbers).expect("a snapshot reads whole");
@@ -1227,14 +1227,14 @@ fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
             assert_eq!(epoch.changes.words.get(at), one.words.get(at), "{kind:?}: change {at} holds the word the cell read alone holds");
         }
     }
-    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }, epoch: None };
+    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0, reason_offset: 0 }, epoch: None };
     sink.begin(recording_format::ColumnKind::Bytes, 0, 1, 5, 0).expect("an epoch begins");
     sink.snapshot(0, recording_format::Cell::Value(recording_format::Value::Bytes(b"ab"))).expect("a value reads");
     sink.snapshot_absent(1, 3).expect("absent keys read whole");
     sink.snapshot(4, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))).expect("a value reads");
     let mut one = crate::source::Plane::new(crate::Kind::Bytes);
     for cell in [recording_format::Cell::Value(recording_format::Value::Bytes(b"ab")), recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))] {
-        crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }.plane(&mut one, cell).expect("a cell reads alone");
+        crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0, reason_offset: 0 }.plane(&mut one, cell).expect("a cell reads alone");
     }
     assert_eq!(sink.epoch.expect("the epoch").snapshot, one, "absent keys read whole equal absent keys read one by one");
 }
@@ -1242,7 +1242,7 @@ fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
 #[test]
 fn a_negative_alive_value_refuses_its_table_as_damaged() {
     use recording_format::EpochSink;
-    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0 }, epoch: None };
+    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0, reason_offset: 0 }, epoch: None };
     sink.begin(recording_format::ColumnKind::Number, 0, 0, 2, 0).expect("an epoch begins");
     sink.snapshot(0, recording_format::Cell::number(1)).expect("a birth reads");
     let error = sink.snapshot(1, recording_format::Cell::number(-3)).err().expect("a negative alive value is damage");
@@ -2874,4 +2874,87 @@ fn born_skips_sessions_that_do_not_hold_an_optional_log_table() {
     assert_eq!(births.stretches.len(), 1);
     assert_eq!(births.stretches[0].0.run, RunId(1));
     assert_eq!(births.stretches[0].1, 0..1);
+}
+
+#[test]
+fn overlay_source_merges_multiple_form_overlays_and_shifts_lexicon_reasons() {
+    use recording_format::{Carry, Class, ColumnKind, FileWriter, FormDecl, FormKind, Refresh, RunStart, Seed, StartReason, TableSpec};
+
+    let mut primary_w = FileWriter::create(Vec::new()).expect("primary file");
+    let run = RunId(0);
+    let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None };
+    {
+        let started = primary_w.begin_run(run, start.clone()).expect("begin primary run");
+        let _p_reason = started.lexicon().id("primary-reason");
+        let rec_table = TableId::from(replay_data::rows::TableId::Clock);
+        let at = started.declare(TableSpec::state(rec_table, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        let held = primary_w.run(run).expect("run open");
+        let table = held.state(at).expect("state table");
+        table.standing(recording_format::Standing::Complete);
+        let ord = table.born(1);
+        table.set(ord, 0, recording_format::Cell::number(100));
+        primary_w.end_hour(run, 0).expect("end hour 0");
+        primary_w.finish_run(run).expect("finish primary run");
+    }
+
+    let make_overlay = |form_name: &str, version: u32, reason_text: &str, value: i64| -> Arc<crate::RecordingSource> {
+        let mut w = FileWriter::create(Vec::new()).expect("overlay file");
+        let form = w.form(FormDecl::derived(form_name.into(), FormKind::Points, Carry::None, Seed::Branch, true, version));
+        let table_id = TableId::Form(form);
+        let started = w.begin_run(run, start.clone()).expect("begin overlay run");
+        let reason_id = started.lexicon().id(reason_text);
+        let at = started.declare(TableSpec::state(
+            table_id,
+            Refresh::Hourly,
+            false,
+            &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly)],
+        ));
+        let held = w.run(run).expect("overlay run open");
+        let table = held.state(at).expect("overlay table");
+        table.standing(recording_format::Standing::Complete);
+        let ord = table.born(1);
+        table.set(ord, 0, recording_format::Cell::number(value));
+        table.set(ord, 1, recording_format::Cell::Missing(reason_id));
+        w.end_hour(run, 0).expect("end overlay hour 0");
+        w.finish_run(run).expect("finish overlay run");
+        Reader::open_source(Arc::new(w.into_sink())).expect("open overlay source")
+    };
+
+    let primary = Reader::open_source(Arc::new(primary_w.into_sink())).expect("open primary source");
+    let ov_a = make_overlay("test.form_a", 2, "overlay-a-reason", 11);
+    let ov_b = make_overlay("test.form_b", 3, "overlay-b-reason", 22);
+
+    let reader_a = Reader::open_with_overlays(Arc::clone(&primary), vec![ov_a], Limits::ASSIGNED, Threads::Global);
+    assert!(matches!(reader_a.form("test.form_a", 2), crate::Stored::Current(_)));
+    assert_eq!(reader_a.form("test.form_a", 99), crate::Stored::Stale);
+    assert_eq!(reader_a.form("test.form_b", 3), crate::Stored::Undeclared);
+
+    let reader_ab = reader_a.attach_overlays(vec![ov_b]).expect("attach second overlay");
+    let form_a = reader_ab.form("test.form_a", 2).current().expect("form_a current");
+    let form_b = reader_ab.form("test.form_b", 3).current().expect("form_b current");
+    assert_ne!(form_a, form_b, "synthetic form ids must not collide");
+
+    let line = reader_ab.line(0, &Choices::default()).expect("line");
+    let at = reader_at(&reader_ab, &line, 0);
+    let generation = Generation::new(0);
+    let mut batch = reader_ab.batch(&generation);
+    let a0 = batch.column(&at, ColumnId { table: TableId::Form(form_a), field: Field::Value(0) }, Keys::All);
+    let a1 = batch.column(&at, ColumnId { table: TableId::Form(form_a), field: Field::Value(1) }, Keys::All);
+    let b0 = batch.column(&at, ColumnId { table: TableId::Form(form_b), field: Field::Value(0) }, Keys::All);
+    let b1 = batch.column(&at, ColumnId { table: TableId::Form(form_b), field: Field::Value(1) }, Keys::All);
+    let mut answers = batch.run(None);
+
+    let a0_col = answers.take(a0).expect("a0");
+    let a1_col = answers.take(a1).expect("a1");
+    let b0_col = answers.take(b0).expect("b0");
+    let b1_col = answers.take(b1).expect("b1");
+
+    assert_eq!(a0_col.values.get(1), Cell::Value(Scalar::Int(11)));
+    assert_eq!(b0_col.values.get(1), Cell::Value(Scalar::Int(22)));
+
+    let Cell::Missing(a_reason) = a1_col.values.get(1) else { panic!("expected missing reason in form_a") };
+    let Cell::Missing(b_reason) = b1_col.values.get(1) else { panic!("expected missing reason in form_b") };
+    assert_eq!(reader_ab.text(run, a_reason), Some("overlay-a-reason"));
+    assert_eq!(reader_ab.text(run, b_reason), Some("overlay-b-reason"));
+    assert_eq!(reader_ab.text(run, crate::StringId(0)), Some("primary-reason"));
 }

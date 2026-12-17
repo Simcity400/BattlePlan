@@ -360,6 +360,18 @@ pub fn refresh_analytics(
     }
 }
 
+pub fn attach_overlay_paths(
+    path: &Path,
+    reader: &Reader,
+    joins: &app_state::session::Joins,
+    paths: &[PathBuf],
+) -> Result<Option<(Recording, Reader)>, String> {
+    match reader.native().attach_overlay_paths(path, reader.id.clone(), joins, paths)? {
+        Some(opened) => Ok(Some(wrap_opened(path, opened))),
+        None => Ok(None),
+    }
+}
+
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
     let dlc = dashboard_base::stamps::span("open: dlc names", || app_base::art::dlc_names(native.recorded()));

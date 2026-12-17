@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dataset::{Facts, Identities, Names, Registration};
+pub use dataset::Facts;
+use dataset::{Identities, Names, Registration};
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::writer::cycle;
 use recording_format::{
@@ -756,6 +757,238 @@ fn rebuild_file(src: &RecordingFile, file: File, facts: &Facts, options: &Rebuil
     Ok(report)
 }
 
+pub type ShardReadySink = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct CacheBuildOptions {
+    pub wanted_groups: BTreeSet<String>,
+    pub priority_groups: BTreeSet<String>,
+    pub codec: Option<Codec>,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub progress: Option<ProgressSink>,
+    pub on_shard_ready: Option<ShardReadySink>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheBuildReport {
+    pub built_groups: usize,
+    pub cached_groups: usize,
+    pub shard_paths: Vec<PathBuf>,
+    pub runs: usize,
+    pub total_hours: usize,
+}
+
+fn bucket_group_names(task: &BucketTask) -> Vec<String> {
+    let mut names = Vec::with_capacity(usize::from(task.engaged) + task.forms.len());
+    if task.engaged {
+        names.push(engagement_fold::form::NAME.to_owned());
+    }
+    for spec in &task.forms {
+        names.push(spec.name.clone());
+    }
+    names
+}
+
+fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
+    let expected = crate::cache::expected_groups();
+    let total_groups = expected.len();
+    let mut any_branch_carried = false;
+    let mut valid = BTreeSet::new();
+    for group in expected {
+        if groups.contains(&group.name) {
+            any_branch_carried |= group.branch_carried;
+            valid.insert(group.name);
+        }
+    }
+    StaleForms {
+        groups: valid,
+        orphans: BTreeSet::new(),
+        fresh_forms: BTreeSet::new(),
+        any_branch_carried,
+        total_groups,
+    }
+}
+
+pub fn build_groups_to_cache(
+    src: &RecordingFile,
+    facts: &Facts,
+    options: &CacheBuildOptions,
+) -> io::Result<CacheBuildReport> {
+    if !src.root().open.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot build cached forms while runs are still open"));
+    }
+    check_cancelled(options.cancel.as_deref())?;
+    let total_hours: usize = src.runs().iter().map(|run| (run.through - run.first + 1).max(0) as usize).sum();
+    if src.runs().is_empty() || options.wanted_groups.is_empty() {
+        return Ok(CacheBuildReport { runs: src.runs().len(), total_hours, ..CacheBuildReport::default() });
+    }
+
+    let already = crate::local_cache::cached_groups_on_disk(src);
+    let remaining: BTreeSet<String> = options.wanted_groups.difference(&already).cloned().collect();
+    let cached_groups = options.wanted_groups.len().saturating_sub(remaining.len());
+    if remaining.is_empty() {
+        return Ok(CacheBuildReport {
+            built_groups: 0,
+            cached_groups,
+            shard_paths: Vec::new(),
+            runs: src.runs().len(),
+            total_hours,
+        });
+    }
+
+    let cache_dir = crate::local_cache::recording_dir(src);
+    std::fs::create_dir_all(&cache_dir)?;
+    crate::local_cache::touch_used(&cache_dir);
+
+    let priority_set: BTreeSet<String> = remaining.intersection(&options.priority_groups).cloned().collect();
+    let background_set: BTreeSet<String> = remaining.difference(&priority_set).cloned().collect();
+
+    let mut buckets = Vec::new();
+    let mut any_branch_carried = false;
+    if !priority_set.is_empty() {
+        let stale_p = stale_for_groups(priority_set);
+        any_branch_carried |= stale_p.any_branch_carried;
+        buckets.extend(plan_buckets(&stale_p));
+    }
+    if !background_set.is_empty() {
+        let stale_b = stale_for_groups(background_set);
+        any_branch_carried |= stale_b.any_branch_carried;
+        buckets.extend(plan_buckets(&stale_b));
+    }
+    for (id, task) in buckets.iter_mut().enumerate() {
+        task.id = id;
+    }
+
+    let built_groups: usize = buckets.iter().map(|b| usize::from(b.engaged) + b.forms.len()).sum();
+    let stale_names: Vec<String> = remaining.iter().cloned().collect();
+    let tracker_opts = RebuildOptions {
+        cancel: options.cancel.clone(),
+        progress: options.progress.clone(),
+        ..RebuildOptions::default()
+    };
+    let tracker = ProgressTracker::new(stale_names, total_hours, buckets.len(), &tracker_opts);
+    tracker.emit(0, 0);
+
+    let ordered_runs = order_runs(src)?;
+    if ordered_runs.is_empty() || buckets.is_empty() {
+        return Ok(CacheBuildReport {
+            built_groups: 0,
+            cached_groups,
+            shard_paths: Vec::new(),
+            runs: ordered_runs.len(),
+            total_hours,
+        });
+    }
+
+    let codec = options.codec;
+    let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
+    let shared = if buckets.iter().flat_map(|task| &task.forms).any(reads_lexical) {
+        Some(Arc::new(shared_token_texts(src, &ordered_runs)?))
+    } else {
+        None
+    };
+    let handoff_template = if any_branch_carried {
+        plan_handoffs(src, &ordered_runs)
+    } else {
+        HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
+    };
+    let source_lexicons: Vec<Lexicon> = ordered_runs
+        .iter()
+        .map(|dir| src.lexicon(dir).map_err(io::Error::from))
+        .collect::<io::Result<Vec<_>>>()?;
+
+    let threads = rebuild_threads();
+    let n_threads = threads.min(buckets.len()).max(1);
+    let queue = BudgetQueue::for_process(buckets);
+    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: shared.as_ref(), queue: &queue };
+    let cancel = tracker.cancel_flag();
+    let ready_paths: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let on_shard_ready = options.on_shard_ready.as_ref();
+
+    let run_one = |task: &BucketTask| -> io::Result<()> {
+        let names = bucket_group_names(task);
+        let final_path = cache_dir.join(crate::local_cache::bucket_file_name(&names));
+        if final_path.exists() && crate::local_cache::open_valid_overlay(src, &final_path).is_some() {
+            ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
+            if let Some(cb) = on_shard_ready {
+                cb(final_path, names);
+            }
+            return Ok(());
+        }
+        let tmp_path = crate::local_cache::temp_path_for(&final_path);
+        let write_result = (|| -> io::Result<()> {
+            let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp_path)?;
+            let mut writer = FileWriter::create(FileSink::new(file)?)?;
+            if let Some(c) = codec {
+                writer = writer.with_codec(c);
+            }
+            let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
+                .iter()
+                .map(|src_lex| (src_lex.clone(), Arc::new(Mutex::new(LexiconWriter::new()))))
+                .collect();
+            let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new(vec![None])).collect();
+            writer.with_shared_sink(|shared_sink| {
+                run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, 0, &handoff_template, &cfg, shared_sink, &run_shards)
+            })?;
+            check_cancelled(cancel)?;
+            for ((dir, shards_lock), (_, shared_lex)) in ordered_runs.iter().zip(run_shards).zip(run_lexicons) {
+                check_cancelled(cancel)?;
+                let shards: Vec<FormShard> = shards_lock.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().flatten().collect();
+                let extra_lexicon = shared_lex.lock().unwrap_or_else(PoisonError::into_inner).take_block();
+                writer.append_form_shard_run(dir, shards, extra_lexicon)?;
+            }
+            check_cancelled(cancel)?;
+            writer.finish_rebuilt()?;
+            writer.into_sink().into_inner()?.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        crate::local_cache::publish_shard(&tmp_path, &final_path)?;
+        ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
+        if let Some(cb) = on_shard_ready {
+            cb(final_path, names);
+        }
+        Ok(())
+    };
+
+    if n_threads == 1 {
+        drain(&queue, cancel, run_one);
+    } else {
+        std::thread::scope(|scope| {
+            for idx in 0..n_threads {
+                let queue = &queue;
+                let run_one = &run_one;
+                let spawned = std::thread::Builder::new()
+                    .name(format!("bp-cache-{idx}"))
+                    .spawn_scoped(scope, move || drain(queue, cancel, run_one));
+                if spawned.is_err() {
+                    drain(queue, cancel, run_one);
+                }
+            }
+        });
+    }
+    recording_format::codec::release_thread_scratch();
+    queue.take_error()?;
+    check_cancelled(cancel)?;
+    tracker.emit(built_groups, total_hours);
+
+    let root = crate::local_cache::cache_root();
+    let keep = crate::local_cache::recording_fingerprint(src);
+    crate::local_cache::evict_lru(&root, &keep, crate::local_cache::max_cache_bytes());
+
+    let shard_paths = ready_paths.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok(CacheBuildReport {
+        built_groups,
+        cached_groups,
+        shard_paths,
+        runs: ordered_runs.len(),
+        total_hours,
+    })
+}
+
 pub fn rebuild_to_memory(src: &RecordingFile, facts: &Facts, options: &RebuildOptions) -> io::Result<(Vec<u8>, RebuildReport)> {
     let mut writer = FileWriter::create(Vec::new())?;
     if let Some(codec) = options.codec {
@@ -851,7 +1084,7 @@ fn rebuild_into_writer<S: Sink + Send>(
     let n_threads = threads.min(bucket_count).max(1);
 
     writer.with_shared_sink(|shared_sink| -> io::Result<()> {
-        let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, &handoff_template, &cfg, shared_sink, &run_shards);
+        let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, task.id, &handoff_template, &cfg, shared_sink, &run_shards);
         if n_threads == 1 {
             drain(&queue, cancel, run);
         } else {
@@ -2174,6 +2407,7 @@ fn run_bucket_all_runs<'a>(
     ordered_runs: &[RunDir],
     run_lexicons: &[(Lexicon, Arc<Mutex<LexiconWriter>>)],
     task: &BucketTask,
+    shard_slot: usize,
     handoff_template: &HandoffPlan,
     cfg: &RunRebuildConfig<'_>,
     shared_sink: &'a (dyn SharedShardSink + 'a),
@@ -2211,7 +2445,7 @@ fn run_bucket_all_runs<'a>(
             cfg,
             shared_sink,
         )?;
-        run_shards[run_idx].lock().unwrap_or_else(PoisonError::into_inner)[task.id] = Some(shard);
+        run_shards[run_idx].lock().unwrap_or_else(PoisonError::into_inner)[shard_slot] = Some(shard);
         if let Some(cp) = child_plan
             && let Some(left) = remaining_children.get_mut(&cp.parent)
         {

@@ -263,16 +263,29 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     use replay::campaign::recorded::{Refreshed, Threads, Views};
     let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
-    let stale_before = immediate
-        .reader()
-        .file()
-        .map(|file| recorder_forms::cache::stale_forms(file).groups)
-        .unwrap_or_default();
+    let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
     let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
         && request.is_none_or(|(inst, [from, to])| from >= span.first() && to <= span.last() && needs_group(&stale_before, inst));
     let recorded = if should_refresh {
+        let mut narrow_control = control.clone();
+        if narrow_control.wanted_groups.is_none()
+            && let Some((inst, _)) = request
+        {
+            let mut wanted = std::collections::BTreeSet::new();
+            if let Some(group) = recorder_forms::cache::group_for_instance(inst) {
+                wanted.insert(group);
+            }
+            let uses_names = inst.descriptor.shape == dataset::Shape::Series
+                || inst.descriptor.columns.iter().any(|column| column.key == views::series::SLOT);
+            if uses_names {
+                wanted.extend(recorder_forms::cache::groups_for_dataset(super::names_for(inst.descriptor).name));
+            }
+            if !wanted.is_empty() {
+                narrow_control.wanted_groups = Some(wanted);
+            }
+        }
         drop(immediate);
-        let current = match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(Unread::opening)? {
+        let current = match Recorded::refresh_in_background(path, Threads::Global, &narrow_control, on_waiting).map_err(Unread::opening)? {
             Refreshed::Updated { recorded, .. } => *recorded,
             Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?,
         };
@@ -281,11 +294,7 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     } else {
         immediate
     };
-    let stale_groups = recorded
-        .reader()
-        .file()
-        .map(|file| recorder_forms::cache::stale_forms(file).groups)
-        .unwrap_or_default();
+    let stale_groups = recorder_forms::local_cache::missing_groups(recorded.reader());
     let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
     let mut facts = dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() })));

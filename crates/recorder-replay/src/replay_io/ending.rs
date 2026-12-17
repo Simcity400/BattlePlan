@@ -7,7 +7,7 @@ use super::{
     session_admissions, session_witness, with_packing, write_json,
 };
 use replay_recording::records::Records;
-use replay::campaign::recorded::Recorded;
+use replay::campaign::recorded::{Recorded, Threads};
 use replay_settings::{publication, recorder_settings::RecorderSettings};
 use replay_capture_spool::spool::{Recovered, Recovery};
 use replay_data::{
@@ -164,7 +164,7 @@ pub fn finalize_session_ahead(
 
 fn report(path: &Path, hours: u64, started: Instant) {
     let _readback = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Readback);
-    let Ok(replay) = Recorded::open_path(path) else {
+    let Ok(replay) = Recorded::open_path_immediate(path, Threads::Global) else {
         return;
     };
     let recorded = replay.hours();

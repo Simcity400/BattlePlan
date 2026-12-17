@@ -4,7 +4,7 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use recording_format::cell::OPTIONAL_NONE;
+use recording_format::cell::NONE;
 use recording_format::scan::{column_at, log_at};
 use recording_format::{
     Birth, CloseRule, CloseRules, Codec, ColumnKind, Evidence, Field, Hour, Join, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
@@ -103,12 +103,11 @@ fn expected(value: Option<&Value>, strings: &[Vec<u8>]) -> OwnedCell {
         None | Some(Value::Unrecord) => OwnedCell::Unrecorded,
         Some(Value::I32(value)) => OwnedCell::Number(i64::from(*value)),
         Some(Value::OptU32(Some(value))) => OwnedCell::Number(i64::from(*value)),
-        Some(Value::OptU32(None)) => OwnedCell::Number(OPTIONAL_NONE),
+        Some(Value::OptU32(None)) => OwnedCell::Missing(NONE),
         Some(Value::Text(id)) => OwnedCell::Bytes(strings[*id as usize].clone()),
         Some(Value::OptI64(Some(value))) if wide_numbers() => OwnedCell::Number(*value),
-        Some(Value::OptI64(None)) if wide_numbers() => OwnedCell::Missing(recording_format::StringId(u32::MAX)),
+        Some(Value::OptI64(None)) => OwnedCell::Missing(NONE),
         Some(Value::OptI64(Some(value))) => OwnedCell::Bytes(value.to_le_bytes().to_vec()),
-        Some(Value::OptI64(None)) => OwnedCell::Bytes(Vec::new()),
         Some(Value::U8(value)) => OwnedCell::Number(i64::from(*value)),
         Some(Value::Bool(value)) => OwnedCell::Number(i64::from(*value)),
         Some(Value::U32(value)) => OwnedCell::Number(i64::from(*value)),

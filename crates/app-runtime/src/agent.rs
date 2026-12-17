@@ -1669,29 +1669,21 @@ mod tests {
         let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-stale-{}", std::process::id())));
         std::fs::create_dir_all(&root.0).unwrap();
         let path = root.0.join("stale.battleplan");
-        dashboard_base::test_fixtures::fixture_recording(&path, b"agent-stale", 4);
+        let campaign = format!("agent-stale-{}", std::process::id());
+        dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 4);
 
         let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
-        let mut root_dir = src.reader().file().unwrap().root().clone();
-        let stale_decl = root_dir.forms.iter_mut().find(|decl| decl.derived).expect("fixture has derived form");
-        stale_decl.version = 0;
-        let stale_form_name = stale_decl.name.clone();
-        root_dir.revision += 1;
+        let cache_dir = recorder_forms::local_cache::recording_dir(src.reader().file().unwrap());
+        let _ = std::fs::remove_dir_all(&cache_dir);
         drop(src);
-        let encoded = root_dir.encode();
-        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-        let offset = out.metadata().unwrap().len();
-        let foot = recording_format::envelope::footer(offset, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
-        out.write_all(&encoded).unwrap();
-        out.write_all(&foot).unwrap();
-        drop(out);
         let stale_bytes = std::fs::read(&path).unwrap();
 
         let info_req = request(&["recording", "info", path.to_str().unwrap()]);
         let info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         let info_val = info.result.expect("recording info succeeds");
         assert_eq!(info_val["analytics"]["state"], "stale", "recording info reports stale without rewriting: {info_val}");
-        assert!(info_val["analytics"]["staleGroups"].as_u64().unwrap_or(0) >= 1);
+        let stale_before = info_val["analytics"]["staleGroups"].as_u64().unwrap_or(0);
+        assert!(stale_before >= 1);
         assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording info must not rewrite the file");
 
         let br_req = request(&["recording", "branches", path.to_str().unwrap()]);
@@ -1699,31 +1691,35 @@ mod tests {
         assert!(br.result.is_ok(), "recording branches succeeds immediately");
         assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "recording branches must not rewrite the file");
 
-        let ds_name = stale_form_name
-            .split('?')
+        let ds_name = recorder_forms::cache::expected_groups()
+            .into_iter()
+            .flat_map(|group| group.mandatory)
+            .filter_map(|form_name| {
+                let ds = form_name.split('?').next()?.split('#').next()?.to_owned();
+                crate::details::reading::registered(&ds).map(|_| ds)
+            })
             .next()
-            .unwrap()
-            .split('#')
-            .next()
-            .unwrap();
-        let read_req = request(&["data", "read", path.to_str().unwrap(), ds_name, "--hour", "0"]);
+            .expect("registered derived dataset");
+        let read_req = request(&["data", "read", path.to_str().unwrap(), &ds_name, "--hour", "0"]);
         let read = || execute(&read_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
         let refreshed = read();
         assert!(refreshed.result.is_ok(), "data read brings stale form up to date before answering: {:?}", refreshed.result);
+        assert_eq!(std::fs::read(&path).unwrap(), stale_bytes, "local form cache never rewrites the recording");
         let after_info = execute(&info_req, &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
-        assert_eq!(after_info["analytics"]["state"], "current", "recording is current after data read refreshed it");
-        assert_eq!(refreshed.warnings.len(), 1);
-        assert_eq!(refreshed.warnings[0].code, "recording.refreshed");
+        let stale_after = after_info["analytics"]["staleGroups"].as_u64().unwrap_or(0);
+        assert!(stale_after < stale_before, "data read cached at least one group: before={stale_before} after={stale_after}");
+        assert!(refreshed.warnings.is_empty(), "local form cache did not replace the recording: {:?}", refreshed.warnings);
         assert!(read().warnings.is_empty(), "a warm read did not replace the recording");
+        let _ = std::fs::remove_dir_all(&cache_dir);
 
         let open_path = root.0.join("still-recording.battleplan");
-        dashboard_base::test_fixtures::fixture_recording(&open_path, b"agent-open", 4);
+        let open_campaign = format!("agent-open-{}", std::process::id());
+        dashboard_base::test_fixtures::fixture_recording(&open_path, open_campaign.as_bytes(), 4);
         let src = replay::campaign::recorded::Recorded::open_path_immediate(&open_path, replay::campaign::recorded::Threads::Global).unwrap();
         let file = src.reader().file().unwrap();
+        let open_cache_dir = recorder_forms::local_cache::recording_dir(file);
+        let _ = std::fs::remove_dir_all(&open_cache_dir);
         let mut root_dir = file.root().clone();
-        let stale_decl = root_dir.forms.iter_mut().find(|decl| decl.derived).expect("derived form");
-        stale_decl.version = 0;
-        let open_ds_name = stale_decl.name.split('?').next().unwrap().split('#').next().unwrap().to_owned();
         root_dir.open = file.runs().to_vec();
         root_dir.finished = None;
         root_dir.revision += 1;
@@ -1738,35 +1734,32 @@ mod tests {
 
         let open_info = execute(&request(&["recording", "info", open_path.to_str().unwrap()]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None }).result.unwrap();
         assert_eq!(open_info["analytics"]["state"], "stillRecording");
-        if crate::details::reading::registered(&open_ds_name).is_some() {
-            let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &open_ds_name, "--hour", "0"]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
-            assert_eq!(refused.result.unwrap_err().code, "data.notUpToDate", "still-recording stale form refuses by name, never prints stale data");
-        }
+        let refused = execute(&request(&["data", "read", open_path.to_str().unwrap(), &ds_name, "--hour", "0"]), &mut Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None });
+        assert_eq!(refused.result.unwrap_err().code, "data.notUpToDate", "still-recording stale form refuses by name, never prints stale data");
     }
 
     #[test]
     fn cli_recording_info_reports_updating_and_data_read_waits_while_background_refresh_runs() {
-        use std::io::Write;
         use std::sync::mpsc;
         let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-updating-{}", std::process::id())));
         std::fs::create_dir_all(&root.0).unwrap();
         let path = root.0.join("updating.battleplan");
-        dashboard_base::test_fixtures::fixture_recording(&path, b"agent-updating", 4);
+        let campaign = format!("agent-updating-{}", std::process::id());
+        dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 4);
 
         let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
-        let mut root_dir = src.reader().file().unwrap().root().clone();
-        let stale_decl = root_dir.forms.iter_mut().find(|decl| decl.derived).expect("fixture has derived form");
-        stale_decl.version = 0;
-        let ds_name = stale_decl.name.split('?').next().unwrap().split('#').next().unwrap().to_owned();
-        root_dir.revision += 1;
+        let cache_dir = recorder_forms::local_cache::recording_dir(src.reader().file().unwrap());
+        let _ = std::fs::remove_dir_all(&cache_dir);
         drop(src);
-        let encoded = root_dir.encode();
-        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-        let offset = out.metadata().unwrap().len();
-        let foot = recording_format::envelope::footer(offset, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
-        out.write_all(&encoded).unwrap();
-        out.write_all(&foot).unwrap();
-        drop(out);
+        let ds_name = recorder_forms::cache::expected_groups()
+            .into_iter()
+            .flat_map(|group| group.mandatory)
+            .filter_map(|form_name| {
+                let ds = form_name.split('?').next()?.split('#').next()?.to_owned();
+                crate::details::reading::registered(&ds).map(|_| ds)
+            })
+            .next()
+            .expect("registered derived dataset");
 
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -1813,7 +1806,8 @@ mod tests {
         bg.join().expect("bg join").expect("bg refresh succeeds");
         let reply = reader_thread.join().expect("reader join");
         assert!(reply.result.is_ok(), "data read waited for the running update and answered with current data: {:?}", reply.result);
-        assert!(reply.warnings.is_empty(), "the background task replaced the recording, not this read");
+        assert!(reply.warnings.is_empty(), "the background task cached the analytics, not this read");
+        let _ = std::fs::remove_dir_all(&cache_dir);
     }
 
     #[test]

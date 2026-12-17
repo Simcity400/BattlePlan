@@ -29,7 +29,9 @@ pub fn cell<'a>(kind: Held, value: Value<'a>, strings: &'a Strings) -> io::Resul
     Ok(match value {
         Value::Unrecorded => Cell::Unrecorded,
         Value::Missing => match kind {
-            Held::OptionalI64 | Held::OptionalU64 => Cell::bytes(&[]),
+            Held::OptionalI64 | Held::OptionalU64 | Held::OptionalI32 | Held::OptionalU32 => {
+                Cell::Missing(recording_format::cell::NONE)
+            }
             _ => Cell::number(OPTIONAL_NONE),
         },
         Value::Number(bits) => match kind {

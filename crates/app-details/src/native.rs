@@ -229,6 +229,19 @@ impl Native {
         }
     }
 
+    pub fn attach_overlay_paths(
+        &self,
+        path: &Path,
+        campaign: RecordingId,
+        joins: &Joins,
+        paths: &[std::path::PathBuf],
+    ) -> Result<Option<Opened>, String> {
+        let Some(updated) = self.recorded().attach_overlay_paths(paths) else {
+            return Ok(None);
+        };
+        Self::from_recorded(path, campaign, joins, updated).map(Some)
+    }
+
     fn from_recorded(path: &Path, campaign: RecordingId, joins: &Joins, recorded: Recorded) -> Result<Opened, String> {
         if hex(&recorded.campaign_id) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());

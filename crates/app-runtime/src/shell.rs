@@ -761,6 +761,7 @@ fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<
 enum RefreshSignal {
     Waiting,
     Progress(replay::campaign::recorded::UpdateProgress),
+    ShardReady(PathBuf),
     Done(Box<std::io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>>>),
 }
 
@@ -8422,11 +8423,50 @@ impl Shell {
         self.agent_refresh.insert(path, guard);
     }
 
+    fn priority_groups_for(&self, role: Role) -> std::collections::BTreeSet<String> {
+        let mut groups = std::collections::BTreeSet::new();
+        for placement in self.app.pages().placements() {
+            if self.app.role_for(placement.reads) != role {
+                continue;
+            }
+            if crate::catalogue::is_map(&placement.view) {
+                groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
+                continue;
+            }
+            if let Some(view) = crate::catalogue::find(&placement.view) {
+                for read in view.reads {
+                    groups.extend(recorder_forms::cache::groups_for_dataset(read.dataset.name));
+                }
+            }
+        }
+        groups
+    }
+
+    fn apply_analytics_shards(&mut self, role: Role, from_revision: &str, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let joins = match self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+            Some(Campaign::Open { recording, joins, following: None, .. }) if recording.revision == from_revision => joins.clone(),
+            _ => return,
+        };
+        let Some(reader) = self.readers.get(&role).cloned() else { return };
+        let path = reader.path();
+        if let Ok(Some((_, new_reader))) = io::attach_overlay_paths(&path, &reader, &joins, paths) {
+            self.readers.insert(role, Arc::new(new_reader));
+            self.readers_rev = self.readers_rev.wrapping_add(1);
+            self.prewarmed.remove(&role);
+            self.dashboard.refresh_not_up_to_date(role);
+            self.redraw = true;
+        }
+    }
+
     fn queue_analytics_refresh(&mut self, role: Role, reader: &Arc<Reader>, waiting: bool) {
         self.cancel_analytics_refresh(role);
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
+        let priority_groups = self.priority_groups_for(role);
         let reader = Arc::clone(reader);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -8435,6 +8475,12 @@ impl Shell {
         let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
             let _ = tx_progress.send(RefreshSignal::Progress(update));
             (wake_progress)();
+        });
+        let wake_shard = Arc::clone(&self.wake);
+        let tx_shard = tx.clone();
+        let on_shard_ready = Arc::new(move |shard_path: PathBuf, _groups: Vec<String>| {
+            let _ = tx_shard.send(RefreshSignal::ShardReady(shard_path));
+            (wake_shard)();
         });
         let wake_wait = Arc::clone(&self.wake);
         let tx_wait = tx.clone();
@@ -8450,6 +8496,8 @@ impl Shell {
             can_write_in: Some(Arc::new(move |folder| {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
+            priority_groups,
+            on_shard_ready: Some(on_shard_ready),
             ..Default::default()
         };
         let wake_done = Arc::clone(&self.wake);
@@ -9205,9 +9253,11 @@ impl Shell {
         }
         let mut finished_refreshes = Vec::new();
         let mut updated_roles = Vec::new();
+        let mut ready_shards: Vec<(Role, String, Vec<PathBuf>)> = Vec::new();
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
+            let mut shards = Vec::new();
             let prev_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
             let prev_waiting = entry.waiting;
             while let Some(signal) = next_refresh_signal(&entry.rx) {
@@ -9222,11 +9272,17 @@ impl Shell {
                         entry.waiting = false;
                         changed = true;
                     }
+                    RefreshSignal::ShardReady(path) => {
+                        shards.push(path);
+                    }
                     RefreshSignal::Done(result) => {
                         done = Some(*result);
                         break;
                     }
                 }
+            }
+            if !shards.is_empty() && done.is_none() {
+                ready_shards.push((role, entry.from_revision.clone(), shards));
             }
             if changed {
                 let next_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
@@ -9238,6 +9294,9 @@ impl Shell {
             if let Some(result) = done {
                 finished_refreshes.push((role, entry.from_revision.clone(), result));
             }
+        }
+        for (role, from_revision, paths) in ready_shards {
+            self.apply_analytics_shards(role, &from_revision, &paths);
         }
         for role in updated_roles {
             let updating = self.analytics_updating_for(role);
@@ -10530,30 +10589,18 @@ mod tests {
 
     #[test]
     fn closing_app_mid_update_cancels_joins_and_cleans_up_refresh_temp() {
-        use std::io::Write;
         use std::sync::atomic::AtomicBool;
         let dir = std::env::temp_dir().join(format!("battleplan-shell-close-mid-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("closing.battleplan");
-        dashboard_base::test_fixtures::fixture_recording(&path, b"shell-close", 8);
+        let campaign = format!("shell-close-{}", std::process::id());
+        dashboard_base::test_fixtures::fixture_recording(&path, campaign.as_bytes(), 8);
 
         let src = replay::campaign::recorded::Recorded::open_path_immediate(&path, replay::campaign::recorded::Threads::Global).unwrap();
-        let mut root_dir = src.reader().file().unwrap().root().clone();
-        for decl in &mut root_dir.forms {
-            if decl.derived {
-                decl.version = 0;
-            }
-        }
-        root_dir.revision += 1;
+        let cache_dir = recorder_forms::local_cache::recording_dir(src.reader().file().unwrap());
+        let _ = std::fs::remove_dir_all(&cache_dir);
         drop(src);
-        let encoded = root_dir.encode();
-        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-        let offset = out.metadata().unwrap().len();
-        let foot = recording_format::envelope::footer(offset, encoded.len() as u64, &recording_format::envelope::root_digest(&encoded));
-        out.write_all(&encoded).unwrap();
-        out.write_all(&foot).unwrap();
-        drop(out);
         let original_bytes = std::fs::read(&path).unwrap();
 
         let (recording, reader) = crate::io::open_watched_immediate(&path, &app_state::session::Joins::new(), || Ok(())).unwrap();
@@ -10603,6 +10650,7 @@ mod tests {
         assert_eq!(siblings, vec![std::ffi::OsString::from("closing.battleplan")], "no temp file left beside recording: {siblings:?}");
         assert_eq!(std::fs::read(&path).unwrap(), original_bytes, "original recording untouched on close mid-update");
         drop(reader);
+        let _ = std::fs::remove_dir_all(&cache_dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
