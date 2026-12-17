@@ -4097,10 +4097,9 @@ fn ensure_trailing_newlines(text: &mut String, count: usize) {
 }
 
 fn game_text(localisation: &Localisation, key: &str) -> Result<String, String> {
-    use content_reader_localisation::localisation::{Cause, Unlocalised};
     match localisation.localise_with_fallbacks(key.as_bytes(), &[]).0 {
         Ok(text) => Ok(text),
-        Err(Unlocalised { cause: Cause::Withheld(why), .. }) => Err(format!("{key}, whose text is withheld ({why})")),
+        Err(refusal) if matches!(refusal.cause, content_reader_localisation::localisation::Cause::Withheld(_)) => Err(refusal.to_string()),
         Err(_) => Ok(key.to_owned()),
     }
 }
