@@ -464,6 +464,10 @@ fn a_stat_hover_lists_each_source_of_the_stat_as_the_game_writes_it() {
     assert!(warnings.iter().any(|warning| warning.contains("a doctrine's sub-unit bonus")), "a country bonus the window cannot name is left out by name: {warnings:?}");
     assert!(warnings.iter().any(|warning| warning.contains("broken_tech")), "a technology whose bonus cannot be read is left out by name: {warnings:?}");
     assert!(!warnings.iter().any(|warning| warning.contains("technology's sub-unit line")), "the technologies' lines are no longer left out: {warnings:?}");
+    let withheld = loc.clone().withholding("DOCTRINE_ARMOR_OTHER", "the text is not recorded: Utility replaced localisation/english/doctrines_l_english.yml");
+    let mut warnings = Vec::new();
+    stat_breakdown(&data, soft, true, &withheld, &mut warnings);
+    assert!(!warnings.iter().any(|warning| warning.contains("DOCTRINE_ARMOR_OTHER")), "a bonus that leaves the stat unchanged is no line, so its withheld name is never asked for: {warnings:?}");
     data.subunit = Some(Err("the sub-unit the design fits, from sub-units missing at this hour".to_owned()));
     let mut warnings = Vec::new();
     assert!(!stat_breakdown(&data, soft, true, &loc, &mut warnings).contains("Light Armor"));
@@ -554,6 +558,22 @@ fn loc_refs_expand_nested_tokens_and_preserve_unknown_tokens() {
         loc_or(&tagged, "tank_hull"),
         content_reader_localisation::localisation::WITHHELD_TEXT,
         "a reference with a format still reaches the withheld text"
+    );
+    let deep: Localisation = [
+        ("tank_deep", "$DEEP_B$ Panzer"),
+        ("DEEP_B", "$DEEP_C$"),
+        ("DEEP_C", "$DEEP_D$"),
+        ("DEEP_D", "$DEEP_E$"),
+        ("DEEP_E", "$DEEP_F$"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect::<Localisation>()
+    .withholding("DEEP_F", "the text is not recorded: Utility replaced localisation/english/equipment_l_english.yml");
+    assert_eq!(
+        loc_or(&deep, "tank_deep"),
+        content_reader_localisation::localisation::WITHHELD_TEXT,
+        "a withheld text deeper than the designer's own expansion still withholds the name"
     );
 }
 

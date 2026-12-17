@@ -697,6 +697,7 @@ pub struct Loc<'a> {
     scopes: EventScopes,
     name: Result<String, String>,
     fallback_name: String,
+    fallback_withheld: bool,
     failures: &'a RefCell<Vec<String>>,
 }
 
@@ -729,6 +730,7 @@ impl<'a> Loc<'a> {
         } else {
             data.custom_name.clone()
         };
+        let fallback_withheld = data.custom_name.is_empty() && localisation.withheld(&fallback_name).is_some();
         Self {
             localisation,
             frame,
@@ -737,6 +739,7 @@ impl<'a> Loc<'a> {
             scopes,
             name,
             fallback_name,
+            fallback_withheld,
             failures,
         }
     }
@@ -826,13 +829,20 @@ impl<'a> Loc<'a> {
             Ok(name) if !name.is_empty() => name.clone(),
             Ok(_) => {
                 self.fail(&self.fallback_name, "the organisation's name resolves to empty text");
-                self.fallback_name.clone()
+                self.fallback()
             }
             Err(why) => {
                 self.fail(&self.fallback_name, why);
-                self.fallback_name.clone()
+                self.fallback()
             }
         }
+    }
+
+    fn fallback(&self) -> String {
+        if self.fallback_withheld {
+            return content_reader_localisation::localisation::WITHHELD_TEXT.to_owned();
+        }
+        self.fallback_name.clone()
     }
 
     pub fn mio_lines(&self, text: MioText<'_>) -> Vec<Result<String, String>> {

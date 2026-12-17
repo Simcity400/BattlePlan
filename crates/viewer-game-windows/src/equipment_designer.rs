@@ -2630,12 +2630,16 @@ fn expand_held_refs(localisation: &Localisation, text: &str, depth: usize) -> Op
     Some(out)
 }
 
+fn designer_text(localisation: &Localisation, key: &str) -> Option<String> {
+    let raw = localisation.get(key)?;
+    if raw.contains('$') && localisation.reaches_withheld(key) {
+        return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+    }
+    Some(expand_loc_refs(localisation, raw, 4)).filter(|text| !text.is_empty())
+}
+
 pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
-    localisation
-        .get(key)
-        .map(|raw| expand_loc_refs(localisation, raw, 4))
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| key.to_owned())
+    designer_text(localisation, key).unwrap_or_else(|| key.to_owned())
 }
 
 fn loc_for_tag(localisation: &Localisation, tag: &str, key: &str) -> String {
@@ -2678,10 +2682,7 @@ fn resolve_full_title(data: &EquipmentDesignData, localisation: &Localisation) -
 }
 
 fn loc_opt(localisation: &Localisation, key: &str) -> Option<String> {
-    localisation
-        .get(key)
-        .map(|raw| expand_loc_refs(localisation, raw, 4))
-        .filter(|text| !text.is_empty())
+    designer_text(localisation, key)
 }
 
 pub fn resolve_tank_role_and_frame(
@@ -4516,6 +4517,9 @@ fn subunit_lines(data: &EquipmentDesignData, index: usize, parts: &[content_read
     let mut lines = vec![Ok((edit::full_name(localisation, &data.tag, &part.key), shown.wrapping_sub(own)))];
     let line = |bonus: &SubunitBonus| -> Result<(String, i64), String> {
         let value = part.stat(index, Some(bonus))?.unwrap_or(shown).wrapping_sub(shown);
+        if value == 0 {
+            return Ok((String::new(), 0));
+        }
         match &bonus.name {
             BonusName::Key(key) => Ok((game_text(localisation, key)?, value)),
             BonusName::Country(key) => Ok((edit::full_name(localisation, &data.tag, key), value)),
