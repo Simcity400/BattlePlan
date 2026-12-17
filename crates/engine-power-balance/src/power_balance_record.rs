@@ -44,18 +44,10 @@ pub struct MemberRow {
 
 impl MemberRow {
     pub fn daily_effective(self) -> i64 {
-        apply_flags(self.daily_raw, self.daily_flags)
+        game_base::modifiers::clamped(self.daily_flags, self.daily_raw)
     }
 
     pub fn weekly_effective(self) -> i64 {
-        apply_flags(self.weekly_raw, self.weekly_flags)
-    }
-}
-
-fn apply_flags(raw: i64, flags: u32) -> i64 {
-    if flags & engine_native_parts::modifier_definition::CLAMP_MAXIMUM != 0 {
-        raw.clamp(0, FIXED_POINT_SCALE)
-    } else {
-        raw
+        game_base::modifiers::clamped(self.weekly_flags, self.weekly_raw)
     }
 }

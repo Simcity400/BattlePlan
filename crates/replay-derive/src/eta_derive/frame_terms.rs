@@ -17,7 +17,7 @@ use crate::{
         WeatherProvinceRow, WeatherRegionRow, tables,
     },
 };
-use engine_railways::crailway_manager::fresh_inputs;
+use game_base::railways;
 use std::{cell::RefCell, collections::BTreeMap};
 
 pub trait SubUnitContent {
@@ -32,7 +32,7 @@ pub trait Geography: SubUnitContent {
     fn terrain_flags(&self, province: u32) -> Option<u8>;
     fn land(&self, province: u32) -> Option<bool> {
         self.terrain_flags(province)
-            .map(|flags| flags & engine_native::cprovince::definition::LAND_FLAG != 0)
+            .map(|flags| flags & engine_executable::native_values::province::LAND_FLAG != 0)
     }
     fn terrain_movement(&self, index: i32) -> Option<i64>;
     fn crossing_kind(&self, from: u32, to: u32) -> Option<u8>;
@@ -519,9 +519,9 @@ impl<'a> FrameTerms<'a> {
                 let health = if edge.is_some() {
                     row.building
                         .require("RailCooldowns.building")?
-                        .map(|state| fresh_inputs::RailwayBuildingState {
+                        .map(|state| railways::RailwayBuildingState {
                             building: state.building.map(|health| {
-                                fresh_inputs::RailwayBuildingHealth {
+                                railways::RailwayBuildingHealth {
                                     level: health.level,
                                     healthy: health.healthy,
                                     partial: health.partial,
@@ -531,7 +531,7 @@ impl<'a> FrameTerms<'a> {
                 } else {
                     None
                 };
-                fresh_inputs::directed_percentage(
+                railways::directed_percentage(
                     row.cooldown_ticks,
                     edge,
                     health,
@@ -540,7 +540,7 @@ impl<'a> FrameTerms<'a> {
                 .map_err(str::to_owned)?
             }
         };
-        Ok(fresh_inputs::road_or_rail_speed(
+        Ok(railways::road_or_rail_speed(
             infrastructure,
             percentage,
             rail.speed,
@@ -845,7 +845,7 @@ impl<'a> FrameTerms<'a> {
             value.ok_or_else(|| format!("the {name} define was refused when recorded"))
         };
         let defense = if enemy > 0 {
-            engine_native_parts::csub_unit_definition::movement_air_defense_value(
+            game_base::movement::air_defense_value(
                 stats.air_defense,
                 define(recorded.air_defense_denominator, "air defense denominator")?,
                 define(recorded.air_defense_reduction, "air defense reduction")?,
@@ -1191,8 +1191,8 @@ impl<'a> FrameTerms<'a> {
         let invasion = geography
             .terrain_flags(division.province)
             .ok_or_else(|| format!("province {} has no content terrain", division.province))?
-            & (engine_native::cprovince::definition::LAND_FLAG
-                | engine_native::cprovince::definition::LAKE_FLAG)
+            & (engine_executable::native_values::province::LAND_FLAG
+                | engine_executable::native_values::province::LAKE_FLAG)
             == 0
             && movement
                 .path

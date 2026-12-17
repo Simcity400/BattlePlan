@@ -316,8 +316,8 @@ fn entries(
             let total = totals.get(&kind).copied().unwrap_or(0);
             if total == 0
                 && ![
-                    engine_native_naval::naval_mission_inputs::RAIDING,
-                    engine_native_naval::naval_mission_inputs::ESCORT,
+                    engine_executable::native_values::naval_missions::RAIDING,
+                    engine_executable::native_values::naval_missions::ESCORT,
                 ]
                 .contains(&kind)
             {

@@ -2415,7 +2415,7 @@ impl<'a> World<'a> {
                     for &raw in self.slot_links(slot) {
                         let run = &slice[countries.of(raw)];
                         if let Ok(at) = run.binary_search_by_key(&target_id, |r| r.database_index as u32)
-                            && run[at].classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                            && run[at].classifier == engine_executable::native_values::technology::CLASSIFIER_COMPLETED
                         {
                             return Ok(true);
                         }
@@ -2430,7 +2430,7 @@ impl<'a> World<'a> {
                             if self.slot(raw).is_none()
                                 && slice[start..end]
                                     .iter()
-                                    .any(|r| r.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED)
+                                    .any(|r| r.classifier == engine_executable::native_values::technology::CLASSIFIER_COMPLETED)
                             {
                                 found = true;
                                 break;
@@ -2464,7 +2464,7 @@ impl<'a> World<'a> {
                         let mut unnamed_non_neg: Option<bool> = None;
                         for &raw in self.slot_links(slot) {
                             for row in &slice[countries.of(raw)] {
-                                if row.classifier == engine_research::ctechnology::CLASSIFIER_COMPLETED
+                                if row.classifier == engine_executable::native_values::technology::CLASSIFIER_COMPLETED
                                     && defs.def_state(row.database_index).is_none()
                                 {
                                     let non_neg = row.database_index >= 0;
@@ -2627,7 +2627,7 @@ impl<'a> World<'a> {
             let rows = table::<tables::ResearchTechnologies>(self.frame, CLASSIFIER)?;
             for row in each::<tables::ResearchTechnologies>(rows) {
                 let row = row?;
-                if row.classifier != engine_research::ctechnology::CLASSIFIER_COMPLETED {
+                if row.classifier != engine_executable::native_values::technology::CLASSIFIER_COMPLETED {
                     continue;
                 }
                 let def_state = if row.database_index < 0 {

@@ -1,7 +1,6 @@
 use viewer_foundation::tables::whole_rows;
 use super::{content::Content, rules::Text};
-use engine_native::cname_group_member as member;
-use engine_native_air::raid_tooltip_operands::*;
+use game_base::raids::operands::*;
 use content_reader_localisation::localisation::Argument as Arg;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::{
@@ -192,12 +191,12 @@ impl<'a> Name<'a> {
         if let Some(text) = self.string(custom)? {
             return Ok(text);
         }
-        if self.value(scalar, member::FLAG_B as u32)? != 0
-            && self.value(scalar, member::OVERRIDE_NAME_LENGTH as u32)? != 0
+        if self.value(scalar, NAME_MEMBER_PROGRAMMATIC)? != 0
+            && self.value(scalar, NAME_MEMBER_OVERRIDE_NAME_LENGTH)? != 0
         {
             return Err("programmatic unit name has no retained localisation provenance".into());
         }
-        if self.value(scalar, member::TYPE as u32)? != expected {
+        if self.value(scalar, NAME_MEMBER_TYPE)? != expected {
             return Err(format!(
                 "unsupported name-group member type for naming family {scalar}"
             ));
@@ -207,8 +206,8 @@ impl<'a> Name<'a> {
             .ok_or("name uses generated fallback without retained choice provenance")?;
         content.unit_names.as_ref().map_err(Clone::clone)?.name(
             &group,
-            self.value(scalar, member::ORDER as u32)? as i32,
-            self.value(scalar, member::FLAG_A as u32)? != 0,
+            self.value(scalar, NAME_MEMBER_ORDER)? as i32,
+            self.value(scalar, NAME_MEMBER_ORDERED)? != 0,
         )
     }
     pub fn source(
@@ -257,7 +256,7 @@ impl<'a> Name<'a> {
                 return rebuild(format!("raid source ship retained display name: {reason}"));
             }
         };
-        let literal = self.value(SOURCE_NAME, member::FLAG_B as u32)? == 0
+        let literal = self.value(SOURCE_NAME, NAME_MEMBER_PROGRAMMATIC)? == 0
             && self
                 .string(SOURCE_CUSTOM_NAME)?
                 .is_some_and(|custom| custom.as_bytes() == cached);

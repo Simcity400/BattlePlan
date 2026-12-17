@@ -13,6 +13,7 @@ doctest = false
 
 [dependencies]
 content-reader-layers.workspace = true
+engine-reference-values.workspace = true
 job-priority.workspace = true
 map-display-data.workspace = true
 content-reader-sound.workspace = true

@@ -11,10 +11,7 @@ pub const BUILDING: usize = 0x20;
 pub const BUILDING_LOCATION: usize = 0x28;
 pub const BUILDING_TYPE: usize = 0x2c;
 pub const BUILDING_COUNTRY: usize = 0x30;
-pub const KIND_NAVAL_BASE: u32 = 2;
-pub const KIND_CARRIER: u32 = 3;
-pub const KIND_SUBMARINE: u32 = 4;
-pub const KIND_BUILDING: u32 = 5;
+pub use game_base::raids::source::{KIND_BUILDING, KIND_CARRIER, KIND_NAVAL_BASE, KIND_SUBMARINE};
 
 use engine_native_memory::{Memory, read};
 use engine_native::{ccountry, cprovince};

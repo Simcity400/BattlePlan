@@ -7,7 +7,7 @@ use crate::ccharacter::{manager as ccharacter_manager, template as ccharacter_te
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029f_b0d0);
-pub const REFERENCE_TYPE: u32 = 73;
+pub use engine_executable::native_values::character::REFERENCE_TYPE;
 pub const TYPE: usize = 0x08;
 pub const ID: usize = 0x0c;
 pub const NAME_TOKEN_ID: usize = 0x18;

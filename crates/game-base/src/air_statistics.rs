@@ -31,3 +31,11 @@ pub fn statistic_name(text: &str) -> &str {
     let trimmed = text.trim();
     trimmed.strip_suffix(':').map_or(trimmed, str::trim_end)
 }
+
+pub const WINDOW_SUM_LIMIT: i64 = 0x53e2_d620_fb40;
+
+pub fn window_sum(values: &[i64]) -> i64 {
+    values.iter().fold(0_i64, |sum, &value| {
+        sum.wrapping_add(value).clamp(-WINDOW_SUM_LIMIT, WINDOW_SUM_LIMIT)
+    })
+}

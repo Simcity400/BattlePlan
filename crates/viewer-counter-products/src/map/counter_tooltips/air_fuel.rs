@@ -12,7 +12,7 @@ const ONE: i64 = 100_000;
 const SENTINEL: i64 = u32::MAX as i64;
 const MAXIMUM_MISSIONS: usize = 18;
 const FUEL_KEY: u32 =
-    engine_native::ccountry::AIR_MODIFIER_KEYS[air_detection::CountryModifier::Fuel as usize];
+    engine_executable::native_values::country::AIR_MODIFIER_KEYS[air_detection::CountryModifier::Fuel as usize];
 
 pub(crate) struct Defines {
     costs: Result<Vec<i64>, String>,

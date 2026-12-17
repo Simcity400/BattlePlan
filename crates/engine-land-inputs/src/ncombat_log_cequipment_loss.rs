@@ -6,31 +6,16 @@ pub const DATE: usize = 0x18;
 pub const POOL: usize = 0x28;
 pub const SIZE: usize = 0x68;
 
-const EPOCH: i32 = 43_800_000;
-const YEAR_HOURS: i32 = 8760;
-const MONTH_DAYS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-pub fn month_zero_based(date: i32) -> i32 {
-    let mut day = (date.wrapping_sub(EPOCH) / 24) % 365 - MONTH_DAYS[0];
-    let mut month = 0;
-    while day >= 0 && month < 11 {
-        month += 1;
-        day -= MONTH_DAYS[month as usize];
-    }
-    month
-}
-
-pub fn month_bucket(date: i32) -> i32 {
-    month_zero_based(date).wrapping_add((date.wrapping_sub(EPOCH) / YEAR_HOURS).wrapping_mul(12))
-}
+pub use game_base::calendar::{month_bucket, month_zero_based};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game_base::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 
     fn hour(year: i32, month: usize, day: i32, hour: i32) -> i32 {
-        let days: i32 = MONTH_DAYS[..month - 1].iter().sum::<i32>() + day - 1;
-        EPOCH + year * YEAR_HOURS + days * 24 + hour
+        let days: i32 = MONTH_LENGTHS[..month - 1].iter().sum::<i32>() + day - 1;
+        HOUR_EPOCH + year * DAYS_PER_YEAR * HOURS_PER_DAY + days * HOURS_PER_DAY + hour
     }
 
     #[test]

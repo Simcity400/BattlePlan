@@ -1,7 +1,7 @@
 use viewer_foundation::tables::whole_rows;
 use super::super::rules::Lines;
 use super::*;
-use engine_native_air::raid_tooltip_operands::{
+use game_base::raids::operands::{
     ADDITIONAL_ORDER,
     ESSENTIAL_ORDER,
     definition_key,
@@ -36,7 +36,7 @@ impl Context<'_, '_> {
                     .iter()
                     .filter(|r| {
                         r.raid == 0
-                            && r.kind == engine_native_air::raid_tooltip_operands::SUBUNIT_ACTIVE
+                            && r.kind == game_base::raids::operands::SUBUNIT_ACTIVE
                     })
                     .collect::<Vec<_>>();
                 active.sort_unstable_by_key(|r| r.ordinal);

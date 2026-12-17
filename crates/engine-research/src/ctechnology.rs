@@ -15,7 +15,7 @@ pub const AHEAD_REDUCTION_YEARS: usize = 0x1c0;
 pub const APPLIED_SPEED_BONUS: usize = 0x1c8;
 pub const APPLIED_BONUS_IDS: usize = 0x1d0;
 pub const FIXED_SCALE: i64 = 100_000;
-pub const CLASSIFIER_COMPLETED: u32 = 4;
+pub use engine_executable::native_values::technology::CLASSIFIER_COMPLETED;
 pub const CLASSIFIER_ACTIVE: u32 = 5;
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00f4_f5d0);

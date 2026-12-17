@@ -1,6 +1,7 @@
 
 use recorder_derive_framework::framework::{Columns, Definition, Hour, Output, Read, Rows, Uses, Value, Watch, Writer};
-use engine_land_inputs::ncombat_log_cequipment_loss::month_bucket;
+use engine_reference_values::native_values::dlc_feature::EQUIPMENT_LOSSES_MASK;
+use game_base::calendar::month_bucket;
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
     manifest::Status,
@@ -42,8 +43,6 @@ const OWNER_UNKNOWN: &str = Coverage::DRAIN_OWNER_UNKNOWN;
 const NOT_RECORDED: &str = Coverage::DRAIN_NOT_RECORDED;
 const NOT_READ: &str = Coverage::DRAIN_NOT_READ;
 const LOST: &str = Coverage::DRAIN_LOST;
-
-const EQUIPMENT_LOSSES_MASK: u32 = engine_dlc_features::dlc_feature_state::EQUIPMENT_LOSSES_MASK;
 
 const FREED: usize = 2;
 
