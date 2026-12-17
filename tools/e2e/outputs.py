@@ -53,7 +53,7 @@ def dump(args):
         sys.exit(f"recording info failed: {json.dumps(info)[:600]}")
     span = info["result"]["span"]
     first, last = span["first"]["hour"], span["last"]["hour"]
-    hours = sorted({first + round((last - first) * step / (args.points - 1)) for step in range(args.points)})
+    hours = sorted({first + round((last - first) * step / max(args.points - 1, 1)) for step in range(args.points)})
     listed = run(program, home, ["data", "datasets"])
     datasets = listed["result"]["datasets"]
 
@@ -64,7 +64,7 @@ def dump(args):
             for hour in hours:
                 replies.append((f"hour {hour}", run(program, home, ["data", "read", str(recording), name, "--hour", str(hour), "--limit", "0"])))
         else:
-            every = max(1, (last - first) // (args.points - 1))
+            every = max(1, (last - first) // max(args.points - 1, 1))
             replies.append((f"from {first} to {last} every {every}", run(program, home, ["data", "read", str(recording), name, "--from", str(first), "--to", str(last), "--every", str(every), "--limit", "0"])))
         text = "".join(f"== {name} {label}\n{json.dumps(scrub(reply, recording), indent=1, sort_keys=True, ensure_ascii=False)}\n" for label, reply in replies)
         (out / f"{name}.txt").write_text(text, encoding="utf-8")
