@@ -1921,7 +1921,7 @@ impl Captured {
         if !self.prefetching
             && let Some(store) = store.as_deref_mut()
         {
-            store.sources.capture_boundary();
+            store.sources.capture_boundary_with(memory, context.base);
         }
         if !self.prefetching && self.begin_preparation(&sources, store.as_deref_mut()) {
             if self.preparation_store_loaned

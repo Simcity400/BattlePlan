@@ -22,7 +22,7 @@ static WINGS: AtomicUsize = AtomicUsize::new(0);
 pub struct Watches {
     registry: WatchRegistry,
     map_registry: WatchRegistry,
-    calls: [AtomicU64; SITES],
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
     kills: AtomicU64,
     hooks: AtomicBool,
     kills_observed: AtomicBool,
@@ -39,7 +39,7 @@ impl Watches {
         Self {
             registry: WatchRegistry::new(),
             map_registry: WatchRegistry::new(),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            calls: collector_primitives::asymmetric::CallCounters::new(),
             kills: AtomicU64::new(0),
             hooks: AtomicBool::new(false),
             kills_observed: AtomicBool::new(false),
@@ -47,7 +47,7 @@ impl Watches {
     }
 
     pub fn notify(&self, pool: usize, site: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(site);
         self.registry.notify(pool)
     }
 
