@@ -13,6 +13,8 @@ pub use index::{
     ClockChange, ClockMeasurement, CountSeries, Counts, Index, Measurement, Timeline, clock_changes,
 };
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub fn player_id(timeline: &Timeline, actor: u64, history: &[Actor]) -> String {
     let name = &history[0].name;

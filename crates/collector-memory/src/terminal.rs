@@ -413,6 +413,8 @@ impl Drop for Scope {
     fn drop(&mut self) {
         if let Some(previous) = self.0 {
             PHASE.set(previous);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::test_support::phase_enter(previous.unwrap_or(Phase::Unphased) as u8);
         }
     }
 }
@@ -422,6 +424,8 @@ pub fn enter(phase: Phase) -> Scope {
     if previous == Some(phase) {
         return Scope(None);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_support::phase_enter(phase as u8);
     PHASE.set(Some(phase));
     Scope(Some(previous))
 }
@@ -716,6 +720,13 @@ fn uncommitted_range() -> Option<UncommittedRange> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn failure() -> Option<TerminalWitness> {
+    if TERMINAL.state.load(Ordering::Acquire) != 2 {
+        return None;
+    }
+    unsafe { *TERMINAL.record.get() }
+}
 
 pub fn record_failure(phase: Phase, code: Code) -> bool {
     if !engine_allocation::capture_active() {
@@ -1001,6 +1012,8 @@ mod injection {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     static HOURS: AtomicU64 = AtomicU64::new(0);
     static AFTER_HOURS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(any(test, feature = "test-support"))]
+    static OBSERVER: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
     pub(super) fn configure(phases: &[super::Phase], ordinal: u64, after_hours: u64) {
         let mask = phases.iter().fold(0, |mask, phase| mask | (1 << *phase as u32));
         PHASES.store(mask, Ordering::Relaxed);
@@ -1018,10 +1031,28 @@ mod injection {
             return false;
         }
         let ordinal = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let observer = OBSERVER.load(Ordering::Acquire);
+            if !observer.is_null() {
+                unsafe { std::mem::transmute::<*mut (), fn()>(observer)() };
+            }
+        }
         ordinal == ORDINAL.load(Ordering::Relaxed)
     }
     pub(super) fn committed_hour() {
         HOURS.fetch_add(1, Ordering::Relaxed);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn count() -> u64 {
+        COUNT.load(Ordering::Relaxed)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn observe(observer: Option<fn()>) {
+        OBSERVER.store(
+            observer.map_or(std::ptr::null_mut(), |observer| observer as *mut ()),
+            Ordering::Release,
+        );
     }
 }
 #[inline]
@@ -1030,15 +1061,462 @@ pub fn should_fail() -> bool {
         injection::should_fail()
     }
 }
+#[cfg(any(test, feature = "test-support"))]
+pub fn inject(phase: Phase, ordinal: u64) {
+    injection::configure(&[phase], ordinal, 0);
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn inject_any(phases: &[Phase], ordinal: u64) {
+    injection::configure(phases, ordinal, 0);
+}
 pub fn inject_after(phase: Phase, ordinal: u64, after_hours: u64) {
     injection::configure(&[phase], ordinal, after_hours);
 }
 pub fn committed_hour() {
     injection::committed_hour();
 }
+#[cfg(any(test, feature = "test-support"))]
+pub fn allocation_count() -> u64 {
+    injection::count()
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn observe_counted(observer: Option<fn()>) {
+    injection::observe(observer);
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset() {
+    OUTSTANDING_BYTES.store(0, Ordering::Relaxed);
+    let mut pointer = OUTSTANDING.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    while !pointer.is_null() {
+        let slot = unsafe { Box::from_raw(pointer) };
+        pointer = slot.next;
+    }
+    TERMINAL.state.store(0, Ordering::Release);
+    unsafe {
+        *TERMINAL.record.get() = None;
+    }
+    TERMINAL
+        .committed_segment
+        .store(u64::MAX, Ordering::Relaxed);
+    TERMINAL.committed_bytes.store(0, Ordering::Relaxed);
+    TERMINAL.committed_sequence.store(0, Ordering::Relaxed);
+    TERMINAL.committed_flags.store(0, Ordering::Relaxed);
+    TERMINAL.pending_flags.store(0, Ordering::Relaxed);
+    TERMINAL.pending_segment.store(u64::MAX, Ordering::Relaxed);
+    TERMINAL.pending_bytes.store(0, Ordering::Relaxed);
+    TERMINAL.range_sequence.store(0, Ordering::Relaxed);
+    TERMINAL.range_flags.store(0, Ordering::Relaxed);
+    CONTEXT.set(Context::default());
+}
 
 pub fn phase() -> Phase {
     PHASE.get().unwrap_or(Phase::Unphased)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CAMPAIGN: [u8; 36] = *b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+    const OTHER: [u8; 36] = *b"22b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+
+    fn writing(branch: u64, load_signal: Option<i64>, hour: Option<i32>) -> Context {
+        Context {
+            campaign_id: Some(CAMPAIGN),
+            branch: Some(branch),
+            load_signal,
+            failed_hour: hour,
+        }
+    }
+
+    fn range(branch: u64, load_signal: Option<i64>, hours: (i32, i32)) -> UncommittedRange {
+        UncommittedRange {
+            campaign_id: CAMPAIGN,
+            branch,
+            load_signal,
+            first_hour: hours.0,
+            last_hour: hours.1,
+        }
+    }
+
+    fn fail_after(
+        range: Option<UncommittedRange>,
+        writer: impl FnOnce(),
+        failing: Context,
+    ) -> TerminalWitness {
+        reset();
+        clear_handle();
+        set_uncommitted_range(range);
+        writer();
+        set_context(failing);
+        assert!(record_failure(Phase::Spool, Code::Reserve));
+        failure().unwrap()
+    }
+
+    #[test]
+    fn terminal_clips_uncommitted_range_and_attempt_by_committed_frame_hour_only() {
+        fn failure_hook() {}
+        engine_allocation::set_hooks(None, Some(failure_hook));
+        let frame = |hour| {
+            move || {
+                set_context(writing(9, Some(19), Some(hour)));
+                committed_record(0, 100 + hour as u64, true);
+            }
+        };
+
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 7))),
+            frame(5),
+            writing(9, Some(19), Some(5)),
+        );
+        assert_eq!(witness.failed_hour, None);
+        assert_eq!(witness.uncommitted, Some(range(9, Some(19), (6, 7))));
+        assert_eq!(witness.committed_bytes, 105);
+        assert_eq!(witness.committed_campaign_id, Some(CAMPAIGN));
+
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 5))),
+            frame(5),
+            writing(9, Some(19), Some(5)),
+        );
+        assert_eq!(witness.uncommitted, None);
+        assert_eq!(witness.failed_hour, None);
+
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 7))),
+            frame(5),
+            writing(9, Some(19), Some(8)),
+        );
+        assert_eq!(witness.failed_hour, Some(8));
+        assert_eq!(witness.uncommitted, Some(range(9, Some(19), (6, 7))));
+
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 7))),
+            || {
+                set_context(writing(9, Some(19), Some(4)));
+                committed_record(0, 104, true);
+                set_context(writing(9, Some(19), Some(5)));
+            },
+            writing(9, Some(19), Some(5)),
+        );
+        assert_eq!(witness.failed_hour, Some(5));
+        assert_eq!(witness.uncommitted, Some(range(9, Some(19), (5, 7))));
+        assert_eq!(witness.committed_bytes, 104);
+
+        for (other, attempt) in [
+            (range(10, Some(19), (5, 7)), writing(10, Some(19), Some(5))),
+            (range(9, Some(20), (5, 7)), writing(9, Some(20), Some(5))),
+            (range(9, None, (5, 7)), writing(9, None, Some(5))),
+            (
+                UncommittedRange {
+                    campaign_id: OTHER,
+                    ..range(9, Some(19), (5, 7))
+                },
+                Context {
+                    campaign_id: Some(OTHER),
+                    ..writing(9, Some(19), Some(5))
+                },
+            ),
+        ] {
+            let witness = fail_after(Some(other), frame(5), attempt);
+            assert_eq!(witness.uncommitted, Some(other));
+            assert_eq!(witness.failed_hour, Some(5));
+        }
+
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 7))),
+            || {
+                frame(5)();
+                set_context(writing(9, Some(19), None));
+                committed(0, 120);
+            },
+            Context::default(),
+        );
+        assert_eq!(witness.uncommitted, Some(range(9, Some(19), (6, 7))));
+        assert_eq!(witness.committed_bytes, 120);
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 7))),
+            || {
+                frame(5)();
+                set_context(writing(10, Some(23), None));
+                committed(0, 130);
+            },
+            Context::default(),
+        );
+        assert_eq!(witness.uncommitted, Some(range(9, Some(19), (5, 7))));
+
+        let witness = fail_after(
+            Some(range(9, Some(19), (5, 7))),
+            || {
+                set_context(writing(9, Some(19), None));
+                committed_record(0, 140, true);
+            },
+            Context::default(),
+        );
+        assert_eq!(witness.uncommitted, Some(range(9, Some(19), (5, 7))));
+
+        let witness = fail_after(None, frame(5), writing(9, Some(19), Some(6)));
+        assert_eq!(witness.uncommitted, None);
+        assert_eq!(witness.failed_hour, Some(6));
+        let witness = fail_after(
+            Some(range(9, Some(19), (8, 7))),
+            || {},
+            writing(9, Some(19), Some(6)),
+        );
+        assert_eq!(witness.uncommitted, None);
+        set_uncommitted_range(Some(range(9, Some(19), (1, 2))));
+        assert_eq!(uncommitted_range(), Some(range(9, Some(19), (8, 7))));
+        assert_eq!(failure(), Some(witness));
+
+        fn registry_len() -> usize {
+            let mut count = 0;
+            let mut pointer = OUTSTANDING.load(Ordering::Acquire);
+            while let Some(slot) = unsafe { pointer.as_ref() } {
+                count += 1;
+                pointer = slot.next;
+            }
+            count
+        }
+        fn outstanding(range: UncommittedRange, prefix: Option<(u32, u64)>) -> Outstanding {
+            Outstanding {
+                range,
+                committed_segment: prefix.map(|prefix| prefix.0),
+                committed_bytes: prefix.map_or(0, |prefix| prefix.1),
+            }
+        }
+        fn admit(ranges: &[Outstanding]) {
+            let range = ranges.last().unwrap().range;
+            prepare_uncommitted_context(Context {
+                campaign_id: Some(range.campaign_id),
+                branch: Some(range.branch),
+                load_signal: range.load_signal,
+                failed_hour: Some(range.last_hour),
+            })
+            .unwrap();
+            publish_uncommitted(ranges.iter().copied());
+        }
+
+        reset();
+        let a = outstanding(range(9, Some(19), (11, 12)), Some((0, 100)));
+        let b = outstanding(
+            UncommittedRange {
+                campaign_id: OTHER,
+                ..range(3, Some(20), (20, 21))
+            },
+            None,
+        );
+        let branch = outstanding(range(10, Some(19), (30, 31)), Some((0, 100)));
+        let load = outstanding(range(9, Some(22), (40, 41)), Some((0, 100)));
+        admit(&[a]);
+        admit(&[a, b]);
+        admit(&[a, b, branch]);
+        admit(&[a, b, branch, load]);
+        assert_eq!(registry_len(), 4);
+        let head = OUTSTANDING.load(Ordering::Acquire);
+        let growths = engine_allocation::growths();
+        for _ in 0..3 {
+            prepare_uncommitted_context(writing(9, Some(19), Some(13))).unwrap();
+        }
+        assert_eq!(engine_allocation::growths(), growths);
+        set_context(writing(9, Some(19), Some(11)));
+        committed_record(0, 111, true);
+        set_context(Context {
+            campaign_id: Some(OTHER),
+            branch: Some(3),
+            load_signal: Some(20),
+            failed_hour: Some(20),
+        });
+        committed_record(2, 220, true);
+        let directory = std::env::temp_dir().join("hoi4-spool-writer");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("terminal-bundle-{}.bin", std::process::id()));
+        let file = File::create(&path).unwrap();
+        prepare(&file, 17, 123);
+        set_context(writing(9, Some(22), Some(42)));
+        assert!(record_failure(Phase::Spool, Code::Reserve));
+        assert!(!record_failure(Phase::Encode, Code::Box));
+        clear_handle();
+        drop(file);
+        let bytes = std::fs::read(&path).unwrap();
+        let bundle = replay_data::witness::decode_bundle(&bytes).unwrap();
+        assert_eq!(bundle.len(), 5);
+        assert_eq!(bundle[0], failure().unwrap());
+        assert_eq!(bundle[0].uncommitted, None);
+        assert_eq!(bundle[0].failed_hour, Some(42));
+        assert!(
+            bundle[1..]
+                .iter()
+                .all(|record| record.failed_hour.is_none())
+        );
+        let a_record = bundle
+            .iter()
+            .find(|record| {
+                record.uncommitted.is_some_and(|range| {
+                    range.campaign_id == CAMPAIGN
+                        && range.branch == 9
+                        && range.load_signal == Some(19)
+                })
+            })
+            .unwrap();
+        assert_eq!(a_record.uncommitted, Some(range(9, Some(19), (12, 12))));
+        assert_eq!(
+            (a_record.committed_segment, a_record.committed_bytes),
+            (Some(0), 111)
+        );
+        let b_record = bundle
+            .iter()
+            .find(|record| {
+                record
+                    .uncommitted
+                    .is_some_and(|range| range.campaign_id == OTHER)
+            })
+            .unwrap();
+        assert_eq!(b_record.uncommitted.unwrap().first_hour, 21);
+        assert_eq!(
+            (b_record.committed_segment, b_record.committed_bytes),
+            (Some(2), 220)
+        );
+        for record in bundle.iter().filter(|record| {
+            record.uncommitted.is_some_and(|range| {
+                range.campaign_id == CAMPAIGN
+                    && (range.branch == 10 || range.load_signal == Some(22))
+            })
+        }) {
+            assert_eq!(
+                record.uncommitted.unwrap().first_hour,
+                if record.uncommitted.unwrap().branch == 10 {
+                    30
+                } else {
+                    40
+                }
+            );
+            assert_eq!(record.committed_bytes, 111);
+        }
+        assert_eq!(OUTSTANDING.load(Ordering::Acquire), head);
+        for missing in 1..bundle.len() {
+            assert!(
+                replay_data::witness::decode_bundle(&bytes[..missing * WITNESS_BYTES]).is_err()
+            );
+        }
+
+        reset();
+        admit(&[a]);
+        let head = OUTSTANDING.load(Ordering::Acquire);
+        freeze_outstanding(head);
+        let stale = unsafe { (*(*head).frozen.get()).unwrap() };
+        set_context(writing(9, Some(19), Some(11)));
+        committed_record(0, 111, true);
+        assert!(record_failure(Phase::Spool, Code::Reserve));
+        let primary = failure().unwrap();
+        let extension = extension_record(&primary, stale, writing(9, Some(19), None), Some(11));
+        assert_eq!(extension.uncommitted, Some(range(9, Some(19), (12, 12))));
+        assert_eq!(extension.committed_bytes, 111);
+        assert_eq!(extension.failed_hour, None);
+
+        reset();
+        admit(&[a]);
+        admit(&[a, b]);
+        set_context(writing(9, Some(19), Some(11)));
+        committed_record(0, 111, true);
+        set_context(Context {
+            campaign_id: Some(OTHER),
+            branch: Some(3),
+            load_signal: Some(20),
+            failed_hour: Some(20),
+        });
+        committed_record(2, 220, true);
+        set_context(writing(9, Some(19), Some(11)));
+        assert!(record_failure(Phase::Spool, Code::Reserve));
+        assert_eq!(failure().unwrap().failed_hour, None);
+
+        reset();
+        admit(&[a]);
+        admit(&[a, b]);
+        let head = OUTSTANDING.load(Ordering::Acquire);
+        let growths = engine_allocation::growths();
+        publish_uncommitted([b].into_iter());
+        for branch in 100..228 {
+            let next = outstanding(range(branch, Some(19), (50, 51)), None);
+            admit(&[b, next]);
+            publish_uncommitted([b].into_iter());
+        }
+        assert_eq!(registry_len(), 2);
+        assert_eq!(OUTSTANDING.load(Ordering::Acquire), head);
+        assert_eq!(engine_allocation::growths(), growths);
+        publish_uncommitted(std::iter::empty());
+        freeze_outstanding(head);
+        let mut pointer = head;
+        while let Some(slot) = unsafe { pointer.as_ref() } {
+            assert!(slot.published.load().is_none());
+            assert!(unsafe { (*slot.frozen.get()).is_none() });
+            pointer = slot.next;
+        }
+
+        admit(&[a]);
+        admit(&[a, b]);
+        let mut emitted = false;
+        publish_uncommitted(std::iter::from_fn(|| {
+            if emitted {
+                assert!(record_failure(Phase::Spool, Code::Reserve));
+                None
+            } else {
+                emitted = true;
+                Some(a)
+            }
+        }));
+        let mut pointer = OUTSTANDING.load(Ordering::Acquire);
+        let mut frozen = 0;
+        while let Some(slot) = unsafe { pointer.as_ref() } {
+            frozen += usize::from(unsafe { (*slot.frozen.get()).is_some() });
+            pointer = slot.next;
+        }
+        assert_eq!(frozen, 2);
+
+        reset();
+        admit(&[outstanding(a.range, None)]);
+        set_uncommitted_range(Some(range(15, None, (60, 61))));
+        set_context(writing(15, None, Some(62)));
+        assert!(record_failure(Phase::Spool, Code::Reserve));
+        assert_eq!(
+            failure().unwrap().uncommitted,
+            Some(range(15, None, (60, 61)))
+        );
+        let primary = failure().unwrap();
+        let head = OUTSTANDING.load(Ordering::Acquire);
+        let snapshot = unsafe { (*(*head).frozen.get()).unwrap() };
+        let extension = extension_record(&primary, snapshot, Context::default(), None);
+        assert_eq!(extension.campaign_id, Some(CAMPAIGN));
+        assert_eq!(extension.committed_campaign_id, None);
+        assert_eq!(extension.committed_segment, None);
+        assert_eq!(extension.committed_bytes, 0);
+        assert_eq!(extension.uncommitted, Some(a.range));
+
+        reset();
+        engine_allocation::set_hooks(None, None);
+    }
+
+    #[test]
+    fn an_injected_phase_counts_only_threads_that_entered_it() {
+        static OBSERVED: AtomicUsize = AtomicUsize::new(0);
+        inject(Phase::Bootstrap, 1);
+        observe_counted(Some(|| {
+            OBSERVED.fetch_add(1, Ordering::Relaxed);
+        }));
+        std::thread::spawn(|| {
+            assert_eq!(phase(), Phase::Unphased);
+            assert!(!should_fail(), "an unphased thread is refused");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(allocation_count(), 0);
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 0);
+        let _bootstrap = enter(Phase::Bootstrap);
+        assert!(should_fail());
+        assert!(!should_fail());
+        observe_counted(None);
+        assert_eq!(allocation_count(), 2);
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 2);
+    }
 }
 
 pub fn fail(phase: Phase, code: Code) {

@@ -314,3 +314,6 @@ fn walk_portraits_buffer<T: engine_native_memory::capture_text::Value>(
         required,
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

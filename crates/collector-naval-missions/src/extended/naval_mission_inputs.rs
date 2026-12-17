@@ -657,8 +657,73 @@ impl Captured {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        fingerprints: Option<&mut SliceFingerprints>,
+    ) -> [u64; N] {
+        self.capture_with_own_navies(
+            memory,
+            base,
+            game_state,
+            hour,
+            force_full,
+            fingerprints,
+            LedgerSkip { enabled: false },
+        )
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture_skipping(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        skip: LedgerSkip,
+    ) -> [u64; N] {
+        self.capture_with_own_navies(memory, base, game_state, hour, true, None, skip)
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the hourly capture operands (memory, base, game state, hour, full flag) travel beside the fingerprints and ledger skip"
+    )]
+    fn capture_with_own_navies(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+        fingerprints: Option<&mut SliceFingerprints>,
+        skip: LedgerSkip,
+    ) -> [u64; N] {
+        use collector_naval_movement::country_naval_movement_inputs as naval;
+        let mut holder = naval::Captured::new(naval::Capacities::default());
+        let mut launch = naval::Launch::new(naval::LaunchCapacities::default());
+        let mut reader = holder.begin(memory, base, game_state, Some(hour), &mut launch);
+        let ticks = self.capture_impl(
+            memory,
+            base,
+            game_state,
+            hour,
+            force_full,
+            fingerprints,
+            &mut holder,
+            skip,
+        );
+        reader.clear();
+        holder.finish();
+        self.decode_owned();
+        ticks
+    }
 
     #[expect(
         clippy::too_many_arguments,
@@ -2632,3 +2697,6 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "naval_mission_inputs_tests.rs"]
+pub mod tests;

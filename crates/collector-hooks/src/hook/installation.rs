@@ -114,3 +114,55 @@ pub fn construct<T>(at: usize, work: impl FnOnce() -> Result<T, String>) -> Resu
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actual_native_constructor_rejection_is_observed_even_when_caller_ignores_it() {
+        static FLIGHTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (_, report) = capture(|| {
+            let _ = unsafe {
+                super::super::Hook::new_with_safety(
+                    17,
+                    25,
+                    [0; 16],
+                    super::super::TapSafety {
+                        in_flight: &FLIGHTS,
+                        stub: 30..31,
+                    },
+                )
+            };
+        });
+        assert_eq!(report.sites, [17]);
+        let failure = report.failure.unwrap();
+        assert_eq!(failure.kind, Kind::Construction);
+        assert_eq!(failure.site, Some(17));
+        assert!(failure.cause.contains("stub"));
+    }
+
+    #[test]
+    fn swallowed_errors_and_initial_rollback_failure_keep_their_classification() {
+        let (_, report) = capture(|| {
+            let _ = construct(17, || Err::<(), _>("relocation refused".into()));
+            refused(Kind::Rollback, Some(17), "restore failed");
+            let _ = construct(17, || Ok(()));
+        });
+        let failure = report.failure.unwrap();
+        assert_eq!(failure.kind, Kind::Rollback);
+        assert!(failure.cause.contains("relocation refused"));
+        assert!(failure.cause.contains("restore failed"));
+        assert_eq!(report.sites, [17]);
+    }
+    #[test]
+    fn scopes_restore_and_inactive_callbacks_have_no_report_storage() {
+        let (_, outer) = capture(|| {
+            site(1);
+            let (_, inner) = capture(|| refused(Kind::Sentinel, Some(2), "different"));
+            assert_eq!(inner.failure.unwrap().kind, Kind::Sentinel);
+            site(3);
+        });
+        assert_eq!(outer.sites, [1, 3]);
+        assert!(outer.failure.is_none());
+    }
+}

@@ -65,3 +65,6 @@ pub fn derive(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

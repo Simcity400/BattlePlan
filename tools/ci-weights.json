@@ -326,6 +326,7 @@
     "scene-text": {"build": 1.4, "test": 1.9},
     "shader-pipeline": {"build": 22.6, "test": 39.2},
     "synthetic-game": {"build": 1.4, "test": 0.5},
+    "test-unify": {"build": 0.4, "test": 0.0},
     "timeline": {"build": 0.5, "test": 1.0},
     "unheld": {"build": 0.5, "test": 1.0},
     "video-export": {"build": 8.9, "test": 4.5},

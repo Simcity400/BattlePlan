@@ -20,6 +20,8 @@ use engine_allocation::SharedBox;
 
 const BATCH: usize = 64;
 
+#[cfg(test)]
+mod batching_tests;
 pub use engine_visibility::unit_viewer_entry::DivisionSource as Entry;
 
 #[derive(Debug)]
@@ -55,6 +57,26 @@ impl UnitInputs {
             entries: &self.roster_slots,
             outcome: self.intel_outcome,
         }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture(seeds: Vec<carmy::DivisionSeed>, outcome: Outcome) -> Self {
+        let roster_slots = seeds
+            .iter()
+            .map(|seed| Entry {
+                pointer: seed.pointer,
+                canonical: seed.roster_owner.unwrap_or(0),
+            })
+            .collect();
+        Self {
+            seeds,
+            outcome,
+            roster_slots,
+            intel_outcome: outcome,
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn empty_rows() -> Self {
+        Self::fixture(Vec::new(), Outcome::Rows { len: 0 })
     }
 }
 
@@ -342,6 +364,19 @@ impl Census {
             ..Self::default()
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new() -> Self {
+        Self {
+            counts: engine_allocation::owned_vec(engine_allocation::default_vec(
+                collector_primitives::country_slots::census_rows(512),
+            )),
+            entries: engine_allocation::owned_vec(engine_allocation::vec(8192)),
+            unit_inputs: engine_allocation::shared(UnitInputs::new(8192)).ok(),
+            rows: engine_allocation::owned_vec(engine_allocation::vec(8192)),
+            sources: engine_allocation::owned_vec(engine_allocation::vec(8192)),
+            ..Self::default()
+        }
+    }
     pub fn clear(&mut self) {
         self.counts.fill(None);
         self.required_counts = 0;
@@ -438,9 +473,39 @@ impl Census {
         let additional = target.saturating_sub(self.sources.len());
         let _ = engine_allocation::reserve_exact(&mut self.sources, additional);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reserve_sources(&mut self, capacity: usize) {
+        if self.entries.capacity() < capacity {
+            self.required = self.required.max(capacity);
+            self.grow();
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn census_outcome(&self) -> Outcome {
+        self.census_result
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn intel_sources(&self) -> engine_visibility::unit_viewer_entry::DivisionSources<'_> {
+        self.unit_inputs.as_ref().map_or(
+            engine_visibility::unit_viewer_entry::DivisionSources {
+                entries: &[],
+                outcome: self.census_result,
+            },
+            |inputs| inputs.intel_sources(),
+        )
+    }
     pub fn sources(&self) -> (&[DivisionSource], Outcome) {
         let outcome = self.outcome();
         (&self.sources[..outcome.len()], outcome)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rows(&self) -> (&[carmy::Row], Outcome) {
+        let outcome = self.outcome();
+        (&self.rows[..outcome.len()], outcome)
     }
     pub fn install_rows(&self, output: &mut Vec<carmy::Row>) -> Outcome {
         let outcome = self.outcome();
@@ -476,6 +541,11 @@ impl Census {
         Outcome::Rows {
             len: self.entries.len(),
         }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        self.capture_inputs(memory, base, state);
+        self.capture_core(memory);
     }
     pub fn capture_inputs(&mut self, memory: &impl Memory, base: usize, state: usize) {
         self.capture_inputs_mode(memory, base, state, None);
@@ -1381,3 +1451,9 @@ fn project(
         theatre,
     })
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod coverage_tests;

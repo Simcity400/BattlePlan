@@ -1596,3 +1596,671 @@ pub fn walk_with_volunteer_air(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::test_support::Counted;
+    use super::*;
+    use engine_native_parts::{allocation_equipment_row, modifier_definition};
+    use std::collections::BTreeMap;
+
+    const AIR_RANGE: u32 = 0x05;
+    const MAX_COMMAND_POWER: u32 = 0x14b;
+    const MAX_COMMAND_POWER_FACTOR: u32 = 0x14d;
+    const MODIFIERS: [u32; super::MODIFIERS] = [
+        AIR_RANGE,
+        0x21,
+        0x72,
+        MAX_COMMAND_POWER,
+        MAX_COMMAND_POWER_FACTOR,
+        0x25a,
+    ];
+    pub(crate) const KEYS: Keys = Keys::FIXED;
+
+    const GS: usize = 0x1000;
+    const COUNTRIES: usize = 0x2000;
+    const LINKS: usize = 0x2100;
+    const HUMANS: usize = 0x2200;
+    const FLAGS: usize = 0x2300;
+    const MANAGER: usize = 0x2400;
+    const AIR: usize = 0x2500;
+    const COUNTRY: usize = 0x10_000;
+    const PRODUCTION: usize = 0x20_000;
+    const ALLOCATIONS: usize = 0x21_000;
+    const ARCHETYPE: usize = 0x22_000;
+    const RESERVATIONS: usize = 0x2_3000;
+    const RESERVATION: usize = 0x2_3100;
+    const STRATEGIC: usize = 0x24_000;
+    const SITES: usize = 0x24_800;
+    const SITE: usize = 0x25_000;
+    const CONTAINERS: usize = 0x25_800;
+    const CONTAINER: usize = 0x26_000;
+    const ROSTER: usize = 0x27_000;
+    const ACE: usize = 0x28_000;
+    const ACE_TYPE: usize = 0x29_000;
+    const DEFINITIONS: usize = 0x100_000;
+    const EQUIPMENT: usize = 0x22_800;
+    const RAIDS: usize = 0x30_000;
+
+    #[derive(Default)]
+    struct Synthetic(BTreeMap<usize, u8>);
+
+    impl Memory for Synthetic {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            for (index, byte) in destination.iter_mut().enumerate() {
+                let Some(value) = self.0.get(&(address + index)) else {
+                    return false;
+                };
+                *byte = *value;
+            }
+            true
+        }
+    }
+
+    impl Put for Synthetic {
+        fn bytes(&mut self, address: usize, bytes: &[u8]) {
+            self.0
+                .extend(bytes.iter().enumerate().map(|(i, b)| (address + i, *b)));
+        }
+    }
+
+    trait Put {
+        fn bytes(&mut self, address: usize, bytes: &[u8]);
+        fn u32(&mut self, address: usize, value: u32) {
+            self.bytes(address, &value.to_le_bytes());
+        }
+        fn u64(&mut self, address: usize, value: u64) {
+            self.bytes(address, &value.to_le_bytes());
+        }
+        fn array(&mut self, address: usize, data: usize, count: u32) {
+            self.u64(address, data as u64);
+            self.u32(address + 8, count);
+            self.u32(address + 12, count);
+        }
+        fn equipment_map(&mut self, at: usize, head: usize, entries: &[(usize, i32)]) {
+            let node = |index: usize| head + 0x40 * (index + 1);
+            let last = entries.len().checked_sub(1).map_or(head, node);
+            self.u64(at, head as u64);
+            self.u64(at + 8, entries.len() as u64);
+            self.u64(head, if entries.is_empty() { head } else { node(0) } as u64);
+            self.u64(head + 0x10, last as u64);
+            self.bytes(head + 0x19, &[1]);
+            for (index, &(equipment, amount)) in entries.iter().enumerate() {
+                let at = node(index);
+                let parent = if index == 0 { head } else { node(index - 1) };
+                let right = if index + 1 == entries.len() {
+                    head
+                } else {
+                    node(index + 1)
+                };
+                self.u64(at, head as u64);
+                self.u64(at + 8, parent as u64);
+                self.u64(at + 0x10, right as u64);
+                self.bytes(at + 0x19, &[0]);
+                self.u64(at + crate::raid_database::NODE_EQUIPMENT, equipment as u64);
+                self.u32(at + crate::raid_database::NODE_AMOUNT, amount as u32);
+            }
+        }
+        fn raid_types(&mut self, database: usize, types: usize, maps: &[&[(usize, i32)]]) {
+            use crate::raid_database as db;
+            self.u64(db::SINGLETON_RVA.0, database as u64);
+            self.array(
+                database + db::DEFINITIONS,
+                database + 0x100,
+                maps.len() as u32,
+            );
+            for (index, entries) in maps.iter().enumerate() {
+                let raid = types + 0x1000 * index;
+                self.u64(database + 0x100 + index * 8, raid as u64);
+                self.u64(raid, db::TYPE_VTABLE_RVA.0 as u64);
+                self.equipment_map(raid + db::ESSENTIAL_EQUIPMENT, raid + 0xc00, entries);
+            }
+        }
+        fn accumulator(&mut self, address: usize, data: usize, entries: &[(u32, i64)]) {
+            self.array(address, data, entries.len() as u32);
+            for (index, &(key, raw)) in entries.iter().enumerate() {
+                self.u64(data + index * 16, u64::from(key));
+                self.u64(data + index * 16 + 8, raw as u64);
+            }
+        }
+    }
+
+    fn fixture() -> Synthetic {
+        let mut memory = Synthetic::default();
+        memory.u64(modifier_definition::TABLE_RVA.0, DEFINITIONS as u64);
+        for key in MODIFIERS {
+            let row = DEFINITIONS + key as usize * modifier_definition::STRIDE;
+            memory.u32(row + modifier_definition::FEATURE_SELECTOR, 0);
+            let flags = if key == MAX_COMMAND_POWER_FACTOR {
+                modifier_definition::CLAMP_MAXIMUM
+            } else {
+                0
+            };
+            memory.u32(row + modifier_definition::FLAGS, flags);
+        }
+        memory.array(GS + cgame_state::COUNTRIES, COUNTRIES, 2);
+        memory.array(GS + cgame_state::COUNTRY_LINKS, LINKS, 3);
+        memory.u64(COUNTRIES + 8, COUNTRY as u64);
+        memory.u32(LINKS + 4, 1);
+        memory.u32(LINKS + 8, 1);
+        memory.u64(COUNTRY, ccountry::VTABLE_RVA.0 as u64);
+        memory.u32(COUNTRY + ccountry::ID, 2);
+        memory.u64(COUNTRY + ccountry::ALLOCATED_COMMAND_POWER, 3_000_000);
+        memory.accumulator(
+            COUNTRY + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR,
+            0x11_000,
+            &[
+                (AIR_RANGE, 20_000),
+                (0x72, 7_000),
+                (MAX_COMMAND_POWER, 1_000_000),
+                (MAX_COMMAND_POWER_FACTOR, 250_000),
+                (0x25a, 30_000),
+            ],
+        );
+        memory.array(GS + cgame_state::HUMAN_STATUS, HUMANS, 2);
+        memory.array(GS + cgame_state::AUTONOMOUS_STATUS, FLAGS, 2);
+        memory.bytes(FLAGS + 1, &[1]);
+        memory.array(
+            COUNTRY + ccountry::CONVOY_STATE + cconvoys::RESERVATIONS,
+            RESERVATIONS,
+            1,
+        );
+        memory.u64(RESERVATIONS, RESERVATION as u64);
+        memory.u32(RESERVATION, 1);
+        memory.u32(RESERVATION + 4, 12);
+        memory.u64(COUNTRY + ccountry::PRODUCTION_STATUS, PRODUCTION as u64);
+        memory.u64(PRODUCTION, cproduction_status::VTABLE_RVA.0 as u64);
+        memory.u64(PRODUCTION + cproduction_status::COUNTRY, COUNTRY as u64);
+        let pool = PRODUCTION + cproduction_status::STOCKPILE_POOL;
+        memory.u64(pool, cequipment_variant_pool::VTABLE_RVA.0 as u64);
+        memory.array(pool + cequipment_variant_pool::ALLOCATIONS, ALLOCATIONS, 1);
+        memory.u64(
+            ALLOCATIONS + allocation_equipment_row::ARCHETYPE,
+            ARCHETYPE as u64,
+        );
+        memory.u64(ALLOCATIONS + 8, 0);
+        memory.u64(ALLOCATIONS + allocation_equipment_row::AMOUNT, 4_000_000);
+        memory.u64(ARCHETYPE, cequipment_type::VTABLE_RVA.0 as u64);
+        memory.u32(ARCHETYPE + cequipment_type::TOKEN, 0x3309);
+        memory.u32(ARCHETYPE + cequipment_type::ARCHETYPE_ID, 7);
+        memory.u64(EQUIPMENT, cequipment_type::VTABLE_RVA.0 as u64);
+        memory.u64(EQUIPMENT + cequipment_type::ARCHETYPE, ARCHETYPE as u64);
+        memory.raid_types(RAIDS, RAIDS + 0x1000, &[&[(EQUIPMENT, 30)]]);
+        memory.u64(GS + cgame_state::STRATEGIC_AIR_MANAGER, MANAGER as u64);
+        memory.u64(MANAGER, cstrategic_air_manager::VTABLE_RVA.0 as u64);
+        memory.array(MANAGER + cstrategic_air_manager::COUNTRY_AIR, AIR, 2);
+        memory.u64(AIR + 8, STRATEGIC as u64);
+        memory.u64(STRATEGIC, cstrategic_air::VTABLE_RVA.0 as u64);
+        memory.array(STRATEGIC + cstrategic_air::FIRST_AIR_SITES, SITES, 1);
+        memory.array(STRATEGIC + cstrategic_air::SECOND_AIR_SITES, SITES, 0);
+        memory.u64(SITES, SITE as u64);
+        memory.u64(SITE, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
+        memory.u64(SITE + engine_native_parts::cair_base_layout::HANDLE, 0x0000_0009_0000_0041);
+        memory.array(SITE + cair_base::COUNTRY_CONTAINERS, CONTAINERS, 2);
+        memory.u64(CONTAINERS, 0);
+        memory.u64(CONTAINERS + 8, CONTAINER as u64);
+        memory.u64(CONTAINER, ccountry_air_container::VTABLE_RVA.0 as u64);
+        memory.u64(CONTAINER + ccountry_air_container::CAPACITY_RAW, 100_000);
+        memory.array(COUNTRY + ccountry::ACES, ROSTER, 1);
+        memory.u64(ROSTER, ACE as u64);
+        memory.u64(ACE, cace::VTABLE_RVA.0 as u64);
+        memory.u64(ACE + cace::REFERENCE, 0x0000_0003_0000_0077);
+        memory.u64(ACE + cace::ASSIGNED_WING_REFERENCE, 0x0000_0005_0000_0045);
+        memory.bytes(ACE + cace::ALIVE, &[1]);
+        memory.accumulator(ACE + cace::MODIFIERS, 0x12_000, &[(AIR_RANGE, 10_000)]);
+        memory.u64(ACE + ACE_TYPE_DEFINITION, ACE_TYPE as u64);
+        memory.accumulator(ACE_TYPE + 0x48, 0x13_000, &[(AIR_RANGE, 5_000)]);
+        memory.u64(ACE_TYPE + 0x38, 0x14_000);
+        memory.u64(ACE_TYPE + 0x40, 1);
+        memory
+    }
+
+    struct Run {
+        walk: Walk,
+        country: CountryRow,
+        command_power: CommandPowerRow,
+        pairs: Vec<u32>,
+        archetype: ArchetypeRow,
+        site: SiteRow,
+        ace: AceRow,
+    }
+
+    fn run(memory: &Synthetic, reservations: usize) -> Run {
+        run_selected(memory, reservations, &|_| true)
+    }
+
+    fn run_selected(
+        memory: &Synthetic,
+        reservations: usize,
+        selected: &dyn Fn(u32) -> bool,
+    ) -> Run {
+        run_keyed(memory, reservations, selected, &KEYS)
+    }
+
+    fn run_keyed(
+        memory: &Synthetic,
+        reservations: usize,
+        selected: &dyn Fn(u32) -> bool,
+        keys: &Keys,
+    ) -> Run {
+        let mut countries = vec![CountryRow::default(); 2];
+        let mut command_power = vec![CommandPowerRow::default(); 2];
+        let mut pairs = vec![0; reservations];
+        let mut archetypes = vec![ArchetypeRow::default(); 2];
+        let mut sites = vec![SiteRow::default(); 2];
+        let mut aces = vec![AceRow::default(); 2];
+        let walk = walk(
+            memory,
+            0,
+            GS,
+            Buffers {
+                memo: &DefinitionMemo::default(),
+                keys,
+                essentials: &mut Vec::new(),
+                countries: engine_native_memory::walk::Buffer::Growing(&mut countries),
+                command_power: engine_native_memory::walk::Buffer::Growing(&mut command_power),
+                reservations: engine_native_memory::walk::Buffer::Growing(&mut pairs),
+                archetypes: engine_native_memory::walk::Buffer::Growing(&mut archetypes),
+                sites: engine_native_memory::walk::Buffer::Growing(&mut sites),
+                aces: engine_native_memory::walk::Buffer::Growing(&mut aces),
+            },
+            selected,
+        );
+        Run {
+            walk,
+            country: countries[0],
+            command_power: command_power[0],
+            pairs,
+            archetype: archetypes[0],
+            site: sites[0],
+            ace: aces[0],
+        }
+    }
+
+    #[test]
+    fn ace_normalization_projects_raw_words_without_changing_range_reads() {
+        let mut world = fixture();
+        world.accumulator(
+            ACE + cace::MODIFIERS,
+            0x12_000,
+            &[
+                (engine_executable::modifier_keys::AIR_MAXIMUM_SPEED_FACTOR, i64::MIN),
+                (AIR_RANGE, 10_000),
+                (engine_executable::modifier_keys::AIR_ATTACK_FACTOR, -47),
+                (engine_executable::modifier_keys::AIR_DEFENCE_FACTOR, i64::MAX),
+                (0x105, i64::MIN),
+                (0x106, -123_456),
+                (engine_executable::modifier_keys::AIR_FUEL_CONSUMPTION_FACTOR, i64::MAX),
+                (0x400, 77),
+            ],
+        );
+        let memory = Counted::new(world);
+        let memo = DefinitionMemo::default();
+        let old = effective(&memory, 0, ACE + cace::MODIFIERS, AIR_RANGE, &memo).unwrap();
+        let cost = (memory.guards.get(), memory.bytes.get());
+        memory.reset();
+        memo.clear();
+        let (range, raw, fuel, combat) =
+            ace_range_with_normalization(&memory, 0, ACE + cace::MODIFIERS, AIR_RANGE, &memo)
+                .unwrap();
+        assert_eq!(range, old);
+        assert_eq!(raw, [Some(i64::MIN), Some(-123_456)]);
+        assert_eq!(fuel, [Some(i64::MAX)]);
+        assert_eq!(combat, [Some(i64::MIN), Some(-47), Some(i64::MAX)]);
+        assert_eq!((memory.guards.get(), memory.bytes.get()), cost);
+        let living = run_selected(&memory.inner, 2, &|_| false);
+        assert_eq!(living.ace.normalization, Some(raw));
+        assert_eq!(living.ace.fuel_modifier, Some(fuel));
+        assert_eq!(living.ace.combat_modifiers, Some(combat));
+        let mut world = memory.inner;
+        world.u64(ACE + cace::ASSIGNED_WING_REFERENCE, 0);
+        assert_eq!(
+            run_selected(&world, 2, &|_| false).ace.normalization,
+            Some(raw)
+        );
+        world.bytes(ACE + cace::ALIVE, &[0]);
+        assert_eq!(run_selected(&world, 2, &|_| false).ace.normalization, None);
+        assert_eq!(run_selected(&world, 2, &|_| false).ace.fuel_modifier, None);
+        assert_eq!(
+            run_selected(&world, 2, &|_| false).ace.combat_modifiers,
+            None
+        );
+    }
+
+    #[test]
+    fn ace_type_combat_projection_reuses_range_copy_and_keeps_direct_positive_gates() {
+        let mut world = fixture();
+        world.accumulator(
+            ACE_TYPE + ACE_TYPE_MODIFIERS,
+            0x13_000,
+            &[
+                (engine_executable::modifier_keys::AIR_MAXIMUM_SPEED_FACTOR, i64::MIN),
+                (AIR_RANGE, 5_000),
+                (engine_executable::modifier_keys::AIR_ATTACK_FACTOR, -1),
+                (engine_executable::modifier_keys::AIR_DEFENCE_FACTOR, 1),
+            ],
+        );
+        let memory = Counted::new(world);
+        let memo = DefinitionMemo::default();
+        let old = effective(&memory, 0, ACE_TYPE + ACE_TYPE_MODIFIERS, AIR_RANGE, &memo).unwrap();
+        let cost = (memory.guards.get(), memory.bytes.get());
+        memory.reset();
+        memo.clear();
+        let terms =
+            ace_type_terms(&memory, 0, ACE_TYPE + ACE_TYPE_MODIFIERS, AIR_RANGE, &memo).unwrap();
+        assert_eq!(terms.range, old);
+        assert_eq!(terms.speed, Some(i64::MIN));
+        assert_eq!(terms.flags, 5);
+        assert_eq!((memory.guards.get(), memory.bytes.get()), cost);
+        let living = run_selected(&memory.inner, 2, &|_| false);
+        assert_eq!(living.ace.type_speed_modifier_raw, Some(i64::MIN));
+        assert_eq!(living.ace.type_combat_flags, 5);
+        let mut world = memory.inner;
+        world.bytes(ACE + cace::ALIVE, &[0]);
+        let dead = run_selected(&world, 2, &|_| false);
+        assert_eq!(dead.ace.type_speed_modifier_raw, None);
+        assert_eq!(dead.ace.type_combat_flags, 0);
+    }
+
+    #[test]
+    fn a_key_left_out_leaves_its_value_unknown() {
+        let mut keys = KEYS;
+        keys.keys[3] = None;
+        let run = run_keyed(&fixture(), 2, &|_| true, &keys);
+        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
+        assert_eq!(run.country.modifiers[3], None);
+        assert_eq!(run.country.modifiers[4], Some(100_000));
+        let mut keys = KEYS;
+        keys.keys[0] = None;
+        let run = run_keyed(&fixture(), 2, &|_| true, &keys);
+        assert_eq!(
+            run.walk.aces,
+            Outcome::Unavailable {
+                reason: "air_range_factor key not given"
+            }
+        );
+    }
+
+    #[test]
+    fn an_unselected_country_reads_its_country_inputs_and_aces() {
+        let run = run_selected(&fixture(), 2, &|_| false);
+        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.command_power, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.aces, Outcome::Rows { len: 1 });
+        assert_eq!(
+            (
+                run.ace.wing,
+                run.ace.alive,
+                run.ace.range,
+                run.ace.type_range
+            ),
+            (0x0000_0005_0000_0045, 1, 10_000, 5_000)
+        );
+        assert_eq!(
+            (run.country.modifiers[0], run.country.modifiers[1]),
+            (Some(20_000), Some(0))
+        );
+        assert_eq!(run.country.autonomous, Some(1));
+        assert_eq!(run.pairs, [1, 12]);
+        let mut memory = fixture();
+        let row = DEFINITIONS + AIR_RANGE as usize * modifier_definition::STRIDE;
+        for index in 0..4 {
+            memory
+                .0
+                .remove(&(row + modifier_definition::FEATURE_SELECTOR + index));
+        }
+        let failed = Outcome::Unavailable {
+            reason: "modifier selector unreadable",
+        };
+        let run = run_selected(&memory, 2, &|_| false);
+        assert_eq!(
+            (run.walk.countries, run.walk.command_power),
+            (failed, failed)
+        );
+    }
+
+    #[test]
+    fn the_reservation_demand_sizes_a_full_hour() {
+        let memory = fixture();
+        let words = required_reservations(&memory, 0, GS).unwrap();
+        assert_eq!(words, 2);
+        assert_eq!(run(&memory, words).walk.countries, Outcome::Rows { len: 1 });
+    }
+
+    #[test]
+    fn one_pass_keeps_stored_values_and_getter_results() {
+        let run = run(&fixture(), 2);
+        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.command_power, Outcome::Rows { len: 1 });
+        assert_eq!(
+            run.command_power,
+            CommandPowerRow {
+                canonical_slot: 1,
+                allocated_raw: 3_000_000,
+                maximum: Some(1_000_000),
+                maximum_factor: Some(100_000),
+                ace_effectiveness: Some(30_000),
+                ace_bonuses: Some(7_000),
+            }
+        );
+        assert_eq!(
+            run.country.modifiers,
+            [
+                Some(20_000),
+                Some(0),
+                Some(7_000),
+                Some(1_000_000),
+                Some(100_000),
+                Some(30_000)
+            ]
+        );
+        assert_eq!(run.country.autonomous, Some(1));
+        assert_eq!(run.pairs, [1, 12]);
+        assert_eq!((run.archetype.archetype, run.archetype.units), (0x3309, 30));
+        assert_eq!(
+            (
+                run.site.list,
+                run.site.base,
+                run.site.container_capacity_raw
+            ),
+            (0, 0x0000_0009_0000_0041, Some(100_000))
+        );
+        assert_eq!(
+            (
+                run.ace.wing,
+                run.ace.alive,
+                run.ace.range,
+                run.ace.type_range
+            ),
+            (0x0000_0005_0000_0045, 1, 10_000, 5_000)
+        );
+    }
+
+    #[test]
+    fn a_short_reservation_arena_grows_to_the_country_demand() {
+        let run = run(&fixture(), 1);
+        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.required_reservations, 2);
+    }
+
+    #[test]
+    fn a_site_without_a_container_for_the_country_has_no_capacity() {
+        let mut memory = fixture();
+        memory.u64(CONTAINERS + 8, 0);
+        let run = run(&memory, 2);
+        assert_eq!(run.walk.sites, Outcome::Rows { len: 1 });
+        assert_eq!(run.site.container_capacity_raw, None);
+    }
+
+    #[test]
+    fn a_foreign_site_vtable_fails_the_sliced_tables_and_keeps_the_stockpile() {
+        let mut memory = fixture();
+        memory.u64(SITE, 7);
+        let run = run(&memory, 2);
+        let failed = Outcome::Unavailable {
+            reason: "air site vtable mismatch",
+        };
+        assert_eq!(
+            (run.walk.countries, run.walk.sites, run.walk.aces),
+            (failed, failed, failed)
+        );
+        assert_eq!(run.walk.archetypes, Outcome::Rows { len: 1 });
+        assert_eq!(run.archetype.units, 30);
+    }
+
+    #[test]
+    fn a_stockpile_failure_keeps_the_sliced_tables() {
+        let mut memory = fixture();
+        memory.u64(PRODUCTION + cproduction_status::COUNTRY, 0);
+        let run = run(&memory, 2);
+        assert_eq!(
+            run.walk.archetypes,
+            Outcome::Unavailable {
+                reason: "production status country mismatch"
+            }
+        );
+        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.sites, Outcome::Rows { len: 1 });
+    }
+
+    fn site_fixture() -> Synthetic {
+        let mut memory = fixture();
+        memory.bytes(HUMANS, &[0, 0]);
+        memory.bytes(FLAGS, &[0]);
+        memory.u32(GS + cgame_state::PLAYER_RECORDS + 0xc, 1);
+        memory.array(STRATEGIC + cstrategic_air::FIRST_AIR_SITES, SITES, 2);
+        memory.u64(SITES + 8, SITE_B as u64);
+        memory.u64(SITE_B, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
+        memory.u64(SITE_B + engine_native_parts::cair_base_layout::HANDLE, 0x0000_000a_0000_0041);
+        memory.array(SITE_B + cair_base::COUNTRY_CONTAINERS, CONTAINERS, 1);
+        memory
+    }
+
+    #[test]
+    fn each_site_reports_its_own_failure_in_site_order() {
+        let mut memory = site_fixture();
+        memory.array(SITE_B + cair_base::COUNTRY_CONTAINERS, CONTAINERS, 2);
+        memory.u32(SITE_B + cair_base::COUNTRY_CONTAINERS + 12, 9);
+        memory.u64(SITE_B, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
+        memory.u64(SITE_B + engine_native_parts::cair_base_layout::HANDLE, 0x42);
+        let unavailable = |run: &Run| match run.walk.sites {
+            Outcome::Unavailable { reason } => reason,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(unavailable(&run(&memory, 2)), "air site containers invalid");
+        memory
+            .0
+            .retain(|&address, _| !(CONTAINERS + 8..CONTAINERS + 16).contains(&address));
+        assert_eq!(
+            unavailable(&run(&memory, 2)),
+            "air site container unreadable"
+        );
+    }
+
+    #[test]
+    fn an_unselected_country_reads_no_air_site() {
+        let mut memory = fixture();
+        memory
+            .0
+            .retain(|address, _| !(STRATEGIC..STRATEGIC + 16).contains(address));
+        let run = run_selected(&memory, 2, &|slot| slot != 1);
+        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.sites, Outcome::Rows { len: 0 });
+        assert_eq!(run.walk.aces, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.archetypes, Outcome::Rows { len: 1 });
+        assert_eq!(run.walk.command_power, Outcome::Rows { len: 1 });
+        assert_eq!(run.command_power.allocated_raw, 3_000_000);
+        let run = run_selected(&memory, 2, &|slot| slot == 1);
+        assert!(matches!(run.walk.sites, Outcome::Unavailable { .. }));
+    }
+
+    #[test]
+    fn the_essential_stock_is_recorded_in_whole_units_up_to_the_largest_requirement() {
+        let mut memory = fixture();
+        memory.u64(ARCHETYPE + cequipment_type::ARCHETYPE, ARCHETYPE as u64);
+        memory.raid_types(
+            RAIDS,
+            RAIDS + 0x1000,
+            &[&[(EQUIPMENT, 30)], &[(ARCHETYPE, 35)]],
+        );
+        const OTHER: usize = 0x2b_000;
+        memory.u64(OTHER, cequipment_type::VTABLE_RVA.0 as u64);
+        memory.array(
+            PRODUCTION + cproduction_status::STOCKPILE_POOL + cequipment_variant_pool::ALLOCATIONS,
+            ALLOCATIONS,
+            2,
+        );
+        let second = ALLOCATIONS + allocation_equipment_row::STRIDE;
+        memory.u64(second, OTHER as u64);
+        memory.u64(second + 8, 0);
+        memory.u64(second + allocation_equipment_row::AMOUNT, 250_000);
+        let capped = run(&memory, 2);
+        assert_eq!(capped.walk.archetypes, Outcome::Rows { len: 1 });
+        assert_eq!(
+            (capped.archetype.archetype, capped.archetype.units),
+            (0x3309, 35)
+        );
+        memory.u64(ALLOCATIONS + allocation_equipment_row::AMOUNT, 1_234_567);
+        assert_eq!(run(&memory, 2).archetype.units, 12);
+        memory.u64(crate::raid_database::SINGLETON_RVA.0, 0);
+        let unread = run(&memory, 2);
+        assert!(matches!(
+            unread.walk.archetypes,
+            Outcome::Unavailable { .. }
+        ));
+        assert_eq!(unread.walk.countries, Outcome::Rows { len: 1 });
+    }
+
+    #[test]
+    fn autonomous_flags_copy_by_chunk_and_fall_back_to_their_own_read() {
+        let mut memory = Synthetic::default();
+        memory.bytes(FLAGS, &[0, 1, 0]);
+        let array = Array {
+            data: FLAGS,
+            count: 4,
+        };
+        let mut flags = Flags::new(array);
+        assert_eq!(flags.get(&memory, 1), Ok(1));
+        assert_eq!(flags.get(&memory, 2), Ok(0));
+        assert_eq!(flags.get(&memory, 3), Err("autonomous flag unreadable"));
+        memory.bytes(FLAGS + 3, &[1]);
+        let counted = Counted::new(memory);
+        let mut flags = Flags::new(array);
+        for (slot, flag) in [0, 1, 0, 1].into_iter().enumerate() {
+            assert_eq!(flags.get(&counted, slot as u32), Ok(flag));
+        }
+        assert_eq!(counted.guards.get(), 1);
+        assert_eq!(flags.get(&counted, 4), Err("autonomous flag unreadable"));
+    }
+
+    const SITE_B: usize = 0x2a_000;
+
+    const WORLD: usize = 0x400_0000;
+    const _: () = assert!(
+        WORLD >= modifier_definition::TABLE_RVA.0 + 8
+            && WORLD >= crate::raid_database::SINGLETON_RVA.0 + 8
+    );
+
+}
+
+#[cfg(test)]
+mod shared_demand_tests {
+
+    use super::*;
+    #[test]
+    fn shared_raid_sources_retain_original_dependencies() {
+        let mut memo = Shared::<u32>::new();
+        for key in 1..=65 {
+            assert_eq!(memo.get_or(key, || Ok(key as u32)), Ok(key as u32));
+        }
+        for key in 1..=65 {
+            assert_eq!(
+                memo.get_or(key, || Err("source no longer readable")),
+                Ok(key as u32)
+            );
+        }
+    }
+}

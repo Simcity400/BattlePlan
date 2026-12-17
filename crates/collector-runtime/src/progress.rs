@@ -2,9 +2,14 @@ use std::{fs::File, io::Write, path::Path, time::Instant};
 
 pub(crate) const FILE: &str = "progress";
 
+#[cfg(test)]
+type TestWriter = Box<dyn Fn(&[u8])>;
+
 pub(crate) struct Progress {
     file: Option<File>,
     opened: Instant,
+    #[cfg(test)]
+    writer: Option<TestWriter>,
 }
 
 impl Progress {
@@ -15,6 +20,8 @@ impl Progress {
                 .and_then(|_| std::fs::OpenOptions::new().append(true).open(&path))
                 .ok(),
             opened: Instant::now(),
+            #[cfg(test)]
+            writer: None,
         }
     }
 
@@ -50,6 +57,11 @@ impl Progress {
     }
 
     fn append(&self, bytes: &[u8]) {
+        #[cfg(test)]
+        if let Some(writer) = &self.writer {
+            writer(bytes);
+            return;
+        }
         if let Some(mut file) = self.file.as_ref() {
             let _ = file.write_all(bytes);
         }
@@ -123,4 +135,24 @@ fn line(
     let length = cursor.position() as usize;
     buffer[length] = b'\n';
     length + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_carry_time_step_and_count_and_stay_in_their_buffer() {
+        let mut buffer = [0_u8; 32];
+        let length = line(&mut buffer, 1234, "restore Raid", Some(3));
+        assert_eq!(&buffer[..length], b"1234 restore Raid 3\n");
+        let length = line(&mut buffer, 7, "spool_joined", None);
+        assert_eq!(&buffer[..length], b"7 spool_joined\n");
+        let long = "x".repeat(100);
+        let length = line(&mut buffer, 5, &long, Some(9));
+        assert_eq!(length, 32);
+        assert_eq!(buffer[31], b'\n');
+        assert!(buffer[..31].iter().all(|&byte| byte != b'\n'));
+    }
+
 }

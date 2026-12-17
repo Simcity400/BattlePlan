@@ -535,3 +535,6 @@ fn description_seed(
 }
 
 pub const HOURLY_UPDATE_RVA: Rva = Rva(0x0077_7e30);
+
+#[cfg(test)]
+mod tests;

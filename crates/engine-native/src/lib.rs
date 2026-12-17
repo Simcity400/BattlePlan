@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
+    engine_allocation::test_support::DeniedAllocator;
+
 pub mod cadvisor;
 pub mod carmy;
 pub mod carmy_combat_inputs;

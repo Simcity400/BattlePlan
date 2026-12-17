@@ -266,3 +266,189 @@ impl Captured {
 pub fn release() {
     *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quiet_and_unrelated_changes_never_poll_values_or_header() {
+        let mut held = Held::default();
+        held.refresh(
+            (1, 0),
+            (1, 0),
+            |_, _| Some(((1, 0), 0)),
+            || {
+                Ok(Array {
+                    data: 10,
+                    count: 49,
+                })
+            },
+            |_, part, rows| {
+                rows.push((part as u32, -7));
+                Ok(1)
+            },
+            || true,
+        )
+        .unwrap();
+        held.refresh(
+            (1, 0),
+            (1, 0),
+            |_, _| panic!("quiet token lookup"),
+            || panic!("quiet header"),
+            |_, _, _| panic!("quiet value read"),
+            || true,
+        )
+        .unwrap();
+        held.refresh(
+            (1, 1),
+            (1, 0),
+            |_, _| Some(((1, 0), 0)),
+            || panic!("unrelated header"),
+            |_, _, _| panic!("unrelated value read"),
+            || true,
+        )
+        .unwrap();
+        let mut reads = Vec::new();
+        held.refresh(
+            (1, 2),
+            (1, 0),
+            |part, _| Some(((1, u64::from(part == 9)), 0)),
+            || panic!("slice header"),
+            |_, part, _| {
+                reads.push(part);
+                Ok(0)
+            },
+            || true,
+        )
+        .unwrap();
+        assert_eq!(reads, [9]);
+        assert_eq!(held.parts[9].len, 0);
+        assert_eq!(held.parts[8].rows[0].1, -7);
+    }
+    #[test]
+    fn failed_slice_carries_until_its_own_writer_changes() {
+        let mut held = Held::default();
+        assert_eq!(
+            held.refresh(
+                (1, 0),
+                (1, 0),
+                |_, _| Some(((1, 0), 0)),
+                || Ok(Array {
+                    data: 10,
+                    count: 49
+                }),
+                |_, part, _| if part == 3 {
+                    Err("synthetic slice fault")
+                } else {
+                    Ok(0)
+                },
+                || true
+            ),
+            Err("synthetic slice fault")
+        );
+        assert_eq!(
+            held.refresh(
+                (1, 1),
+                (1, 0),
+                |_, _| Some(((1, 0), 0)),
+                || panic!("header polled"),
+                |_, _, _| panic!("failed slice polled"),
+                || true
+            ),
+            Err("synthetic slice fault")
+        );
+        let mut reads = Vec::new();
+        held.refresh(
+            (1, 2),
+            (1, 0),
+            |part, _| Some(((1, u64::from(part == 3)), 0)),
+            || panic!("header polled"),
+            |_, part, _| {
+                reads.push(part);
+                Ok(0)
+            },
+            || true,
+        )
+        .unwrap();
+        assert_eq!(reads, [3]);
+    }
+    #[test]
+    fn active_writer_cannot_commit_rows_under_an_old_certificate() {
+        let mut held = Held::default();
+        assert!(
+            held.refresh(
+                (1, 0),
+                (1, 0),
+                |_, _| Some(((1, 0), 0)),
+                || Ok(Array {
+                    data: 10,
+                    count: 49
+                }),
+                |_, _, _| Ok(0),
+                || false
+            )
+            .is_err()
+        );
+        assert_eq!(held.lifecycle, None);
+        assert!(held.parts.iter().all(|part| part.certificate.is_none()));
+        let mut reads = 0;
+        held.refresh(
+            (1, 1),
+            (1, 0),
+            |_, _| Some(((1, 0), 0)),
+            || {
+                Ok(Array {
+                    data: 10,
+                    count: 49,
+                })
+            },
+            |_, _, _| {
+                reads += 1;
+                Ok(0)
+            },
+            || true,
+        )
+        .unwrap();
+        assert_eq!(reads, native::DECAY_SLICES);
+    }
+    #[test]
+    fn lifecycle_changes_reread_even_zero_slices_and_invalid_headers_do_not_poll() {
+        let mut held = Held::default();
+        assert!(
+            held.refresh(
+                (1, 0),
+                (1, 0),
+                |_, _| Some(((1, 0), 0)),
+                || Err("synthetic header fault"),
+                |_, _, _| panic!("invalid header read values"),
+                || true
+            )
+            .is_err()
+        );
+        assert!(
+            held.refresh(
+                (1, 1),
+                (1, 0),
+                |_, _| Some(((1, 0), 0)),
+                || panic!("failed header polled"),
+                |_, _, _| panic!("failed header values"),
+                || true
+            )
+            .is_err()
+        );
+        let mut reads = 0;
+        held.refresh(
+            (1, 2),
+            (1, 1),
+            |_, _| Some(((1, 0), 0)),
+            || Ok(Array { data: 10, count: 0 }),
+            |_, _, _| {
+                reads += 1;
+                Ok(0)
+            },
+            || true,
+        )
+        .unwrap();
+        assert_eq!(reads, native::DECAY_SLICES);
+    }
+}

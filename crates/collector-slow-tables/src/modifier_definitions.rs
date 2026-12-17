@@ -135,3 +135,88 @@ impl Captured {
         )]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn static_table_walks_on_full_hours_and_when_the_header_moved() {
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        let skipped = Outcome::Unavailable {
+            reason: SKIPPED_REASON,
+        };
+        for hour in 0..24 {
+            captured.capture(&memory, 0, 0x1000, hour, false);
+            assert_eq!(captured.outcomes()[0], skipped, "{hour}");
+        }
+        for (force_full, header_changed) in [(true, false), (false, true)] {
+            captured.header_changed = header_changed;
+            captured.capture(&memory, 0, 0x1000, 5, force_full);
+            assert!(matches!(
+                captured.outcomes()[0],
+                Outcome::Unavailable { reason } if reason != SKIPPED_REASON
+            ));
+        }
+        captured.header_changed = true;
+        captured.fail_capture(5, false, "worker stopped");
+        assert_eq!(
+            captured.outcomes()[0],
+            Outcome::Unavailable {
+                reason: "worker stopped"
+            }
+        );
+        captured.header_changed = false;
+        captured.fail_capture(5, false, "worker stopped");
+        assert_eq!(captured.outcomes()[0], skipped);
+    }
+
+    #[test]
+    fn conversion_keeps_exact_strings_and_refuses_escaped_spans() {
+        let mut captured = Captured::with_capacities(&Capacities { rows: 1, text: 8 });
+        captured.text.first[..8].copy_from_slice(b"KEYMOD\0x");
+        captured.text.len = 8;
+        let span = |start, len| native::Span { start, len };
+        captured.rows.rows[0] = native::Row {
+            index: 0x8d,
+            token: 0x3433,
+            name_key: span(0, 3),
+            postfix_key: span(3, 3),
+            argument: span(6, 2),
+            flags: 3,
+            category_mask: 8,
+            feature_selector: 0,
+            precision: -1,
+            eligibility: 1,
+        };
+        captured.rows.outcome = Outcome::Rows { len: 1 };
+        let [TableView::Complete(TableRows::ModifierDefinitions(rows))] = captured.tables() else {
+            panic!("complete modifier definitions");
+        };
+        assert_eq!(
+            rows[0],
+            ModifierDefinitionRow {
+                index: 0x8d,
+                token: 0x3433,
+                name_key: b"KEY".to_vec(),
+                postfix_key: b"MOD".to_vec(),
+                argument: b"\0x".to_vec(),
+                flags: 3,
+                category_mask: 8,
+                feature_selector: 0,
+                precision: -1,
+                eligibility: 1,
+            }
+        );
+        captured.rows.rows[0].argument = span(7, 2);
+        assert!(matches!(
+            captured.tables()[0],
+            TableView::Unavailable { .. }
+        ));
+    }
+}

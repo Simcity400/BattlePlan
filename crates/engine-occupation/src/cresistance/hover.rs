@@ -263,3 +263,339 @@ pub fn read_inputs(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    fn put<const N: usize>(bytes: &mut [u8], at: usize, value: [u8; N]) {
+        bytes[at..at + N].copy_from_slice(&value);
+    }
+    fn array(bytes: &mut [u8], at: usize, data: u64, count: u32) {
+        put(bytes, at, data.to_le_bytes());
+        put(bytes, at + 8, count.to_le_bytes());
+        put(bytes, at + 12, count.to_le_bytes());
+    }
+    pub(in crate::cresistance) fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x14000];
+        array(&mut bytes, 0x1000 + cgame_state::COUNTRIES, 0x11000, 3);
+        array(&mut bytes, 0x1000 + cgame_state::COUNTRY_LINKS, 0x11100, 4);
+        for (slot, country, diplomacy) in [(1_u32, 0x2000, 0x9000), (2, 0x4000, 0xa000)] {
+            put(
+                &mut bytes,
+                0x11000 + slot as usize * 8,
+                (country as u64).to_le_bytes(),
+            );
+            put(&mut bytes, 0x11100 + slot as usize * 4, slot.to_le_bytes());
+            put(
+                &mut bytes,
+                country,
+                (ccountry::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(&mut bytes, country + ccountry::ID, slot.to_le_bytes());
+            put(
+                &mut bytes,
+                country + ccountry::DIPLOMACY_STATUS,
+                (diplomacy as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                diplomacy,
+                (engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                diplomacy + engine_native_parts::cdiplomacy_status_layout::COUNTRY,
+                (country as u64).to_le_bytes(),
+            );
+        }
+        put(&mut bytes, 0x11100 + 12, 2_u32.to_le_bytes());
+        for (pointer, id) in [(0x6000, 7_u32), (0x7000, 9)] {
+            put(
+                &mut bytes,
+                pointer,
+                (cstate::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(&mut bytes, pointer + cstate::ID, id.to_le_bytes());
+        }
+        put(&mut bytes, 0x6000 + cstate::CONTROLLER, 1_u32.to_le_bytes());
+        put(
+            &mut bytes,
+            0x6000 + cstate::COUNTRY_MODIFIERS,
+            0x12000_u64.to_le_bytes(),
+        );
+        let object = 0x6000 + cstate::RESISTANCE;
+        put(&mut bytes, object, (VTABLE_RVA.0 as u64).to_le_bytes());
+        put(&mut bytes, object + STATE, 0x6000_u64.to_le_bytes());
+        put(&mut bytes, object + COUNTRY, 3_u32.to_le_bytes());
+        put(&mut bytes, object + ACTIVE, [1]);
+        put(&mut bytes, object + LEVEL, 1_234_567_i64.to_le_bytes());
+        put(&mut bytes, object + FLOW_FROM, 0x7000_u64.to_le_bytes());
+        put(&mut bytes, object + FLOW, 456_789_i64.to_le_bytes());
+        put(&mut bytes, object + GAIN_RATIO, 76_543_i64.to_le_bytes());
+        put(&mut bytes, 0xa000 + EXILE_HOST, 1_i32.to_le_bytes());
+        put(&mut bytes, 0xa000 + LEGITIMACY, 7_654_321_i64.to_le_bytes());
+        array(
+            &mut bytes,
+            0x9000 + engine_native_parts::cdiplomacy_status_layout::RELATIONS,
+            0x11200,
+            3,
+        );
+        put(&mut bytes, 0x11200 + 16, 0xb000_u64.to_le_bytes());
+        put(
+            &mut bytes,
+            0xb000,
+            (engine_native::crelation::status::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            0xb000 + engine_native::crelation::status::DIPLOMACY_STATUS,
+            0x9000_u64.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            0xb000 + engine_native::crelation::status::TARGET_COUNTRY,
+            2_u32.to_le_bytes(),
+        );
+        array(&mut bytes, object + ADDED_TARGETS, 0x13000, 1);
+        put(
+            &mut bytes,
+            0x13000 + ADDED_VALUE,
+            (-12_345_678_i64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            0x13000 + ADDED_CONTROLLER,
+            (-1_i32).to_le_bytes(),
+        );
+        put(&mut bytes, 0x13000 + ADDED_OCCUPIED, 2_i32.to_le_bytes());
+        let text = 0x13000 + ADDED_LOCALISATION;
+        bytes[text..text + 7].copy_from_slice(b"fixture");
+        put(&mut bytes, text + 16, 7_u64.to_le_bytes());
+        put(&mut bytes, text + 24, 15_u64.to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn occupation_hover_reads_live_caches_aliases_and_ordered_scripted_targets() {
+        let bytes = fixture();
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let row = read_inputs(
+            &memory,
+            0,
+            0x1000,
+            cstate::Source {
+                pointer: 0x6000,
+                id: 7,
+            },
+        )
+        .unwrap();
+        assert_eq!(row.resistance.level, 1_234_567);
+        assert_eq!((row.exile_host, row.legitimacy), (1, 7_654_321));
+        assert_eq!(row.receivers[3], 0xa000);
+        assert_eq!(row.receivers[6], 0x9000);
+        assert_eq!(
+            (row.flow_from, row.flow, row.gain_ratio),
+            (9, 456_789, 76_543)
+        );
+        assert_eq!(
+            row.sources,
+            [
+                0x2000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR,
+                0x6000 + cstate::BASE_MODIFIERS,
+                0xb000 + RELATION_MODIFIERS,
+                0x4000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR
+            ]
+        );
+        assert_eq!(
+            row.added,
+            [Added {
+                value: -12_345_678,
+                controller: -1,
+                occupied: 2,
+                localisation: b"fixture".to_vec()
+            }]
+        );
+        assert!(row.effects.iter().all(Vec::is_empty));
+    }
+    #[test]
+    fn occupation_marker_inactive_positive_occupied_objects_keep_detailed_hover_operands() {
+        let mut bytes = fixture();
+        bytes[0x6000 + cstate::RESISTANCE + ACTIVE] = 0;
+        let input = read_inputs(
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            0,
+            0x1000,
+            cstate::Source {
+                pointer: 0x6000,
+                id: 7,
+            },
+        )
+        .unwrap();
+        assert_eq!(input.resistance.active, 0);
+        assert_eq!(input.resistance.country, 3);
+        assert_eq!(input.flow, 456_789);
+        assert_eq!(input.receivers[1], 0x2000);
+        assert_eq!(input.added.len(), 1);
+    }
+    #[test]
+    fn occupation_exile_host_dependency_requires_authenticated_diplomacy() {
+        let mut bytes = fixture();
+        put(&mut bytes, 0xa000 + EXILE_HOST, 99_i32.to_le_bytes());
+        assert!(
+            read_inputs(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                cstate::Source {
+                    pointer: 0x6000,
+                    id: 7
+                }
+            )
+            .is_err()
+        );
+        put(&mut bytes, 0xa000 + EXILE_HOST, 0_i32.to_le_bytes());
+        let row = read_inputs(
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            0,
+            0x1000,
+            cstate::Source {
+                pointer: 0x6000,
+                id: 7,
+            },
+        )
+        .unwrap();
+        assert_eq!(row.receivers[6], 0);
+    }
+
+    #[test]
+    fn occupation_hover_effects_use_the_one_stored_accumulator_read() {
+        use std::cell::Cell;
+        let mut bytes = fixture();
+        let root = 0x6000 + cstate::RESISTANCE + RESISTANCE_MODIFIER + MODIFIER_ACCUMULATOR;
+        array(&mut bytes, root, 0x13100, 2);
+        put(&mut bytes, 0x13100, 2_u32.to_le_bytes());
+        put(&mut bytes, 0x13108, 123_456_i64.to_le_bytes());
+        put(&mut bytes, 0x13110, 5_u32.to_le_bytes());
+        put(&mut bytes, 0x13118, (-765_432_i64).to_le_bytes());
+        struct EffectMemory<'a>(&'a [u8], Cell<usize>, bool);
+        impl Memory for EffectMemory<'_> {
+            fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+                if address == engine_native_parts::modifier_definition::TABLE_RVA.0 {
+                    out.copy_from_slice(&0x3000_0000_u64.to_le_bytes());
+                    return true;
+                }
+                if address == engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0 {
+                    out.copy_from_slice(&0_u64.to_le_bytes());
+                    return true;
+                }
+                if (0x3000_0000..0x3004_0000).contains(&address) {
+                    out.fill(0);
+                    if self.2
+                        && (address - 0x3000_0000) % engine_native_parts::modifier_definition::STRIDE
+                            == engine_native_parts::modifier_definition::FEATURE_SELECTOR
+                    {
+                        out.copy_from_slice(&1_u32.to_le_bytes());
+                    }
+                    return true;
+                }
+                if (0x13100..0x13120).contains(&address) {
+                    self.1.set(self.1.get() + 1);
+                }
+                SliceMemory {
+                    base: 0,
+                    bytes: self.0,
+                }
+                .copy(address, out)
+            }
+        }
+        put(
+            &mut bytes,
+            root + EFFECT_CUSTOM_TOOLTIP_COUNT,
+            3_i32.to_le_bytes(),
+        );
+        put(&mut bytes, root + EFFECT_CHILD_COUNT, 1_i32.to_le_bytes());
+        let memory = EffectMemory(&bytes, Cell::new(0), false);
+        let input = read_inputs(
+            &memory,
+            0,
+            0x1000,
+            cstate::Source {
+                pointer: 0x6000,
+                id: 7,
+            },
+        )
+        .unwrap();
+        assert_eq!(input.effects[0], [(2, 123_456), (5, -765_432)]);
+        assert_eq!(input.effect_extras[0].custom_tooltips, 3);
+        assert_eq!(input.effect_extras[0].child_sources, 1);
+        let disabled = read_inputs(
+            &EffectMemory(&bytes, Cell::new(0), true),
+            0,
+            0x1000,
+            cstate::Source {
+                pointer: 0x6000,
+                id: 7,
+            },
+        )
+        .unwrap();
+        assert!(disabled.effects[0].is_empty());
+        assert_eq!(disabled.effect_extras[0].custom_tooltips, 3);
+        assert!(
+            memory.1.get() > 0 && memory.1.get() <= 2,
+            "effect values must not be looked up again after their census"
+        );
+    }
+
+    #[test]
+    fn occupation_hover_rejects_a_foreign_flow_state_and_a_mismatched_diplomacy_owner() {
+        let mut bytes = fixture();
+        put(&mut bytes, 0x7000, 0_u64.to_le_bytes());
+        let source = cstate::Source {
+            pointer: 0x6000,
+            id: 7,
+        };
+        assert_eq!(
+            read_inputs(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                source
+            )
+            .unwrap_err(),
+            "occupation resistance flow state identity mismatch"
+        );
+        put(
+            &mut bytes,
+            0xa000 + engine_native_parts::cdiplomacy_status_layout::COUNTRY,
+            0x2000_u64.to_le_bytes(),
+        );
+        assert_eq!(
+            read_inputs(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                source
+            )
+            .unwrap_err(),
+            "occupation hover diplomacy identity mismatch"
+        );
+    }
+}

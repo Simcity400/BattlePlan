@@ -6,6 +6,8 @@ use collector_memory::read_accounting;
 use collector_primitives::clock;
 use collector_primitives::table_capture;
 use collector_projection::table_conversion;
+#[cfg(test)]
+use collector_test_support as _;
 use collector_timing::hook_timing;
 
 #[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
@@ -21,3 +23,13 @@ fn located(base: usize, key: engine_sites::Rva) -> Result<(), &'static str> {
             hook::installation::refused(hook::installation::Kind::Sentinel, None, cause);
         })
 }
+
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
+    collector_test_support::FailingAllocator;
+
+#[cfg(test)]
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;

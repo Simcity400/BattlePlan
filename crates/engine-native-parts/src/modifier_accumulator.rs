@@ -85,6 +85,10 @@ impl SnapshotArena {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(capacity: SnapshotCapacity) -> Self {
+        Self::try_new(capacity).unwrap()
+    }
 
     pub fn clear(&mut self) {
         if !self.nodes.is_empty() {
@@ -123,6 +127,11 @@ impl SnapshotArena {
             self.generation = generation;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn grow(&mut self, capacity: SnapshotCapacity) {
+        self.try_grow(capacity).unwrap();
     }
 
     fn index_slot(&self, address: usize) -> usize {
@@ -1150,6 +1159,9 @@ fn requested_operand(
         effective,
     })
 }
+
+#[cfg(test)]
+mod tests;
 
 pub fn lookup_key_at(
     memory: &impl Memory,

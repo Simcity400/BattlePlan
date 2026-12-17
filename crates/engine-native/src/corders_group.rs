@@ -114,6 +114,15 @@ fn gathered_pointer_handle(
     Ok(handle)
 }
 
+#[cfg(test)]
+pub(crate) fn plan_identity(
+    memory: &impl Memory,
+    base: usize,
+    root: Root,
+) -> Result<(), &'static str> {
+    plan_identity_gathered(memory, base, root, Gathered::NONE)
+}
+
 pub(crate) fn plan_identity_gathered(
     memory: &impl Memory,
     base: usize,
@@ -562,6 +571,9 @@ pub fn walk_roots(memory: &impl Memory, base: usize, output: &mut Vec<Root>) -> 
     walk_roots_buffer(memory, base, engine_native_memory::walk::Buffer::Growing(output))
 }
 
+#[cfg(test)]
+mod root_growth_tests;
+
 pub fn walk_roots_buffer(
     memory: &impl Memory,
     base: usize,
@@ -789,6 +801,34 @@ pub fn copy_name_buffer(
     Ok((start, name.len))
 }
 
+#[cfg(test)]
+mod command_name_tests {
+    use super::*;
+    #[test]
+    fn owned_command_name_grows_to_the_live_heap_demand_without_truncating() {
+        let mut bytes = vec![0; NAME + 64];
+        let payload = vec![b'x'; 5000];
+        let heap = bytes.len();
+        bytes.extend_from_slice(&payload);
+        bytes.push(0);
+        bytes[NAME..NAME + 8].copy_from_slice(&(heap as u64).to_le_bytes());
+        bytes[NAME + 16..NAME + 24].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes[NAME + 24..NAME + 32].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let (mut used, mut required) = (0, 0);
+        let mut arena = vec![0; 1];
+        assert_eq!(
+            copy_name_buffer(&memory, 0, engine_native_memory::walk::Buffer::Growing(&mut arena), &mut used, &mut required),
+            Ok((0, 5000))
+        );
+        assert_eq!(&arena[..5000], payload);
+        assert_eq!((used, required), (5000, 5000));
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MemberRow {
     pub group: u64,
@@ -910,6 +950,25 @@ impl Count {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn walk_order_of_battle(
+    memory: &impl Memory,
+    base: usize,
+    roots: &[Root],
+    output: &mut OrderOfBattle<'_>,
+) -> OrderOfBattleWalk {
+    walk_order_of_battle_buffers(
+        memory,
+        base,
+        roots,
+        &mut OrderOfBattleStorage {
+            groups: engine_native_memory::walk::Buffer::Growing(&mut *output.groups),
+            members: engine_native_memory::walk::Buffer::Growing(&mut *output.members),
+            children: engine_native_memory::walk::Buffer::Growing(&mut *output.children),
+            roster_scratch: engine_native_memory::walk::Buffer::Growing(&mut *output.roster_scratch),
+        },
+    )
+}
 
 pub fn walk_order_of_battle_buffers(
     memory: &impl Memory,
@@ -1338,3 +1397,6 @@ impl<M: Memory> Reader<'_, M> {
         Ok(handle)
     }
 }
+
+#[cfg(test)]
+mod order_of_battle_tests;

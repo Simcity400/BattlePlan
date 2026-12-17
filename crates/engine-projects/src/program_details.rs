@@ -528,3 +528,376 @@ pub fn observe(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use engine_native::ccountry;
+    use super::*;
+    struct Idle {
+        bytes: Vec<u8>,
+    }
+    impl Memory for Idle {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            if address == MINIMUM_SUPPLY_RVA.0 && output.len() == 8 {
+                output.copy_from_slice(&25_000i64.to_le_bytes());
+                return true;
+            }
+            if let Some(bytes) = self
+                .bytes
+                .get(address..address.saturating_add(output.len()))
+            {
+                output.copy_from_slice(bytes);
+                true
+            } else {
+                false
+            }
+        }
+    }
+    #[test]
+    fn idle_facility_reads_no_country_project_or_scientist_roster_and_uses_native_supply_floor() {
+        let mut memory = Idle {
+            bytes: vec![0; 0x3000],
+        };
+        let put = |memory: &mut Idle, at: usize, bytes: &[u8]| {
+            memory.bytes[at..at + bytes.len()].copy_from_slice(bytes)
+        };
+        let config = 0x1200usize;
+        let province = 0x1800usize;
+        let state = 0x2000usize;
+        let program = 0x800usize;
+        put(
+            &mut memory,
+            program + CONFIGURATION,
+            &(config as u64).to_le_bytes(),
+        );
+        put(
+            &mut memory,
+            config,
+            &(cbuilding_template::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut memory,
+            cgame_state::PROVINCES,
+            &0x1000u64.to_le_bytes(),
+        );
+        put(&mut memory, cgame_state::PROVINCES + 8, &2u32.to_le_bytes());
+        put(
+            &mut memory,
+            cgame_state::PROVINCES + 12,
+            &2i32.to_le_bytes(),
+        );
+        put(&mut memory, 0x1008, &(province as u64).to_le_bytes());
+        put(
+            &mut memory,
+            province,
+            &(cprovince::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(&mut memory, province + cprovince::ID, &1u32.to_le_bytes());
+        put(
+            &mut memory,
+            province + cprovince::STATE,
+            &(state as u64).to_le_bytes(),
+        );
+        put(
+            &mut memory,
+            state,
+            &(cstate::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut memory,
+            state + cstate::BUILDING_STATUS,
+            &(cbuilding_status::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(&mut memory, program + SUPPLY_RATIO, &(-1i64).to_le_bytes());
+        put(&mut memory, program + BASIC_FACTOR, &12345i64.to_le_bytes());
+        let mut operands = Vec::new();
+        observe(
+            &memory,
+            0,
+            0,
+            program,
+            &program::Row {
+                province: 1,
+                ..Default::default()
+            },
+            || panic!("idle facility must not request an active owner"),
+            1,
+            |_| 0,
+            |operand| {
+                operands.push(operand);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            operands
+                .iter()
+                .map(|operand| (operand.kind, operand.raw))
+                .collect::<Vec<_>>(),
+            [
+                (BUILDING, 0),
+                (SUPPLY, 25000),
+                (BASIC, 12345),
+                (RESOURCES, ONE)
+            ]
+        );
+        for operand in operands {
+            let mut bytes = [0; BYTES];
+            operand.encode(&mut bytes);
+            assert_eq!(Operand::decode(&bytes), operand);
+        }
+    }
+    #[test]
+    fn average_health_keeps_partial_rounding_signed_levels_and_native_sentinels() {
+        assert_eq!(health(0, 0, 0), 0);
+        assert_eq!(health(2, 2, -100), ONE);
+        assert_eq!(health(2, 1, 5_000_000), 75_000);
+        assert_eq!(health(-2, -1, 0), 50_000);
+        assert_eq!(health(1, 0, i64::MAX), 0xffff_ffff);
+    }
+
+    struct Active {
+        local: Vec<u8>,
+        globals: std::collections::BTreeMap<usize, u8>,
+    }
+    impl Active {
+        fn put(&mut self, address: usize, bytes: &[u8]) {
+            if let Some(output) = self.local.get_mut(address..address + bytes.len()) {
+                output.copy_from_slice(bytes);
+            } else {
+                for (index, byte) in bytes.iter().enumerate() {
+                    self.globals.insert(address + index, *byte);
+                }
+            }
+        }
+        fn u64(&mut self, address: usize, value: u64) {
+            self.put(address, &value.to_le_bytes());
+        }
+        fn u32(&mut self, address: usize, value: u32) {
+            self.put(address, &value.to_le_bytes());
+        }
+        fn array(&mut self, address: usize, data: usize, count: u32) {
+            self.u64(address, data as u64);
+            self.u32(address + 8, count);
+            self.u32(address + 12, count);
+        }
+    }
+    impl Memory for Active {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            if let Some(bytes) = self
+                .local
+                .get(address..address.saturating_add(output.len()))
+            {
+                output.copy_from_slice(bytes);
+                return true;
+            }
+            for (index, byte) in output.iter_mut().enumerate() {
+                let Some(value) = self.globals.get(&(address + index)) else {
+                    return false;
+                };
+                *byte = *value;
+            }
+            true
+        }
+    }
+    #[test]
+    fn active_facility_keeps_partial_health_acquired_resources_duplicate_tag_keys_and_scientist_contributions()
+     {
+        use crate::{
+            nproject_cprogram_status as status, nproject_cproject as project,
+            nproject_cproject_pool as pool,
+        };
+        let mut memory = Active {
+            local: vec![0; 0x20000],
+            globals: Default::default(),
+        };
+        let program = 0x800;
+        let config = 0x1200;
+        let province = 0x1800;
+        let state = 0x2000;
+        memory.u64(program + CONFIGURATION, config as u64);
+        memory.u64(config, cbuilding_template::VTABLE_RVA.0 as u64);
+        memory.array(cgame_state::PROVINCES, 0x19000, 2);
+        memory.u64(0x19008, province as u64);
+        memory.u64(province, cprovince::VTABLE_RVA.0 as u64);
+        memory.u32(province + cprovince::ID, 1);
+        memory.u64(province + cprovince::STATE, state as u64);
+        memory.u64(state, cstate::VTABLE_RVA.0 as u64);
+        memory.u64(
+            state + cstate::BUILDING_STATUS,
+            cbuilding_status::VTABLE_RVA.0 as u64,
+        );
+        memory.put(config + cbuilding_template::LOOKUP_ENABLED_CANDIDATE, &[1]);
+        memory.array(
+            state + cstate::BUILDING_STATUS + cbuilding_status::BUILDING_INDICES,
+            0x17000,
+            1,
+        );
+        memory.array(
+            state + cstate::BUILDING_STATUS + cbuilding_status::BUILDINGS,
+            0x17100,
+            1,
+        );
+        memory.u64(0x17100, 0x17200);
+        memory.u64(0x17200, cbuilding::VTABLE_RVA.0 as u64);
+        memory.put(0x17200 + cbuilding::LEVEL, &2i16.to_le_bytes());
+        memory.put(0x17200 + cbuilding::HEALTHY_LEVEL, &1i16.to_le_bytes());
+        memory.u64(0x17200 + cbuilding::PARTIAL_HEALTH, 5_000_000);
+        memory.u64(0x17200 + cbuilding::TEMPLATE, config as u64);
+        memory.u64(program + SUPPLY_RATIO, 80_000);
+        memory.u64(program + BASIC_FACTOR, 100_000);
+        memory.array(cgame_state::COUNTRIES, 0x5000, 2);
+        memory.u64(0x5008, 0x6000);
+        memory.array(cgame_state::COUNTRY_LINKS, 0x5100, 2);
+        memory.u32(0x5104, 1);
+        memory.u64(0x6000, ccountry::VTABLE_RVA.0 as u64);
+        memory.u32(0x6000 + ccountry::ID, 1);
+        memory.u64(0x6000 + ccountry::PROGRAM_STATUS, 0x8000);
+        memory.u64(0x8000, status::VTABLE_RVA.0 as u64);
+        memory.u64(0x8008, status::SECONDARY_VTABLE_RVA.0 as u64);
+        memory.u32(0x8010, 1);
+        memory.u64(0x8000 + status::PROJECT_POOL, 0x9000);
+        memory.u64(0x9000, pool::VTABLE_RVA.0 as u64);
+        memory.array(0x9000 + pool::PROJECTS, 0xa000, 1);
+        memory.u64(0x9030, 0x9400);
+        memory.put(0x9400, &[1]);
+        memory.u64(0xa000, project::VTABLE_RVA.0 as u64);
+        memory.u64(0xa000 + PROJECT_DEFINITION, 0xb018);
+        memory.u64(0xa000 + PROJECT_RESOURCE_RATIO, 50_000);
+        memory.u32(0xb018, 501);
+        memory.array(0xb018 + PROJECT_SPEED_KEYS, 0x13000, 2);
+        memory.u32(0x13000, 600);
+        memory.u32(0x13004, 600);
+        memory.array(config + SPECIALIZATIONS, 0xc000, 1);
+        memory.u32(0xc000, 501);
+        memory.u64(state + cstate::COUNTRY_MODIFIERS, 0x17500);
+        let reference = (7u64 << 32) | u64::from(ccharacter::REFERENCE_TYPE);
+        memory.u64(
+            creference_registry::LOW_ROOTS_RVA.0 + ccharacter::REFERENCE_TYPE as usize * 8,
+            0xf000,
+        );
+        memory.u64(0xf008, 0xf100);
+        memory.u32(0xf010, 1);
+        memory.u32(0xf014, 7);
+        memory.put(0xf018, &[5]);
+        memory.put(0xf100 + 13 * 24 + 4, &[255]);
+        let hash = reference
+            .rotate_left(32)
+            .wrapping_mul(creference_registry::HASH_MULTIPLIER);
+        let bucket = 0xf100 + (((hash >> 32) as u32 ^ hash as u32) & 7) as usize * 24;
+        memory.put(bucket + 4, &[1]);
+        memory.u64(bucket + 8, reference);
+        memory.u64(bucket + 16, 0xe000);
+        memory.u64(0xe000, ccharacter::VTABLE_RVA.0 as u64);
+        memory.u32(0xe000 + ccharacter::TYPE, ccharacter::REFERENCE_TYPE);
+        memory.u32(0xe000 + ccharacter::ID, 7);
+        memory.u64(0xe000 + ccharacter::SCIENTIST, 0xd000);
+        memory.u64(0xd000, cscientist::VTABLE_RVA.0 as u64);
+        memory.array(0xd000 + cscientist::SKILLS, 0xc100, 1);
+        memory.u32(0xc100, 501);
+        memory.u32(0xc100 + scientist_skill_entry::LEVEL, 2);
+        memory.array(0xd000 + cscientist::TRAIT_DATA, 0xc200, 1);
+        memory.u64(0xc200, 0xc300);
+        memory.u64(0xc300, cscientist::TRAIT_VTABLE_RVA.0 as u64);
+        memory.u32(0xc300 + cscientist::TRAIT_TOKEN, 701);
+        memory.u32(0xd000 + cscientist::INJURY_DAYS, 8);
+        for (address, value) in [
+            (MINIMUM_SUPPLY_RVA, 25000),
+            (MINIMUM_RESOURCES_RVA, 20000),
+            (INJURY_FACTOR_RVA, 40000),
+            (TECHNOLOGY_BONUS_RVA, 1000),
+            (BASIC_EXPERIENCE_RVA, 10000),
+        ] {
+            memory.u64(address.0, value);
+        }
+        memory.u32(BREAKTHROUGH_SKILL_GAIN_RVA.0, 2);
+        memory.array(SKILL_SPEED_ARRAY_RVA.0, 0x11000, 3);
+        memory.u64(0x11010, 20000);
+        let mut values = Vec::with_capacity(32);
+        observe(
+            &memory,
+            0,
+            0,
+            program,
+            &program::Row {
+                owner: 1,
+                province: 1,
+                scientist: reference,
+                active_project: Some(0),
+                ..Default::default()
+            },
+            || {
+                let countries = ccountry::Reader::new(&memory, 0, 0)?;
+                let owner = countries.resolve(1)?;
+                Ok((
+                    owner.pointer,
+                    status::from_country(&memory, 0, owner, &countries)?,
+                ))
+            },
+            1,
+            |_| reference,
+            |value| {
+                values.push(value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let raw = |kind| values.iter().find(|value| value.kind == kind).unwrap().raw;
+        assert_eq!(
+            (raw(BUILDING), raw(SUPPLY), raw(RESOURCES), raw(SKILL)),
+            (75000, 80000, 60000, 120000)
+        );
+        assert_eq!(
+            (raw(BREAKTHROUGH), raw(TECHNOLOGY), raw(EXPERIENCE)),
+            (400000, 2000, 10000)
+        );
+        assert_eq!(
+            values
+                .iter()
+                .filter(|value| value.kind == COUNTRY)
+                .map(|value| (value.key, value.ordinal))
+                .collect::<Vec<_>>(),
+            [(600, 0), (600, 1)]
+        );
+        assert_eq!(
+            values
+                .iter()
+                .filter(|value| value.kind == INJURY)
+                .map(|value| value.raw)
+                .collect::<Vec<_>>(),
+            [40000, 40000]
+        );
+        memory.array(0xd000 + cscientist::SKILLS, 0xc100, 0);
+        let mut missing = Vec::new();
+        observe(
+            &memory,
+            0,
+            0,
+            program,
+            &program::Row {
+                owner: 1,
+                province: 1,
+                scientist: reference,
+                active_project: Some(0),
+                ..Default::default()
+            },
+            || Ok((0x6000, 0x8000)),
+            1,
+            |_| reference,
+            |value| {
+                missing.push(value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let raw = |kind| missing.iter().find(|value| value.kind == kind).unwrap().raw;
+        assert_eq!(
+            (raw(BUILDING), raw(SUPPLY), raw(RESOURCES), raw(SKILL)),
+            (75000, 80000, 60000, 100000)
+        );
+        assert_eq!(
+            (raw(BREAKTHROUGH), raw(TECHNOLOGY), raw(EXPERIENCE)),
+            (100000, 0, 10000)
+        );
+    }
+}

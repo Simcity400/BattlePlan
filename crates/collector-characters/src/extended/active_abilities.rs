@@ -96,3 +96,127 @@ impl Captured {
         )]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn conversion_refuses_bad_ranges_and_duplicate_keys() {
+        let mut captured = Captured::with_capacities(&Capacities { rows: 2, bytes: 16 });
+        captured.buffer.rows.rows[0].token_len = 1;
+        captured.buffer.rows.outcome = Outcome::Rows { len: 1 };
+        assert!(matches!(
+            captured.tables()[0],
+            TableView::Unavailable { .. }
+        ));
+        captured.buffer.bytes.len = 1;
+        captured.buffer.bytes.required = 1;
+        captured.buffer.bytes.first[0] = 0xff;
+        captured.buffer.rows.rows[1] = captured.buffer.rows.rows[0];
+        captured.buffer.rows.outcome = Outcome::Rows { len: 2 };
+        assert!(matches!(
+            captured.tables()[0],
+            TableView::Unavailable { .. }
+        ));
+        captured.buffer.rows.outcome = Outcome::Rows { len: 1 };
+        let [TableView::Complete(TableRows::ActiveAbilities(rows))] = captured.tables() else {
+            panic!("complete ability table");
+        };
+        assert_eq!(rows[0].token, [0xff]);
+        captured.reset();
+        assert_eq!(captured.buffer.bytes.len, 0);
+    }
+
+    #[test]
+    fn a_short_hour_grows_rows_and_token_bytes_off_thread() {
+        let mut capacity = Capacities { rows: 1, bytes: 1 };
+        let mut captured = Captured::with_capacities(&capacity);
+        captured.buffer.rows.outcome = Outcome::Truncated {
+            len: 1,
+            unread_rows: 7,
+        };
+        captured.buffer.bytes.required = 40;
+        captured.grow(&mut capacity);
+        assert!(capacity.rows >= 8 && capacity.bytes >= 40);
+        assert!(captured.buffer.bytes.first.len() >= 40);
+    }
+
+    fn world(countries: u32, active_every: u32) -> Vec<u8> {
+        use engine_land_inputs::cability;
+        use engine_native::{ccountry, cgame_state};
+        let put = |bytes: &mut Vec<u8>, at: usize, value: &[u8]| {
+            bytes[at..at + value.len()].copy_from_slice(value)
+        };
+        let header = |bytes: &mut Vec<u8>, at: usize, data: usize, count: u32| {
+            bytes[at..at + 8].copy_from_slice(&(data as u64).to_le_bytes());
+            bytes[at + 8..at + 12].copy_from_slice(&count.to_le_bytes());
+            bytes[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
+        };
+        let mut bytes = vec![0; WORLD_BYTES];
+        header(
+            &mut bytes,
+            GAME_STATE + cgame_state::COUNTRIES,
+            CTAB,
+            countries + 1,
+        );
+        header(
+            &mut bytes,
+            GAME_STATE + cgame_state::COUNTRY_LINKS,
+            LTAB,
+            countries + 1,
+        );
+        for slot in 1..=countries {
+            let country = COUNTRY0 + (slot as usize - 1) * STRIDE;
+            put(
+                &mut bytes,
+                CTAB + slot as usize * 8,
+                &(country as u64).to_le_bytes(),
+            );
+            put(&mut bytes, LTAB + slot as usize * 4, &slot.to_le_bytes());
+            put(
+                &mut bytes,
+                country,
+                &(ccountry::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(&mut bytes, country + ccountry::ID, &slot.to_le_bytes());
+            if slot % active_every == 0 {
+                let record = RECORDS + (slot as usize - 1) * active_ability_record::STRIDE;
+                header(&mut bytes, country + ccountry::ACTIVE_ABILITIES, record, 1);
+                put(
+                    &mut bytes,
+                    record + active_ability_record::DEFINITION,
+                    &(DEFINITION as u64).to_le_bytes(),
+                );
+            }
+        }
+        put(
+            &mut bytes,
+            DEFINITION,
+            &(cability::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(&mut bytes, DEFINITION + cability::TOKEN, b"ability");
+        put(
+            &mut bytes,
+            DEFINITION + cability::TOKEN_LENGTH,
+            &7_u64.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            DEFINITION + cability::TOKEN_CAPACITY,
+            &15_u64.to_le_bytes(),
+        );
+        bytes
+    }
+
+    const GAME_STATE: usize = 0x1000;
+    const CTAB: usize = 0x10000;
+    const LTAB: usize = 0x20000;
+    const COUNTRY0: usize = 0x30000;
+    const STRIDE: usize = 0x50;
+    const RECORDS: usize = 0x100000;
+    const DEFINITION: usize = 0x1c0000;
+    const WORLD_BYTES: usize = 0x1d0000;
+
+}

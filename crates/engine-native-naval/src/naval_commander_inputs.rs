@@ -653,3 +653,606 @@ pub(crate) fn capture_modifier_gate(
         read::<u32>(memory, flags_address).ok_or("commander modifier feature flags unreadable")?;
     Ok((flags, kind))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    const LEADER: usize = 0x4000;
+    const HANDLE: u64 = (0xf000_0001_u64 << 32) | cunit_leader::REFERENCE_TYPE as u64;
+    struct Fixture {
+        bytes: Vec<u8>,
+        copies: Cell<usize>,
+        bytes_read: Cell<usize>,
+        reads: RefCell<Vec<(usize, usize)>>,
+        fail: Option<usize>,
+        callback: u64,
+    }
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+            self.copies.set(self.copies.get() + 1);
+            self.bytes_read.set(self.bytes_read.get() + out.len());
+            self.reads.borrow_mut().push((address, out.len()));
+            if self.fail == Some(address) {
+                return false;
+            }
+            use engine_native_parts::modifier_definition as md;
+            if address == md::TABLE_RVA.0 && out.len() == 8 {
+                out.copy_from_slice(&0x200000_u64.to_le_bytes());
+                return true;
+            }
+            if address == md::ELIGIBILITY_CALLBACK_RVA.0 && out.len() == 8 {
+                out.copy_from_slice(&self.callback.to_le_bytes());
+                return true;
+            }
+            if address == md::TRADE_FEATURE_FLAGS_RVA.0 && out.len() == 4 {
+                out.copy_from_slice(&0x80000002_u32.to_le_bytes());
+                return true;
+            }
+            if address == 0x200000 + 0x5f * md::STRIDE + md::FLAGS && out.len() == 12 {
+                for (bytes, value) in out.chunks_exact_mut(4).zip([0x10_u32, u32::MAX, 2]) {
+                    bytes.copy_from_slice(&value.to_le_bytes());
+                }
+                return true;
+            }
+            if (address == engine_native_parts::creference_registry::HIGH_ROOT_RVA.0
+                || address
+                    == engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                        + ccharacter::REFERENCE_TYPE as usize * 8)
+                && out.len() == 8
+            {
+                out.copy_from_slice(&0x1000_u64.to_le_bytes());
+                return true;
+            }
+            if address == SKILL_DATABASE_RVA.0 && out.len() == 8 {
+                out.copy_from_slice(&0x1800_u64.to_le_bytes());
+                return true;
+            }
+            if address == LEARNING_THRESHOLD_RVA.0 && out.len() == 8 {
+                out.copy_from_slice(&100_i64.to_le_bytes());
+                return true;
+            }
+            let Some(bytes) = self.bytes.get(address..address.saturating_add(out.len())) else {
+                return false;
+            };
+            out.copy_from_slice(bytes);
+            true
+        }
+    }
+    impl Fixture {
+        fn u64(&mut self, p: usize, v: u64) {
+            self.bytes[p..p + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        fn u32(&mut self, p: usize, v: u32) {
+            self.bytes[p..p + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fn text(&mut self, p: usize, t: &[u8]) {
+            self.bytes[p..p + t.len()].copy_from_slice(t);
+            self.u64(p + 16, t.len() as u64);
+            self.u64(p + 24, 15);
+        }
+        fn array(&mut self, p: usize, data: usize, count: u32) {
+            self.u64(p, data as u64);
+            self.u32(p + 8, count);
+            self.u32(p + 12, count);
+        }
+    }
+    fn fixture() -> Fixture {
+        use engine_native_parts::creference_registry as registry;
+        let mut f = Fixture {
+            bytes: vec![0; 0x10000],
+            copies: 0.into(),
+            bytes_read: 0.into(),
+            reads: RefCell::new(Vec::new()),
+            fail: None,
+            callback: engine_native_parts::modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA.0 as u64,
+        };
+        f.u64(0x1000 + registry::ENTRIES, 0x1100);
+        f.u32(0x1000 + registry::COUNT, 1);
+        f.u32(0x1000 + registry::MASK, 7);
+        f.bytes[0x1000 + registry::OVERFLOW_DISTANCE] = 5;
+        f.bytes[0x1100 + 13 * 24 + 4] = 255;
+        let hash = HANDLE
+            .rotate_left(32)
+            .wrapping_mul(registry::HASH_MULTIPLIER);
+        let slot = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
+        let entry = 0x1100 + slot * 24;
+        f.bytes[entry + 4] = 1;
+        f.u64(entry + 8, HANDLE);
+        f.u64(entry + 16, LEADER as u64);
+        f.u64(LEADER, cnavy_leader::VTABLE_RVA.0 as u64);
+        f.u64(LEADER + cunit_leader::TYPE, HANDLE);
+        f.u32(LEADER + cunit_leader::CATEGORY, 2);
+        f.u64(LEADER + cunit_leader::EXPERIENCE, i64::MIN as u64);
+        f.text(LEADER + cunit_leader::NAME, &[b'n', 0xff]);
+        for offset in [0x60, 0xc0, 0xe0, 0x100] {
+            f.text(LEADER + offset, &[]);
+        }
+        for (index, offset) in [cunit_leader::SKILL, 0xf70, 0xf80, 0xf90, 0xfa0]
+            .into_iter()
+            .enumerate()
+        {
+            let skill = 0x6000 + index * 0x200;
+            f.u64(LEADER + offset, skill as u64);
+            f.u64(skill, cunit_leader_skill::VTABLE_RVA.0 as u64);
+            f.bytes[skill + 8] = 1;
+            f.u32(skill + cunit_leader_skill::LEVEL, 4);
+        }
+        for (index, offset) in [
+            cnavy_leader::ATTACK,
+            cnavy_leader::DEFENSE,
+            cnavy_leader::MANEUVERING,
+            cnavy_leader::COORDINATION,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            f.u32(LEADER + offset, [i32::MIN, i32::MAX, -1, 256][index] as u32);
+        }
+        f.array(0x1800 + 0xe8 + 2 * 0x18, 0x1a00, 1);
+        f.u64(0x1a00, 0x6a00);
+        f.u64(0x6a00, cunit_leader_skill::VTABLE_RVA.0 as u64);
+        f.array(0x6020, 0x7000, 1);
+        f.u32(0x7000, 0x5f);
+        f.u64(0x7008, i64::MAX as u64);
+        f.array(LEADER + cunit_leader::TRAIT_DATA, 0x8000, 1);
+        f.u64(0x8000, 0x8100);
+        f.u64(0x8100, cunit_leader_trait::VTABLE_RVA.0 as u64);
+        f.u32(0x8100 + cunit_leader_trait::TOKEN_ID, 55);
+        f.text(0x8100 + cunit_leader_trait::TOKEN, b"navy_trait");
+        f.u32(0x8100 + cunit_leader_trait::ORDINAL, 7);
+        f.u32(0x8100 + cunit_leader_trait::KIND, 2);
+        f.bytes[0x8100 + 0xa74] = 1;
+        f.u32(0x8100 + cunit_leader_trait::REQUIRED_EXPERIENCE, 3);
+        f.array(LEADER + cunit_leader::TRAIT_EXPERIENCE_DATA, 0x9000, 1);
+        f.u64(0x9000, 0x8100);
+        f.u64(0x9008, 321000);
+        f
+    }
+    fn capture(memory: &impl Memory, base: usize, handle: u64) -> Result<Row, &'static str> {
+        super::capture(memory, base, handle, &mut Vec::new(), &mut 0)
+    }
+    #[test]
+    fn commander_text_accepts_native_long_names_descriptions_and_fallbacks() {
+        let mut f = fixture();
+        let mut at = f.bytes.len();
+        let offsets = [cunit_leader::NAME, 0x60, 0xc0, 0xe0, 0x100];
+        for (index, offset) in offsets.into_iter().enumerate() {
+            let len = 257 + index * 5_000;
+            f.bytes.resize(at + len + 1, 0);
+            f.bytes[at..at + len].fill(b'a' + index as u8);
+            f.bytes[at + 1] = 0xff;
+            f.u64(LEADER + offset, at as u64);
+            f.u64(LEADER + offset + 16, len as u64);
+            f.u64(LEADER + offset + 24, len as u64);
+            at += len + 1;
+        }
+        let row = capture(&f, 0, HANDLE).unwrap();
+        assert_eq!((row.name_len, row.description_len), (257, 5_257));
+        for (index, text) in [
+            &row.name[..row.name_len],
+            &row.description[..row.description_len],
+        ]
+        .into_iter()
+        .chain(
+            row.presentation
+                .fallback_text
+                .iter()
+                .enumerate()
+                .map(|(i, text)| &text[..row.presentation.fallback_text_len[i]]),
+        )
+        .enumerate()
+        {
+            assert_eq!(text.len(), 257 + index * 5_000);
+            assert_eq!(text[0], b'a' + index as u8);
+            assert_eq!(text[1], 0xff);
+        }
+        f.u64(LEADER + cunit_leader::NAME + 24, 256);
+        assert_eq!(capture(&f, 0, HANDLE), Err("commander text header invalid"));
+        f.u64(LEADER + cunit_leader::NAME + 24, 257);
+        f.bytes[0x10000 + 257] = 1;
+        assert_eq!(capture(&f, 0, HANDLE), Err("commander text unreadable"));
+    }
+
+    #[test]
+    fn captures_hourly_components_traits_and_definition_operands_without_narrowing() {
+        let f = fixture();
+        let row = capture(&f, 0, HANDLE).unwrap();
+        assert_eq!(row.skills, [4, i32::MIN, i32::MAX, -1, 256]);
+        assert_eq!(row.experience, i64::MIN);
+        assert_eq!(&row.name[..row.name_len], &[b'n', 0xff]);
+        assert_eq!(row.traits_len, 1);
+        assert_eq!(row.learning_traits[0].experience, 321000);
+        assert_eq!(row.learning_traits[0].required_experience, 3);
+        assert_eq!(row.modifiers_len, 1);
+        assert_eq!(row.modifiers[0].value, i64::MAX);
+        assert_eq!(row.modifiers[0].source, 0);
+        assert_eq!(row.modifiers[0].metadata_flags, 0x10);
+        assert_eq!(row.modifiers[0].category_mask, u32::MAX);
+        assert_eq!(row.modifiers[0].feature_selector, 2);
+        assert_eq!(
+            (row.modifier_feature_flags, row.modifier_callback_kind),
+            (0x80000002, 1)
+        );
+        assert_eq!((row.next_skill.present, row.next_skill.valid), (1, 0));
+        let reads = f.reads.borrow();
+        for address in [
+            engine_native_parts::creference_registry::HIGH_ROOT_RVA.0,
+            LEADER + cunit_leader::CHARACTER_TYPE,
+            LEADER + cunit_leader::TRAIT_DATA,
+            LEADER + cunit_leader::TRAIT_EXPERIENCE_DATA,
+            SKILL_DATABASE_RVA.0,
+            0x1800 + 0xe8 + 2 * 0x18,
+            engine_native_parts::modifier_definition::TABLE_RVA.0,
+            engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0,
+            engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
+        ] {
+            assert_eq!(
+                reads.iter().filter(|read| read.0 == address).count(),
+                1,
+                "source {address:x}"
+            );
+        }
+        for offset in [cunit_leader::SKILL, 0xf70, 0xf80, 0xf90, 0xfa0] {
+            assert_eq!(
+                reads
+                    .iter()
+                    .filter(|read| **read == (LEADER + offset, 8))
+                    .count(),
+                1
+            );
+        }
+        for offset in [cunit_leader::NAME, 0x60, 0xc0, 0xe0, 0x100] {
+            assert_eq!(
+                reads
+                    .iter()
+                    .filter(|read| **read == (LEADER + offset, 32))
+                    .count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn malformed_traits_and_unresolved_identity_refuse_complete_context() {
+        let mut f = fixture();
+        f.u32(LEADER + cunit_leader::TRAIT_COUNT, 65);
+        f.u32(LEADER + cunit_leader::TRAIT_CAPACITY, 65);
+        assert_eq!(
+            capture(&f, 0, HANDLE),
+            Err("commander field unreadable or overflow")
+        );
+        let mut f = fixture();
+        f.u64(LEADER, 0);
+        assert!(capture(&f, 0, HANDLE).is_err());
+        let before = f.copies.get();
+        assert_eq!(capture(&f, 0, 0), Ok(Row::default()));
+        assert_eq!(f.copies.get(), before);
+    }
+
+    #[test]
+    fn timed_traits_keep_native_order_signed_days_and_live_demand() {
+        const TIMED: usize = 0x10000;
+        const COUNT: usize = 5_000;
+        let mut f = fixture();
+        f.bytes
+            .resize(TIMED + COUNT * cunit_leader::TIMED_TRAIT_STRIDE, 0);
+        f.array(LEADER + cunit_leader::TIMED_TRAIT_DATA, TIMED, COUNT as u32);
+        for index in 0..COUNT {
+            let entry = TIMED + index * cunit_leader::TIMED_TRAIT_STRIDE;
+            f.u64(entry, 0x8100);
+            f.u32(entry + 8, (index as i32 - 1) as u32);
+        }
+        let mut timed = Vec::new();
+        let mut len = 0;
+        let row = super::capture(&f, 0, HANDLE, &mut timed, &mut len).unwrap();
+        assert_eq!(row.timed_traits, [0, COUNT]);
+        assert_eq!(len, COUNT);
+        for (index, value) in timed[..len].iter().enumerate() {
+            assert_eq!((value.token_id, value.definition_ordinal), (55, 7));
+            assert_eq!(value.remaining_days, index as i32 - 1);
+        }
+        let reads = f.reads.borrow();
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|read| read.0 == LEADER + cunit_leader::TIMED_TRAIT_DATA)
+                .count(),
+            1
+        );
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|read| (TIMED..TIMED + COUNT * 16).contains(&read.0))
+                .count(),
+            COUNT.div_ceil(64)
+        );
+        drop(reads);
+        let fail = TIMED + 64 * cunit_leader::TIMED_TRAIT_STRIDE;
+        f.fail = Some(fail);
+        f.reads.borrow_mut().clear();
+        len = 0;
+        assert_eq!(
+            super::capture(&f, 0, HANDLE, &mut timed, &mut len),
+            Err("unit leader timed trait entries unreadable")
+        );
+        assert_eq!(len, 0);
+        assert_eq!(
+            f.reads
+                .borrow()
+                .iter()
+                .filter(|read| read.0 == fail)
+                .count(),
+            1
+        );
+        f.fail = None;
+        f.u64(TIMED, 0x8d00);
+        f.u64(0x8d00, 0);
+        len = 0;
+        assert_eq!(
+            super::capture(&f, 0, HANDLE, &mut timed, &mut len),
+            Err("unit leader timed trait vtable mismatch")
+        );
+        f.u32(
+            LEADER + cunit_leader::TIMED_TRAIT_DATA + 12,
+            COUNT as u32 + 1,
+        );
+        assert_eq!(
+            super::capture(&f, 0, HANDLE, &mut timed, &mut len),
+            Err("commander array invalid")
+        );
+        assert_eq!(len, 0);
+    }
+
+    #[test]
+    fn metadata_and_callback_preserve_primary_values_and_fault_prefixes() {
+        use engine_native_parts::modifier_definition as md;
+        let address = 0x200000 + 0x5f * md::STRIDE + md::FLAGS;
+        let f = fixture();
+        assert_eq!(
+            capture_modifier_metadata(&f, 0, 0x5f),
+            Ok([0x10, u32::MAX, 2])
+        );
+        assert_eq!((f.copies.get(), f.bytes_read.get()), (2, 20));
+        assert_eq!(*f.reads.borrow(), [(md::TABLE_RVA.0, 8), (address, 12)]);
+        for (callback, result, calls, bytes) in [
+            (
+                md::ELIGIBILITY_FLAGS_GETTER_RVA.0 as u64,
+                Ok((0x80000002, 1)),
+                2,
+                12,
+            ),
+            (0, Ok((0x80000002, 0)), 2, 12),
+            (1, Err("commander modifier callback unsupported"), 1, 8),
+        ] {
+            let mut f = fixture();
+            f.callback = callback;
+            assert_eq!(capture_modifier_gate(&f, 0), result);
+            assert_eq!((f.copies.get(), f.bytes_read.get()), (calls, bytes));
+        }
+        for (fail, calls, bytes, reason) in [
+            (md::TABLE_RVA.0, 1, 8, "commander metadata root unreadable"),
+            (address, 2, 20, "commander metadata unreadable"),
+        ] {
+            let mut f = fixture();
+            f.fail = Some(fail);
+            assert_eq!(capture_modifier_metadata(&f, 0, 0x5f), Err(reason));
+            assert_eq!((f.copies.get(), f.bytes_read.get()), (calls, bytes));
+            assert_eq!(f.reads.borrow().last().unwrap().0, fail);
+        }
+        for (fail, calls, bytes, reason) in [
+            (
+                md::ELIGIBILITY_CALLBACK_RVA.0,
+                1,
+                8,
+                "commander modifier callback unreadable",
+            ),
+            (
+                md::TRADE_FEATURE_FLAGS_RVA.0,
+                2,
+                12,
+                "commander modifier feature flags unreadable",
+            ),
+        ] {
+            let mut f = fixture();
+            f.fail = Some(fail);
+            assert_eq!(capture_modifier_gate(&f, 0), Err(reason));
+            assert_eq!((f.copies.get(), f.bytes_read.get()), (calls, bytes));
+            assert_eq!(f.reads.borrow().last().unwrap().0, fail);
+        }
+    }
+
+    #[test]
+    fn commander_collections_follow_every_native_occurrence() {
+        const COUNT: usize = 65;
+        let mut f = fixture();
+        let traits = 0x10000;
+        let learning = traits + COUNT * 8;
+        f.bytes.resize(learning + COUNT * 16, 0);
+        f.array(LEADER + cunit_leader::TRAIT_DATA, traits, COUNT as u32);
+        f.array(
+            LEADER + cunit_leader::TRAIT_EXPERIENCE_DATA,
+            learning,
+            COUNT as u32,
+        );
+        for index in 0..COUNT {
+            f.u64(traits + index * 8, 0x8100);
+            f.u64(learning + index * 16, 0x8100);
+            f.u64(learning + index * 16 + 8, index as u64);
+        }
+        f.array(0x1800 + 0xe8 + 2 * 0x18, 0x1a00, COUNT as u32);
+        f.u64(0x1a00 + 5 * 8, 0x6a00);
+        let row = capture(&f, 0, HANDLE).unwrap();
+        assert_eq!(row.traits_len, COUNT);
+        assert_eq!(row.learning_traits_len, COUNT);
+        assert!(row.traits.iter().all(|trait_| trait_.token_id == 55));
+        for (index, trait_) in row.learning_traits.iter().enumerate() {
+            assert_eq!((trait_.token_id, trait_.experience), (55, index as i64));
+        }
+        let mut role = Vec::new();
+        let mut role_text = Vec::new();
+        assert_eq!(
+            Reader {
+                memory: &f,
+                base: 0
+            }
+            .traits(LEADER, &mut role, &mut role_text)
+            .unwrap()
+            .0,
+            COUNT
+        );
+        f.u64(traits + (COUNT - 1) * 8, 0);
+        assert_eq!(
+            capture(&f, 0, HANDLE),
+            Err("commander field unreadable or overflow")
+        );
+    }
+
+    #[test]
+    fn commander_tooltip_hash_uses_its_original_bucket_span_and_count() {
+        const COUNT: usize = 5_001;
+        let mut f = fixture();
+        let data = 0x10000;
+        f.bytes.resize(data + (COUNT + 1) * 0x28, 0);
+        f.array(0x6000 + 0x20 + 0x70, data, COUNT as u32);
+        for index in 0..COUNT {
+            let entry = data + index * 0x28;
+            f.u32(entry, index as u32 + 1);
+            f.bytes[entry + 4] = 1;
+            f.text(entry + 8, b"tip");
+        }
+        let row = capture(&f, 0, HANDLE).unwrap();
+        assert_eq!(row.tooltips_len, COUNT);
+        for (index, tooltip) in row.tooltips.iter().enumerate() {
+            assert_eq!(tooltip.key, index as u32 + 1);
+            assert_eq!(
+                &row.tooltip_text[tooltip.text_start..tooltip.text_start + tooltip.text_len],
+                b"tip"
+            );
+        }
+        f.bytes[data + (COUNT - 1) * 0x28 + 4] = 255;
+        assert_eq!(
+            capture(&f, 0, HANDLE),
+            Err("commander tooltip premature sentinel")
+        );
+    }
+
+    #[test]
+    fn commander_modifiers_preserve_every_native_sorted_entry() {
+        const COUNT: usize = 1_001;
+        let mut f = fixture();
+        f.bytes.resize(0x10000 + COUNT * 16, 0);
+        f.array(0x6020, 0x10000, COUNT as u32);
+        for index in 0..COUNT {
+            f.u32(0x10000 + index * 16, index as u32 + 1);
+            f.u64(0x10008 + index * 16, index as u64);
+        }
+        struct Metadata<'a>(&'a Fixture);
+        impl Memory for Metadata<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if (0x200000..0x200000 + 2_000 * engine_native_parts::modifier_definition::STRIDE)
+                    .contains(&address)
+                    && output.len() == 12
+                {
+                    output.fill(0);
+                    true
+                } else {
+                    self.0.copy(address, output)
+                }
+            }
+        }
+        let row = capture(&Metadata(&f), 0, HANDLE).unwrap();
+        assert_eq!(row.modifiers_len, COUNT);
+        for (index, modifier) in row.modifiers.iter().enumerate() {
+            assert_eq!(
+                (modifier.id, modifier.value),
+                (index as u32 + 1, index as i64)
+            );
+        }
+        f.u32(0x10000 + (COUNT - 1) * 16, 1);
+        assert_eq!(
+            capture(&Metadata(&f), 0, HANDLE),
+            Err("commander modifier keys invalid")
+        );
+    }
+
+    #[test]
+    fn character_portraits_and_role_traits_follow_native_headers() {
+        use engine_native_parts::creference_registry as registry;
+        const COUNT: usize = 5_001;
+        const CHARACTER: usize = 0xa000;
+        let character = (0xf000_0002_u64 << 32) | u64::from(ccharacter::REFERENCE_TYPE);
+        let mut f = fixture();
+        let traits = 0x10000 + COUNT * 0x38;
+        f.bytes.resize(traits + COUNT * 8, 0);
+        f.u32(0x1000 + registry::COUNT, 2);
+        let hash = character
+            .rotate_left(32)
+            .wrapping_mul(registry::HASH_MULTIPLIER);
+        let mut slot = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
+        let mut distance = 1;
+        while f.bytes[0x1100 + slot * 24 + 4] != 0 {
+            slot += 1;
+            distance += 1;
+        }
+        f.bytes[0x1100 + slot * 24 + 4] = distance;
+        f.u64(0x1100 + slot * 24 + 8, character);
+        f.u64(0x1100 + slot * 24 + 16, CHARACTER as u64);
+        f.u64(LEADER + cunit_leader::CHARACTER_TYPE, character);
+        f.u64(CHARACTER, ccharacter::VTABLE_RVA.0 as u64);
+        f.u64(CHARACTER + ccharacter::TYPE, character);
+        f.u64(CHARACTER + ccharacter::UNIT_LEADER, LEADER as u64);
+        f.array(CHARACTER + ccharacter::PORTRAIT_DATA, 0x10000, COUNT as u32);
+        f.array(LEADER + cunit_leader::TRAIT_DATA, traits, COUNT as u32);
+        for index in 0..COUNT {
+            f.u32(0x10000 + index * 0x38, index as u32);
+            f.text(0x10010 + index * 0x38, b"portrait");
+            f.u64(traits + index * 8, 0x8100);
+        }
+        let row = capture(&f, 0, HANDLE).unwrap();
+        assert_eq!(row.presentation.portraits_len, COUNT);
+        assert_eq!(row.presentation.role_traits_len, COUNT);
+        for (index, portrait) in row.presentation.portraits.iter().enumerate() {
+            assert_eq!(portrait.role, index as u32);
+            assert_eq!(
+                &row.presentation.portrait_text
+                    [portrait.text_start..portrait.text_start + portrait.text_len],
+                b"portrait"
+            );
+        }
+        use engine_native_politics::portrait_cache::{
+            EntryImage,
+            HolderImage,
+            test_images,
+        };
+        f.u32(CHARACTER + ccharacter::PORTRAIT_DATA + 12, COUNT as u32 + 1);
+        assert!(capture(&f, 0, HANDLE).is_err());
+        let entries: &'static [EntryImage] = Box::leak(Box::new([
+            EntryImage {
+                head: [7, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0],
+                text: [0, 6],
+            },
+            EntryImage {
+                head: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                text: [6, 0],
+            },
+        ]));
+        let mut header = [0; 16];
+        header[..8].copy_from_slice(&0x10000_u64.to_le_bytes());
+        header[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        header[12..].copy_from_slice(&2_u32.to_le_bytes());
+        let image = HolderImage::new(header, entries, b"before");
+        test_images::set(CHARACTER + ccharacter::PORTRAIT_DATA, Some(image));
+        let row = capture(&f, 0, HANDLE);
+        test_images::set(0, None);
+        let presentation = row.unwrap().presentation;
+        assert_eq!(presentation.portraits_len, 2);
+        let [first, second] = [presentation.portraits[0], presentation.portraits[1]];
+        assert_eq!((first.role, first.size, first.is_set, first.kind), (7, 1, 1, 2));
+        assert_eq!((second.role, second.text_start, second.text_len), (8, 6, 0));
+        assert_eq!(
+            &presentation.portrait_text[..presentation.portrait_text_len],
+            b"before"
+        );
+        assert_eq!(presentation.role_traits_len, COUNT);
+    }
+}

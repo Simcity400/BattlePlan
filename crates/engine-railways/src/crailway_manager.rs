@@ -17,6 +17,8 @@ pub mod selected_inputs;
 pub const VTABLE_RVA: Rva = Rva(0x029e_f450);
 
 pub const PROVINCE_INFO_TABLE: usize = 0x08;
+#[cfg(test)]
+pub const PROVINCE_INFO_COUNT: usize = 0x14;
 pub const COOLDOWN_PROVINCES: usize = 0x20;
 pub const COOLDOWN_PROVINCE_COUNT: usize = 0x2c;
 pub const PROVINCE_INFO_STRIDE: usize = 8;
@@ -598,6 +600,28 @@ pub fn walk(
         &mut Fresh,
     )
     .rows
+}
+
+#[cfg(test)]
+pub fn walk_with_buildings(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    province_output: &mut Vec<info::Row>,
+    edge_output: &mut Vec<edge::Row>,
+    building_output: &mut Vec<fresh_inputs::RailwayBuildingRow>,
+) -> BuildingOutcomes {
+    building_output.fill(fresh_inputs::RailwayBuildingRow::default());
+    walk_inner(
+        memory,
+        base,
+        game_state,
+        Buffer::Growing(province_output),
+        Buffer::Growing(edge_output),
+        Some(Buffer::Growing(building_output)),
+        None,
+        &mut Fresh,
+    )
 }
 
 pub fn walk_with_selection(
@@ -1416,3 +1440,6 @@ fn read_edges(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

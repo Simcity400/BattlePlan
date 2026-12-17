@@ -331,6 +331,23 @@ pub fn count_with_history(memory: &impl Memory, base: usize, game_state: usize) 
     walk_with_history_buffer(memory, base, game_state, Buffer::Count, Buffer::Count)
 }
 
+#[cfg(test)]
+pub fn walk_with_history(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    projects: &mut Vec<Row>,
+    histories: &mut Vec<history::Row>,
+) -> (Outcome, Outcome) {
+    walk_with_history_buffer(
+        memory,
+        base,
+        game_state,
+        Buffer::Growing(projects),
+        Buffer::Growing(histories),
+    )
+}
+
 pub fn walk_with_history_buffer(
     memory: &impl Memory,
     base: usize,
@@ -723,4 +740,481 @@ fn history_array(bytes: &[u8; HISTORY_COUNT + 4]) -> Result<Array, &'static str>
         return Err("project history array unreadable or invalid");
     }
     Ok(Array { data, count })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use engine_native::cgame_state;
+    use engine_native_memory::memory::SliceMemory;
+    use crate::{
+        nproject_cproject_state_machine,
+        nproject_cprototype_project_state as prototype,
+        nproject_csimple_project_state as simple,
+        nproject_sproject_context,
+    };
+
+    const GAME: usize = 0x1000;
+    const COUNTRIES: usize = 0x2000;
+    const LINKS: usize = 0x2100;
+    const COUNTRY: usize = 0x3000;
+    const STATUS: usize = 0x4800;
+    const POOL: usize = 0x4900;
+    const PROJECT: usize = 0x5000;
+    const MACHINE: usize = 0x6000;
+    const HISTORY_ROW: usize = 0x7000;
+    const MANY_PROJECTS: usize = 0x10000;
+    const MANY_MACHINES: usize = 0x20000;
+    const MANY_HISTORIES: usize = 0x40000;
+    const MANY_COUNT: usize = BATCH * 2 + 1;
+
+    #[test]
+    fn pending_reward_identity_preserves_template_occurrence_instead_of_repeated_token() {
+        let mut bytes = vec![0; 0x8000];
+        let template = 0x1000;
+        let roster = 0x2000;
+        put64(
+            &mut bytes,
+            PROJECT + DEFINITION_DATA,
+            (template + TEMPLATE_DATA) as u64,
+        );
+        put64(&mut bytes, template, TEMPLATE_VTABLE_RVA.0 as u64);
+        array(
+            &mut bytes,
+            template + TEMPLATE_DATA + TEMPLATE_REWARDS,
+            roster,
+            3,
+        );
+        for (ordinal, pointer) in [0x3000, 0x4000, 0x5000].into_iter().enumerate() {
+            put64(&mut bytes, roster + ordinal * 16, pointer as u64);
+            put32(&mut bytes, pointer + REWARD_TOKEN, 77);
+        }
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(pending_reward_ordinal(&memory, 0, PROJECT, 0x4000), Ok(1));
+        assert!(pending_reward_ordinal(&memory, 0, PROJECT, 0x6000).is_err());
+        put64(&mut bytes, template, 0);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert!(pending_reward_ordinal(&memory, 0, PROJECT, 0x4000).is_err());
+    }
+
+    fn put32(bytes: &mut [u8], address: usize, value: u32) {
+        bytes[address..address + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put64(bytes: &mut [u8], address: usize, value: u64) {
+        bytes[address..address + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn array(bytes: &mut [u8], address: usize, data: usize, count: u32) {
+        put64(bytes, address, data as u64);
+        put32(bytes, address + 8, count);
+        put32(bytes, address + 12, count);
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x8000];
+        array(&mut bytes, GAME + cgame_state::COUNTRIES, COUNTRIES, 4);
+        array(&mut bytes, GAME + cgame_state::COUNTRY_LINKS, LINKS, 4);
+        for slot in [1, 3] {
+            put64(&mut bytes, COUNTRIES + slot * 8, COUNTRY as u64);
+            put32(&mut bytes, LINKS + slot * 4, 1);
+        }
+        put64(&mut bytes, COUNTRY, ccountry::VTABLE_RVA.0 as u64);
+        put32(&mut bytes, COUNTRY + ccountry::ID, 3);
+        put64(
+            &mut bytes,
+            COUNTRY + ccountry::PROGRAM_STATUS,
+            STATUS as u64,
+        );
+        put64(
+            &mut bytes,
+            STATUS,
+            nproject_cprogram_status::VTABLE_RVA.0 as u64,
+        );
+        put64(
+            &mut bytes,
+            STATUS + 8,
+            nproject_cprogram_status::SECONDARY_VTABLE_RVA.0 as u64,
+        );
+        put32(&mut bytes, STATUS + nproject_cprogram_status::OWNER, 3);
+        put64(
+            &mut bytes,
+            STATUS + nproject_cprogram_status::PROJECT_POOL,
+            POOL as u64,
+        );
+        put64(
+            &mut bytes,
+            POOL,
+            nproject_cproject_pool::VTABLE_RVA.0 as u64,
+        );
+        array(
+            &mut bytes,
+            POOL + nproject_cproject_pool::PROJECTS,
+            PROJECT,
+            1,
+        );
+        put64(&mut bytes, PROJECT, VTABLE_RVA.0 as u64);
+        put32(&mut bytes, PROJECT + TYPE, REFERENCE_TYPE);
+        put32(&mut bytes, PROJECT + ID, 17);
+        put32(&mut bytes, PROJECT + DEFINITION_HANDLE, 45);
+        put32(&mut bytes, PROJECT + OWNER, 1);
+        put64(&mut bytes, PROJECT + STATE_MACHINE, MACHINE as u64);
+        bytes[PROJECT + STARTED] = 1;
+        array(&mut bytes, PROJECT + HISTORY, HISTORY_ROW, 1);
+        put64(
+            &mut bytes,
+            MACHINE,
+            nproject_cproject_state_machine::VTABLE_RVA.0 as u64,
+        );
+        put64(
+            &mut bytes,
+            MACHINE + nproject_cproject_state_machine::CURRENT_STATE,
+            (MACHINE + nproject_cproject_state_machine::SIMPLE_STATE_2) as u64,
+        );
+        bytes[MACHINE + nproject_cproject_state_machine::NOT_COMPLETED] = 1;
+        for (index, offset) in [0x18, 0xe8, 0x168, 0x1e8].into_iter().enumerate() {
+            let vtable = if index == 0 {
+                prototype::VTABLE_RVA
+            } else {
+                simple::VTABLE_RVA
+            };
+            put64(&mut bytes, MACHINE + offset, vtable.0 as u64);
+            put32(
+                &mut bytes,
+                MACHINE + offset + simple::STATE_ENUM,
+                index as u32,
+            );
+        }
+        put64(&mut bytes, MACHINE + 0x168 + simple::PHASE_PROGRESS, 7);
+        put64(&mut bytes, HISTORY_ROW, history::VTABLE_RVA.0 as u64);
+        put64(
+            &mut bytes,
+            HISTORY_ROW + history::CONTEXT,
+            nproject_sproject_context::VTABLE_RVA.0 as u64,
+        );
+        bytes
+    }
+
+    fn many_projects() -> Vec<u8> {
+        let mut bytes = fixture();
+        let project = bytes[PROJECT..PROJECT + POOL_STRIDE].to_vec();
+        let machine = bytes[MACHINE..MACHINE + nproject_cproject_state_machine::SIZE].to_vec();
+        let reward = bytes[HISTORY_ROW..HISTORY_ROW + history::STRIDE].to_vec();
+        bytes.resize(0x50000, 0);
+        array(
+            &mut bytes,
+            POOL + nproject_cproject_pool::PROJECTS,
+            MANY_PROJECTS,
+            MANY_COUNT as u32,
+        );
+        for index in 0..MANY_COUNT {
+            let project_at = MANY_PROJECTS + index * POOL_STRIDE;
+            let machine_at = MANY_MACHINES + index * nproject_cproject_state_machine::SIZE;
+            let history_at = MANY_HISTORIES + index * history::STRIDE;
+            bytes[project_at..project_at + project.len()].copy_from_slice(&project);
+            bytes[machine_at..machine_at + machine.len()].copy_from_slice(&machine);
+            bytes[history_at..history_at + reward.len()].copy_from_slice(&reward);
+            put32(&mut bytes, project_at + ID, 17 + index as u32);
+            put64(&mut bytes, project_at + STATE_MACHINE, machine_at as u64);
+            array(&mut bytes, project_at + HISTORY, history_at, 1);
+            put64(
+                &mut bytes,
+                machine_at + nproject_cproject_state_machine::CURRENT_STATE,
+                (machine_at + nproject_cproject_state_machine::SIMPLE_STATE_2) as u64,
+            );
+            put64(
+                &mut bytes,
+                machine_at
+                    + nproject_cproject_state_machine::SIMPLE_STATE_2
+                    + simple::PHASE_PROGRESS,
+                (i64::MIN + index as i64) as u64,
+            );
+            put32(
+                &mut bytes,
+                history_at + history::DATE,
+                (i32::MIN + index as i32) as u32,
+            );
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_selected_walk_reads_only_the_selected_pools() {
+        struct Reads<'a> {
+            memory: SliceMemory<'a>,
+            status: std::cell::Cell<bool>,
+        }
+        impl Memory for Reads<'_> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                if (STATUS..STATUS + 0x100).contains(&address) {
+                    self.status.set(true);
+                }
+                self.memory.copy(address, destination)
+            }
+        }
+        let bytes = fixture();
+        let memory = Reads {
+            memory: SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            status: Default::default(),
+        };
+        let mut full = (vec![], vec![]);
+        let expected = walk_with_history(&memory.memory, 0, GAME, &mut full.0, &mut full.1);
+        let mut projects = vec![];
+        let mut histories = vec![];
+        let mut selected = |id: u32| id == 3;
+        assert_eq!(
+            walk_with_history_selected(
+                &memory,
+                0,
+                GAME,
+                Buffer::Growing(&mut projects),
+                Buffer::Growing(&mut histories),
+                &mut selected,
+            ),
+            expected
+        );
+        assert!(memory.status.get());
+        assert_eq!((projects, histories), full);
+        let memory = Reads {
+            status: Default::default(),
+            ..memory
+        };
+        let (mut projects, mut histories) = (vec![], vec![]);
+        assert_eq!(
+            walk_with_history_selected(
+                &memory,
+                0,
+                GAME,
+                Buffer::Growing(&mut projects),
+                Buffer::Growing(&mut histories),
+                &mut |_| false,
+            ),
+            (Outcome::Rows { len: 0 }, Outcome::Rows { len: 0 })
+        );
+        assert!(!memory.status.get());
+    }
+
+    #[test]
+    fn multiple_batches_preserve_signed_fields_and_history_joins() {
+        let bytes = many_projects();
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut projects = vec![Row::default(); MANY_COUNT];
+        let mut histories = vec![history::Row::default(); MANY_COUNT];
+        assert_eq!(
+            walk_with_history(&memory, 0, GAME, &mut projects, &mut histories),
+            (
+                Outcome::Rows { len: MANY_COUNT },
+                Outcome::Rows { len: MANY_COUNT },
+            )
+        );
+        for (index, (project, history)) in projects.iter().zip(&histories).enumerate() {
+            assert_eq!(project.owner, 1);
+            assert_eq!(project.local_id, 17 + index as u32);
+            assert_eq!(project.state.phase_progress, i64::MIN + index as i64);
+            assert_eq!(history.owner, project.owner);
+            assert_eq!(history.project, project.local_id);
+            assert_eq!(history.ordinal, 0);
+            assert_eq!(history.date, i32::MIN + index as i32);
+        }
+    }
+
+    #[test]
+    fn partial_gather_failures_are_not_retried_and_keep_independent_history() {
+        struct FaultMemory<'a> {
+            memory: SliceMemory<'a>,
+            fault: usize,
+            failures: Cell<usize>,
+        }
+        impl Memory for FaultMemory<'_> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                if address <= self.fault && self.fault < address + destination.len() {
+                    self.failures.set(self.failures.get() + 1);
+                    destination[0] = 0xff;
+                    return false;
+                }
+                self.memory.copy(address, destination)
+            }
+        }
+        let bytes = many_projects();
+        for (fault, reason, history_readable) in [
+            (
+                MANY_PROJECTS + 8 * POOL_STRIDE + STARTED,
+                "project lifecycle unreadable",
+                true,
+            ),
+            (
+                MANY_MACHINES + 8 * nproject_cproject_state_machine::SIZE,
+                "project state machine unreadable",
+                true,
+            ),
+            (
+                MANY_PROJECTS + 8 * POOL_STRIDE,
+                "project identity unreadable",
+                false,
+            ),
+        ] {
+            for growing in [false, true] {
+                let memory = FaultMemory {
+                    memory: SliceMemory {
+                        base: 0,
+                        bytes: &bytes,
+                    },
+                    fault,
+                    failures: Cell::new(0),
+                };
+                let mut projects = vec![Row::default(); if growing { 0 } else { MANY_COUNT }];
+                let mut histories =
+                    vec![history::Row::default(); if growing { 0 } else { MANY_COUNT }];
+                let result = walk_with_history_buffer(
+                    &memory,
+                    0,
+                    GAME,
+                    Buffer::Growing(&mut projects),
+                    Buffer::Growing(&mut histories),
+                );
+                assert_eq!(result.0, Outcome::Unavailable { reason });
+                assert_eq!(
+                    result.1,
+                    if history_readable {
+                        Outcome::Rows { len: MANY_COUNT }
+                    } else {
+                        Outcome::Unavailable { reason }
+                    }
+                );
+                assert_eq!(memory.failures.get(), 1);
+                if history_readable {
+                    for (index, history) in histories[..MANY_COUNT].iter().enumerate() {
+                        assert_eq!(history.project, 17 + index as u32);
+                        assert_eq!(history.date, i32::MIN + index as i32);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equivalent_owner_alias_is_authenticated_and_preserved_in_both_tables() {
+        let bytes = fixture();
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut projects = vec![Row::default(); 1];
+        let mut histories = vec![history::Row::default(); 1];
+        assert_eq!(
+            walk_with_history(&memory, 0, GAME, &mut projects, &mut histories),
+            (Outcome::Rows { len: 1 }, Outcome::Rows { len: 1 })
+        );
+        assert_eq!(
+            (
+                projects[0].owner,
+                projects[0].local_id,
+                projects[0].state.phase_progress
+            ),
+            (1, 17, 7)
+        );
+        assert_eq!(
+            (
+                histories[0].owner,
+                histories[0].project,
+                histories[0].ordinal
+            ),
+            (1, 17, 0)
+        );
+    }
+
+    #[test]
+    fn state_and_history_failures_are_independent_but_invalid_owner_is_not_invented() {
+        for (at, failed) in [(MACHINE, 0), (HISTORY_ROW, 1), (PROJECT + OWNER, 2)] {
+            let mut bytes = fixture();
+            put32(&mut bytes, at, 0);
+            let memory = SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            };
+            let result = walk_with_history(
+                &memory,
+                0,
+                GAME,
+                &mut vec![Row::default(); 1],
+                &mut vec![history::Row::default(); 1],
+            );
+            match failed {
+                0 => {
+                    assert!(matches!(result.0, Outcome::Unavailable { .. }));
+                    assert_eq!(result.1, Outcome::Rows { len: 1 });
+                }
+                1 => {
+                    assert_eq!(result.0, Outcome::Rows { len: 1 });
+                    assert!(matches!(result.1, Outcome::Unavailable { .. }));
+                }
+                _ => {
+                    assert!(matches!(result.0, Outcome::Unavailable { .. }));
+                    assert!(matches!(result.1, Outcome::Unavailable { .. }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_count_probe_counts_its_table_without_reading_its_state_or_history() {
+        let mut bytes = fixture();
+        put64(&mut bytes, PROJECT + STATE_MACHINE, u64::MAX);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            walk_with_history_buffer(
+                &memory,
+                0,
+                GAME,
+                Buffer::Count,
+                Buffer::Growing(&mut vec![history::Row::default(); 1]),
+            ),
+            (
+                Outcome::Truncated {
+                    len: 0,
+                    unread_rows: 1
+                },
+                Outcome::Rows { len: 1 }
+            )
+        );
+        let mut bytes = fixture();
+        put64(&mut bytes, PROJECT + HISTORY, 0x9000);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            walk_with_history_buffer(
+                &memory,
+                0,
+                GAME,
+                Buffer::Growing(&mut vec![Row::default(); 1]),
+                Buffer::Count,
+            ),
+            (
+                Outcome::Rows { len: 1 },
+                Outcome::Truncated {
+                    len: 0,
+                    unread_rows: 1
+                }
+            )
+        );
+    }
 }

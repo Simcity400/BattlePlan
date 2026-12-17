@@ -71,3 +71,73 @@ fn project(events: &[producer::Entry]) -> Result<Vec<NavalResultSourceRow>, &'st
     allocation::collect_vec(events.iter().copied().map(producer::Entry::into_row))
         .map_err(|_| "collector allocation failed")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_preserves_each_combat_and_transient_native_reference() {
+        let _observer = producer::tests::Observation::new();
+        let new_result = producer::Entry {
+            id: 1,
+            game_hour: 40,
+            result: 0xf003_0000_0046,
+            combat: 0xf001_0000_0046,
+            merged: false,
+            transient: false,
+            combat_created_hour: Some(38),
+        };
+        let events = [
+            new_result,
+            producer::Entry {
+                id: 2,
+                result: new_result.result + 1,
+                combat: u64::MAX,
+                transient: true,
+                combat_created_hour: Some(40),
+                ..new_result
+            },
+            producer::Entry {
+                id: 3,
+                result: new_result.result + 1,
+                combat: u64::MAX,
+                merged: true,
+                transient: true,
+                combat_created_hour: Some(40),
+                ..new_result
+            },
+        ];
+        let rows = project(&events).unwrap();
+        assert_eq!(rows, events.map(producer::Entry::into_row));
+        assert_eq!(rows.len(), 3);
+        assert_ne!(rows[0].result, rows[1].result);
+        assert_eq!(rows[1].result, rows[2].result);
+        assert_ne!(rows[0].combat, rows[1].combat);
+        assert!(!rows[0].merged);
+        assert!(!rows[1].merged && rows[2].merged);
+        assert!(rows[2].transient);
+        assert_eq!(rows[2].combat, u64::MAX);
+        assert_eq!(rows[2].combat_created_hour, Some(40));
+        assert!(project(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unavailable_interval_is_never_projected_as_zero_events() {
+        let _observer = producer::tests::Observation::new();
+        let mut captured = Captured::with_capacities(&0);
+        captured.rows.outcome = Outcome::Unavailable {
+            reason: "naval result sources lost publication",
+        };
+        assert!(matches!(
+            captured.tables(),
+            [TableView::Unavailable { reason }]
+                if reason == "naval result sources lost publication"
+        ));
+        captured.rows.outcome = Outcome::Rows { len: 0 };
+        assert!(matches!(
+            captured.tables(),
+            [TableView::Complete(TableRows::NavalResultSources(rows))] if rows.is_empty()
+        ));
+    }
+}

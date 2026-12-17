@@ -202,6 +202,10 @@ impl Preparation {
     pub fn has_variant(&self, handle: u64, pointer: usize) -> bool {
         self.reads.has_variant(handle, pointer)
     }
+    #[cfg(test)]
+    fn staged_reads(&self) -> usize {
+        self.reads.staged()
+    }
     pub fn allocated_bytes(&self) -> usize {
         self.memo.allocated_bytes()
             + self.reads.allocated_bytes()
@@ -234,6 +238,11 @@ impl Preparation {
         }
         if !self.provinces.is_empty() {
             self.provinces.clear();
+        }
+        #[cfg(test)]
+        if !self.route_provinces.is_empty() {
+            self.route_provinces.clear();
+            self.route_key = (0, 0, 0, 0);
         }
         self.roster = None;
         if std::mem::take(&mut self.memo_used) {
@@ -347,6 +356,7 @@ impl Preparation {
                     (receiver, handle)
                 }),
         };
+        #[cfg(not(test))]
         {
             if self.roster.is_none()
                 && let Some(roster) = state
@@ -676,6 +686,26 @@ impl Store {
             accumulator,
             certificate,
             reads,
+        )
+    }
+    #[cfg(test)]
+    fn root_with_certificate(
+        &mut self,
+        memory: &impl Memory,
+        kind: u8,
+        owner: u64,
+        receiver: usize,
+        accumulator: usize,
+        certificate: Option<(u64, u64)>,
+    ) -> Result<(), &'static str> {
+        self.root_with_observation(
+            memory,
+            kind,
+            owner,
+            receiver,
+            accumulator,
+            certificate,
+            None,
         )
     }
     #[expect(
@@ -1137,6 +1167,27 @@ impl Store {
         }
         result
     }
+    #[cfg(test)]
+    fn retire_memberships(&mut self) -> Result<(), &'static str> {
+        self.retired.clear();
+        let mut failed = false;
+        let epoch = operands::take_lifetimes(|pointer| {
+            if engine_allocation::reserve(&mut self.retired, 1).is_err() {
+                failed = true;
+            } else {
+                self.retired.push(pointer);
+            }
+        });
+        if failed {
+            self.lifetime_epoch = None;
+            return Err("variant lifetime ranges allocation failed");
+        }
+        self.retired.sort_unstable();
+        let retired = std::mem::take(&mut self.retired);
+        let result = self.retire_from(epoch, &retired);
+        self.retired = retired;
+        result
+    }
     fn retire_from(&mut self, epoch: Option<u64>, retired: &[usize]) -> Result<(), &'static str> {
         let recovery = self.lifetime_epoch != epoch;
         self.lifetime_epoch = epoch;
@@ -1241,6 +1292,16 @@ impl Store {
             return Ok(());
         }
         self.operand(3, owner, ordinal, vec![value])
+    }
+    #[cfg(test)]
+    fn variant(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        handle: u64,
+        pointer: usize,
+    ) -> Result<(), &'static str> {
+        self.variant_prepared(memory, base, handle, pointer, None)
     }
     fn variant_prepared(
         &mut self,
@@ -1426,6 +1487,15 @@ impl Store {
             },
         );
         Ok(())
+    }
+    #[cfg(test)]
+    fn membership(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        seed: &DivisionSeed,
+    ) -> Result<(), &'static str> {
+        self.membership_prepared(memory, base, seed, None, None, None)
     }
     fn membership_prepared(
         &mut self,
@@ -1735,5 +1805,1350 @@ impl Store {
             self.rows.remove_range(key(4, owner, 0)..key(4, owner, 1))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::army_stat_changes::{MEMBERSHIP_TEST, serial};
+    use replay_data::rows::RowCodec;
+    use std::cell::Cell;
+    static PROOF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    fn current(stamp: u64) -> bool {
+        stamp & 1 != 0 && PROOF.load(std::sync::atomic::Ordering::SeqCst) == stamp
+    }
+    pub(super) fn observe(enabled: bool) {
+        let next = PROOF
+            .fetch_add(2, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(2);
+        let stamp = if enabled { next | 1 } else { next & !1 };
+        PROOF.store(stamp, std::sync::atomic::Ordering::SeqCst);
+        operands::variant_availability(stamp, current);
+    }
+    #[test]
+    fn held_keys_replace_in_a_full_table_without_allocating() {
+        assert_eq!(table_bytes::<u64, u64>(0), 0);
+        assert_eq!(table_bytes::<u64, u64>(3), 4 * 16 + 4 + 16);
+        assert_eq!(table_bytes::<u64, u64>(14), 16 * 16 + 16 + 16);
+        let mut table = Table::<u64, u64>::default();
+        table.put(0, 0);
+        let full = table.capacity() as u64;
+        for key in 1..full {
+            table.put(key, 0);
+        }
+        assert_eq!(table.len() as u64, full);
+        assert_eq!(table.bytes, table_bytes::<u64, u64>(full as usize));
+        collector_test_support::with_allocations_denied(|| {
+            for key in 0..full {
+                table.put(key, key + 1);
+            }
+        });
+        assert_eq!(table.capacity() as u64, full);
+        assert!((0..full).all(|key| table[&key] == key + 1));
+        let bytes = table.bytes;
+        table.put(full, 0);
+        assert!(table.bytes > bytes);
+        assert_eq!(table.bytes, table_bytes::<u64, u64>(table.capacity()));
+        for key in 0..=full {
+            table.remove(&key);
+        }
+        table.clear();
+        assert_eq!(table.bytes, table_bytes::<u64, u64>(table.capacity()));
+    }
+    pub(super) struct Enabled;
+    impl Drop for Enabled {
+        fn drop(&mut self) {
+            operands::patched(false);
+            observe(false);
+        }
+    }
+    struct World {
+        bytes: Vec<u8>,
+        reads: Cell<usize>,
+        deny: Cell<bool>,
+    }
+    impl Memory for World {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            if self.deny.get() {
+                return false;
+            }
+            let Some(bytes) = self.bytes.get(address..address + output.len()) else {
+                return false;
+            };
+            output.copy_from_slice(bytes);
+            true
+        }
+    }
+    #[test]
+    fn unchanged_contexts_and_changed_new_removed_divisions_match_fresh_publication() {
+        use engine_native::{carmy, cequipment_variant::pool as pool, cgame_state};
+        use replay_data::rows::tables;
+        let _serial = serial(&MEMBERSHIP_TEST);
+        const DIVISIONS: usize = 64;
+        const STATE: usize = 0x100;
+        const COUNTRY: usize = 0x1000;
+        operands::demand(DIVISIONS, 0, 0);
+        operands::presize();
+        operands::boundary(true);
+        operands::patched(true);
+        observe(true);
+        let _enabled = Enabled;
+        let mut world = World {
+            bytes: vec![0; 0x4000 + DIVISIONS * 0x1000],
+            reads: Cell::new(0),
+            deny: Cell::new(false),
+        };
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        for (header, data) in [
+            (STATE + cgame_state::COUNTRIES, 0x800),
+            (STATE + cgame_state::COUNTRY_LINKS, 0x900),
+        ] {
+            put(&mut world.bytes, header, data);
+            put(&mut world.bytes, header + 8, 2 | (2 << 32));
+        }
+        put(&mut world.bytes, 0x808, COUNTRY as u64);
+        put(&mut world.bytes, 0x900, 1 << 32);
+        put(&mut world.bytes, COUNTRY, ccountry::VTABLE_RVA.0 as u64);
+        put(&mut world.bytes, COUNTRY + ccountry::ID, 1);
+        let mut seeds: Vec<_> = (0..DIVISIONS)
+            .map(|index| {
+                let pointer = 0x4000 + index * 0x1000;
+                put(
+                    &mut world.bytes,
+                    pointer + carmy::EQUIPMENT_POOL,
+                    pool::VTABLE_RVA.0 as u64,
+                );
+                DivisionSeed {
+                    pointer,
+                    division: index as u64 + 1,
+                    roster_owner: Some(1),
+                    logical_owner: Some(1),
+                    orders_group: Some(0),
+                    ordinary_route: Some([0; 16]),
+                    location: Some(0),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut store = Store::default();
+        let mut selected = Vec::new();
+        let first = store
+            .capture(&world, 0, STATE, &seeds, &mut selected)
+            .unwrap();
+        assert_eq!(first.len(), DIVISIONS + 1);
+        assert!(
+            selected
+                .iter()
+                .all(|(_, selection)| *selection == Some([1, 0, 0]))
+        );
+        let complete = |snapshot: &SourceSnapshot| {
+            snapshot
+                .publish(|rows| rows.complete::<tables::DivisionPanelSources>().unwrap())
+                .unwrap()
+        };
+        let assert_fresh = |snapshot: &SourceSnapshot, seeds: &[DivisionSeed]| {
+            let mut fresh = Store::default();
+            let mut selection = Vec::new();
+            let expected = fresh
+                .capture(&world, 0, STATE, seeds, &mut selection)
+                .unwrap();
+            assert_eq!(complete(snapshot), complete(&expected));
+            for parts in [1, 2, 7, 31] {
+                let mut contexts = vec![None; seeds.len()];
+                let mut staged = Store::default();
+                let mut memos: Vec<_> = (0..parts).map(|_| Preparation::default()).collect();
+                let mut staged_selection = Vec::new();
+                let mut first = None;
+                let mut bytes = 0;
+                for pass in 0..3 {
+                    staged.capture_boundary();
+                    let countries = ccountry::Reader::new(&world, 0, STATE).unwrap();
+                    for part in (0..parts).rev() {
+                        let range = seeds.len() * part / parts..seeds.len() * (part + 1) / parts;
+                        assert!(memos[part].begin(range.len()));
+                        for index in range {
+                            contexts[index] = Some(memos[part].capture(
+                                &world,
+                                0,
+                                STATE,
+                                Some(&countries),
+                                &staged,
+                                &seeds[index],
+                            ));
+                        }
+                    }
+                    let owned = staged.can_settle_owned()
+                        && memos.iter().all(Preparation::can_settle_owned);
+                    if pass == 0 {
+                        assert!(!owned, "cold source baseline keeps ordered admission");
+                    }
+                    if pass > 0 && seeds.iter().all(|seed| seed.roster_owner.is_none()) {
+                        assert!(owned, "warm owned source settlement must be exercised");
+                        assert_eq!(
+                            memos.iter().any(Preparation::has_local_province_refusal),
+                            seeds.iter().any(|seed| seed.ordinary_route.is_none()),
+                        );
+                    }
+                    let mut capture = || {
+                        let selection = |index| contexts[index];
+                        let reads = |index| {
+                            memos
+                                .iter()
+                                .enumerate()
+                                .find(|(part, _)| {
+                                    (seeds.len() * part / parts..seeds.len() * (part + 1) / parts)
+                                        .contains(&index)
+                                })
+                                .map(|(_, memo)| memo)
+                        };
+                        let variants = |handle, pointer| {
+                            memos
+                                .iter()
+                                .find(|reads| reads.has_variant(handle, pointer))
+                        };
+                        if owned {
+                            staged.settle_owned(
+                                0,
+                                STATE,
+                                seeds,
+                                &mut staged_selection,
+                                selection,
+                                reads,
+                                variants,
+                            )
+                        } else {
+                            staged.capture_staged(
+                                &world,
+                                0,
+                                STATE,
+                                seeds,
+                                &mut staged_selection,
+                                selection,
+                                reads,
+                                variants,
+                            )
+                        }
+                        .unwrap()
+                    };
+                    let actual = if pass == 0 {
+                        capture()
+                    } else {
+                        collector_test_support::with_allocations_denied(capture)
+                    };
+                    assert_eq!(complete(&actual), complete(&expected));
+                    assert_eq!(staged_selection, selection);
+                    let current_bytes = memos
+                        .iter()
+                        .map(Preparation::allocated_bytes)
+                        .sum::<usize>();
+                    if let Some(first) = &first {
+                        assert!(Arc::ptr_eq(first, &actual));
+                        assert_eq!(current_bytes, bytes, "range scratch grew on a quiet hour");
+                    } else {
+                        first = Some(actual);
+                        bytes = current_bytes;
+                    }
+                }
+            }
+            selection
+        };
+        assert_eq!(selected, assert_fresh(&first, &seeds));
+        let quiet = collector_test_support::with_allocations_denied(|| {
+            store
+                .capture(&world, 0, STATE, &seeds, &mut selected)
+                .unwrap()
+        });
+        assert!(Arc::ptr_eq(&first, &quiet));
+
+        let mut serial_refusal = Store::default();
+        let mut staged_refusal = Store::default();
+        let mut serial_selected = Vec::new();
+        let mut staged_selected = Vec::new();
+        serial_refusal
+            .capture(&world, 0, STATE, &seeds[..1], &mut serial_selected)
+            .unwrap();
+        staged_refusal
+            .capture(&world, 0, STATE, &seeds[..1], &mut staged_selected)
+            .unwrap();
+        let mut changed = [seeds[0].clone()];
+        changed[0].roster_owner = None;
+        changed[0].ordinary_route = None;
+        staged_refusal.capture_boundary();
+        let countries = ccountry::Reader::new(&world, 0, STATE).unwrap();
+        let mut preparation = Preparation::default();
+        assert!(preparation.begin(1));
+        let selection = preparation.capture(
+            &world,
+            0,
+            STATE,
+            Some(&countries),
+            &staged_refusal,
+            &changed[0],
+        );
+        assert!(preparation.has_local_province_refusal());
+        assert!(!preparation.can_settle_owned());
+        let serial_result = collector_test_support::with_allocations_denied(|| {
+            serial_refusal.capture(&world, 0, STATE, &changed, &mut serial_selected)
+        });
+        let staged_result = collector_test_support::with_allocations_denied(|| {
+            staged_refusal.capture_staged(
+                &world,
+                0,
+                STATE,
+                &changed,
+                &mut staged_selected,
+                |_| Some(selection),
+                |_| Some(&preparation),
+                |_, _| None,
+            )
+        });
+        assert_eq!(
+            serial_result.err(),
+            Some("division operand refusal allocation failed")
+        );
+        assert_eq!(
+            staged_result.err(),
+            Some("division operand refusal allocation failed")
+        );
+        assert_eq!(staged_selected, serial_selected);
+        assert_eq!(staged_refusal.turn, serial_refusal.turn);
+
+        let mut ownerless = seeds.clone();
+        for seed in &mut ownerless {
+            seed.roster_owner = None;
+        }
+        let mut ownerless_store = Store::default();
+        let ownerless_rows = ownerless_store
+            .capture(&world, 0, STATE, &ownerless, &mut selected)
+            .unwrap();
+        assert_eq!(selected, assert_fresh(&ownerless_rows, &ownerless));
+
+        for index in [0, DIVISIONS / 2, DIVISIONS - 1] {
+            ownerless[index].ordinary_route = None;
+        }
+        let ownerless_refused = ownerless_store
+            .capture(&world, 0, STATE, &ownerless, &mut selected)
+            .unwrap();
+        assert_eq!(selected, assert_fresh(&ownerless_refused, &ownerless));
+
+        seeds[0].ordinary_route = None;
+        let refused = store
+            .capture(&world, 0, STATE, &seeds, &mut selected)
+            .unwrap();
+        assert_eq!(selected, assert_fresh(&refused, &seeds));
+        assert_eq!(refused.rows.changed.len(), 1);
+        assert_eq!(refused.rows.changed[0].kind, 6);
+        assert_eq!(
+            refused.rows.changed[0].reason,
+            b"attrition ordinary route unavailable"
+        );
+        let quiet = collector_test_support::with_allocations_denied(|| {
+            store
+                .capture(&world, 0, STATE, &seeds, &mut selected)
+                .unwrap()
+        });
+        assert!(Arc::ptr_eq(&refused, &quiet));
+        seeds[0].ordinary_route = Some([0; 16]);
+        let recovered = store
+            .capture(&world, 0, STATE, &seeds, &mut selected)
+            .unwrap();
+        assert_eq!(complete(&recovered), complete(&first));
+        assert_eq!(recovered.rows.ranges.len(), 1);
+        assert!(recovered.rows.changed.is_empty());
+
+        let mut new = seeds.remove(1);
+        new.division = DIVISIONS as u64 + 1;
+        new.ordinary_route = None;
+        seeds.push(new);
+        let replaced = store
+            .capture(&world, 0, STATE, &seeds, &mut selected)
+            .unwrap();
+        assert_eq!(selected, assert_fresh(&replaced, &seeds));
+        assert!(!store.pools.contains_key(&2));
+        assert!(store.rows.get(key(5, 2, 0)).is_none());
+        assert_eq!(
+            store.pools[&new.division].context_refusal,
+            Some("attrition ordinary route unavailable")
+        );
+        seeds.last_mut().unwrap().roster_owner = None;
+        let changed_reason = store
+            .capture(&world, 0, STATE, &seeds, &mut selected)
+            .unwrap();
+        assert_eq!(selected, assert_fresh(&changed_reason, &seeds));
+        assert_eq!(changed_reason.rows.changed.len(), 1);
+        assert_eq!(
+            changed_reason.rows.changed[0].reason,
+            b"division source owner unavailable"
+        );
+        seeds.pop();
+        let removed = store
+            .capture(&world, 0, STATE, &seeds, &mut selected)
+            .unwrap();
+        assert_eq!(selected, assert_fresh(&removed, &seeds));
+        assert!(store.rows.get(key(5, new.division, 0)).is_none());
+        assert!(store.rows.get(key(6, new.division, 0)).is_none());
+        assert_eq!(complete(&first), complete(&recovered));
+
+        const GROUP: usize = 0x2000;
+        const LEADER: usize = 0x2800;
+        const PROVINCE: usize = 0x3000;
+        const CONTEXT: usize = 0x3800;
+        put(
+            &mut world.bytes,
+            GROUP,
+            engine_native::corders_group::VTABLE_RVA.0 as u64,
+        );
+        put(
+            &mut world.bytes,
+            GROUP + engine_native::corders_group::HANDLE,
+            engine_native::corders_group::REFERENCE_TYPE as u64,
+        );
+        put(
+            &mut world.bytes,
+            GROUP + engine_native::corders_group::LEADER,
+            LEADER as u64,
+        );
+        put(&mut world.bytes, LEADER, carmy_leader::VTABLE_RVA.0 as u64);
+        put(
+            &mut world.bytes,
+            LEADER + engine_native::cunit_leader::TYPE,
+            (9 << 32) | engine_native::cunit_leader::REFERENCE_TYPE as u64,
+        );
+        put(
+            &mut world.bytes,
+            PROVINCE,
+            engine_native::cprovince::VTABLE_RVA.0 as u64,
+        );
+        put(
+            &mut world.bytes,
+            PROVINCE + engine_native::cprovince::STATE,
+            CONTEXT as u64,
+        );
+        put(
+            &mut world.bytes,
+            CONTEXT,
+            engine_native::cstate::VTABLE_RVA.0 as u64,
+        );
+        put(&mut world.bytes, CONTEXT + engine_native::cstate::ID, 7);
+        for seed in &mut seeds {
+            seed.orders_group = Some(GROUP);
+            seed.class = Some(1);
+            seed.location = Some(PROVINCE);
+        }
+        struct Fault<'a> {
+            world: &'a World,
+            address: usize,
+            len: usize,
+        }
+        impl Memory for Fault<'_> {
+            fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+                !(address == self.address && out.len() == self.len) && self.world.copy(address, out)
+            }
+        }
+        for (address, len) in [
+            (usize::MAX, 0),
+            (COUNTRY, 8),
+            (GROUP, 8),
+            (LEADER + engine_native::cunit_leader::TYPE, 8),
+            (PROVINCE, 8),
+            (PROVINCE + engine_native::cprovince::STATE, 8),
+            (CONTEXT + engine_native::cstate::ID, 4),
+        ] {
+            let source = Fault {
+                world: &world,
+                address,
+                len,
+            };
+            let mut serial = Store::default();
+            let mut expected_selection = Vec::new();
+            let expected = serial
+                .capture(&source, 0, STATE, &seeds, &mut expected_selection)
+                .unwrap();
+            for parts in [1, 7] {
+                let mut staged = Store::default();
+                let mut selected = Vec::new();
+                let mut observations = vec![None; seeds.len()];
+                let countries = ccountry::Reader::new(&source, 0, STATE).unwrap();
+                for part in (0..parts).rev() {
+                    let range = seeds.len() * part / parts..seeds.len() * (part + 1) / parts;
+                    let mut memo = Preparation::default();
+                    assert!(memo.begin(range.len()));
+                    for index in range {
+                        observations[index] = Some(memo.capture(
+                            &source,
+                            0,
+                            STATE,
+                            Some(&countries),
+                            &staged,
+                            &seeds[index],
+                        ));
+                    }
+                }
+                let actual = staged
+                    .capture_prepared(&source, 0, STATE, &seeds, &mut selected, |index| {
+                        observations[index]
+                    })
+                    .unwrap();
+                assert_eq!(complete(&actual), complete(&expected));
+                assert_eq!(selected, expected_selection);
+                for (division, held) in &serial.pools {
+                    let actual = &staged.pools[division];
+                    assert_eq!(actual.certificate, held.certificate);
+                    assert_eq!(actual.context, held.context);
+                    assert_eq!(actual.context_refusal, held.context_refusal);
+                }
+                for (identity, held) in &serial.roots {
+                    let actual = &staged.roots[identity];
+                    assert_eq!(actual.certificate, held.certificate);
+                    assert_eq!(actual.receiver, held.receiver);
+                    assert_eq!(actual.accumulator, held.accumulator);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_store_of_an_earlier_world_is_staged_as_empty_and_admitted_without_pool_reads() {
+        use engine_native::{carmy, cequipment_variant::pool as pool, cgame_state};
+        use replay_data::rows::tables;
+        let _serial = serial(&MEMBERSHIP_TEST);
+        const DIVISIONS: usize = 64;
+        const STATE: usize = 0x100;
+        const COUNTRY: usize = 0x1000;
+        operands::demand(DIVISIONS, 0, 0);
+        operands::presize();
+        operands::boundary(true);
+        operands::patched(true);
+        observe(true);
+        let _enabled = Enabled;
+        let mut world = World {
+            bytes: vec![0; 0x4000 + DIVISIONS * 0x1000],
+            reads: Cell::new(0),
+            deny: Cell::new(false),
+        };
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        for (header, data) in [
+            (STATE + cgame_state::COUNTRIES, 0x800),
+            (STATE + cgame_state::COUNTRY_LINKS, 0x900),
+        ] {
+            put(&mut world.bytes, header, data);
+            put(&mut world.bytes, header + 8, 2 | (2 << 32));
+        }
+        put(&mut world.bytes, 0x808, COUNTRY as u64);
+        put(&mut world.bytes, 0x900, 1 << 32);
+        put(&mut world.bytes, COUNTRY, ccountry::VTABLE_RVA.0 as u64);
+        put(&mut world.bytes, COUNTRY + ccountry::ID, 1);
+        let seeds: Vec<_> = (0..DIVISIONS)
+            .map(|index| {
+                let pointer = 0x4000 + index * 0x1000;
+                put(
+                    &mut world.bytes,
+                    pointer + carmy::EQUIPMENT_POOL,
+                    pool::VTABLE_RVA.0 as u64,
+                );
+                DivisionSeed {
+                    pointer,
+                    division: index as u64 + 1,
+                    roster_owner: Some(1),
+                    logical_owner: Some(1),
+                    orders_group: Some(0),
+                    ordinary_route: Some([0; 16]),
+                    location: Some(0),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        struct Pools<'a> {
+            world: &'a World,
+            seeds: &'a [DivisionSeed],
+            reads: Cell<usize>,
+        }
+        impl Memory for Pools<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if self.seeds.iter().any(|seed| {
+                    (seed.pointer + carmy::EQUIPMENT_POOL..seed.pointer + 0x1000).contains(&address)
+                }) {
+                    self.reads.set(self.reads.get() + 1);
+                }
+                self.world.copy(address, output)
+            }
+        }
+        let complete = |snapshot: &SourceSnapshot| {
+            snapshot
+                .publish(|rows| rows.complete::<tables::DivisionPanelSources>().unwrap())
+                .unwrap()
+        };
+        for parts in [1, 2, 7] {
+            let range = |part: usize| seeds.len() * part / parts..seeds.len() * (part + 1) / parts;
+            let mut staged = Store::default();
+            let mut selected = Vec::new();
+            staged
+                .capture(&world, 0, STATE, &seeds, &mut selected)
+                .unwrap();
+            operands::boundary(true);
+            let mut serial = Store::default();
+            let mut expected_selection = Vec::new();
+            let expected = serial
+                .capture(&world, 0, STATE, &seeds, &mut expected_selection)
+                .unwrap();
+            staged.capture_boundary();
+            assert!(!staged.can_settle_owned());
+            let countries = ccountry::Reader::new(&world, 0, STATE).unwrap();
+            let mut memos: Vec<_> = (0..parts).map(|_| Preparation::default()).collect();
+            let mut selections = vec![None; seeds.len()];
+            for part in (0..parts).rev() {
+                assert!(memos[part].begin(range(part).len()));
+                for index in range(part) {
+                    selections[index] = Some(memos[part].capture(
+                        &world,
+                        0,
+                        STATE,
+                        Some(&countries),
+                        &staged,
+                        &seeds[index],
+                    ));
+                }
+                assert!(
+                    memos[part].staged_reads() >= range(part).len(),
+                    "parts={parts}: range {part} read its memberships"
+                );
+            }
+            let memory = Pools {
+                world: &world,
+                seeds: &seeds,
+                reads: Cell::new(0),
+            };
+            let actual = staged
+                .capture_staged(
+                    &memory,
+                    0,
+                    STATE,
+                    &seeds,
+                    &mut selected,
+                    |index| selections[index],
+                    |index| {
+                        memos
+                            .iter()
+                            .enumerate()
+                            .find(|(part, _)| range(*part).contains(&index))
+                            .map(|(_, memo)| memo)
+                    },
+                    |handle, pointer| memos.iter().find(|memo| memo.has_variant(handle, pointer)),
+                )
+                .unwrap();
+            assert_eq!(memory.reads.get(), 0, "parts={parts}: the ordered admission read a pool");
+            assert_eq!(complete(&actual), complete(&expected), "parts={parts}");
+            assert_eq!(selected, expected_selection, "parts={parts}");
+            for (division, held) in &serial.pools {
+                assert_eq!(staged.pools[division].certificate, held.certificate);
+                assert_eq!(staged.pools[division].count, held.count);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_dirty_refusals_keep_rows_and_membership_allocations() {
+        use engine_native::{carmy, cequipment_variant::pool as cequipment_variant_pool};
+        let _serial = serial(&MEMBERSHIP_TEST);
+        operands::demand(1, 0, 0);
+        operands::presize();
+        operands::boundary(true);
+        operands::patched(true);
+        let _enabled = Enabled;
+        let seed = DivisionSeed {
+            pointer: 0x100,
+            division: 7,
+            ..Default::default()
+        };
+        let pool = seed.pointer + carmy::EQUIPMENT_POOL;
+        let mut world = World {
+            bytes: vec![0; 0x1000],
+            reads: Cell::new(0),
+            deny: Cell::new(true),
+        };
+        world.bytes[pool..pool + 8]
+            .copy_from_slice(&(cequipment_variant_pool::VTABLE_RVA.0 as u64).to_le_bytes());
+        let mut store = Store::default();
+        store.membership(&world, 0, &seed).unwrap();
+        store
+            .root_with_certificate(&world, 0, 1, 0x800, 0x900, Some((1, 1)))
+            .unwrap();
+        let first = store.rows.finish().unwrap();
+        let variants = Arc::clone(&store.pools[&seed.division].variants);
+        drop(operands::notify(pool));
+        store.turn += 1;
+        world.reads.set(0);
+        collector_test_support::with_allocations_denied(|| {
+            store.membership(&world, 0, &seed).unwrap();
+            store
+                .root_with_certificate(&world, 0, 1, 0x800, 0x900, Some((1, 2)))
+                .unwrap();
+            assert!(Arc::ptr_eq(&first, &store.rows.finish().unwrap()));
+        });
+        assert!(
+            world.reads.get() > 0,
+            "dirty failures must still attempt their native reads"
+        );
+        assert!(Arc::ptr_eq(
+            &variants,
+            &store.pools[&seed.division].variants
+        ));
+    }
+
+    #[test]
+    fn a_pool_clear_replaces_refused_membership_with_successful_empty_membership() {
+        use engine_native::{carmy, cequipment_variant::pool as cequipment_variant_pool};
+        let _serial = serial(&MEMBERSHIP_TEST);
+        operands::demand(1, 0, 0);
+        operands::presize();
+        operands::boundary(true);
+        operands::patched(true);
+        let _enabled = Enabled;
+        let seed = DivisionSeed {
+            pointer: 0x100,
+            division: 7,
+            ..Default::default()
+        };
+        let pool = seed.pointer + carmy::EQUIPMENT_POOL;
+        let mut bytes = vec![0u8; 0x1000];
+        bytes[pool..pool + 8]
+            .copy_from_slice(&(cequipment_variant_pool::VTABLE_RVA.0 as u64).to_le_bytes());
+        let world = World {
+            bytes,
+            reads: Cell::new(0),
+            deny: Cell::new(true),
+        };
+        let mut store = Store::default();
+        let summary = key(5, seed.division, 0);
+        store.membership(&world, 0, &seed).unwrap();
+        let refused = store.rows.finish().unwrap();
+        assert!(store.rows.get(summary).unwrap().node.is_none());
+        assert!(!store.rows.get(summary).unwrap().reason.is_empty());
+        assert!(store.pools[&seed.division].variants.is_empty());
+
+        drop(operands::notify(pool));
+        store.turn += 1;
+        world.deny.set(false);
+        world.reads.set(0);
+        store.membership(&world, 0, &seed).unwrap();
+        assert!(world.reads.get() > 0);
+        let summary_row = store.rows.get(summary).unwrap();
+        assert!(summary_row.node.is_some());
+        assert!(summary_row.reason.is_empty());
+        assert!(store.pools[&seed.division].variants.is_empty());
+        let recovered = store.rows.finish().unwrap();
+        assert!(!Arc::ptr_eq(&refused, &recovered));
+        assert_eq!(recovered.changed.len(), 1);
+        assert_eq!(recovered.changed[0].key(), summary);
+        assert!(recovered.changed[0].node.is_some());
+        assert_eq!(
+            recovered.ranges.as_slice(),
+            std::slice::from_ref(&(summary..summary + 1))
+        );
+
+        let membership = Arc::clone(&store.pools[&seed.division].variants);
+        drop(operands::notify(pool));
+        store.turn += 1;
+        store.membership(&world, 0, &seed).unwrap();
+        assert!(Arc::ptr_eq(
+            &membership,
+            &store.pools[&seed.division].variants
+        ));
+        assert!(Arc::ptr_eq(&recovered, &store.rows.finish().unwrap()));
+        store.turn += 1;
+        world.deny.set(true);
+        world.reads.set(0);
+        store.membership(&world, 0, &seed).unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(Arc::ptr_eq(&recovered, &store.rows.finish().unwrap()));
+    }
+
+    #[test]
+    fn pruning_a_retired_identity_preserves_a_new_identity_at_the_same_address() {
+        let mut store = Store::default();
+        let pointer = 0x100;
+        for (handle, refs) in [(7, 0), (8, 1)] {
+            store.variants.put(
+                handle,
+                Variant {
+                    lifetime: None,
+                    refs,
+                    pointer,
+                    certificate: Some((1, 1)),
+                    count: 0,
+                    availability: None,
+                    values: Vec::new(),
+                },
+            );
+        }
+        store.variant_handles.put(pointer, 8);
+        store.prune().unwrap();
+        assert!(!store.variants.contains_key(&7));
+        assert_eq!(store.variants[&8].refs, 1);
+        assert_eq!(store.variant_handles.get(&pointer), Some(&8));
+    }
+
+    #[test]
+    fn first_multi_entry_failures_withdraw_all_ordinals_and_publication_checks_the_rows() {
+        use engine_native::cequipment_variant as variant;
+        use engine_native_land::division_panel_operands;
+        let _serial = serial(&MEMBERSHIP_TEST);
+        operands::demand(0, 1, 0);
+        operands::presize();
+        operands::boundary(true);
+        let _enabled = Enabled;
+        for reset in [true, false] {
+            observe(true);
+            let pointer = 0x100;
+            let handle = (19u64 << 32) | variant::REFERENCE_TYPE as u64;
+            let values = 0x800;
+            let count = if reset { 2u64 } else { 3 };
+            let mut world = World {
+                bytes: vec![0u8; 0x1000],
+                reads: Cell::new(0),
+                deny: Cell::new(false),
+            };
+            let put = |bytes: &mut [u8], at: usize, value: u64| {
+                bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+            };
+            put(&mut world.bytes, pointer, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+            put(&mut world.bytes, pointer + 8, handle);
+            let terrain = pointer + division_panel_operands::VARIANT_TERRAIN_ATTRITION;
+            put(&mut world.bytes, terrain, values as u64);
+            put(
+                &mut world.bytes,
+                terrain + engine_native_memory::cpdx_array::CAPACITY,
+                (count << 32) | count,
+            );
+            for ordinal in 0..count {
+                put(&mut world.bytes, values + ordinal as usize * 8, ordinal + 5);
+            }
+            struct StopAt<'a>(&'a World, usize, bool);
+            impl Memory for StopAt<'_> {
+                fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                    let hit = (address..address.saturating_add(output.len())).contains(&self.1);
+                    if hit && !self.2 {
+                        return false;
+                    }
+                    let copied = self.0.copy(address, output);
+                    if hit {
+                        PROOF.fetch_add(2, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    copied
+                }
+            }
+            let mut store = Store::default();
+            store.operand(0, 7, 0, Vec::new()).unwrap();
+            store
+                .variant(
+                    &StopAt(&world, values + (count as usize - 1) * 8, reset),
+                    0,
+                    handle,
+                    pointer,
+                )
+                .unwrap();
+            let refusal = store.rows.get(key(3, handle, 0)).unwrap();
+            assert!(refusal.node.is_none());
+            if reset {
+                assert_eq!(refusal.reason, VARIANT_WITHDRAWN.as_bytes());
+            }
+            for ordinal in 1..count as u32 {
+                assert!(
+                    store.rows.get(key(3, handle, ordinal)).is_none(),
+                    "partial ordinal {ordinal} survived"
+                );
+            }
+            let acquired = SourceSnapshot {
+                rows: store.rows.finish().unwrap(),
+                availability: None,
+                withdrawn: OnceLock::new(),
+            };
+            let published = acquired
+                .publish(|rows| {
+                    rows.complete::<replay_data::rows::tables::DivisionPanelSources>()
+                        .unwrap()
+                })
+                .unwrap();
+            let replay_data::rows::TableRows::DivisionPanelSources(rows) = published else {
+                panic!()
+            };
+            assert_eq!(rows.iter().filter(|row| row.kind == 3).count(), 1);
+            assert!(
+                rows.iter()
+                    .find(|row| row.kind == 3)
+                    .unwrap()
+                    .node
+                    .is_none()
+            );
+
+            store
+                .operand(
+                    3,
+                    handle,
+                    1,
+                    vec![modifier_breakdown::SourceValue { key: 0, raw: 29 }],
+                )
+                .unwrap();
+            let partial = SourceSnapshot {
+                rows: store.rows.finish().unwrap(),
+                availability: None,
+                withdrawn: OnceLock::new(),
+            };
+            assert!(!partial.current());
+            let published = partial
+                .publish(|rows| {
+                    rows.complete::<replay_data::rows::tables::DivisionPanelSources>()
+                        .unwrap()
+                })
+                .unwrap();
+            let replay_data::rows::TableRows::DivisionPanelSources(rows) = published else {
+                panic!()
+            };
+            assert_eq!(rows.iter().filter(|row| row.kind == 3).count(), 1);
+            let refusal = rows.iter().find(|row| row.kind == 3).unwrap();
+            assert_eq!(refusal.ordinal, 0);
+            assert!(refusal.node.is_none());
+            assert_eq!(refusal.reason, VARIANT_WITHDRAWN.as_bytes());
+            assert!(
+                rows.iter()
+                    .find(|row| row.kind == 0)
+                    .unwrap()
+                    .node
+                    .is_some()
+            );
+            let withdrawn = partial.withdrawn().unwrap().revision;
+            assert_eq!(partial.publish(|rows| rows.revision).unwrap(), withdrawn);
+        }
+    }
+
+    #[test]
+    fn source_invalidation_replaces_carried_terrain_and_quiet_values_need_no_reads() {
+        use engine_native::cequipment_variant as variant;
+        use engine_native_land::division_panel_operands;
+        let _serial = serial(&MEMBERSHIP_TEST);
+        operands::demand(0, 1, 0);
+        operands::presize();
+        operands::boundary(true);
+        observe(true);
+        let _enabled = Enabled;
+        let pointer = 0x100;
+        let handle = (19u64 << 32) | variant::REFERENCE_TYPE as u64;
+        let values = 0x800;
+        let mut world = World {
+            bytes: vec![0u8; 0x1000],
+            reads: Cell::new(0),
+            deny: Cell::new(false),
+        };
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+        };
+        put(&mut world.bytes, pointer, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut world.bytes, pointer + 8, handle);
+        let terrain = pointer + division_panel_operands::VARIANT_TERRAIN_ATTRITION;
+        put(&mut world.bytes, terrain, values as u64);
+        put(
+            &mut world.bytes,
+            terrain + engine_native_memory::cpdx_array::CAPACITY,
+            (1u64 << 32) | 1,
+        );
+        put(&mut world.bytes, values, 5);
+        let mut store = Store::default();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert_eq!(
+            store
+                .rows
+                .get(key(3, handle, 0))
+                .unwrap()
+                .node
+                .as_ref()
+                .unwrap()
+                .values[0]
+                .raw,
+            5
+        );
+        let first = store.rows.finish().unwrap();
+        world.deny.set(true);
+        world.reads.set(0);
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(Arc::ptr_eq(&first, &store.rows.finish().unwrap()));
+
+        operands::variant_invalidation_before();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(store.rows.get(key(3, handle, 0)).unwrap().node.is_none());
+        put(&mut world.bytes, values, 8);
+        operands::variant_invalidation_after(false);
+        world.deny.set(false);
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert_eq!(
+            store
+                .rows
+                .get(key(3, handle, 0))
+                .unwrap()
+                .node
+                .as_ref()
+                .unwrap()
+                .values[0]
+                .raw,
+            8
+        );
+        let changed = store.rows.finish().unwrap();
+        assert_eq!(
+            changed.ranges.as_slice(),
+            std::slice::from_ref(&(key(3, handle, 0)..key(3, handle, 1)))
+        );
+        world.deny.set(true);
+        world.reads.set(0);
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(Arc::ptr_eq(&changed, &store.rows.finish().unwrap()));
+
+        store.operand(0, 7, 0, Vec::new()).unwrap();
+        let acquired = SourceSnapshot {
+            rows: store.rows.finish().unwrap(),
+            availability: operands::variant_capability(),
+            withdrawn: OnceLock::new(),
+        };
+        let stamp = acquired.availability.unwrap();
+        let projected = acquired
+            .publish(|rows| {
+                let result = rows
+                    .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                    .unwrap();
+                PROOF.store(stamp + 2, std::sync::atomic::Ordering::SeqCst);
+                result
+            })
+            .unwrap();
+        let replay_data::rows::TableRows::DivisionPanelSources(rows) = projected else {
+            panic!()
+        };
+        assert!(
+            rows.iter()
+                .find(|row| row.kind == 0)
+                .unwrap()
+                .node
+                .is_some()
+        );
+        let refused = rows.iter().find(|row| row.kind == 3).unwrap();
+        assert!(refused.node.is_none());
+        assert_eq!(refused.reason, VARIANT_WITHDRAWN.as_bytes());
+        operands::variant_availability(stamp, current);
+        assert!(
+            operands::variant_capability().is_none(),
+            "late delivery cannot revive the proof"
+        );
+        let withdrawn = acquired.withdrawn().unwrap().revision;
+        assert_eq!(acquired.publish(|rows| rows.revision).unwrap(), withdrawn);
+        world.reads.set(0);
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(store.rows.get(key(3, handle, 0)).unwrap().node.is_none());
+        let refused = store.rows.finish().unwrap();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert!(Arc::ptr_eq(&refused, &store.rows.finish().unwrap()));
+        observe(true);
+        world.deny.set(false);
+        store.variant(&world, 0, handle, pointer).unwrap();
+        assert!(store.rows.get(key(3, handle, 0)).unwrap().node.is_some());
+        assert_eq!(
+            acquired.publish(|rows| rows.revision).unwrap(),
+            withdrawn,
+            "a later baseline cannot revive a prior snapshot"
+        );
+        struct ResetDuringRead<'a>(&'a World, usize);
+        impl Memory for ResetDuringRead<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let copied = self.0.copy(address, output);
+                if address == self.1 {
+                    PROOF.fetch_add(2, std::sync::atomic::Ordering::SeqCst);
+                }
+                copied
+            }
+        }
+        operands::variant_invalidation_before();
+        operands::variant_invalidation_after(false);
+        store
+            .variant(&ResetDuringRead(&world, values), 0, handle, pointer)
+            .unwrap();
+        let refused = store.rows.get(key(3, handle, 0)).unwrap();
+        assert!(
+            refused.node.is_none(),
+            "reset during acquisition must withdraw partial values"
+        );
+        assert_eq!(refused.reason, VARIANT_WITHDRAWN.as_bytes());
+    }
+
+    #[test]
+    fn an_equal_terrain_reread_allocates_nothing_and_each_change_publishes_only_its_rows() {
+        use engine_native::cequipment_variant as variant;
+        use engine_native_land::division_panel_operands;
+        let _serial = serial(&MEMBERSHIP_TEST);
+        operands::demand(0, 1, 0);
+        operands::presize();
+        operands::boundary(true);
+        observe(true);
+        let _enabled = Enabled;
+        let pointer = 0x100;
+        let handle = (19u64 << 32) | variant::REFERENCE_TYPE as u64;
+        let values = 0x800;
+        let mut world = World {
+            bytes: vec![0u8; 0x1000],
+            reads: Cell::new(0),
+            deny: Cell::new(false),
+        };
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+        };
+        let terrain = pointer + division_panel_operands::VARIANT_TERRAIN_ATTRITION;
+        let resize = |bytes: &mut [u8], count: u64| {
+            put(
+                bytes,
+                terrain + engine_native_memory::cpdx_array::CAPACITY,
+                (count << 32) | count,
+            )
+        };
+        put(&mut world.bytes, pointer, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut world.bytes, pointer + 8, handle);
+        put(&mut world.bytes, terrain, values as u64);
+        resize(&mut world.bytes, 3);
+        for ordinal in 0..3 {
+            put(&mut world.bytes, values + ordinal * 8, ordinal as u64 + 5);
+        }
+        let fresh = |world: &World| {
+            let mut fresh = Store::default();
+            fresh.variant(world, 0, handle, pointer).unwrap();
+            fresh
+                .rows
+                .finish()
+                .unwrap()
+                .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                .unwrap()
+        };
+        let moved = || {
+            operands::variant_before(pointer);
+            operands::variant_after(pointer, false);
+        };
+        let mut store = Store::default();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        let first = store.rows.finish().unwrap();
+        assert_eq!(
+            first
+                .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                .unwrap(),
+            fresh(&world)
+        );
+
+        moved();
+        world.reads.set(0);
+        collector_test_support::with_allocations_denied(|| {
+            store.variant(&world, 0, handle, pointer).unwrap();
+            assert!(Arc::ptr_eq(&first, &store.rows.finish().unwrap()));
+        });
+        assert!(world.reads.get() > 0, "a moved certificate must reread");
+
+        put(&mut world.bytes, values + 8, (-3i64) as u64);
+        moved();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        let changed = store.rows.finish().unwrap();
+        assert_eq!(
+            changed.ranges.as_slice(),
+            std::slice::from_ref(&(key(3, handle, 1)..key(3, handle, 2)))
+        );
+        assert_eq!(changed.changed.len(), 1);
+        assert_eq!(
+            changed
+                .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                .unwrap(),
+            fresh(&world)
+        );
+
+        resize(&mut world.bytes, 4);
+        put(&mut world.bytes, values + 24, 11);
+        moved();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        let grown = store.rows.finish().unwrap();
+        assert_eq!(
+            grown.ranges.as_slice(),
+            std::slice::from_ref(&(key(3, handle, 3)..key(3, handle, 4)))
+        );
+        resize(&mut world.bytes, 3);
+        moved();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        let shrunk = store.rows.finish().unwrap();
+        assert_eq!(
+            shrunk.ranges.as_slice(),
+            std::slice::from_ref(&(key(3, handle, 3)..key(3, handle, 4)))
+        );
+        assert!(shrunk.changed.is_empty());
+        assert_eq!(
+            shrunk
+                .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                .unwrap(),
+            fresh(&world)
+        );
+
+        world.deny.set(true);
+        moved();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        let refused = store.rows.get(key(3, handle, 0)).unwrap();
+        assert!(refused.node.is_none());
+        assert!(store.rows.get(key(3, handle, 1)).is_none());
+        let refused = store.rows.finish().unwrap();
+        world.deny.set(false);
+        moved();
+        store.variant(&world, 0, handle, pointer).unwrap();
+        let recovered = store.rows.finish().unwrap();
+        assert_eq!(recovered.parent, refused.revision);
+        assert_eq!(recovered.changed.len(), 3);
+        assert_eq!(
+            recovered
+                .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                .unwrap(),
+            shrunk
+                .complete::<replay_data::rows::tables::DivisionPanelSources>()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn retirement_reauthenticates_only_affected_pools_before_following_variants() {
+        use engine_native::cequipment_variant::{self as variant, pool as pool};
+        let _serial = serial(&MEMBERSHIP_TEST);
+        operands::demand(2, 1, 0);
+        operands::presize();
+        operands::boundary(true);
+        operands::patched(true);
+        observe(true);
+        let _enabled = Enabled;
+        let seeds = [
+            DivisionSeed {
+                pointer: 0x100,
+                division: 7,
+                ..Default::default()
+            },
+            DivisionSeed {
+                pointer: 0x600,
+                division: 8,
+                ..Default::default()
+            },
+        ];
+        let pointer = 0x1400;
+        let handle = (19u64 << 32) | variant::REFERENCE_TYPE as u64;
+        let entries = 0xb00;
+        let mut world = World {
+            bytes: vec![0u8; 0x2000],
+            reads: Cell::new(0),
+            deny: Cell::new(false),
+        };
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+        };
+        for seed in &seeds {
+            put(
+                &mut world.bytes,
+                seed.pointer + engine_native::carmy::EQUIPMENT_POOL,
+                pool::VTABLE_RVA.0 as u64,
+            );
+        }
+        let first_pool = seeds[0].pointer + engine_native::carmy::EQUIPMENT_POOL;
+        put(&mut world.bytes, first_pool + pool::ITEMS, entries as u64);
+        world.bytes[first_pool + pool::COUNT..first_pool + pool::COUNT + 4]
+            .copy_from_slice(&1u32.to_le_bytes());
+        world.bytes[first_pool + pool::CAPACITY..first_pool + pool::CAPACITY + 4]
+            .copy_from_slice(&1u32.to_le_bytes());
+        put(&mut world.bytes, entries, pointer as u64);
+        put(&mut world.bytes, entries + 8, 1);
+        put(&mut world.bytes, pointer, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut world.bytes, pointer + 8, handle);
+        let mut store = Store::default();
+        store.retire_memberships().unwrap();
+        for seed in &seeds {
+            store.membership(&world, 0, seed).unwrap();
+        }
+        assert_eq!(store.variants[&handle].refs, 1);
+        let unrelated = store.pools[&8].certificate;
+        let membership = Arc::clone(&store.pools[&8].variants);
+
+        operands::variant_before(pointer);
+        operands::variant_retiring(pointer);
+        put(&mut world.bytes, entries + 8, 0);
+        operands::variant_after(pointer, false);
+        struct NoRetired<'a>(&'a World, usize);
+        impl Memory for NoRetired<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                assert!(
+                    address + output.len() <= self.1 || address >= self.1 + 0x500,
+                    "retired storage was dereferenced"
+                );
+                self.0.copy(address, output)
+            }
+        }
+        store.turn += 1;
+        store.retire_memberships().unwrap();
+        assert_eq!(store.pools[&7].certificate, None);
+        assert_eq!(store.pools[&8].certificate, unrelated);
+        store
+            .membership(&NoRetired(&world, pointer), 0, &seeds[0])
+            .unwrap();
+        world.deny.set(true);
+        world.reads.set(0);
+        store.membership(&world, 0, &seeds[1]).unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(Arc::ptr_eq(&membership, &store.pools[&8].variants));
+        store.prune().unwrap();
+        assert!(!store.variant_handles.contains_key(&pointer));
+        assert!(!store.variants.contains_key(&handle));
+        assert!(store.pools[&7].variants.is_empty());
+        store.retire_memberships().unwrap();
+        store.membership(&world, 0, &seeds[0]).unwrap();
+        assert_eq!(world.reads.get(), 0);
+    }
+
+    #[test]
+    fn a_quiet_shared_root_carries_without_reads_and_one_changed_leaf_publishes_one_range() {
+        let mut bytes = vec![0u8; 0x1000];
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+        };
+        put(&mut bytes, 0x100, 0x800);
+        put(&mut bytes, 0x108, 1u64 | (1u64 << 32));
+        put(&mut bytes, 0x100 + 0x48 + 24, 15);
+        put(&mut bytes, 0x800, 57);
+        put(&mut bytes, 0x808, 37);
+        let mut world = World {
+            bytes,
+            reads: Cell::new(0),
+            deny: Cell::new(false),
+        };
+        let mut store = Store::default();
+        store
+            .root_with_certificate(&world, 0, 7, 0x900, 0x100, Some((1, 1)))
+            .unwrap();
+        let first = store.rows.finish().unwrap();
+        store.turn += 1;
+        world.reads.set(0);
+        world.deny.set(true);
+        store
+            .root_with_certificate(&world, 0, 7, 0x900, 0x100, Some((1, 1)))
+            .unwrap();
+        assert_eq!(world.reads.get(), 0);
+        assert!(Arc::ptr_eq(&first, &store.rows.finish().unwrap()));
+        store.turn += 1;
+        world.deny.set(false);
+        put(&mut world.bytes, 0x808, (-7i64) as u64);
+        store
+            .root_with_certificate(&world, 0, 7, 0x900, 0x100, Some((1, 2)))
+            .unwrap();
+        let changed = store.rows.finish().unwrap();
+        assert_eq!(changed.changed.len(), 1);
+        assert_eq!(changed.ranges.len(), 1);
+        assert_eq!(changed.changed[0].node.as_ref().unwrap().values[0].raw, -7);
     }
 }

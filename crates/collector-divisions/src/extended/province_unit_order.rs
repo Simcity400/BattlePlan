@@ -140,6 +140,10 @@ impl ProvinceUnitStore {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn holds(&self) -> bool {
+        self.held.epoch.is_some()
+    }
 
     fn begin(&mut self) -> Hour {
         self.listed.clear();
@@ -191,6 +195,11 @@ pub struct Captured {
     known: Vec<(usize, KnownUnit)>,
 }
 impl Captured {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn install_land_fixture(&mut self, land: Vec<(u32, u64)>, outcome: Outcome) {
+        self.land = land;
+        self.rows.outcome = outcome;
+    }
 
     pub fn vacant() -> Self {
         Self::with_capacities(&Capacities { rows: 0, arena: 0 })
@@ -255,6 +264,10 @@ impl Captured {
         CaptureReport::default()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) -> [u64; N] {
+        self.capture_with_census(memory, base, state, None, None)
+    }
 
     fn capture_with_census(
         &mut self,
@@ -566,6 +579,23 @@ impl Captured {
         }
     }
 
+    #[cfg(test)]
+    pub fn tables(&self) -> [TableView; N] {
+        [table::<tables::ProvinceUnitOrder, _>(
+            self.outcomes()[0],
+            &self.rows.rows,
+            |r| ProvinceUnitOrderRow {
+                province: r.province,
+                mixed: owned_vec(copy_vec(
+                    &self.arena.first[r.mixed[0]..r.mixed[0] + r.mixed[1]],
+                )),
+                naval: owned_vec(copy_vec(
+                    &self.arena.first[r.naval[0]..r.naval[0] + r.naval[1]],
+                )),
+            },
+        )]
+    }
+
     fn build_row(&self, r: &UnitOrderRow) -> ProvinceUnitOrderRow {
         ProvinceUnitOrderRow {
             province: r.province,
@@ -675,3 +705,414 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod owned_tests {
+    use super::*;
+
+    #[cfg(test)]
+    fn allocations(c: &Captured) -> [(usize, usize, usize); 2] {
+        fn vector<T>(v: &Vec<T>) -> (usize, usize, usize) {
+            (v.as_ptr() as usize, v.len(), v.capacity())
+        }
+        [vector(&c.rows.rows), vector(&c.arena.first)]
+    }
+
+    #[test]
+    fn owned_failure_gates_publication_and_preserves_primary_growth_demand() {
+        let initial = Capacities { rows: 2, arena: 2 };
+        for (outcome, expected_rows) in [
+            (Outcome::Rows { len: 2 }, 4),
+            (
+                Outcome::Truncated {
+                    len: 1,
+                    unread_rows: 5,
+                },
+                8,
+            ),
+        ] {
+            let mut capacities = initial;
+            let mut expected_capacity = initial;
+            let mut frame = Captured::with_capacities(&initial);
+            let mut owned = std::mem::replace(&mut frame, Captured::vacant());
+            let mut expected = Captured::with_capacities(&initial);
+            assert_eq!(frame.allocated_bytes(), 0);
+            for capture in [&mut owned, &mut expected] {
+                capture.rows.outcome = outcome;
+                capture.rows.rows[0].mixed = [usize::MAX, 1];
+                capture.arena.len = 1;
+                capture.arena.required = 9;
+            }
+            let before = allocations(&owned);
+            let report = owned.fail_owned_capture("owned acquisition failed");
+            assert_eq!(report.ticks, [0]);
+            assert_eq!(allocations(&owned), before);
+            assert_eq!(owned.rows.outcome, outcome);
+            assert_eq!((owned.arena.len, owned.arena.required), (1, 9));
+            assert_eq!(
+                owned.outcomes(),
+                [Outcome::Unavailable {
+                    reason: "owned acquisition failed"
+                }]
+            );
+            assert!(matches!(owned.tables()[0], TableView::Unavailable { .. }));
+            frame = owned;
+            frame.grow(&mut capacities);
+            expected.grow(&mut expected_capacity);
+            assert!(capacities == expected_capacity);
+            assert_eq!((capacities.rows, capacities.arena), (expected_rows, 16));
+            assert_eq!(
+                allocations(&frame).map(|(_, len, cap)| (len, cap)),
+                allocations(&expected).map(|(_, len, cap)| (len, cap))
+            );
+            let retained = allocations(&frame);
+            frame.reset();
+            frame.grow(&mut capacities);
+            assert!(frame.terminal_failure.is_none());
+            assert_eq!((frame.arena.len, frame.arena.required), (0, 0));
+            assert_eq!(allocations(&frame), retained);
+        }
+    }
+
+    #[test]
+    fn only_complete_census_divisions_with_their_own_identity_are_known() {
+        use engine_native::carmy::DivisionSeed;
+        const BASE: usize = 0x1_4000_0000;
+        let handle = |id: u64| (id << 32) | 4713;
+        let division = |pointer: usize, id: u64| DivisionSeed {
+            pointer,
+            division: handle(id),
+            primary_vtable: Some((BASE + carmy::VTABLE_RVA.0) as u64),
+            secondary_vtable: Some((BASE + carmy::SECONDARY_VTABLE_RVA.0) as u64),
+            handle: Some(handle(id)),
+            class: Some(0),
+            location: Some(0x9000),
+            ..Default::default()
+        };
+        let seeds = vec![
+            division(0x3000, 1),
+            division(0x1000, 2),
+            division(0x2000, 3),
+            DivisionSeed {
+                class: Some(1),
+                ..division(0x4000, 4)
+            },
+            DivisionSeed {
+                secondary_vtable: None,
+                ..division(0x5000, 5)
+            },
+            DivisionSeed {
+                location: None,
+                ..division(0x6000, 6)
+            },
+            DivisionSeed {
+                handle: Some(4713),
+                division: 4713,
+                ..division(0x7000, 7)
+            },
+            division(0x8000, 8),
+            DivisionSeed {
+                location: Some(0x9100),
+                ..division(0x8000, 8)
+            },
+            division(0x1000, 2),
+        ];
+        let known = |id: u64| KnownUnit {
+            handle: handle(id),
+            location: 0x9000,
+        };
+        let mut captured = Captured::with_capacities(&Capacities { rows: 0, arena: 0 });
+        let complete = UnitInputs::fixture(seeds.clone(), Outcome::Rows { len: seeds.len() });
+        captured.admit_census(BASE, Some(&complete));
+        assert_eq!(
+            captured.known,
+            [(0x1000, known(2)), (0x2000, known(3)), (0x3000, known(1))]
+        );
+        for incomplete in [
+            Outcome::Unavailable {
+                reason: "division census not captured",
+            },
+            Outcome::Truncated {
+                len: seeds.len(),
+                unread_rows: 1,
+            },
+        ] {
+            captured.admit_census(BASE, Some(&UnitInputs::fixture(seeds.clone(), incomplete)));
+            assert!(captured.known.is_empty());
+        }
+        captured.admit_census(BASE, Some(&complete));
+        captured.admit_census(BASE, None);
+        assert!(captured.known.is_empty());
+    }
+
+    struct World {
+        bytes: Vec<u8>,
+        reads: std::cell::RefCell<Vec<usize>>,
+        fault: Option<usize>,
+    }
+    const STATE: usize = 0x1000;
+    const SLOTS: usize = 0x1800;
+    fn province(id: u32) -> usize {
+        0x2000 + 0x200 * (id as usize - 1)
+    }
+    fn lane(id: u32) -> usize {
+        0x3000 + 0x100 * (id as usize - 1)
+    }
+    fn unit(index: u64) -> usize {
+        0x6000 + 0x100 * index as usize
+    }
+    fn handle(index: u64) -> u64 {
+        ((index + 1) << 32) | 4713
+    }
+    impl World {
+        fn new() -> Self {
+            let mut world = Self {
+                bytes: vec![0; 0x7000],
+                reads: Default::default(),
+                fault: None,
+            };
+            world.header(STATE + engine_native::cgame_state::PROVINCES, SLOTS, 4);
+            for id in 1..=3 {
+                world.word(SLOTS + 8 * id as usize, province(id) as u64);
+                world.word(province(id), cprovince::VTABLE_RVA.0 as u64);
+                world.bytes[province(id) + cprovince::ID..][..4].copy_from_slice(&id.to_le_bytes());
+            }
+            world.occupy(1, &[0, 1]);
+            world.occupy(2, &[2]);
+            world
+        }
+        fn word(&mut self, at: usize, value: u64) {
+            self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        fn header(&mut self, at: usize, data: usize, count: u32) {
+            self.word(at, data as u64);
+            self.bytes[at + 8..at + 12].copy_from_slice(&count.to_le_bytes());
+            self.bytes[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
+        }
+        fn occupy(&mut self, id: u32, units: &[u64]) {
+            self.header(
+                province(id) + cprovince::OCCUPANTS,
+                lane(id),
+                units.len() as u32,
+            );
+            for (at, &index) in units.iter().enumerate() {
+                self.word(lane(id) + 8 * at, unit(index) as u64);
+            }
+        }
+        fn census(&self) -> UnitInputs {
+            let listed = |id: u32, index: u64| {
+                let header = province(id) + cprovince::OCCUPANTS;
+                let count = u32::from_le_bytes(self.bytes[header + 12..][..4].try_into().unwrap());
+                (0..count as usize).any(|at| {
+                    self.bytes[lane(id) + 8 * at..][..8] == (unit(index) as u64).to_le_bytes()
+                })
+            };
+            let seeds: Vec<_> = (0..3)
+                .map(|index| engine_native::carmy::DivisionSeed {
+                    pointer: unit(index),
+                    division: handle(index),
+                    primary_vtable: Some(carmy::VTABLE_RVA.0 as u64),
+                    secondary_vtable: Some(carmy::SECONDARY_VTABLE_RVA.0 as u64),
+                    handle: Some(handle(index)),
+                    class: Some(0),
+                    location: Some((1..=3).find(|&id| listed(id, index)).map_or(0, province)),
+                    ..Default::default()
+                })
+                .collect();
+            UnitInputs::fixture(seeds, Outcome::Rows { len: 3 })
+        }
+        #[cfg(test)]
+        fn read(&self, id: u32) -> bool {
+            self.reads.borrow().contains(&province(id))
+        }
+    }
+    impl Memory for World {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            self.reads.borrow_mut().push(address);
+            let Some(bytes) = self
+                .bytes
+                .get(address..address + output.len())
+                .filter(|_| self.fault != Some(address))
+            else {
+                return false;
+            };
+            output.copy_from_slice(bytes);
+            true
+        }
+    }
+
+    fn shared_store() -> (&'static province_unit_changes::Domain, ProvinceUnitStore) {
+        let domain = Box::leak(Box::new(province_unit_changes::Domain::enabled(64)));
+        (domain, ProvinceUnitStore::new(domain))
+    }
+
+    fn hour(
+        captured: &mut Captured,
+        world: &World,
+        store: &mut ProvinceUnitStore,
+    ) -> Vec<(u32, Vec<u64>)> {
+        world.reads.borrow_mut().clear();
+        let census = world.census();
+        captured.capture_with_census(world, 0, STATE, Some(&census), Some(store));
+        assert_eq!(captured.outcomes(), [Outcome::Rows { len: 3 }]);
+        let land = captured.land().unwrap().to_vec();
+        captured.rows.rows[..3]
+            .iter()
+            .map(|row| {
+                let mixed = captured.arena.first[row.mixed[0]..][..row.mixed[1]].to_vec();
+                let visits: Vec<_> = land
+                    .iter()
+                    .filter(|visit| visit.0 == row.province)
+                    .map(|visit| visit.1)
+                    .collect();
+                assert_eq!(visits, mixed);
+                (row.province, mixed)
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn reads(world: &World) -> Vec<bool> {
+        (1..=3).map(|id| world.read(id)).collect()
+    }
+
+    pub fn held_store() -> Box<ProvinceUnitStore> {
+        let (_, mut store) = shared_store();
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        hour(&mut captured, &World::new(), &mut store);
+        assert!(store.holds());
+        Box::new(store)
+    }
+
+    #[test]
+    fn unmarked_provinces_carry_and_marked_ones_read_their_new_order() {
+        let mut world = World::new();
+        let (domain, mut store) = shared_store();
+        let mut frames = [(); 2].map(|_| Captured::with_capacities(&Capacities::default()));
+        let mut at = 0;
+        let mut next = |world: &World, store: &mut ProvinceUnitStore| {
+            at ^= 1;
+            frames[at].reset();
+            hour(&mut frames[at], world, store)
+        };
+        let first = next(&world, &mut store);
+        assert_eq!(
+            first,
+            [
+                (1, vec![handle(0), handle(1)]),
+                (2, vec![handle(2)]),
+                (3, vec![])
+            ]
+        );
+        assert_eq!(reads(&world), [true; 3]);
+        assert_eq!(next(&world, &mut store), first);
+        assert_eq!(reads(&world), [false; 3]);
+        world.occupy(1, &[1, 0]);
+        drop(domain.notify(1, Some(1)));
+        drop(domain.notify(0, Some(1)));
+        let moved = next(&world, &mut store);
+        assert_eq!(moved[0], (1, vec![handle(1), handle(0)]));
+        assert_eq!(moved[1..], first[1..]);
+        assert_eq!(reads(&world), [true, false, false]);
+        assert_eq!(next(&world, &mut store), moved);
+        assert_eq!(reads(&world), [false; 3]);
+        domain.boundary(true);
+        assert_eq!(next(&world, &mut store), moved);
+        assert_eq!(reads(&world), [true; 3]);
+    }
+
+    #[test]
+    fn a_replaced_province_object_is_read() {
+        let mut world = World::new();
+        world.occupy(2, &[]);
+        world.occupy(3, &[2]);
+        let (_, mut store) = shared_store();
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        assert_eq!(
+            hour(&mut captured, &world, &mut store)[2],
+            (3, vec![handle(2)])
+        );
+        hour(&mut captured, &world, &mut store);
+        assert_eq!(reads(&world), [false; 3]);
+        let replacement = 0x4000;
+        world.word(replacement, cprovince::VTABLE_RVA.0 as u64);
+        world.bytes[replacement + cprovince::ID..][..4].copy_from_slice(&3_u32.to_le_bytes());
+        world.word(SLOTS + 8 * 3, replacement as u64);
+        assert_eq!(hour(&mut captured, &world, &mut store)[2], (3, vec![]));
+        assert!(world.reads.borrow().contains(&replacement));
+    }
+
+    #[test]
+    fn a_walk_that_does_not_complete_holds_nothing() {
+        for job_failed in [false, true] {
+            let mut world = World::new();
+            let (domain, mut store) = shared_store();
+            let mut frames = [(); 2].map(|_| Captured::with_capacities(&Capacities::default()));
+            hour(&mut frames[0], &world, &mut store);
+            frames[1].reset();
+            hour(&mut frames[1], &world, &mut store);
+            assert_eq!(reads(&world), [false; 3]);
+            world.occupy(1, &[1, 0]);
+            drop(domain.notify(0, Some(1)));
+            frames[0].reset();
+            if job_failed {
+                hour(&mut frames[0], &world, &mut store);
+                frames[0].fail_owned_capture("province unit order acquisition panicked");
+                store.forget();
+            } else {
+                world.fault = Some(lane(1));
+                let census = world.census();
+                frames[0].capture_with_census(&world, 0, STATE, Some(&census), Some(&mut store));
+                assert!(matches!(
+                    frames[0].outcomes()[0],
+                    Outcome::Unavailable { .. }
+                ));
+                world.fault = None;
+            }
+            assert!(!store.holds());
+            frames[1].reset();
+            let after = hour(&mut frames[1], &world, &mut store);
+            assert_eq!(reads(&world), [true; 3], "{job_failed}");
+            assert_eq!(after[0], (1, vec![handle(1), handle(0)]));
+        }
+    }
+
+    #[test]
+    fn owned_and_direct_capture_keep_one_first_fault_read_after_previous_failure() {
+        use std::cell::RefCell;
+        #[derive(Default)]
+        struct Unreadable(RefCell<Vec<(usize, usize)>>);
+        impl Memory for Unreadable {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.0.borrow_mut().push((address, output.len()));
+                false
+            }
+        }
+        let capacities = Capacities { rows: 2, arena: 3 };
+        let context = CaptureContext {
+            base: 0x140000000,
+            game_state: 0x1000,
+        };
+        let mut direct = Captured::with_capacities(&capacities);
+        let mut owned = Captured::with_capacities(&capacities);
+        let before = allocations(&owned);
+        let direct_memory = Unreadable::default();
+        let owned_memory = Unreadable::default();
+        direct.capture(&direct_memory, context.base, context.game_state);
+        for owned_entry in [false, true] {
+            owned.fail_owned_capture("previous request failed");
+            owned_memory.0.borrow_mut().clear();
+            if owned_entry {
+                owned.capture_owned(&owned_memory, context, None, None);
+            } else {
+                owned.capture(&owned_memory, context.base, context.game_state);
+            }
+            assert!(owned.terminal_failure.is_none());
+            assert_eq!(*owned_memory.0.borrow(), *direct_memory.0.borrow());
+            assert_eq!(owned_memory.0.borrow().len(), 1);
+            assert_eq!(owned.outcomes(), direct.outcomes());
+            assert_eq!(owned.tables(), direct.tables());
+            assert_eq!((owned.arena.len, owned.arena.required), (0, 0));
+            assert_eq!(allocations(&owned), before);
+        }
+    }
+}

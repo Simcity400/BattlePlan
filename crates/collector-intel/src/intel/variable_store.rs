@@ -123,6 +123,44 @@ impl HeldScope {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_normalized_with_id(
+        scope: Scope,
+        seed: Option<u32>,
+        raw_entries: &[Row],
+        all_names: &[u8],
+        names_id: u64,
+    ) -> Option<SharedBox<Self>> {
+        let mut total_bytes = 0usize;
+        for entry in raw_entries {
+            total_bytes = total_bytes.checked_add(entry.len())?;
+        }
+        allocation::advisory(|| {
+            let mut entries = allocation::vec(raw_entries.len()).ok()?;
+            let mut names = allocation::vec(total_bytes).ok()?;
+            for entry in raw_entries {
+                let rel_start = u32::try_from(names.len()).ok()?;
+                names.extend_from_slice(
+                    &all_names[entry.start()..entry.start() + entry.len()],
+                );
+                entries.push(Row {
+                    name_start: rel_start,
+                    ..*entry
+                });
+            }
+            let names = allocation::shared(names).ok()?;
+            allocation::shared(Self {
+                scope,
+                seed,
+                entries,
+                names,
+                bytes_len: total_bytes,
+                names_id,
+            })
+            .ok()
+        })
+    }
+
     fn allocated_bytes(&self) -> usize {
         let owned_names = if SharedBox::strong_count(&self.names) == 1 {
             size_of::<Vec<u8>>() + self.names.capacity()
@@ -818,6 +856,52 @@ impl VariableSnapshot {
         bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn materialize(
+        &self,
+        rows: &mut Vec<ScopeRow>,
+        entries: &mut Vec<Row>,
+        names: &mut Vec<u8>,
+    ) -> Option<ScopeWalk> {
+        grow(rows, self.len)?;
+        grow(entries, self.entries_len)?;
+        grow(names, self.bytes_len)?;
+        let mut row_at = 0;
+        let mut entry_at = 0;
+        let mut byte_at = 0;
+        for ordinal in 0..self.len {
+            let (scope, seed, scope_entries, scope_names) = self.get(ordinal)?;
+            let count = scope_entries.len();
+            rows[row_at] = ScopeRow {
+                scope,
+                entries_start: entry_at,
+                entries_len: count,
+                seed,
+            };
+            for (target, entry) in entries[entry_at..entry_at + count]
+                .iter_mut()
+                .zip(scope_entries)
+            {
+                let start = u32::try_from(byte_at).ok()?;
+                let slice = scope_names.get(entry.start()..entry.start() + entry.len())?;
+                names[byte_at..byte_at + entry.len()].copy_from_slice(slice);
+                byte_at += entry.len();
+                *target = Row {
+                    name_start: start,
+                    ..*entry
+                };
+            }
+            row_at += 1;
+            entry_at += count;
+        }
+        Some(ScopeWalk {
+            outcome: Outcome::Rows { len: row_at },
+            entries_len: entry_at,
+            required_entries: entry_at,
+            bytes_len: byte_at,
+            required_bytes: byte_at,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1084,6 +1168,8 @@ struct Held {
     generation: Option<u64>,
     quiet: Option<QuietKey>,
     witness: Witness,
+    #[cfg(any(test, feature = "test-support"))]
+    full_copies: usize,
 }
 
 impl Held {
@@ -1124,6 +1210,10 @@ impl Held {
             return false;
         };
         self.snapshot = next;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.full_copies += 1;
+        }
         true
     }
 
@@ -1280,7 +1370,15 @@ impl VariableStore {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn full_copies(&self) -> usize {
+        self.held.full_copies
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
 
     fn begin(&mut self, changes: &dyn Changes) {
         if std::mem::take(&mut self.forgotten) {
@@ -1513,6 +1611,14 @@ fn same_entries(left: &[Row], left_names: &[u8], right: &[Row], right_names: &[u
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn grow<T: Default>(values: &mut Vec<T>, len: usize) -> Option<()> {
+    Buffer::Growing(values)
+        .ensure(len)
+        .ok()
+        .filter(|&room| room)
+        .map(|_| ())
+}
 
 pub struct VariableReuse<'a> {
     store: &'a mut VariableStore,
@@ -1615,6 +1721,23 @@ impl<'a> VariableReuse<'a> {
         result
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quiet_hour(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        rows: &mut Vec<ScopeRow>,
+        entries: &mut Vec<Row>,
+        names: &mut Vec<u8>,
+    ) -> Option<ScopeWalk> {
+        let (_, snapshot) = self.quiet_hour_snapshot(memory, base, state)?;
+        let walk = snapshot.materialize(rows, entries, names);
+        if walk.is_none() {
+            self.store.restart();
+        }
+        walk
+    }
 
     fn publish_snapshot(
         &mut self,

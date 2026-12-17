@@ -663,6 +663,49 @@ impl Store {
         self.charge_storage();
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn decision_marker<M: Memory>(
+        &mut self,
+        world: &World<'_, M>,
+        memory: &M,
+        base: usize,
+        generation: u64,
+        country: usize,
+        change: DecisionChange,
+    ) -> Result<(), &'static str> {
+        if change.operation == Operation::Rebuild && change.container != 3 {
+            return Ok(());
+        }
+        self.observation(generation)?;
+
+        let identity = world.country_object(country)?;
+        let rebuild = if change.operation == Operation::Rebuild {
+            let days = engine_native_memory::read::<i32>(
+                memory,
+                world.state_pointer() + engine_native::cgame_state::CAMPAIGN_SEED,
+            )
+            .ok_or("decision rebuild campaign seed unreadable")?;
+            let lifecycle = i32::from(
+                engine_sites::at(base, native::ADMISSION_OVERRIDE_RVA)
+                    .and_then(|at| engine_native_memory::read::<u8>(memory, at))
+                    .ok_or("decision rebuild admission override unreadable")?
+                    != 0,
+            );
+            Some((days, lifecycle))
+        } else {
+            None
+        };
+        self.decision_marker_resolved(
+            memory,
+            base,
+            generation,
+            country,
+            identity,
+            || world.hour(),
+            rebuild,
+            change,
+        )
+    }
     pub(crate) fn decision_marker_resolved<M: Memory>(
         &mut self,
         memory: &M,
@@ -1571,5 +1614,234 @@ impl Store {
             return Err("decision ignored-token baseline changed during acquisition");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Index {
+    pub(super) fn certify_quiet(&mut self, pointer: usize, identity: CountryIdentity) {
+        self.certify(pointer, identity).unwrap();
+        let at = Self::locate(&self.owners, pointer, |s| s.pointer).unwrap();
+        self.owners[at].power_epoch = POWER_EPOCH.load(Ordering::Acquire);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn identity(id: u32) -> CountryIdentity {
+        CountryIdentity {
+            reference: id,
+            id,
+            instance: 1,
+        }
+    }
+    #[test]
+    fn owner_certificates_reset_only_the_marked_chain() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(40).unwrap();
+        index.reset(7);
+        for id in 1..=20 {
+            let owner = id as usize * 0x1000;
+            let pointer = owner + 8;
+            index.put(pointer, owner, identity(id), 3).unwrap();
+            index.certify(owner, identity(id)).unwrap();
+        }
+        assert!(index.mark(0x1000, identity(1)).unwrap());
+        assert!(!index.mark(0x1000, identity(1)).unwrap());
+        assert!(index.find(0x1008).is_none());
+        assert!(index.find(0x2008).is_some());
+        index.clear_owner(0x1000, identity(1)).unwrap();
+        assert_eq!(index.live, 19);
+        let (_, created) = index.put(0x1008, 0x1000, identity(1), 3).unwrap();
+        assert!(created);
+        index.reset(8);
+        assert!(index.find(0x2008).is_none());
+        assert_eq!(index.live, 0);
+    }
+    #[test]
+    fn prepared_growth_keeps_owner_links_and_reused_addresses_get_new_id() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(4).unwrap();
+        index.reset(1);
+        let (one, _) = index.put(17, 100, identity(1), 3).unwrap();
+        index.put(18, 100, identity(1), 4).unwrap();
+        index.certify(100, identity(1)).unwrap();
+        let mut spare = Index::default();
+        spare.prepare(5000).unwrap();
+        index.install(&mut spare);
+        assert_eq!(index.find(17).unwrap().id, one.id);
+        index.remove(17);
+        let (new, _) = index.put(17, 200, identity(2), 5).unwrap();
+        assert_ne!(new.id, one.id);
+        index.clear_owner(100, identity(1)).unwrap();
+        assert!(index.find(18).is_none());
+        index.certify(200, identity(2)).unwrap();
+        assert!(index.find(17).is_some());
+    }
+    #[test]
+    fn political_balance_forwards_only_demanded_matching_certificates() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(5000).unwrap();
+        index.reset(7);
+        index.certify(100, identity(1)).unwrap();
+        let owner = index.owner(100, identity(1)).unwrap();
+        owner.power = Some(100 * 100_000);
+        owner.power_epoch = 7;
+        index.power_update(999, 9, 1, 0, 1, 7);
+        assert_eq!(index.owner_count, 1);
+        index.power_update(100, 2, 1, 100 * 100_000, 0, 7);
+        assert_eq!(index.power(100, 7), Some(100 * 100_000));
+        index.power_update(100, 1, 1, 100 * 100_000, 90 * 100_000, 7);
+        assert_eq!(index.power(100, 7), Some(90 * 100_000));
+        assert_eq!(index.power(100, 8), None);
+        index.power_update(100, 1, 1, 80 * 100_000, 70 * 100_000, 7);
+        assert_eq!(index.power(100, 7), None);
+        assert_eq!(
+            index
+                .owners
+                .iter()
+                .find(|o| o.pointer == 100)
+                .unwrap()
+                .power_epoch,
+            0
+        );
+        let owner = index.owner(100, identity(1)).unwrap();
+        owner.power = Some(50);
+        owner.power_epoch = 7;
+        index.mark(100, identity(1)).unwrap();
+        assert_eq!(index.power(100, 7), None);
+    }
+    #[test]
+    fn a_balance_written_while_revoked_is_carried_into_the_next_certificate() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(8).unwrap();
+        index.reset(7);
+        index.certify(100, identity(1)).unwrap();
+        let owner = index.owner(100, identity(1)).unwrap();
+        owner.power = Some(100 * 100_000);
+        owner.power_epoch = 7;
+        index.revoke();
+        assert_eq!(index.power(100, 7), None);
+        index.power_update(100, 1, 1, 100 * 100_000, 90 * 100_000, 7);
+        index.certify(100, identity(1)).unwrap();
+        assert_eq!(index.power(100, 7), Some(90 * 100_000));
+    }
+    #[test]
+    fn decision_labels_outlive_a_same_world_loss_and_restart_only_for_a_new_world() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(8).unwrap();
+        index.reset(7);
+        let mut spare = Index::default();
+        spare.prepare(16).unwrap();
+        crate::test_support::with_allocations_denied(|| {
+            assert_eq!(index.put(0x100, 0x1000, identity(1), 3).unwrap().0.id, 1);
+            index.certify(0x1000, identity(1)).unwrap();
+            index.invalidate();
+            assert!(!index.matches(7));
+            assert!(index.slot(0x100).is_none());
+            index.install(&mut spare);
+            index.reset(7);
+            assert!(index.matches(7));
+            assert!(index.slot(0x100).is_none());
+            assert!(!index.certified(0x1000));
+            assert_eq!(index.put(0x100, 0x1000, identity(1), 3).unwrap().0.id, 2);
+            index.reset(8);
+            assert_eq!(index.put(0x100, 0x1000, identity(1), 3).unwrap().0.id, 1);
+        });
+    }
+    #[test]
+    fn revocation_keeps_exact_slots_and_retryable_owners_while_a_loss_clears_them() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(8).unwrap();
+        index.reset(7);
+        let (member, _) = index.put(0x100, 0x1000, identity(1), 3).unwrap();
+        index.certify(0x1000, identity(1)).unwrap();
+        index.owner(0x2000, identity(2)).unwrap();
+        index.refuse(0x2000);
+        assert_eq!(index.recovery(0x1000), Recovery::Certified);
+        assert_eq!(index.recovery(0x2000), Recovery::Baseline);
+        crate::test_support::with_allocations_denied(|| index.revoke());
+        assert!(index.find(0x100).is_none());
+        assert_eq!(index.uncertified(0x100).unwrap().id, member.id);
+        assert_eq!(index.recovery(0x1000), Recovery::Baseline);
+        assert_eq!(index.recovery(0x2000), Recovery::Baseline);
+        index.reset(7);
+        assert_eq!(index.recovery(0x2000), Recovery::Baseline);
+        index.invalidate();
+        index.reset(7);
+        assert_eq!(index.recovery(0x2000), Recovery::Baseline);
+        assert!(index.uncertified(0x100).is_none());
+    }
+    #[test]
+    fn every_status_reset_ends_member_attribution_whatever_the_owner_state() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(8).unwrap();
+        index.reset(7);
+        index.put(0x100, 0x1000, identity(1), 3).unwrap();
+        assert_eq!(index.refuse(0x1000), Some(true));
+        assert!(index.uncertified(0x100).is_some());
+        assert!(!index.mark(0x1000, identity(1)).unwrap());
+        assert!(index.uncertified(0x100).is_none());
+        index.certify(0x2000, identity(2)).unwrap();
+        assert!(index.mark(0x2000, identity(2)).unwrap());
+        index.put(0x200, 0x2000, identity(2), 3).unwrap();
+        assert!(index.uncertified(0x200).is_some());
+        assert!(!index.mark(0x2000, identity(2)).unwrap());
+        assert!(index.uncertified(0x200).is_none());
+    }
+    #[test]
+    fn a_certified_owner_missing_a_member_is_not_an_uncertified_slot() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(8).unwrap();
+        index.reset(7);
+        index.put(0x100, 0x1000, identity(1), 3).unwrap();
+        index.owner(0x1000, identity(9)).unwrap();
+        index.certify(0x1000, identity(9)).unwrap();
+        assert!(index.find(0x100).is_none());
+        assert!(index.slot(0x100).is_some());
+        assert!(index.uncertified(0x100).is_none());
+    }
+    #[test]
+    fn surrender_target_changes_preserve_decisions_and_reused_links_recover() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(1500).unwrap();
+        index.reset(1);
+        let owner = identity(24);
+        let (member, _) = index.put(100, 200, owner, 3).unwrap();
+        index.certify(200, owner).unwrap();
+        let changed = CountryIdentity {
+            reference: 500,
+            instance: 1,
+            ..owner
+        };
+        assert_eq!(index.owner(200, changed).unwrap().identity, changed);
+        assert_eq!(index.find(100).unwrap().id, member.id);
+        let reused = CountryIdentity {
+            reference: 1501,
+            id: 1501,
+            ..changed
+        };
+        index.owner(200, changed).unwrap();
+        index.refuse(200);
+        assert_eq!(index.recovery(200), Recovery::Baseline);
+        index.census(engine_native_memory::country_identity::Country {
+            pointer: 200,
+            canonical_slot: 24,
+            id: reused.id,
+        });
+        assert_eq!(index.recovery(200), Recovery::Baseline);
+        index.certify(200, reused).unwrap();
+        assert_eq!(index.recovery(200), Recovery::Certified);
+        assert!(index.find(100).is_none());
     }
 }

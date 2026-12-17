@@ -450,6 +450,84 @@ impl CarriedRosters<'_> {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod pride_demand_tests {
+    use super::*;
+    use crate::ccountry::synthetic::World;
+    use std::cell::RefCell;
+
+    struct Tracked<'a> {
+        memory: engine_native_memory::memory::SliceMemory<'a>,
+        denied: Option<usize>,
+        reads: RefCell<Vec<(usize, usize)>>,
+    }
+    impl Memory for Tracked<'_> {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            self.reads.borrow_mut().push((address, destination.len()));
+            if self
+                .denied
+                .is_some_and(|at| address <= at && at < address.saturating_add(destination.len()))
+            {
+                return false;
+            }
+            self.memory.copy(address, destination)
+        }
+    }
+    fn tracked(world: &World, denied: Option<usize>) -> Tracked<'_> {
+        Tracked {
+            memory: world.memory(),
+            denied,
+            reads: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn independent_pride_read_failure_keeps_roster_sums_and_later_observations() {
+        let mut world = World::new(0x4000_0000, 3, 0x1100);
+        let states = world.alloc(8);
+        world.array(world.object(1) + OWNED_STATES, states, 1);
+        world.u64(world.object(3) + PRIDE_OF_THE_FLEET, (11_u64 << 32) | 51);
+        let memory = tracked(&world, Some(world.object(2) + PRIDE_OF_THE_FLEET));
+        let mut handles = Vec::new();
+        assert_eq!(
+            counter_roster_demand_with_pride_observer(
+                &memory,
+                world.module,
+                world.game_state(),
+                &mut |handle| handles.push(handle)
+            ),
+            Ok(RosterDemand {
+                states: 1,
+                leaders: 0
+            })
+        );
+        assert_eq!(
+            handles,
+            [
+                Ok(0),
+                Err("country pride-name demand reference unreadable"),
+                Ok((11_u64 << 32) | 51)
+            ]
+        );
+        world.u32(world.object(2) + crate::ccountry::ID, 99);
+        let memory = tracked(&world, None);
+        handles.clear();
+        assert!(
+            counter_roster_demand_with_pride_observer(
+                &memory,
+                world.module,
+                world.game_state(),
+                &mut |handle| handles.push(handle)
+            )
+            .is_err()
+        );
+        assert_eq!(handles, [Ok(0)]);
+    }
+}
+
 pub const VTABLE_RVA: Rva = Rva(0x02a0_6b48);
 
 pub const OWNER: usize = 0x08;

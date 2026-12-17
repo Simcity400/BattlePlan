@@ -274,3 +274,6 @@ fn add_rows(total: &mut usize, outcome: engine_native_memory::walk::Outcome) -> 
         .ok_or("governance sizing row count overflow")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -56,3 +56,55 @@ pub(super) fn capture(
     }
     Ok(Outcome::Rows { len })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pool_owner_demand_is_independent_of_sortie_base_and_deduplicated() {
+        let wings = [1, 2, 3, 4].map(|wing| WingIdentity {
+            wing,
+            owner: 7,
+            owner_slot: 2,
+            owner_pointer: 0x100,
+            region: Some(if wing <= 2 { 8 } else { wing as u32 }),
+            region_pointer: if wing <= 2 {
+                0x800
+            } else {
+                wing as usize * 0x100
+            },
+            country_override: 99,
+            ..Default::default()
+        });
+        let registered = [1, 2, 3, 4].map(|wing| cair_regional_mission::Row { wing, ordinal: 0 });
+        let mut demand = vec![Demand::default(); 4];
+        let mut output = vec![const { rows::AirGroundCrewRow::without_supply(0, 0, None) }; 4];
+        let mut calls = Vec::new();
+        let outcome = capture(
+            &wings,
+            Some(&registered),
+            Buffer::Growing(&mut demand),
+            Buffer::Growing(&mut output),
+            |country, region| {
+                calls.push((country, region));
+                match region {
+                    0x300 => Some(0),
+                    0x400 => None,
+                    0x800 => Some(1),
+                    _ => unreachable!(),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, [(0x100, 0x300), (0x100, 0x400), (0x100, 0x800)]);
+        assert_eq!(outcome, Outcome::Rows { len: 2 });
+        assert_eq!(
+            (output[0].country, output[0].region, output[0].enabled),
+            (2, 4, None)
+        );
+        assert_eq!(
+            (output[1].country, output[1].region, output[1].enabled),
+            (2, 8, Some(1))
+        );
+    }
+}

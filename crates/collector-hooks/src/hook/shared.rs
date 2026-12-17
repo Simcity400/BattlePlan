@@ -261,6 +261,19 @@ fn collect(
     Ok(recorded && PREFIX.get())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn round<R>(
+    collect: impl FnOnce(),
+    shared: impl FnOnce(Shared),
+    report: impl FnOnce() -> R,
+) -> R {
+    let Some(mut round) = Round::collect() else {
+        return report();
+    };
+    collect();
+    shared(round.publish());
+    report()
+}
 
 pub fn take_reported_ticks() -> Option<i64> {
     REPORTED_TICKS.take()
@@ -408,11 +421,43 @@ fn publish() -> Shared {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static FAIL_RESTORES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static FAIL_REOPENS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+#[cfg(test)]
+pub(super) fn fail_restores(skip: usize, count: usize) {
+    FAIL_RESTORES.set((skip, count));
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_reopens(skip: usize, count: usize) {
+    FAIL_REOPENS.set((skip, count));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn restore_refused() -> bool {
+    let (skip, count) = FAIL_RESTORES.get();
+    if skip != 0 {
+        FAIL_RESTORES.set((skip - 1, count));
+        return false;
+    }
+    FAIL_RESTORES.set((0, count.saturating_sub(1)));
+    count != 0
+}
+#[cfg(not(any(test, feature = "test-support")))]
 fn restore_refused() -> bool {
     false
 }
 
 pub(super) fn real_flush() -> Result<(), u32> {
+    #[cfg(any(test, feature = "test-support"))]
+    if FAIL_FLUSHES.with(|remaining| {
+        let value = remaining.get();
+        remaining.set(value.saturating_sub(1));
+        value != 0
+    }) {
+        return Err(31);
+    }
     if unsafe { FlushInstructionCache(GetCurrentProcess(), ptr::null(), 0) } == 0 {
         Err(unsafe { GetLastError() })
     } else {
@@ -490,6 +535,11 @@ pub(super) struct Group<'a> {
 }
 
 impl<'a> Group<'a> {
+    #[cfg(test)]
+    pub(super) fn new(hooks: &'a mut [Hook], enabled: bool) -> Self {
+        Self::from_hooks(Hooks::Slice(hooks), enabled)
+    }
+
     fn from_hooks(mut hooks: Hooks<'a>, enabled: bool) -> Self {
         for hook in hooks.iter_mut() {
             hook.diagnostic_failure = false;
@@ -513,6 +563,11 @@ impl<'a> Group<'a> {
             prepare_allocation_failed: false,
             track_busy: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn outcome(&self) -> Option<&Result<bool, String>> {
+        self.outcome.as_ref()
     }
 
     fn prepare_observation(&mut self) {
@@ -695,6 +750,19 @@ impl<'a> Group<'a> {
             if !(self.enabled || owned) {
                 continue;
             }
+            #[cfg(any(test, feature = "test-support"))]
+            if FAIL_REOPENS.with(|failures| {
+                let (skip, count) = failures.get();
+                failures.set(if skip != 0 {
+                    (skip - 1, count)
+                } else {
+                    (0, count.saturating_sub(1))
+                });
+                skip == 0 && count != 0
+            }) {
+                hook.diagnostic_failure = true;
+                return Err(31);
+            }
             let mut ignored = 0;
             if unsafe {
                 VirtualProtect(
@@ -757,6 +825,11 @@ impl<'a> Group<'a> {
             }
         })
     }
+}
+
+#[cfg(test)]
+pub(super) fn publish_groups(groups: &mut [Group<'_>], flush: impl FnMut() -> Result<(), u32>) {
+    publish_groups_with_order(groups, flush, false);
 }
 
 fn publish_groups_with_order(
@@ -962,3 +1035,7 @@ fn rollback(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shared_tests.rs"]
+mod tests;

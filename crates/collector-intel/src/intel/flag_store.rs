@@ -111,6 +111,10 @@ struct Index {
     visits: Vec<u32>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static EXAMINED: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 impl Index {
     fn clear(&mut self) {
@@ -194,7 +198,15 @@ impl FlagStore {
         self.witnessed
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn visited_scopes() -> Vec<u32> {
+        EXAMINED.with(|examined| examined.borrow().clone())
+    }
 
     fn begin(&mut self) {
         if std::mem::take(&mut self.forgotten) {
@@ -335,7 +347,11 @@ impl FlagStore {
             Some(())
         };
         let mut cursor = 0usize;
+        #[cfg(any(test, feature = "test-support"))]
+        EXAMINED.with(|examined| examined.borrow_mut().clear());
         for &scope in &index.visits {
+            #[cfg(any(test, feature = "test-support"))]
+            EXAMINED.with(|examined| examined.borrow_mut().push(scope));
             let at = scope as usize;
             copy(output, &mut len, cursor, at)?;
             let visited = &mut order[at];

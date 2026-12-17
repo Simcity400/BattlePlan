@@ -2,6 +2,8 @@
 use engine_sites::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029e_e798);
 pub const COUNTRY_STATUSES: usize = 0xd8;
+#[cfg(test)]
+pub const COUNTRY_STATUSES_CAPACITY: usize = 0xe0;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::{ccountry, cgame_state};
@@ -371,3 +373,6 @@ fn walk_buffer(
     });
     walk
 }
+
+#[cfg(test)]
+mod tests;

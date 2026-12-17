@@ -273,3 +273,122 @@ pub fn dlc_mask(memory: &impl Memory, base: usize) -> Result<u32, &'static str> 
         .and_then(|address| read(memory, address))
         .ok_or("simulation DLC mask unreadable")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const STATE: usize = 0x100;
+    const ARRAY: usize = 0x200;
+    const ROWS: usize = 0x400;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+
+    fn states_fixture(owner_controller: &[(u32, u32)]) -> Vec<u8> {
+        let mut bytes = vec![0; 0x4000];
+        let count = owner_controller.len() as u32 + 1;
+        put(
+            &mut bytes,
+            STATE + cgame_state::STATES,
+            &(ARRAY as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATE + cgame_state::STATES + 8,
+            &count.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATE + cgame_state::STATES + 12,
+            &count.to_le_bytes(),
+        );
+        for (index, &(owner, controller)) in owner_controller.iter().enumerate() {
+            let state = ROWS + index * 0x1000;
+            put(
+                &mut bytes,
+                ARRAY + (index + 1) * 8,
+                &(state as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                state,
+                &(cstate::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                state + cstate::ID,
+                &(index as u32 + 1).to_le_bytes(),
+            );
+            put(&mut bytes, state + cstate::OWNER, &owner.to_le_bytes());
+            put(
+                &mut bytes,
+                state + cstate::CONTROLLER,
+                &controller.to_le_bytes(),
+            );
+        }
+        bytes
+    }
+
+    #[test]
+    fn controlled_own_states_are_skipped_without_modifier_reads() {
+        let bytes = states_fixture(&[(1, 1), (0, 2)]);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut rows = vec![StateRow::default(); 2];
+        assert_eq!(
+            states(&memory, 0, STATE, &mut rows),
+            Outcome::Rows { len: 0 }
+        );
+    }
+
+    #[test]
+    fn scripted_state_extent_reuses_the_census_header_and_keeps_null_holes() {
+        let mut bytes = states_fixture(&[(1, 1), (1, 1), (1, 1)]);
+        put(&mut bytes, ARRAY + 2 * 8, &0_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut extent = None;
+        assert_eq!(
+            states_buffer_extent(&memory, 0, STATE, Buffer::Count, &mut extent),
+            Outcome::Rows { len: 0 }
+        );
+        assert_eq!(extent, Some(4));
+    }
+
+    #[test]
+    fn an_occupied_state_with_an_unreadable_modifier_fails_the_table() {
+        let bytes = states_fixture(&[(1, 2)]);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut rows = vec![StateRow::default(); 1];
+        assert!(matches!(
+            states(&memory, 0, STATE, &mut rows),
+            Outcome::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn a_foreign_state_vtable_fails_the_table() {
+        let mut bytes = states_fixture(&[(1, 1)]);
+        put(&mut bytes, ROWS, &7_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            states(&memory, 0, STATE, &mut Vec::new()),
+            Outcome::Unavailable {
+                reason: "state vtable mismatch"
+            }
+        );
+    }
+}

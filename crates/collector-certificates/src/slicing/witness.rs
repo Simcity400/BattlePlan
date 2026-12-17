@@ -58,3 +58,36 @@ impl Witnesses {
         self.next_words.clear();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Witnesses;
+
+    #[test]
+    fn only_an_identical_witness_keeps_its_stamp() {
+        let mut witnesses = Witnesses::default();
+        let first = witnesses.observe(7, &[1, 2, 3]);
+        let other = witnesses.observe(8, &[1, 2, 3]);
+        assert_ne!(first, other);
+        witnesses.finish();
+
+        assert_eq!(witnesses.observe(7, &[1, 2, 3]), first);
+        assert_ne!(witnesses.observe(8, &[1, 2, 4]), other);
+        witnesses.finish();
+
+        let changed = witnesses.observe(8, &[1, 2, 3]);
+        assert_ne!(changed, other);
+        assert_ne!(witnesses.observe(7, &[1, 2]), first);
+        witnesses.finish();
+
+        witnesses.finish();
+        assert_ne!(witnesses.observe(8, &[1, 2, 3]), changed);
+    }
+
+    #[test]
+    fn rebuilt_stores_never_reissue_a_stamp() {
+        let first = Witnesses::default().observe(7, &[5]);
+        let rebuilt = Witnesses::default().observe(7, &[5]);
+        assert_ne!(first, rebuilt);
+    }
+}

@@ -47,6 +47,10 @@ pub fn active() -> usize {
 }
 
 fn foreign_test() -> bool {
+    #[cfg(test)]
+    if !tests::owns_observation() {
+        return true;
+    }
     false
 }
 
@@ -658,7 +662,18 @@ fn finish_enable_transition(was_enabled: bool, enabled: bool, has_hooks: bool) {
     ENABLED.store(now_enabled, Ordering::SeqCst);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_reset(enabled: bool) {
+    LEDGER.reset();
+    ENABLED.store(enabled, Ordering::SeqCst);
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_record_entry(entry: Entry) {
+    let mut flight = FlightGuard::enter(true);
+    flight.completed = true;
+    commit_observation(0, 1, crate::world_lifetime::generation(), Ok(Some(entry)));
+}
 
 pub struct Hooks {
     hooks: Vec<Hook>,
@@ -731,5 +746,543 @@ impl Hooks {
 
     pub fn executable_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.hooks.iter().flat_map(Hook::executable_ranges)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use std::sync::{Mutex, MutexGuard};
+
+    #[cfg(feature = "tap-foreign-probe")]
+    mod foreign_unwind;
+
+    static OWNER: Mutex<()> = Mutex::new(());
+    static OWNING_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn owns_observation() -> bool {
+        let current = current_thread_tag();
+        OWNING_THREAD.load(Ordering::Acquire) == current
+    }
+
+    fn current_thread_tag() -> usize {
+        std::thread_local! {
+            static TAG: u8 = const { 0 };
+        }
+        TAG.with(|tag| std::ptr::from_ref::<u8>(tag) as usize)
+    }
+
+    struct TestScope<'a> {
+        _guard: MutexGuard<'a, ()>,
+    }
+
+    impl TestScope<'_> {
+        fn enter() -> Self {
+            let guard = OWNER
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            OWNING_THREAD.store(current_thread_tag(), Ordering::Release);
+            FLIGHTS.store(0, Ordering::SeqCst);
+            LEDGER.reset();
+            ENABLED.store(true, Ordering::SeqCst);
+            Self { _guard: guard }
+        }
+    }
+
+    impl Drop for TestScope<'_> {
+        fn drop(&mut self) {
+            ENABLED.store(false, Ordering::SeqCst);
+            FLIGHTS.store(0, Ordering::SeqCst);
+            LEDGER.reset();
+            OWNING_THREAD.store(0, Ordering::Release);
+        }
+    }
+
+    fn write_u64(buf: &mut [u8], at: usize, value: u64) {
+        buf[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_u32(buf: &mut [u8], at: usize, value: u32) {
+        buf[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn clock(hour: i32) -> Clock {
+        Clock {
+            hour,
+            campaign_id: 1,
+            play_session_started_at: 10,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn identifies_land_border_naval_controller_and_manager_objects() {
+        let base = 0x1000_0000usize;
+        let mem_base = 0x2000_0000usize;
+        let mut bytes = vec![0u8; 0x1000];
+        let addr = |offset: usize| mem_base + offset;
+
+        let land_combat = 0x100;
+        let land_att = 0x200;
+        let land_def = 0x280;
+        write_u64(
+            &mut bytes,
+            land_combat,
+            engine_sites::at(base, cland_combat::VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(
+            &mut bytes,
+            land_combat + cland_combat::BODY,
+            engine_sites::at(base, cland_combat::BODY_VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(&mut bytes, land_combat + cland_combat::HANDLE, 77);
+        write_u64(
+            &mut bytes,
+            land_combat + cland_combat::ATTACKER,
+            addr(land_att) as u64,
+        );
+        write_u64(
+            &mut bytes,
+            land_combat + cland_combat::DEFENDER,
+            addr(land_def) as u64,
+        );
+        for side in [land_att, land_def] {
+            write_u64(
+                &mut bytes,
+                side,
+                engine_sites::at(base, cland_combatant::VTABLE_RVA).unwrap() as u64,
+            );
+            write_u64(
+                &mut bytes,
+                side + cland_combatant::COMBAT,
+                addr(land_combat) as u64,
+            );
+        }
+
+        let border_combat = 0x300;
+        let border_def = 0x380;
+        write_u64(
+            &mut bytes,
+            border_combat,
+            engine_sites::at(base, cland_border_war_combat::VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(
+            &mut bytes,
+            border_combat + cland_border_war_combat::BODY,
+            engine_sites::at(base, cland_border_war_combat::BODY_VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(&mut bytes, border_combat + cland_combat::HANDLE, 88);
+        write_u64(
+            &mut bytes,
+            border_combat + cland_combat::ATTACKER,
+            addr(0x340) as u64,
+        );
+        write_u64(
+            &mut bytes,
+            border_combat + cland_combat::DEFENDER,
+            addr(border_def) as u64,
+        );
+        write_u64(
+            &mut bytes,
+            border_def,
+            engine_sites::at(base, cland_border_war_combatant::VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(
+            &mut bytes,
+            border_def + cland_combatant::COMBAT,
+            addr(border_combat) as u64,
+        );
+
+        let naval_combat = 0x400;
+        let naval_att = 0x480;
+        write_u64(
+            &mut bytes,
+            naval_combat,
+            engine_sites::at(base, cnaval_combat::VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(&mut bytes, naval_combat + cnaval_combat::HANDLE, 99);
+        write_u64(
+            &mut bytes,
+            naval_combat + cnaval_combat::ATTACKER,
+            addr(naval_att) as u64,
+        );
+        write_u64(
+            &mut bytes,
+            naval_combat + cnaval_combat::DEFENDER,
+            addr(0x4c0) as u64,
+        );
+        write_u64(
+            &mut bytes,
+            naval_att,
+            engine_sites::at(base, cnaval_combatant::VTABLE_RVA).unwrap() as u64,
+        );
+        write_u64(
+            &mut bytes,
+            naval_att + cnaval_combatant::COMBAT,
+            addr(naval_combat) as u64,
+        );
+
+        let cmd_pos = 0x500;
+        write_u32(&mut bytes, cmd_pos + native::CHANGE_CONTROLLER_TARGET, 42);
+
+        let cmd_zero = 0x580;
+        write_u32(&mut bytes, cmd_zero + native::CHANGE_CONTROLLER_TARGET, 0);
+
+        let manager = 0x600;
+        write_u64(
+            &mut bytes,
+            manager,
+            engine_sites::at(base, native::COMBAT_MANAGER_VTABLE_RVA).unwrap() as u64,
+        );
+        write_u32(&mut bytes, manager + native::COMBAT_MANAGER_CACHED_VIEWER, 11);
+
+        let game_state = 0x700;
+        write_u32(
+            &mut bytes,
+            game_state + engine_native::cgame_state::LOCAL_PLAYER_COUNTRY,
+            0,
+        );
+        write_u32(
+            &mut bytes,
+            game_state + engine_native::cgame_state::OBSERVED_COUNTRY,
+            17,
+        );
+
+        struct CompositeMemory<'a> {
+            slice: SliceMemory<'a>,
+            singleton_addr: usize,
+            game_state_ptr: u64,
+        }
+        impl Memory for CompositeMemory<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address == self.singleton_addr && output.len() == 8 {
+                    output.copy_from_slice(&self.game_state_ptr.to_le_bytes());
+                    return true;
+                }
+                self.slice.copy(address, output)
+            }
+        }
+
+        let memory = CompositeMemory {
+            slice: SliceMemory {
+                base: mem_base,
+                bytes: &bytes,
+            },
+            singleton_addr: engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA)
+                .unwrap(),
+            game_state_ptr: addr(game_state) as u64,
+        };
+
+        assert_eq!(
+            identify_side(
+                &memory,
+                base,
+                addr(land_att),
+                CombatEngagementRefreshRow::TRIGGER_RECORDED,
+                false
+            ),
+            Ok(Entry {
+                kind: CombatEngagementRefreshRow::LAND_SIDE,
+                target: 77,
+                side: 0,
+                viewer: 17,
+                triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
+            })
+        );
+        assert_eq!(
+            identify_side(
+                &memory,
+                base,
+                addr(border_def),
+                CombatEngagementRefreshRow::TRIGGER_UNITS,
+                false
+            ),
+            Ok(Entry {
+                kind: CombatEngagementRefreshRow::LAND_SIDE,
+                target: 88,
+                side: 1,
+                viewer: 17,
+                triggers: CombatEngagementRefreshRow::TRIGGER_UNITS,
+            })
+        );
+        assert!(
+            identify_side(
+                &memory,
+                base,
+                addr(land_att),
+                CombatEngagementRefreshRow::TRIGGER_RECORDED,
+                true
+            )
+            .is_err()
+        );
+        assert_eq!(
+            identify_side(
+                &memory,
+                base,
+                addr(naval_att),
+                CombatEngagementRefreshRow::TRIGGER_RECORDED,
+                true
+            ),
+            Ok(Entry {
+                kind: CombatEngagementRefreshRow::NAVAL_SIDE,
+                target: 99,
+                side: 0,
+                viewer: 17,
+                triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
+            })
+        );
+        assert!(
+            identify_side(
+                &memory.slice,
+                base,
+                addr(land_att),
+                CombatEngagementRefreshRow::TRIGGER_RECORDED,
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(
+            identify_controller_target(&memory, addr(cmd_pos)),
+            Ok(Some(Entry {
+                kind: CombatEngagementRefreshRow::CONTROLLER_TARGET,
+                target: 42,
+                side: 0,
+                viewer: 0,
+                triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
+            }))
+        );
+        assert_eq!(identify_controller_target(&memory, addr(cmd_zero)), Ok(None));
+        assert_eq!(
+            identify_all_combats(&memory, base, addr(manager)),
+            Ok(Some(Entry {
+                kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
+                target: 17,
+                side: 0,
+                viewer: 0,
+                triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
+            }))
+        );
+        assert_eq!(
+            read_manager_cached_viewer(&memory, base, addr(manager)),
+            Ok(11)
+        );
+        assert_eq!(identify_hourly_viewer_change(11, 11), None);
+        assert_eq!(
+            identify_hourly_viewer_change(11, 12),
+            Some(Entry {
+                kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
+                target: 12,
+                side: 0,
+                viewer: 0,
+                triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED
+                    | CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE,
+            })
+        );
+        assert_eq!(
+            identify_hourly_viewer_change(11, 0),
+            Some(Entry {
+                kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
+                target: 0,
+                side: 0,
+                viewer: 0,
+                triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED
+                    | CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE,
+            })
+        );
+
+        assert!(identify_side(&memory, base, 0, 1, false).is_err());
+        assert!(identify_controller_target(&memory, 0).is_err());
+        assert!(identify_all_combats(&memory, base, 0).is_err());
+        assert!(identify_all_combats(&memory, base, addr(cmd_pos)).is_err());
+        assert!(read_manager_cached_viewer(&memory, base, 0).is_err());
+        assert!(read_manager_cached_viewer(&memory, base, addr(cmd_pos)).is_err());
+    }
+
+    #[test]
+    fn first_interval_is_partial_and_subsequent_complete_interval_drains_cleanly() {
+        let _scope = TestScope::enter();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { presize(16) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(100))) };
+        let mut out = Vec::new();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        let mut committed_during_original = true;
+        execute_observed(
+            0,
+            1,
+            || {
+                Ok(Some(Entry {
+                    kind: CombatEngagementRefreshRow::LAND_SIDE,
+                    target: 62,
+                    side: 0,
+                    viewer: 1,
+                    triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
+                }))
+            },
+            || {
+                committed_during_original = LEDGER.events.load(Ordering::SeqCst) > 0;
+                assert!(active() > 0);
+                0
+            },
+            Ok,
+        );
+        assert!(!committed_during_original);
+        assert_eq!(active(), 0);
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(101))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        let count = unsafe { drain(&mut out) }.unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(out[0].target, 62);
+
+        execute_observed(1, 2, || Err::<Option<Entry>, _>("synthetic unreadable"), || 0, Ok);
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(102))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(103))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(104))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert_eq!(unsafe { drain(&mut out) }.unwrap(), 0);
+    }
+
+    #[test]
+    fn unwinding_native_call_retains_flight_and_refuses_interval() {
+        let _scope = TestScope::enter();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { presize(16) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(100))) };
+        let mut out = Vec::new();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        let unwound = std::panic::catch_unwind(|| {
+            execute_observed(
+                0,
+                1,
+                || {
+                    Ok(Some(Entry {
+                        kind: CombatEngagementRefreshRow::LAND_SIDE,
+                        target: 62,
+                        side: 0,
+                        viewer: 1,
+                        triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
+                    }))
+                },
+                || -> usize {
+                    panic!("synthetic native unwind");
+                },
+                Ok,
+            )
+        });
+        assert!(unwound.is_err());
+        assert_eq!(active(), 1);
+        assert_eq!(LEDGER.events.load(Ordering::SeqCst), 0);
+
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(101))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        execute_observed(0, 2, || Ok(None), || 0, Ok);
+        assert_eq!(active(), 1);
+    }
+
+    #[test]
+    fn nested_same_thread_calls_commit_without_overlap_poisoning() {
+        let _scope = TestScope::enter();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { presize(16) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(100))) };
+        let mut out = Vec::new();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        execute_observed(
+            5,
+            10,
+            || Ok(11u32),
+            || {
+                execute_observed(
+                    1,
+                    20,
+                    || {
+                        Ok(Some(Entry {
+                            kind: CombatEngagementRefreshRow::LAND_SIDE,
+                            target: 62,
+                            side: 0,
+                            viewer: 1,
+                            triggers: CombatEngagementRefreshRow::TRIGGER_UNITS,
+                        }))
+                    },
+                    || 0,
+                    Ok,
+                )
+            },
+            |before| Ok(identify_hourly_viewer_change(before, 12)),
+        );
+        assert_eq!(active(), 0);
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(101))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        let count = unsafe { drain(&mut out) }.unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(out[0].kind, CombatEngagementRefreshRow::LAND_SIDE);
+        assert_eq!(out[1].kind, CombatEngagementRefreshRow::LOCAL_ALL_SIDES);
+        assert_eq!(
+            out[1].triggers,
+            CombatEngagementRefreshRow::TRIGGER_RECORDED
+                | CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE
+        );
+    }
+
+    #[test]
+    fn disable_then_reenable_poisons_quiet_next_interval() {
+        let _scope = TestScope::enter();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { presize(16) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(100))) };
+        let mut out = Vec::new();
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(101))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert_eq!(unsafe { drain(&mut out) }.unwrap(), 0);
+
+        let was = begin_enable_transition(true);
+        finish_enable_transition(was, true, true);
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(102))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert_eq!(unsafe { drain(&mut out) }.unwrap(), 0);
+
+        let was = begin_enable_transition(false);
+        finish_enable_transition(was, false, true);
+        let was = begin_enable_transition(true);
+        finish_enable_transition(was, true, true);
+
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(103))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert!(unsafe { drain(&mut out) }.is_err());
+
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        unsafe { boundary(Some(clock(104))) };
+        // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.
+        assert_eq!(unsafe { drain(&mut out) }.unwrap(), 0);
     }
 }

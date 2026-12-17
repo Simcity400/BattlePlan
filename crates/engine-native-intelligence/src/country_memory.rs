@@ -117,6 +117,10 @@ impl Cache {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_capacity(cells: usize) -> Self {
+        Self::try_with_capacity(cells).unwrap()
+    }
 
     pub fn capacity(&self) -> usize {
         self.entries.len()
@@ -584,3 +588,6 @@ impl<M: Memory, const CACHED_BYTES: bool, const ROSTER: bool> Memory
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

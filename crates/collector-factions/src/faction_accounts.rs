@@ -75,6 +75,21 @@ fn copy<T: Copy>(target: &mut Vec<T>, source: &[T]) -> Result<(), &'static str> 
 }
 impl Store {
     /// # Safety
+    /// Caller holds hourly capture admission (or isolated fixture control) so global
+    /// `faction_companion_changes` account demand updates belong to this pass.
+    #[cfg(test)]
+    pub unsafe fn acquire(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        force: bool,
+        changes: &impl Changes,
+    ) {
+        // SAFETY: Caller upholds the hourly capture admission contract.
+        unsafe { self.acquire_members(memory, base, state, force, changes, &[]) };
+    }
+    /// # Safety
     /// Caller holds hourly capture admission for the active session (or isolated fixture control)
     /// so global `faction_companion_changes` account demand updates belong to this pass.
     pub(crate) unsafe fn acquire_members(
@@ -529,5 +544,438 @@ impl Store {
                 .chain(&self.spares)
                 .map(|rows| size_of::<TableRows>() + rows.allocated_bytes())
                 .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collector_certificates::watch_registry::WatchRegistry;
+    use std::cell::Cell;
+    const STATE: usize = 0x1000;
+    const SYSTEM: usize = 0x2000;
+    const ACCOUNTS: usize = 0x3000;
+    pub(super) fn alias_fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x7000];
+        put(
+            &mut bytes,
+            STATE + engine_native::cgame_state::COUNTRIES,
+            0x2000,
+        );
+        put(
+            &mut bytes,
+            STATE + engine_native::cgame_state::COUNTRIES + 8,
+            (10u64 << 32) | 10,
+        );
+        put(
+            &mut bytes,
+            STATE + engine_native::cgame_state::COUNTRY_LINKS,
+            0x2100,
+        );
+        put(
+            &mut bytes,
+            STATE + engine_native::cgame_state::COUNTRY_LINKS + 8,
+            (10u64 << 32) | 10,
+        );
+        put(&mut bytes, 0x2000 + 3 * 8, 0x4000);
+        for raw in [3, 5, 9] {
+            bytes[0x2100 + raw * 4..0x2104 + raw * 4].copy_from_slice(&3u32.to_le_bytes());
+        }
+        put(
+            &mut bytes,
+            0x4000,
+            engine_native::ccountry::VTABLE_RVA.0 as u64,
+        );
+        bytes[0x4000 + engine_native::ccountry::ID..0x4004 + engine_native::ccountry::ID]
+            .copy_from_slice(&9u32.to_le_bytes());
+        let accumulator = 0x4000 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+        put(&mut bytes, accumulator, 0x6000);
+        bytes[accumulator + engine_native_parts::modifier_accumulator::COUNT
+            ..accumulator + engine_native_parts::modifier_accumulator::COUNT + 4]
+            .copy_from_slice(&2i32.to_le_bytes());
+        for (ordinal, (key, raw)) in [(0x48u32, 25_000i64), (0x288u32, -17_000i64)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 0x6000 + ordinal * 16;
+            bytes[at..at + 4].copy_from_slice(&key.to_le_bytes());
+            bytes[at + 8..at + 16].copy_from_slice(&raw.to_le_bytes());
+        }
+        bytes
+    }
+    struct Observed(WatchRegistry);
+    impl Changes for Observed {
+        fn take_accounts(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
+            self.0.take(visit)
+        }
+        fn quiet(&self, _: usize) -> Option<(u64, u64, u64)> {
+            self.0.quiet().map(|(a, b)| (a, b, 0))
+        }
+        fn sequence(&self, _: usize, receiver: usize) -> Option<(u64, u64, u64)> {
+            self.0.sequence(receiver).map(|(a, b)| (a, b, 0))
+        }
+    }
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        reads: Cell<usize>,
+    }
+    impl Memory for Counted<'_> {
+        fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: self.bytes,
+            }
+            .copy(address, out)
+        }
+    }
+    fn put(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn fixture(count: usize) -> Vec<u8> {
+        let mut bytes = vec![0; ACCOUNTS + count * native::STRIDE];
+        put(
+            &mut bytes,
+            STATE + engine_native::cgame_state::FACTION_SYSTEM,
+            SYSTEM as u64,
+        );
+        put(
+            &mut bytes,
+            SYSTEM,
+            engine_native::cfaction::system::VTABLE_RVA.0 as u64,
+        );
+        put(&mut bytes, SYSTEM + native::ACCOUNTS, ACCOUNTS as u64);
+        put(
+            &mut bytes,
+            SYSTEM + native::ACCOUNTS + 8,
+            (count as u64) << 32 | count as u64,
+        );
+        for index in 0..count {
+            let at = ACCOUNTS + index * native::STRIDE;
+            put(&mut bytes, at, index as u64);
+            put(&mut bytes, at + native::INITIATIVE, index as u64 + 10);
+        }
+        bytes
+    }
+    fn observed(count: usize) -> Observed {
+        let watches = WatchRegistry::marking();
+        watches.offer(count * 2 + 1);
+        watches.boundary(false);
+        watches.set_enabled(true);
+        Observed(watches)
+    }
+    fn statistics(bytes: &mut Vec<u8>, account: usize, offset: usize, values: &[i64]) {
+        let data = bytes.len();
+        bytes.resize(data + values.len() * 8, 0);
+        let header = ACCOUNTS + account * native::STRIDE + offset;
+        put(bytes, header, data as u64);
+        put(
+            bytes,
+            header + 8,
+            (values.len() as u64) << 32 | values.len() as u64,
+        );
+        for (ordinal, &value) in values.iter().enumerate() {
+            put(bytes, data + ordinal * 8, value as u64);
+        }
+    }
+
+    #[test]
+    fn new_faction_ranks_publish_every_account_from_the_first_hour_without_a_pool_certificate() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = fixture(1500);
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = observed(1500);
+        let mut store = Store::default();
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe { store.acquire(&memory, 0, STATE, false, &changes) };
+        let reads = memory.reads.get();
+        for hour in 0..3 {
+            collector_test_support::with_allocations_denied(|| {
+                crate::faction_pools::phase_call(0xdead0000, 1, || {
+                    assert_eq!(crate::faction_pools::phase(1), None);
+                    let _flight = mirror::Flight::new();
+                    for account in 0..1500 {
+                        let address = ACCOUNTS + account * native::STRIDE;
+                        mirror::rank_receiver(address);
+                        mirror::rank_input(900, account as u32);
+                        mirror::rank_commit(address, (account + 1 + hour) as i32);
+                    }
+                    0
+                });
+            });
+            // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe { store.acquire(&memory, 0, STATE, false, &changes) };
+            let (rows, failure) = store.output();
+            assert_eq!(failure, None);
+            let rows = rows.unwrap();
+            let rows = rows.rows::<tables::FactionAccounts>().unwrap();
+            assert_eq!(rows.len(), 1500);
+            for (account, row) in rows.iter().enumerate() {
+                assert_eq!(row.projection_rank, (account + 1 + hour) as i32);
+                assert_eq!(row.rank_derived, 0);
+                assert_eq!(row.rank(rows).unwrap(), row.projection_rank);
+            }
+        }
+        assert_eq!(memory.reads.get(), reads);
+    }
+
+    #[test]
+    fn scalar_refusals_rebaseline_exactly_and_retry_unreadable_hours_without_forcing_a_keyframe() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for fault in 0..3 {
+            for unreadable_hours in [0, 2] {
+                let mut bytes = fixture(2);
+                statistics(&mut bytes, 1, native::INFLUENCE, &[1, 2, 3, 4, 5]);
+                statistics(&mut bytes, 1, native::POWER_PROJECTION, &[6, 7, 8, 9]);
+                let changes = observed(2);
+                let mut store = Store::default();
+                let acquire = |store: &mut Store, bytes: &[u8]| {
+                    // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+                    unsafe {
+                        store.acquire(
+                            &engine_native_memory::memory::SliceMemory { base: 0, bytes },
+                            0,
+                            STATE,
+                            false,
+                            &changes,
+                        )
+                    }
+                };
+                acquire(&mut store, &bytes);
+                let address = ACCOUNTS + native::STRIDE;
+                collector_test_support::with_allocations_denied(|| {
+                    let _flight = mirror::Flight::new();
+                    match fault {
+                        0 => mirror::observe(address, true, 5, 99, mirror::Operation::Set),
+                        1 => {
+                            mirror::projection_operand(5, 123);
+                            mirror::projection_sources(address, 3, 999);
+                        }
+                        _ => mirror::refuse(address),
+                    }
+                });
+                let expected = match fault {
+                    0 => "faction operand writer selected an invalid statistic",
+                    1 => "faction projection setter lacks its supplying getter operands",
+                    _ => "faction share refresh supplying denominator unreadable",
+                };
+                assert_eq!(
+                    store.mirror.storage().unwrap().drain(&mut store.values),
+                    Err(expected)
+                );
+                assert!(store.mirror.needs_baseline());
+                statistics(&mut bytes, 1, native::INFLUENCE, &[11, 12, 13, 14, 15, 16]);
+                statistics(&mut bytes, 1, native::POWER_PROJECTION, &[21, 22, 23, 24]);
+                put(&mut bytes, address + native::CONTRIBUTION, 777);
+                put(&mut bytes, address + native::INITIATIVE, 888);
+                put(&mut bytes, address + native::INFLUENCE_SHARE, 54321);
+                put(&mut bytes, address + native::POWER_PROJECTION_SHARE, 12345);
+                bytes[address + native::POWER_PROJECTION_RANK
+                    ..address + native::POWER_PROJECTION_RANK + 4]
+                    .copy_from_slice(&2i32.to_le_bytes());
+                for _ in 0..unreadable_hours {
+                    bytes[SYSTEM] ^= 1;
+                    acquire(&mut store, &bytes);
+                    assert_eq!(
+                        store.output().1,
+                        Some("faction member accounting system vtable mismatch")
+                    );
+                    assert!(store.output().0.is_none());
+                    bytes[SYSTEM] ^= 1;
+                }
+                acquire(&mut store, &bytes);
+                assert_eq!(store.output().1, None);
+                let rows = store.output().0.unwrap();
+                let rows = rows.rows::<tables::FactionAccounts>().unwrap();
+                assert_eq!(
+                    FactionAccountRow::statistics(rows, 1, 1).collect::<Vec<_>>(),
+                    [11, 12, 13, 14, 15, 16]
+                );
+                let row = rows
+                    .iter()
+                    .find(|row| row.account == 1 && row.kind == 0)
+                    .unwrap();
+                assert_eq!(row.projection(rows).unwrap(), [21, 22, 23, 24]);
+                assert_eq!(row.contribution_raw, 777);
+                assert_eq!(row.initiative(), 888);
+                assert_eq!(row.influence_share(), 54321);
+                assert_eq!(row.projection_share(), 12345);
+                assert_eq!(row.rank(rows).unwrap(), 2);
+                assert!(!store.mirror.needs_baseline());
+                let memory = Counted {
+                    bytes: &bytes,
+                    reads: Cell::new(0),
+                };
+                let held = Arc::clone(store.rows.as_ref().unwrap());
+                // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe { store.acquire(&memory, 0, STATE, false, &changes) };
+                assert_eq!(store.output().1, None);
+                assert_eq!(memory.reads.get(), 0);
+                assert!(Arc::ptr_eq(&held, store.rows.as_ref().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn accounting_carries_accounts_without_native_reads_or_allocations_and_selects_one_writer() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = fixture(40);
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = observed(40);
+        let mut store = Store::default();
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe { store.acquire(&memory, 0, STATE, false, &changes) };
+        assert_eq!(store.failure, None);
+        let first = memory.reads.get();
+        let held = Arc::clone(store.rows.as_ref().unwrap());
+        collector_test_support::with_allocations_denied(|| {
+            // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+            unsafe { store.acquire(&memory, 0, STATE, false, &changes) }
+        });
+        assert_eq!(memory.reads.get(), first);
+        assert!(Arc::ptr_eq(&held, store.rows.as_ref().unwrap()));
+        drop(changes.0.notify(ACCOUNTS + 39 * native::STRIDE));
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe { store.acquire(&memory, 0, STATE, false, &changes) };
+        assert_eq!(store.failure, None);
+        assert!(memory.reads.get() > first && memory.reads.get() - first < 15);
+        let next = memory.reads.get();
+        drop(changes.0.notify(0x100));
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe { store.acquire(&memory, 0, STATE, false, &changes) };
+        assert_eq!(store.failure, None);
+        assert_eq!(memory.reads.get(), next);
+        assert_eq!(store.values[39].initiative_raw, 49);
+    }
+    #[test]
+    fn drained_reset_selection_and_array_marks_survive_scalar_overlap() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for receiver in [
+            ACCOUNTS,
+            ACCOUNTS + native::UPGRADES,
+            SYSTEM + native::ACCOUNTS,
+        ] {
+            let mut bytes = fixture(2);
+            let changes = observed(2);
+            let mut store = Store::default();
+            let acquire = |store: &mut Store, bytes: &[u8]| {
+                // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+                unsafe {
+                    store.acquire(
+                        &engine_native_memory::memory::SliceMemory { base: 0, bytes },
+                        0,
+                        STATE,
+                        false,
+                        &changes,
+                    )
+                }
+            };
+            acquire(&mut store, &bytes);
+            let flight = mirror::Flight::new();
+            drop(changes.0.notify(receiver));
+            acquire(&mut store, &bytes);
+            assert!(store.failure.is_some());
+            assert_eq!(store.marks, vec![receiver]);
+            drop(flight);
+            if receiver == SYSTEM + native::ACCOUNTS {
+                put(&mut bytes, SYSTEM + native::ACCOUNTS + 8, (1u64 << 32) | 1);
+            } else if receiver == ACCOUNTS {
+                put(&mut bytes, ACCOUNTS + native::CONTRIBUTION, 777);
+            } else {
+                let payload = bytes.len();
+                bytes.resize(payload + 8, 0);
+                put(
+                    &mut bytes,
+                    ACCOUNTS + native::COMPLETED_GOALS,
+                    payload as u64,
+                );
+                put(
+                    &mut bytes,
+                    ACCOUNTS + native::COMPLETED_GOALS + 8,
+                    (1u64 << 32) | 1,
+                );
+            }
+            acquire(&mut store, &bytes);
+            assert_eq!(store.failure, None);
+            assert!(store.marks.is_empty());
+            if receiver == SYSTEM + native::ACCOUNTS {
+                assert_eq!(store.values.len(), 1);
+            } else if receiver == ACCOUNTS {
+                assert_eq!(store.values[0].contribution_raw, 777);
+            } else {
+                assert_eq!(store.values[0].completed_goals, vec![u64::MAX]);
+            }
+        }
+    }
+    #[test]
+    fn array_lifetime_notifications_rebuild_the_registered_array_and_world_epochs_reauthenticate() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut bytes = fixture(2);
+        let changes = observed(2);
+        let mut store = Store::default();
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe {
+            store.acquire(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &bytes,
+                },
+                0,
+                STATE,
+                false,
+                &changes,
+            );
+        }
+        put(&mut bytes, ACCOUNTS + native::CONTRIBUTION, 777);
+        drop(changes.0.notify(SYSTEM + native::ACCOUNTS));
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe {
+            store.acquire(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &bytes,
+                },
+                0,
+                STATE,
+                false,
+                &changes,
+            );
+        }
+        assert_eq!(store.values[0].contribution_raw, 777);
+        changes.0.boundary(true);
+        bytes[SYSTEM] ^= 1;
+        // SAFETY: Unit test holds `TEST_LOCK` and owns this local fixture store.
+        unsafe {
+            store.acquire(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &bytes,
+                },
+                0,
+                STATE,
+                false,
+                &changes,
+            );
+        }
+        assert_eq!(
+            store.failure,
+            Some("faction member accounting system vtable mismatch")
+        );
     }
 }

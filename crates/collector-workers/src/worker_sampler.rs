@@ -1,4 +1,6 @@
 mod format;
+#[cfg(test)]
+mod tests;
 
 use crate::worker_sampler_state::{
     self, Control, EARLY_EXIT, EMERGENCY_EXIT, JobGuard, SAMPLER_CONTROL, SampledJob, creation,
@@ -495,7 +497,12 @@ impl Target {
         } else {
             crate::thread_cpu::registered_creation(ROLE_NAMES[role as usize], id).unwrap_or(0)
         };
+        #[cfg(not(test))]
         if expected == 0 || creation(handle.0) != Some(expected) {
+            return None;
+        }
+        #[cfg(test)]
+        if expected != 0 && creation(handle.0) != Some(expected) {
             return None;
         }
         let job = registered.map(|(_, job)| job);

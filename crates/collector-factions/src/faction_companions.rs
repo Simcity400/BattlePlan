@@ -774,3 +774,387 @@ impl Store {
             + self.pools.allocated_bytes()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collector_certificates::watch_registry::WatchRegistry;
+    use engine_native_memory::memory::SliceMemory;
+    use std::cell::Cell;
+    const FIRST: usize = 0x1000;
+    const STRIDE: usize = 0x1000;
+    struct TestChanges([WatchRegistry; N]);
+    impl Changes for TestChanges {
+        fn take_accounts(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
+            self.0[4].take(visit)
+        }
+        fn quiet(&self, family: usize) -> Option<(u64, u64, u64)> {
+            self.0[family].quiet().map(|(e, s)| (e, s, 0))
+        }
+        fn sequence(&self, family: usize, receiver: usize) -> Option<(u64, u64, u64)> {
+            self.0[family].sequence(receiver).map(|(e, s)| (e, s, 0))
+        }
+    }
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        reads: Cell<usize>,
+    }
+    impl Memory for Counted<'_> {
+        fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            SliceMemory {
+                base: 0,
+                bytes: self.bytes,
+            }
+            .copy(address, out)
+        }
+    }
+    fn fixture(owners: usize) -> Vec<u8> {
+        let mut bytes = vec![0; FIRST + STRIDE * owners];
+        for index in 0..owners {
+            let faction = FIRST + STRIDE * index;
+            for (offset, value) in [
+                (
+                    engine_native::cfaction::EXTRACTED_RESOURCES,
+                    engine_resources::cstrategic_resource_pool::VTABLE_RVA.0,
+                ),
+                (
+                    engine_stability::cfaction_upgrade_status::STATUS
+                        + engine_stability::cfaction_upgrade_status::DOCTRINE_SHARING,
+                    engine_native_politics::cdoctrine_sharing_status::VTABLE_RVA.0,
+                ),
+                (
+                    engine_stability::cfaction_upgrade_status::STATUS,
+                    engine_stability::cfaction_upgrade_status::VTABLE_RVA.0,
+                ),
+                (
+                    engine_stability::cfaction_upgrade_status::STATUS
+                        + engine_stability::cfaction_upgrade_status::OWNER,
+                    faction,
+                ),
+                (
+                    engine_stability::cfaction_upgrade_status::STATUS
+                        + engine_stability::cfaction_upgrade_status::RESEARCH_SHARING,
+                    engine_native_politics::ctechnology_sharing_faction::VTABLE_RVA.0,
+                ),
+                (
+                    engine_stability::cfaction_upgrade_status::STATUS
+                        + engine_stability::cfaction_upgrade_status::RESEARCH_SHARING
+                        + engine_native_politics::ctechnology_sharing_faction::OWNER,
+                    faction,
+                ),
+                (
+                    engine_native::cfaction::VARIABLES,
+                    engine_scripts::cvariables::VTABLE_RVA.0,
+                ),
+                (
+                    engine_native::cfaction::VARIABLES + engine_scripts::cvariables::STORAGE,
+                    engine_scripts::cvariables::EMPTY_STORAGE_RVA.0,
+                ),
+                (
+                    engine_native_politics::cfaction_rule_status::STATUS,
+                    engine_native_politics::cfaction_rule_status::VTABLE_RVA.0,
+                ),
+                (
+                    engine_native_politics::cfaction_rule_status::STATUS
+                        + engine_native_politics::cfaction_rule_status::OWNER,
+                    faction,
+                ),
+                (
+                    engine_native_politics::cfaction_program_status::STATUS,
+                    engine_native_politics::cfaction_program_status::VTABLE_RVA.0,
+                ),
+                (
+                    engine_native::cfaction::MANPOWER_POOL,
+                    engine_native_parts::carmy_manpower_values::VTABLE_RVA.0,
+                ),
+            ] {
+                bytes[faction + offset..faction + offset + 8]
+                    .copy_from_slice(&(value as u64).to_le_bytes());
+            }
+        }
+        bytes
+    }
+    fn changes(owners: usize) -> TestChanges {
+        TestChanges(std::array::from_fn(|_| {
+            let watches = WatchRegistry::retaining();
+            watches.offer(owners);
+            watches.boundary(false);
+            watches.set_enabled(true);
+            watches
+        }))
+    }
+    fn acquire(
+        store: &mut Store,
+        output: &mut Captured,
+        memory: &impl Memory,
+        changes: &impl Changes,
+        owners: usize,
+    ) {
+        store.begin(changes, false);
+        for index in 0..owners {
+            store.visit(memory, 0, FIRST + index * STRIDE, index as u64 + 1, changes);
+        }
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(true, changes, output) };
+    }
+    #[test]
+    fn faction_companion_certificates_carry_owners_without_reads_or_allocations_and_select_one_list()
+     {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = fixture(40);
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = changes(40);
+        let mut store = Store::default();
+        let mut output = Captured::default();
+        acquire(&mut store, &mut output, &memory, &changes, 40);
+        assert_eq!(output.failure, [None; N]);
+        let first = memory.reads.get();
+        let manpower = Arc::clone(output.rows[2].as_ref().unwrap());
+        collector_test_support::with_allocations_denied(|| {
+            acquire(&mut store, &mut output, &memory, &changes, 40)
+        });
+        assert_eq!(memory.reads.get(), first);
+        drop(
+            changes.0[0].notify(FIRST + 39 * STRIDE + engine_native_politics::cfaction_rule_status::STATUS),
+        );
+        acquire(&mut store, &mut output, &memory, &changes, 40);
+        assert_eq!(output.failure, [None; N]);
+        assert!(memory.reads.get() > first && memory.reads.get() - first < 8);
+        assert!(Arc::ptr_eq(&manpower, output.rows[2].as_ref().unwrap()));
+    }
+    #[test]
+    fn faction_companion_stable_rule_failure_reads_no_siblings_again_and_keeps_their_complete_output()
+     {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut bytes = fixture(1);
+        bytes[FIRST + engine_native_politics::cfaction_rule_status::STATUS] ^= 1;
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = changes(1);
+        let mut store = Store::default();
+        let mut output = Captured::default();
+        acquire(&mut store, &mut output, &memory, &changes, 1);
+        assert!(output.failure[0].is_some());
+        assert!(output.rows[1].is_some() && output.rows[2].is_some());
+        let first = memory.reads.get();
+        collector_test_support::with_allocations_denied(|| {
+            acquire(&mut store, &mut output, &memory, &changes, 1)
+        });
+        assert_eq!(memory.reads.get(), first);
+    }
+    #[test]
+    fn faction_variable_seed_changes_select_only_the_notified_embedded_store() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut bytes = fixture(2);
+        let seed =
+            FIRST + STRIDE + engine_native::cfaction::VARIABLES + engine_scripts::cvariables::SEED;
+        bytes[seed..seed + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = changes(2);
+        let mut store = Store::default();
+        let mut output = Captured::default();
+        acquire(&mut store, &mut output, &memory, &changes, 2);
+        let first = memory.reads.get();
+        let unlocks = Arc::clone(output.rows[3].as_ref().unwrap());
+        drop(changes.0[5].notify(FIRST + STRIDE + engine_native::cfaction::VARIABLES));
+        acquire(&mut store, &mut output, &memory, &changes, 2);
+        assert!(memory.reads.get() > first && memory.reads.get() - first < 8);
+        assert!(Arc::ptr_eq(&unlocks, output.rows[3].as_ref().unwrap()));
+        let rows = output.rows[5]
+            .as_ref()
+            .unwrap()
+            .rows::<tables::FactionVariables>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].seed, Some(u32::MAX));
+        assert!(rows[1].name.is_empty());
+    }
+    #[test]
+    fn faction_stores_read_under_their_own_certificates_survive_other_writers_during_the_walk() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = fixture(2);
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = changes(2);
+        let unrelated = 0x10_0000;
+        let mut store = Store::default();
+        let mut output = Captured::default();
+        store.begin(&changes, true);
+        store.visit(&memory, 0, FIRST, 1, &changes);
+        drop(changes.0[5].notify(unrelated));
+        store.visit(&memory, 0, FIRST + STRIDE, 2, &changes);
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(true, &changes, &mut output) };
+        assert_eq!(output.failure[5], None);
+        let rows = output.rows[5].as_ref().unwrap();
+        assert_eq!(rows.rows::<tables::FactionVariables>().unwrap().len(), 2);
+
+        acquire(&mut store, &mut output, &memory, &changes, 2);
+        assert_eq!(output.failure[5], None);
+        let reads = memory.reads.get();
+        store.begin(&changes, false);
+        store.visit(&memory, 0, FIRST, 1, &changes);
+        store.visit(&memory, 0, FIRST + STRIDE, 2, &changes);
+        assert_eq!(memory.reads.get(), reads, "a quiet family carries both stores");
+        drop(changes.0[5].notify(unrelated));
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(true, &changes, &mut output) };
+        assert_eq!(
+            output.failure[5],
+            Some("faction companion observation changed during acquisition")
+        );
+    }
+
+    #[test]
+    fn companion_lists_retain_unpublished_changes_across_a_refused_hour() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changes = changes(1);
+        let bytes = fixture(1);
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let mut store = Store::default();
+        let mut output = Captured::default();
+        acquire(&mut store, &mut output, &memory, &changes, 1);
+        store.rules.begin(&changes, false);
+        store.rules.held[0].values.push(991);
+        store.rules.changed = true;
+        store.rules.finish(false, &changes, &mut output);
+        assert!(output.failure[0].is_some());
+        let before = memory.reads.get();
+        acquire(&mut store, &mut output, &memory, &changes, 1);
+        assert_eq!(memory.reads.get(), before);
+        assert_eq!(
+            output.rows[0]
+                .as_ref()
+                .unwrap()
+                .rows::<tables::FactionRules>()
+                .unwrap()[0]
+                .token,
+            991
+        );
+    }
+
+    #[test]
+    fn faction_companion_unlock_writer_reads_only_two_bytes_and_preserves_nonboolean_values() {
+        let _lock = crate::faction_companion_changes::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut bytes = fixture(2);
+        bytes[FIRST + engine_native::cfaction::RESEARCH_UNLOCKED] = 2;
+        bytes[FIRST + engine_native::cfaction::MANPOWER_UNLOCKED] = 255;
+        let memory = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let changes = changes(2);
+        let mut store = Store::default();
+        let mut output = Captured::default();
+        acquire(&mut store, &mut output, &memory, &changes, 2);
+        let rows = output.rows[3]
+            .as_ref()
+            .unwrap()
+            .rows::<tables::FactionUnlocks>()
+            .unwrap();
+        assert_eq!((rows[0].research, rows[0].manpower), (2, 255));
+        let before = memory.reads.get();
+        drop(changes.0[3].notify(FIRST));
+        acquire(&mut store, &mut output, &memory, &changes, 2);
+        assert_eq!(memory.reads.get() - before, 1);
+    }
+}
+
+#[cfg(test)]
+mod nested_buffer_tests {
+    use super::*;
+    #[test]
+    fn faction_changed_variable_and_research_rows_reuse_nested_storage() {
+        let mut variables = ListStore::<Variables>::default();
+        variables.held.push(Held {
+            id: 7,
+            values: vec![
+                rows::FactionVariableRow {
+                    seed: Some(1),
+                    ..Default::default()
+                },
+                rows::FactionVariableRow {
+                    name: b"mod_literal".to_vec(),
+                    value_raw: 3,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        variables.rebuild().unwrap();
+        variables.rebuild().unwrap();
+        let mut research = ListStore::<Research>::default();
+        research.held.push(Held {
+            id: 7,
+            values: vec![
+                rows::FactionResearchRow {
+                    countries: vec![12, 19],
+                    ..Default::default()
+                },
+                rows::FactionResearchRow {
+                    bonus_raw: 3,
+                    ..Default::default()
+                },
+                rows::FactionResearchRow {
+                    bonus_raw: -5,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        research.rebuild().unwrap();
+        research.rebuild().unwrap();
+        variables.held[0].values[1].value_raw = 9;
+        research.held[0].values[2].bonus_raw = 11;
+        collector_test_support::with_allocations_denied(|| {
+            variables.rebuild().unwrap();
+            research.rebuild().unwrap();
+        });
+        assert_eq!(
+            variables
+                .rows
+                .as_ref()
+                .unwrap()
+                .rows::<tables::FactionVariables>()
+                .unwrap()[1]
+                .value_raw,
+            9
+        );
+        assert_eq!(
+            research
+                .rows
+                .as_ref()
+                .unwrap()
+                .rows::<tables::FactionResearch>()
+                .unwrap()[2]
+                .bonus_raw,
+            11
+        );
+    }
+}

@@ -58,3 +58,63 @@ pub(super) fn input(snapshot: &Snapshot) -> TableInput {
         |rows| TableInput::SharedComplete(Arc::clone(rows)),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    struct MemoryByte {
+        reads: Cell<usize>,
+        value: Cell<Option<u8>>,
+    }
+    impl Memory for MemoryByte {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            assert_eq!(address, engine_events::map_event_sites::FOG_OF_WAR_RVA.0);
+            assert_eq!(output.len(), 1);
+            self.reads.set(self.reads.get() + 1);
+            if let Some(value) = self.value.get() {
+                output[0] = value;
+                true
+            } else {
+                false
+            }
+        }
+    }
+    struct ChangesToken(Mutex<Option<Token>>);
+    impl Changes for ChangesToken {
+        fn token(&self, domain: Domain) -> Option<Token> {
+            assert_eq!(domain, Domain::GameFog);
+            *self.0.lock().unwrap()
+        }
+        fn country(&self, _: usize) -> Option<[Token; 2]> {
+            unreachable!()
+        }
+    }
+    #[test]
+    fn fog_reads_only_initial_or_changed_tokens_and_refuses_unobserved_or_failed_values() {
+        let memory = MemoryByte {
+            reads: Cell::new(0),
+            value: Cell::new(Some(255)),
+        };
+        let changes = ChangesToken(Mutex::new(Some((1, 1))));
+        let mut held = Held::default();
+        let initial = held.capture(&memory, 0, &changes).unwrap();
+        let quiet =
+            collector_test_support::with_allocations_denied(|| held.capture(&memory, 0, &changes))
+                .unwrap();
+        assert!(Arc::ptr_eq(&initial, &quiet));
+        assert_eq!(memory.reads.get(), 1);
+        *changes.0.lock().unwrap() = None;
+        assert!(held.capture(&memory, 0, &changes).is_none());
+        assert_eq!(memory.reads.get(), 1);
+        *changes.0.lock().unwrap() = Some((1, 2));
+        memory.value.set(None);
+        assert!(held.capture(&memory, 0, &changes).is_none());
+        memory.value.set(Some(0));
+        let next = held.capture(&memory, 0, &changes).unwrap();
+        assert!(!Arc::ptr_eq(&initial, &next));
+        assert!(
+            matches!(next.as_ref(),rows::TableRows::DesignObserverContext(rows) if rows[0].fog == 0)
+        );
+    }
+}

@@ -64,6 +64,8 @@ const ACE_KEY: u32 = engine_executable::modifier_keys::ACE_EFFECTIVENESS_FACTOR;
 const MAXIMUM_MISSIONS: usize = 18;
 const MISSION_PLANES: usize = 0x170;
 pub const SUBTYPE_CAPACITIES: usize = 0x600;
+#[cfg(test)]
+const SHIP_CARRIER_CACHE: usize = cship::MODULE_PREDICATE;
 const MODULE_CARRIER_FLAG: usize = 0x2d0;
 const FORECAST_COEFFICIENTS: usize = 0x350;
 const FORECAST_HOURS: usize = 24;
@@ -179,6 +181,27 @@ pub struct Reader<'a, M: Memory> {
 }
 
 impl<'a, M: Memory> Reader<'a, M> {
+    #[cfg(test)]
+    pub fn new(
+        memory: &'a M,
+        base: usize,
+        game_state: usize,
+        countries: &'a ccountry::Reader<'a, M>,
+        country_terms: &'a mut Vec<CountryTerms>,
+        aces: &'a mut Vec<AceSlot>,
+        forecasts: &'a mut Vec<ForecastSlot>,
+    ) -> Self {
+        Self::new_buffers(
+            memory,
+            base,
+            game_state,
+            countries,
+            Buffer::Growing(country_terms),
+            Buffer::Growing(aces),
+            Buffer::Growing(forecasts),
+        )
+    }
+
     pub(crate) fn new_buffers(
         memory: &'a M,
         base: usize,
@@ -959,3 +982,6 @@ fn object(memory: &impl Memory, base: usize, pointer: usize, rva: Rva) -> Result
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

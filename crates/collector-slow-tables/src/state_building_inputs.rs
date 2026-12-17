@@ -103,3 +103,66 @@ impl Captured {
         )]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn a_daily_walk_keeps_each_groups_refusal_apart() {
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let slot = replay_data::cadence::refresh_slot(TABLES[0]).unwrap() as i32;
+        let mut capture = Captured::with_capacities(&Capacities { rows: 1 });
+        capture.capture(&memory, 0, 0, slot + 1, false);
+        assert_eq!(
+            capture.outcomes()[0],
+            Outcome::Unavailable {
+                reason: SKIPPED_REASON
+            }
+        );
+        capture.capture(&memory, 0, 0, slot, false);
+        assert!(matches!(
+            capture.outcomes()[0],
+            Outcome::Unavailable { reason } if reason != SKIPPED_REASON
+        ));
+        capture.reset();
+        capture.rows.rows[0] = native::Row {
+            state: 9,
+            owner: 3,
+            controller: 4,
+            extra_shared_slots: -1,
+            owner_state: Some([200_000, -50_000]),
+            owner_country: None,
+            controller_state: Some([-30_000, 10_000, 5]),
+            controller_country: Some(0),
+            energy_factor: None,
+        };
+        capture.rows.outcome = Outcome::Rows { len: 1 };
+        let [TableView::Complete(TableRows::StateBuildingInputs(rows))] = capture.tables() else {
+            panic!("complete");
+        };
+        assert_eq!(
+            rows[0],
+            StateBuildingInputRow {
+                state: 9,
+                owner: 3,
+                controller: 4,
+                extra_shared_slots: -1,
+                local_building_slots: Some(200_000),
+                local_building_slots_factor: Some(-50_000),
+                global_building_slots: None,
+                global_building_slots_factor: None,
+                local_factories: Some(-30_000),
+                local_factory_energy_consumption: Some(10_000),
+                local_factory_energy_consumption_per_infrastructure: Some(5),
+                factory_energy_consumption: Some(0),
+                factory_energy_factor: None,
+            }
+        );
+    }
+}

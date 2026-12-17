@@ -37,27 +37,37 @@ pub fn active() -> usize {
 /// Only the attaching prime pass or the admitted hour's sole observer boundary (or an isolated
 /// test) may advance the faction-goal watch boundary.
 pub unsafe fn boundary(invalidate: bool) {
+    #[cfg(test)]
+    let _exclusive = tests::exclusive();
     WATCHES.boundary(invalidate);
 }
 /// # Safety
 /// Run only during attach or the active session's serial sizing pass (or an isolated test), while
 /// the faction-goal watches remain live and teardown is excluded.
 pub unsafe fn presize() {
+    #[cfg(test)]
+    let _exclusive = tests::exclusive();
     WATCHES.offer(DEMAND.load(Ordering::Relaxed).max(WATCHES.registered()));
 }
 pub fn collect() {
+    #[cfg(test)]
+    let _exclusive = tests::exclusive();
     WATCHES.collect();
 }
 /// # Safety
 /// Run only during active session sizing or admitted faction capture (or an isolated test) with
 /// measured owner demand.
 pub unsafe fn demand(owners: usize) {
+    #[cfg(test)]
+    let _exclusive = tests::exclusive();
     DEMAND.fetch_max(owners, Ordering::Relaxed);
 }
 /// # Safety
 /// Only the attaching runtime or an isolated collector fixture may prime the live faction-goal
 /// watches, excluding concurrent observer boundaries, capture and detach.
 pub unsafe fn prime() {
+    #[cfg(test)]
+    let _exclusive = tests::exclusive();
     // SAFETY: Caller guarantees exclusive attach/fixture priming with live watches.
     unsafe { presize() };
     WATCHES.boundary(false);
@@ -65,6 +75,8 @@ pub unsafe fn prime() {
 /// # Safety
 /// The worker owns the Factions lease and is this domain's only capture.
 pub unsafe fn install_growth() {
+    #[cfg(test)]
+    let _exclusive = tests::exclusive();
     unsafe {
         WATCHES.install_growth_quiescent();
     }
@@ -165,6 +177,8 @@ impl Hooks {
         Ok(Self { hooks })
     }
     pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, String> {
+        #[cfg(test)]
+        let _exclusive = tests::exclusive();
         if !enabled {
             WATCHES.set_enabled(false);
         }
@@ -198,6 +212,8 @@ impl Hooks {
 }
 impl Drop for Hooks {
     fn drop(&mut self) {
+        #[cfg(test)]
+        let _exclusive = tests::exclusive();
         // SAFETY: runtime owns these hooks until restoration and flight drainage.
         unsafe { WATCHES.release() };
     }
@@ -304,4 +320,105 @@ unsafe extern "system-unwind" fn pending(registers: &Registers, site: usize) {
         _ => unreachable!(),
     };
     drop(WATCHES.notify(status));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, sync::Mutex};
+
+    static TEST: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD: Cell<bool> = const { Cell::new(false) };
+    }
+    pub(super) struct Exclusive(Option<std::sync::MutexGuard<'static, ()>>);
+    impl Drop for Exclusive {
+        fn drop(&mut self) {
+            if self.0.is_some() {
+                HELD.set(false);
+            }
+        }
+    }
+    pub(super) fn exclusive() -> Exclusive {
+        if HELD.get() {
+            return Exclusive(None);
+        }
+        let turn = TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        HELD.set(true);
+        Exclusive(Some(turn))
+    }
+    struct Serial {
+        original: [usize; SITES],
+        _turn: Exclusive,
+    }
+    fn serial() -> Serial {
+        let turn = exclusive();
+        Serial {
+            original: ORIGINAL.each_ref().map(|site| site.load(Ordering::Acquire)),
+            _turn: turn,
+        }
+    }
+    impl Drop for Serial {
+        fn drop(&mut self) {
+            WATCHES.set_enabled(false);
+            for (site, original) in ORIGINAL.iter().zip(self.original) {
+                site.store(original, Ordering::Release);
+            }
+        }
+    }
+
+    static ARGUMENTS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+    unsafe extern "system-unwind" fn update(
+        first: usize,
+        incoming: usize,
+        flags: usize,
+        unused: usize,
+    ) -> usize {
+        for (target, value) in ARGUMENTS.iter().zip([first, incoming, flags, unused]) {
+            target.store(value, Ordering::Relaxed);
+        }
+        19
+    }
+    #[test]
+    fn faction_goal_progress_call_preserves_target_operands_and_return() {
+        let _serial = serial();
+        let mut goal = [0_u8; native::GOAL_STRIDE];
+        goal[native::GOAL_PROGRESS..native::GOAL_PROGRESS + 8]
+            .copy_from_slice(&(-7_i64).to_le_bytes());
+        let first = goal.as_ptr() as usize + native::GOAL_PROGRESS_STATUS;
+        WATCHES.offer(2);
+        WATCHES.boundary(false);
+        WATCHES.set_enabled(true);
+        let structural = WATCHES.sequence(owner(0x1000)).unwrap();
+        let cache = WATCHES.sequence(first).unwrap();
+        ORIGINAL[10].store(update as *const () as usize, Ordering::Release);
+        let result = unsafe { progress(first, 123, 0, 0) };
+        assert_eq!(result, 19);
+        assert_eq!(
+            ARGUMENTS.each_ref().map(|arg| arg.load(Ordering::Relaxed)),
+            [first, 123, 0, 0]
+        );
+        assert_eq!(WATCHES.sequence(owner(0x1000)), Some(structural));
+        assert_ne!(WATCHES.sequence(first), Some(cache));
+        assert_eq!(WATCHES.active(), 0);
+    }
+    #[test]
+    fn faction_goal_writers_move_only_the_selected_status_certificate() {
+        let watches = WatchRegistry::new();
+        watches.offer(5000);
+        watches.boundary(false);
+        watches.set_enabled(true);
+        let first = watches.sequence(0x1000).unwrap();
+        let second = watches.sequence(0x2000).unwrap();
+        assert_eq!(receiver(13, 0x2000 + native::CANCELLED), 0x2000);
+        drop(watches.notify(receiver(13, 0x2000 + native::CANCELLED)));
+        assert_eq!(watches.sequence(0x1000), Some(first));
+        assert_ne!(watches.sequence(0x2000), Some(second));
+        assert_eq!(owner(0x1000), 0x1000 + native::STATUS);
+        let pending = watches.notify(0x1000);
+        assert!(watches.quiet().is_none());
+        drop(pending);
+    }
 }

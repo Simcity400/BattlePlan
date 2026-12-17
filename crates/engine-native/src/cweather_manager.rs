@@ -36,6 +36,8 @@ pub const DISPLAY_MUD: usize = 0x328;
 pub const DISPLAY_REFRESH_INTERVAL: usize = 0x300;
 pub const DISPLAY_REFRESH_IDENTITY: usize = 0x340;
 pub const DISPLAY_GRID_SNOW: usize = 0x388;
+#[cfg(any(test, feature = "test-support"))]
+pub const DISPLAY_GRID_MUD: usize = 0x390;
 pub const DISPLAY_WORK_COUNT: usize = 0x3b4;
 pub const DISPLAY_WORK_QUEUE: usize = 0x3a8;
 pub const DISPLAY_WORK_CAPACITY: usize = 0x3b0;
@@ -547,3 +549,6 @@ fn walk_dense_records_from<R>(
         Outcome::Truncated { len, unread_rows }
     }
 }
+
+#[cfg(test)]
+mod tests;

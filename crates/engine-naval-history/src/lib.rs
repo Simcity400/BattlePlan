@@ -1,6 +1,8 @@
 
 use engine_executable::modifier_keys;
 use engine_allocation as allocation;
+#[cfg(test)]
+use engine_stability::cmodifier;
 
 pub mod cdominance_values;
 pub mod cnaval_accident_report;

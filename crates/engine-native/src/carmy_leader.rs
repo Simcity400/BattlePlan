@@ -68,6 +68,11 @@ impl PrimaryRootCache {
         })
     }
 
+    #[cfg(test)]
+    pub fn new(roots: usize, chunks: usize) -> Self {
+        Self::try_new(roots, chunks).unwrap()
+    }
+
     pub fn vacant() -> Self {
         Self {
             metadata: crate::carmy::PresentationInputs::vacant(),
@@ -1713,6 +1718,9 @@ pub fn movement_terrain(
     let speed = movement_field(memory, pointer, MOVEMENT_TERRAIN_SPEED)?;
     Ok(speed)
 }
+
+#[cfg(test)]
+mod movement_tests;
 
 pub const ATTACK_NIGHT: usize = 0x270;
 pub const ATTACK_FORT: usize = 0xfb8;

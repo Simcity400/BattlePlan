@@ -39,8 +39,24 @@ impl Watches {
         self.registry.notify(party)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(parties: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(parties);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 }
 
 pub trait Changes: Sync {
@@ -68,6 +84,26 @@ impl Changes for Observer {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub struct Pair<'a> {
+    pub parties: &'a Watches,
+    pub characters: &'a crate::character_changes::Watches,
+}
+#[cfg(any(test, feature = "test-support"))]
+impl Changes for Pair<'_> {
+    fn quiet(&self) -> Option<(u64, u64)> {
+        self.parties.registry.quiet()
+    }
+    fn party(&self, party: usize) -> Option<(u64, u64)> {
+        self.parties.registry.sequence(party)
+    }
+    fn character(&self, character: usize) -> Option<(u64, u64)> {
+        crate::character_changes::Changes::sequence(self.characters, character)
+    }
+    fn ideology(&self) -> Option<(u64, u64)> {
+        crate::character_changes::Changes::ideology_quiet(self.characters)
+    }
+}
 
 pub fn quiet() -> Option<(u64, u64)> {
     WATCHES.registry.quiet()

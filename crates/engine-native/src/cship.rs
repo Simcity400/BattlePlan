@@ -778,6 +778,9 @@ pub(crate) fn read_row(
     })
 }
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 struct WeatherCache {
     manager: Option<(usize, usize, engine_native_memory::cpdx_array::Array)>,
@@ -2171,4 +2174,183 @@ pub fn organisation_maximum(base: i64, modifiers: [i64; 3]) -> i64 {
         .wrapping_mul(base.wrapping_add(modifiers[0]))
         / 100000)
         .max(100)
+}
+
+#[cfg(test)]
+mod organisation_tests;
+
+#[cfg(test)]
+mod cached_name_tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use std::cell::RefCell;
+
+    const SHIP: usize = 0x1000;
+    const MEMBER: usize = 0x2000;
+    const HEAP: usize = 0x3000;
+    const FULL_HANDLE: u64 = (0x8765_4321_u64 << 32) | HANDLE_TYPE as u64;
+
+    fn word(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn fixture(text: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; HEAP + text.len() + 1];
+        word(&mut bytes, SHIP, VTABLE_RVA.0 as u64);
+        word(&mut bytes, SHIP + HANDLE, FULL_HANDLE);
+        word(&mut bytes, SHIP + NAME_MEMBER, MEMBER as u64);
+        word(&mut bytes, MEMBER, cname_group_member::VTABLE_RVA.0 as u64);
+        bytes[MEMBER + cname_group_member::TYPE..MEMBER + cname_group_member::TYPE + 4]
+            .copy_from_slice(&i32::MIN.to_le_bytes());
+        let string = MEMBER + cname_group_member::CACHED_NAME;
+        word(&mut bytes, string + 16, text.len() as u64);
+        if text.len() <= 15 {
+            bytes[string..string + text.len()].copy_from_slice(text);
+            word(&mut bytes, string + 24, 15);
+        } else {
+            word(&mut bytes, string, HEAP as u64);
+            word(&mut bytes, string + 24, text.len() as u64);
+            bytes[HEAP..HEAP + text.len()].copy_from_slice(text);
+        }
+        bytes
+    }
+
+    struct Tracked<'a> {
+        bytes: &'a [u8],
+        denied: Option<usize>,
+        reads: RefCell<Vec<(usize, usize)>>,
+    }
+    impl Memory for Tracked<'_> {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            self.reads.borrow_mut().push((address, destination.len()));
+            if self
+                .denied
+                .is_some_and(|at| address <= at && at < address.saturating_add(destination.len()))
+            {
+                return false;
+            }
+            SliceMemory {
+                base: 0,
+                bytes: self.bytes,
+            }
+            .copy(address, destination)
+        }
+    }
+    fn tracked(bytes: &[u8], denied: Option<usize>) -> Tracked<'_> {
+        Tracked {
+            bytes,
+            denied,
+            reads: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn current_ship_cache_preserves_empty_heap_and_raw_bytes_without_committing() {
+        for text in [
+            &b""[..],
+            &b"Ship\0suffix"[..],
+            &b"A peaceful retained ship name"[..],
+            &[0xff][..],
+        ] {
+            let bytes = fixture(text);
+            let memory = tracked(&bytes, None);
+            let mut arena = vec![0x7f; 3 + text.len()];
+            let mut names = cname_group_member::Names {
+                bytes: engine_native_memory::walk::Buffer::Growing(&mut arena),
+                len: 3,
+                required: 0,
+            };
+            assert_eq!(
+                cached_name(&memory, 0, SHIP, FULL_HANDLE, &mut names),
+                Ok(Some((3, text.len())))
+            );
+            assert_eq!((names.len, names.required), (3, text.len()));
+            assert_eq!(&names.bytes[..3], &[0x7f; 3]);
+            assert_eq!(&names.bytes[3..], text);
+        }
+    }
+
+    #[test]
+    fn ship_name_rejects_full_identity_before_following_member() {
+        let mut bytes = fixture(b"Retained");
+        bytes[SHIP] ^= 1;
+        let valid = fixture(b"Retained");
+        for (bytes, handle, expected_reads) in [
+            (&bytes, FULL_HANDLE, vec![(SHIP, 16)]),
+            (&valid, FULL_HANDLE ^ (1_u64 << 32), vec![(SHIP, 16)]),
+            (&bytes, FULL_HANDLE ^ 1, vec![]),
+            (&bytes, 0, vec![]),
+        ] {
+            let memory = tracked(bytes, None);
+            assert!(cached_name_demand(&memory, 0, SHIP, handle).is_err());
+            assert_eq!(*memory.reads.borrow(), expected_reads);
+        }
+        let mut bytes = fixture(b"Retained");
+        word(&mut bytes, SHIP + NAME_MEMBER, 0);
+        assert_eq!(
+            cached_name_demand(&tracked(&bytes, None), 0, SHIP, FULL_HANDLE),
+            Err("ship cached name member pointer unreadable or null")
+        );
+        word(&mut bytes, SHIP + NAME_MEMBER, MEMBER as u64);
+        bytes[MEMBER] ^= 1;
+        assert_eq!(
+            cached_name_demand(&tracked(&bytes, None), 0, SHIP, FULL_HANDLE),
+            Err("division cached name member identity unreadable or invalid")
+        );
+    }
+
+    #[test]
+    fn ship_name_hint_and_short_arena_count_only_valid_header_boundary_demand() {
+        let text = b"A retained ship name longer than the admitted byte arena";
+        let mut bytes = fixture(text);
+        let memory = tracked(&bytes, None);
+        assert_eq!(
+            cached_name_demand(&memory, 0, SHIP, FULL_HANDLE),
+            Ok(text.len())
+        );
+        let heap_reads: Vec<_> = memory
+            .reads
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|&(address, _)| (HEAP..=HEAP + text.len()).contains(&address))
+            .collect();
+        assert_eq!(heap_reads, [(HEAP, 1), (HEAP + text.len() - 1, 2)]);
+        let mut names = cname_group_member::Names {
+            bytes: engine_native_memory::walk::Buffer::Count,
+            len: 0,
+            required: 0,
+        };
+        assert_eq!(
+            cached_name(&memory, 0, SHIP, FULL_HANDLE, &mut names),
+            Ok(None)
+        );
+        assert_eq!(names.required, text.len());
+        bytes[HEAP + text.len()] = 1;
+        let mut names = cname_group_member::Names {
+            bytes: engine_native_memory::walk::Buffer::Count,
+            len: 0,
+            required: 0,
+        };
+        assert!(cached_name(&tracked(&bytes, None), 0, SHIP, FULL_HANDLE, &mut names).is_err());
+        assert_eq!(names.required, 0);
+        bytes[HEAP + text.len()] = 0;
+        let mut arena = vec![0; text.len()];
+        let mut names = cname_group_member::Names {
+            bytes: engine_native_memory::walk::Buffer::Growing(&mut arena),
+            len: 0,
+            required: 0,
+        };
+        assert!(
+            cached_name(
+                &tracked(&bytes, Some(HEAP + 2)),
+                0,
+                SHIP,
+                FULL_HANDLE,
+                &mut names
+            )
+            .is_err()
+        );
+        assert_eq!((names.len, names.required), (0, text.len()));
+    }
 }

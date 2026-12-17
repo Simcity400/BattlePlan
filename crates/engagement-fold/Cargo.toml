@@ -11,6 +11,9 @@ doctest = false
 test = false
 bench = false
 
+[features]
+test-support = ["replay-data/test-support", "replay-frame/test-support"]
+
 [dependencies]
 replay-data.workspace = true
 replay-derive.workspace = true

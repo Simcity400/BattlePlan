@@ -388,3 +388,7 @@ impl<M: Memory> Memory for CaptureMemory<'_, '_, M> {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "carrier_memory_tests.rs"]
+mod tests;

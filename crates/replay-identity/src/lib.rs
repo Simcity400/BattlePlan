@@ -677,3 +677,47 @@ impl SessionStart {
     }
 }
 
+#[cfg(feature = "test-support")]
+pub mod test_fixtures {
+    use super::*;
+
+    pub fn identity() -> Identity {
+        Identity {
+            game_version: "Synthetic version 1.2.3".into(),
+            exe_hash: std::array::from_fn(|i| i as u8),
+            exe_size: 55_680_632,
+            vanilla_hash: [41; 32],
+            dlc: vec![
+                Dlc {
+                    id: "dlc_alpha".into(),
+                    hash: [42; 32],
+                    declared_checksum: Some("declared only".into()),
+                },
+                Dlc {
+                    id: "dlc_beta".into(),
+                    hash: [43; 32],
+                    declared_checksum: None,
+                },
+            ],
+            mods: vec![
+                Mod {
+                    id: "2819901234".into(),
+                    display_name: "Workshop mod".into(),
+                    declared_version: "1.2".into(),
+                    hash: [44; 32],
+                },
+                Mod {
+                    id: "Local mod.mod".into(),
+                    display_name: "Local mod".into(),
+                    declared_version: String::new(),
+                    hash: [45; 32],
+                },
+            ],
+            coverage_policy: COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "0.1.0".into(),
+            collector_hash: [46; 32],
+            verification: Verification::Unchecked,
+        }
+    }
+}

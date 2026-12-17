@@ -95,6 +95,18 @@ impl Captured {
             .saturating_sub(started)
             .max(0) as u64
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn drained_pending(&self) -> usize {
+        self.drained_pending.load(Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(crate) fn sealed(handoff: hooks::Handoff, cursors: Vec<hooks::LaneCursor>) -> Self {
+        Self {
+            handoff: Some(Ok(handoff)),
+            cursors,
+            drained_pending: AtomicUsize::new(0),
+        }
+    }
 }
 
 #[derive(Default)]

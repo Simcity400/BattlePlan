@@ -221,3 +221,133 @@ pub fn rows(staged: &Staged, entries: &[u32], mut emit: impl FnMut(Row)) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const BASE: usize = 0x1_4000_0000;
+    const A: usize = 0x4000;
+    const B: usize = 0x7000;
+    const A_DIP: usize = 0xd000;
+    const B_DIP: usize = 0xe000;
+    const DATA: usize = 0x18000;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+    fn header(bytes: &mut [u8], at: usize, data: u64, count: u32) {
+        put(bytes, at, &data.to_le_bytes());
+        put(bytes, at + 8, &count.to_le_bytes());
+        put(bytes, at + 12, &count.to_le_bytes());
+    }
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x19000];
+        for (country, diplomacy) in [(A, A_DIP), (B, B_DIP)] {
+            put(
+                &mut bytes,
+                country + ccountry::DIPLOMACY_STATUS,
+                &(diplomacy as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                diplomacy,
+                &((BASE + engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+        }
+        header(&mut bytes, A + RECIPROCAL_DONORS, DATA as u64, 2);
+        header(
+            &mut bytes,
+            A_DIP + engine_native_parts::cdiplomacy_status_layout::WARTIME_ALLIES,
+            DATA as u64 + 8,
+            1,
+        );
+        header(
+            &mut bytes,
+            B_DIP + engine_native_parts::cdiplomacy_status_layout::ENEMY_COUNTRIES,
+            DATA as u64 + 12,
+            2,
+        );
+        for (at, value) in [(0, 2_u32), (4, 2), (8, 2), (12, 4), (16, 1)] {
+            put(&mut bytes, DATA + at, &value.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn staged(bytes: &[u8], out: &mut [u8]) -> Result<Vec<Staged>, &'static str> {
+        let memory = SliceMemory { base: 0, bytes };
+        let mut diplomacy = [0; 2];
+        diplomacy_pointers(&memory, &[A, B], &mut diplomacy)?;
+        let batch = [(1, A, diplomacy[0]), (2, B, diplomacy[1])];
+        let mut staged = Vec::new();
+        let mut used = 0;
+        headers(&memory, BASE, 8, &batch, |mut s| {
+            s.offset = used;
+            used += s.bytes();
+            staged.push(s);
+        })?;
+        copy_entries(&memory, &staged, out)?;
+        Ok(staged)
+    }
+
+    #[test]
+    fn vectors_keep_native_order_repeats_and_raw_aliases() {
+        let mut out = [0_u8; 20];
+        let staged = staged(&fixture(), &mut out).unwrap();
+        assert_eq!(
+            staged
+                .iter()
+                .map(|s| (s.diplomacy, s.counts, s.offset))
+                .collect::<Vec<_>>(),
+            [(A_DIP, [2, 1, 0], 0), (B_DIP, [0, 0, 2], 12)]
+        );
+        let entries: Vec<u32> = out
+            .chunks_exact(4)
+            .map(|entry| u32::from_le_bytes(entry.try_into().unwrap()))
+            .collect();
+        let mut out_rows = Vec::new();
+        for s in &staged {
+            rows(
+                s,
+                &entries[s.offset / 4..(s.offset + s.bytes()) / 4],
+                |row| out_rows.push((row.country, row.kind, row.ordinal, row.other)),
+            );
+        }
+        assert_eq!(
+            out_rows,
+            [
+                (1, DONOR, 0, 2),
+                (1, DONOR, 1, 2),
+                (1, ALLY, 0, 2),
+                (2, ENEMY, 0, 4),
+                (2, ENEMY, 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vector_longer_than_the_country_links_is_refused() {
+        let mut bytes = fixture();
+        header(
+            &mut bytes,
+            B_DIP + engine_native_parts::cdiplomacy_status_layout::ENEMY_COUNTRIES,
+            DATA as u64,
+            9,
+        );
+        assert_eq!(
+            staged(&bytes, &mut [0; 20]).unwrap_err(),
+            "air participant vector longer than the country links"
+        );
+    }
+
+    #[test]
+    fn a_foreign_diplomacy_status_is_refused() {
+        let mut bytes = fixture();
+        put(&mut bytes, B_DIP, &0_u64.to_le_bytes());
+        assert_eq!(
+            staged(&bytes, &mut [0; 20]).unwrap_err(),
+            "air participant diplomacy status mismatched"
+        );
+    }
+}

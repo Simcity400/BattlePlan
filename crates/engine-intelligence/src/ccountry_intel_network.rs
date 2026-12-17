@@ -24,10 +24,20 @@ pub const TARGET: usize = 0x08;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x125_ccf0);
 pub const LOCAL_NETWORK: usize = 0x10;
 pub const SUBNETWORKS_DATA: usize = 0x78;
+#[cfg(test)]
+pub const SUBNETWORKS_COUNT: usize = 0x84;
 pub const STATIC_SOURCE_REFERENCE: usize = 0xa8;
 pub const COVERED_CORE_STATES: usize = 0xc0;
+#[cfg(test)]
+pub const COVERED_CONTROLLED_STATES: usize = 0xc4;
+#[cfg(test)]
+pub const COVERED_WORTH: usize = 0xc8;
 pub const CONTROLLED_STRENGTH_SUM: usize = 0xd0;
+#[cfg(test)]
+pub const CORE_STRENGTH_SUM: usize = 0xd8;
 pub const MAX_STATE_STRENGTH: usize = 0xe0;
+#[cfg(test)]
+pub const SAVE_RVA: usize = 0x0126_4170;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -94,6 +104,25 @@ impl SummaryCache {
     pub fn invalidate(&mut self) {
         self.rows.clear();
     }
+}
+
+#[cfg(test)]
+pub fn walk_with_summaries(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    states: &mut Vec<Row>,
+    summaries: &mut Vec<Summary>,
+) -> NetworkWalk {
+    walk_with_cached_summaries(
+        memory,
+        base,
+        game_state,
+        states,
+        summaries,
+        &mut SummaryCache::new(),
+        true,
+    )
 }
 
 pub fn walk_with_cached_summaries(
@@ -589,5 +618,789 @@ fn vtable(
         Ok(())
     } else {
         Err("intel network object vtable mismatch")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const GS: usize = 0x1000;
+    const MANAGER: usize = 0x9000;
+    const STRATEGIC: usize = 0xa000;
+    const NETWORK: usize = 0xb000;
+    const GRAPH: usize = 0xc000;
+    const VERTICES: usize = 0xd000;
+    const GRAPH_ROWS: usize = 0xe000;
+    const SUBNETWORKS: usize = 0xf000;
+    const QUIET: usize = 0x10800;
+
+    #[test]
+    fn network_summaries_keep_independent_caches_and_quiet_carries_read_no_payload() {
+        let mut bytes = fixture();
+        for (offset, value) in [
+            (COVERED_CORE_STATES, 17),
+            (COVERED_CONTROLLED_STATES, 29),
+            (COVERED_WORTH, u32::MAX),
+        ] {
+            p32(&mut bytes, NETWORK + offset, value);
+        }
+        for (offset, value) in [
+            (CONTROLLED_STRENGTH_SUM, i64::MIN),
+            (CORE_STRENGTH_SUM, -7),
+            (MAX_STATE_STRENGTH, i64::MAX),
+        ] {
+            p64(&mut bytes, NETWORK + offset, value as u64);
+        }
+        let mut states = Vec::new();
+        let mut summaries = Vec::new();
+        let mut cache = SummaryCache::new();
+        let read = walk_with_cached_summaries(
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            0,
+            GS,
+            &mut states,
+            &mut summaries,
+            &mut cache,
+            true,
+        );
+        assert_eq!(read.summaries, Outcome::Rows { len: 1 });
+        let expected = summaries[0];
+        assert_eq!(
+            (
+                expected.covered_core_states,
+                expected.covered_controlled_states,
+                expected.covered_worth
+            ),
+            (17, 29, -1)
+        );
+        assert_eq!(
+            (
+                expected.controlled_strength_sum,
+                expected.core_strength_sum,
+                expected.max_state_strength
+            ),
+            (i64::MIN, -7, i64::MAX)
+        );
+
+        struct DenyPayload<'a>(&'a [u8]);
+        impl Memory for DenyPayload<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address < NETWORK + MAX_STATE_STRENGTH + 8
+                    && address.saturating_add(output.len()) > NETWORK + COVERED_CORE_STATES
+                {
+                    return false;
+                }
+                SliceMemory {
+                    base: 0,
+                    bytes: self.0,
+                }
+                .copy(address, output)
+            }
+        }
+        let denied = DenyPayload(&bytes);
+        let read = walk_with_cached_summaries(
+            &denied,
+            0,
+            GS,
+            &mut states,
+            &mut summaries,
+            &mut cache,
+            false,
+        );
+        assert_eq!(read.summaries, Outcome::Rows { len: 1 });
+        assert_eq!(summaries[0], expected);
+        let read = walk_with_cached_summaries(
+            &denied,
+            0,
+            GS,
+            &mut states,
+            &mut summaries,
+            &mut cache,
+            true,
+        );
+        assert!(matches!(read.summaries, Outcome::Unavailable { .. }));
+        assert_eq!(read.states, Outcome::Rows { len: 2 });
+        assert!(cache.rows.is_empty());
+    }
+
+    #[test]
+    fn empty_network_has_a_summary_and_zero_vertices_are_not_absent_membership() {
+        let mut bytes = fixture();
+        header(&mut bytes, GRAPH + intel_network_graph::VERTICES_DATA, 0, 0);
+        p64(&mut bytes, GRAPH + intel_network_graph::ROWS_BEGIN, 0);
+        p64(&mut bytes, GRAPH + intel_network_graph::ROWS_END, 0);
+        header(&mut bytes, NETWORK + SUBNETWORKS_DATA, 0, 0);
+        let mut states = Vec::new();
+        let mut summaries = Vec::new();
+        let read = walk_with_summaries(
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            0,
+            GS,
+            &mut states,
+            &mut summaries,
+        );
+        assert_eq!(read.states, Outcome::Rows { len: 0 });
+        assert_eq!(read.summaries, Outcome::Rows { len: 1 });
+        assert_eq!(
+            (summaries[0].owner_country, summaries[0].target_country),
+            (3, 2)
+        );
+    }
+
+    fn p32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn p64(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn header(bytes: &mut [u8], at: usize, data: usize, count: u32) {
+        p64(bytes, at, data as u64);
+        p32(bytes, at + 8, count);
+        p32(bytes, at + 12, count);
+    }
+    #[test]
+    fn growing_intel_network_rows_follow_new_native_vertices_without_new_countries() {
+        let mut bytes = fixture();
+        let mut rows = Vec::new();
+        let mut expected = vec![Row::default(); 2];
+        assert_eq!(capture(&bytes, &mut expected), Outcome::Rows { len: 2 });
+        assert_eq!(
+            walk(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                GS,
+                &mut rows
+            ),
+            Outcome::Rows { len: 2 }
+        );
+        assert_eq!(&rows[..2], &expected);
+        const COUNT: usize = 5_000;
+        const VERTEX_DATA: usize = 0x20000;
+        const ROW_DATA: usize = 0x40000;
+        bytes.resize(ROW_DATA + COUNT * intel_network_graph_row::STRIDE, 0);
+        p64(
+            &mut bytes,
+            GRAPH + intel_network_graph::ROWS_BEGIN,
+            ROW_DATA as u64,
+        );
+        p64(
+            &mut bytes,
+            GRAPH + intel_network_graph::ROWS_END,
+            (ROW_DATA + COUNT * intel_network_graph_row::STRIDE) as u64,
+        );
+        header(
+            &mut bytes,
+            GRAPH + intel_network_graph::VERTICES_DATA,
+            VERTEX_DATA,
+            COUNT as u32,
+        );
+        for index in 0..COUNT {
+            let vertex = VERTEX_DATA + index * intel_network_graph_vertex::STRIDE;
+            p32(&mut bytes, vertex, index as u32 + 1);
+            p64(&mut bytes, vertex + 8, index as u64);
+            let row = ROW_DATA + index * intel_network_graph_row::STRIDE;
+            p32(
+                &mut bytes,
+                row + intel_network_graph_row::SUBNETWORK_SELECTOR,
+                u32::MAX,
+            );
+            p64(
+                &mut bytes,
+                row + intel_network_graph_row::STATE_STRENGTH,
+                index as u64,
+            );
+            p32(
+                &mut bytes,
+                row + intel_network_graph_row::STATE_ID,
+                index as u32 + 1,
+            );
+        }
+        let mut expected = vec![Row::default(); COUNT];
+        let outcome = capture(&bytes, &mut expected);
+        assert_eq!(outcome, Outcome::Rows { len: COUNT });
+        assert_eq!(
+            walk(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                GS,
+                &mut rows
+            ),
+            outcome
+        );
+        assert_eq!(&rows[..COUNT], expected.as_slice());
+    }
+
+    #[test]
+    fn one_owner_with_networks_in_every_other_country_is_checked_for_duplicates() {
+        use engine_native::ccountry::synthetic::World;
+        const COUNT: u32 = 4;
+        let mut world = World::new(0, COUNT, 0x10);
+        let manager = world.alloc(0x100);
+        let operatives = world.alloc((COUNT as usize + 1) * 8);
+        let operative_objects = world.alloc((COUNT as usize + 1) * 0x20);
+        let graph = world.alloc(0x100);
+        let pointers = world.alloc((COUNT as usize - 1) * 8);
+        let networks = world.alloc((COUNT as usize - 1) * 0x100);
+        let gs = world.game_state();
+        world.u64(
+            gs + cgame_state::STRATEGIC_OPERATIVE_MANAGER,
+            manager as u64,
+        );
+        world.array(
+            manager + cstrategic_operative_manager::OPERATIVES_DATA,
+            operatives,
+            COUNT + 1,
+        );
+        for slot in 1..=COUNT as usize {
+            let operative = operative_objects + slot * 0x20;
+            world.u64(operatives + slot * 8, operative as u64);
+            world.u64(operative, cstrategic_operative::VTABLE_RVA.0 as u64);
+            world.u32(operative + cstrategic_operative::OWNER, slot as u32);
+        }
+        let owner = operative_objects + 0x20;
+        world.array(
+            owner + cstrategic_operative::NETWORKS_DATA,
+            pointers,
+            COUNT - 1,
+        );
+        for index in 0..COUNT as usize - 1 {
+            let network = networks + index * 0x100;
+            world.u64(pointers + index * 8, network as u64);
+            world.u64(network, VTABLE_RVA.0 as u64);
+            world.u32(network + TARGET, index as u32 + 2);
+            world.u64(
+                network + LOCAL_NETWORK,
+                clocal_intel_network::VTABLE_RVA.0 as u64,
+            );
+            world.u64(
+                network + LOCAL_NETWORK + clocal_intel_network::GRAPH,
+                graph as u64,
+            );
+        }
+        let run = |world: &World| walk(&world.memory(), 0, gs, &mut Vec::new());
+        assert_eq!(run(&world), Outcome::Rows { len: 0 });
+        let mut states = Vec::new();
+        let mut summaries = Vec::new();
+        let captured =
+            walk_with_summaries(&world.memory(), 0, gs, &mut states, &mut summaries);
+        assert_eq!(captured.states, Outcome::Rows { len: 0 });
+        assert_eq!(
+            captured.summaries,
+            Outcome::Rows {
+                len: COUNT as usize - 1
+            }
+        );
+        assert_eq!(summaries[COUNT as usize - 2].target_country, COUNT);
+        assert_eq!(summaries[COUNT as usize - 2].ordinal, COUNT - 2);
+        world.u32(networks + (COUNT as usize - 2) * 0x100 + TARGET, 2);
+        assert_eq!(
+            run(&world),
+            Outcome::Unavailable {
+                reason: "duplicate intel network target for owner"
+            }
+        );
+    }
+
+    #[test]
+    fn a_null_strategic_slot_runs_no_networks_but_an_unreadable_slot_fails() {
+        use engine_native::ccountry::synthetic::World;
+        const COUNT: u32 = 4;
+        let mut world = World::new(0, COUNT, 0x10);
+        let manager = world.alloc(0x100);
+        let operatives = world.alloc((COUNT as usize + 1) * 8);
+        let operative_objects = world.alloc((COUNT as usize + 1) * 0x20);
+        let graph = world.alloc(0x100);
+        let pointers = world.alloc((COUNT as usize - 1) * 8);
+        let networks = world.alloc((COUNT as usize - 1) * 0x100);
+        let gs = world.game_state();
+        world.u64(
+            gs + cgame_state::STRATEGIC_OPERATIVE_MANAGER,
+            manager as u64,
+        );
+        world.array(
+            manager + cstrategic_operative_manager::OPERATIVES_DATA,
+            operatives,
+            COUNT + 1,
+        );
+        for slot in 1..=COUNT as usize {
+            let operative = operative_objects + slot * 0x20;
+            world.u64(operatives + slot * 8, operative as u64);
+            world.u64(operative, cstrategic_operative::VTABLE_RVA.0 as u64);
+            world.u32(operative + cstrategic_operative::OWNER, slot as u32);
+        }
+        let owner = operative_objects + 0x20;
+        world.array(
+            owner + cstrategic_operative::NETWORKS_DATA,
+            pointers,
+            COUNT - 1,
+        );
+        for index in 0..COUNT as usize - 1 {
+            let network = networks + index * 0x100;
+            world.u64(pointers + index * 8, network as u64);
+            world.u64(network, VTABLE_RVA.0 as u64);
+            world.u32(network + TARGET, index as u32 + 2);
+            world.u64(
+                network + LOCAL_NETWORK,
+                clocal_intel_network::VTABLE_RVA.0 as u64,
+            );
+            world.u64(
+                network + LOCAL_NETWORK + clocal_intel_network::GRAPH,
+                graph as u64,
+            );
+        }
+        world.u64(operatives + 3 * 8, 0);
+        let mut states = Vec::new();
+        let mut summaries = Vec::new();
+        let captured =
+            walk_with_summaries(&world.memory(), 0, gs, &mut states, &mut summaries);
+        assert_eq!(captured.states, Outcome::Rows { len: 0 });
+        assert_eq!(
+            captured.summaries,
+            Outcome::Rows {
+                len: COUNT as usize - 1
+            }
+        );
+        assert_eq!(
+            summaries[..COUNT as usize - 1]
+                .iter()
+                .map(|row| (row.owner_country, row.target_country))
+                .collect::<Vec<_>>(),
+            [(1, 2), (1, 3), (1, 4)]
+        );
+        let unavailable = Outcome::Unavailable {
+            reason: "intel strategic operative slot unreadable or outside the vector",
+        };
+        world.u32(
+            manager + cstrategic_operative_manager::OPERATIVES_DATA + 12,
+            COUNT,
+        );
+        assert_eq!(walk(&world.memory(), 0, gs, &mut Vec::new()), unavailable);
+        let captured =
+            walk_with_summaries(&world.memory(), 0, gs, &mut states, &mut summaries);
+        assert_eq!(captured.states, unavailable);
+        assert!(matches!(captured.summaries, Outcome::Unavailable { .. }));
+        world.array(
+            manager + cstrategic_operative_manager::OPERATIVES_DATA,
+            0x4000_0000,
+            COUNT + 1,
+        );
+        assert_eq!(walk(&world.memory(), 0, gs, &mut Vec::new()), unavailable);
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x11000];
+        header(&mut bytes, GS + cgame_state::COUNTRIES, 0x3000, 4);
+        header(&mut bytes, GS + cgame_state::COUNTRY_LINKS, 0x3100, 4);
+        for (index, (country, link)) in [(0, 0), (0x4000, 1), (0x6000, 2), (0x4000, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            p64(&mut bytes, 0x3000 + index * 8, country);
+            p32(&mut bytes, 0x3100 + index * 4, link);
+        }
+        for (country, id) in [(0x4000, 3), (0x6000, 2)] {
+            p64(&mut bytes, country, ccountry::VTABLE_RVA.0 as u64);
+            p32(&mut bytes, country + ccountry::ID, id);
+        }
+        p64(
+            &mut bytes,
+            GS + cgame_state::STRATEGIC_OPERATIVE_MANAGER,
+            MANAGER as u64,
+        );
+        header(
+            &mut bytes,
+            MANAGER + cstrategic_operative_manager::OPERATIVES_DATA,
+            0x9100,
+            4,
+        );
+        p64(&mut bytes, 0x9108, STRATEGIC as u64);
+        p64(&mut bytes, 0x9110, 0xa400);
+        p64(
+            &mut bytes,
+            STRATEGIC,
+            cstrategic_operative::VTABLE_RVA.0 as u64,
+        );
+        p32(&mut bytes, STRATEGIC + cstrategic_operative::OWNER, 3);
+        p64(&mut bytes, 0xa400, cstrategic_operative::VTABLE_RVA.0 as u64);
+        p32(&mut bytes, 0xa400 + cstrategic_operative::OWNER, 2);
+        header(
+            &mut bytes,
+            STRATEGIC + cstrategic_operative::NETWORKS_DATA,
+            0xa800,
+            1,
+        );
+        p64(&mut bytes, 0xa800, NETWORK as u64);
+        p64(&mut bytes, NETWORK, VTABLE_RVA.0 as u64);
+        p32(&mut bytes, NETWORK + TARGET, 2);
+        p64(
+            &mut bytes,
+            NETWORK + LOCAL_NETWORK,
+            clocal_intel_network::VTABLE_RVA.0 as u64,
+        );
+        p64(
+            &mut bytes,
+            NETWORK + LOCAL_NETWORK + clocal_intel_network::GRAPH,
+            GRAPH as u64,
+        );
+        p64(
+            &mut bytes,
+            GRAPH + intel_network_graph::ROWS_BEGIN,
+            GRAPH_ROWS as u64,
+        );
+        p64(
+            &mut bytes,
+            GRAPH + intel_network_graph::ROWS_END,
+            (GRAPH_ROWS + 2 * intel_network_graph_row::STRIDE) as u64,
+        );
+        header(
+            &mut bytes,
+            GRAPH + intel_network_graph::VERTICES_DATA,
+            VERTICES,
+            2,
+        );
+        header(&mut bytes, NETWORK + SUBNETWORKS_DATA, SUBNETWORKS, 2);
+        for (index, (id, strength)) in [(1, i64::MIN), (i32::MAX, i64::MAX)]
+            .into_iter()
+            .enumerate()
+        {
+            p32(
+                &mut bytes,
+                VERTICES + index * intel_network_graph_vertex::STRIDE,
+                id as u32,
+            );
+            p64(
+                &mut bytes,
+                VERTICES + index * intel_network_graph_vertex::STRIDE + 8,
+                index as u64,
+            );
+            p32(
+                &mut bytes,
+                GRAPH_ROWS
+                    + index * intel_network_graph_row::STRIDE
+                    + intel_network_graph_row::SUBNETWORK_SELECTOR,
+                index as u32,
+            );
+            let row = GRAPH_ROWS + index * intel_network_graph_row::STRIDE;
+            p64(
+                &mut bytes,
+                row + intel_network_graph_row::STATE_STRENGTH,
+                (!strength) as u64,
+            );
+            p32(
+                &mut bytes,
+                row + intel_network_graph_row::STATE_ID,
+                id as u32,
+            );
+            let base = 10 * (index as u64 + 1);
+            p64(&mut bytes, row + intel_network_graph_row::GAIN, base + 1);
+            p64(
+                &mut bytes,
+                row + intel_network_graph_row::GAIN_FROM_OPERATIVES,
+                base + 2,
+            );
+            p64(
+                &mut bytes,
+                row + intel_network_graph_row::GAIN_FROM_ADJACENCY,
+                base + 3,
+            );
+            let subnetwork = SUBNETWORKS + index * csub_intel_network::STRIDE;
+            p64(
+                &mut bytes,
+                subnetwork,
+                csub_intel_network::VTABLE_RVA.0 as u64,
+            );
+            p64(
+                &mut bytes,
+                subnetwork + csub_intel_network::STRENGTH,
+                strength as u64,
+            );
+            for (offset, value) in [
+                (csub_intel_network::GAIN_FACTOR, base + 4),
+                (csub_intel_network::STRENGTH_TARGET, base + 5),
+                (csub_intel_network::TARGET_FROM_OPERATIVES, base + 6),
+                (
+                    csub_intel_network::TARGET_FROM_COUNTERINTELLIGENCE,
+                    base + 7,
+                ),
+            ] {
+                p64(&mut bytes, subnetwork + offset, value);
+            }
+            bytes[subnetwork + csub_intel_network::QUIET] = index as u8;
+        }
+        header(
+            &mut bytes,
+            NETWORK + LOCAL_NETWORK + clocal_intel_network::QUIET_DATA,
+            QUIET,
+            2,
+        );
+        bytes[QUIET] = 0;
+        bytes[QUIET + 1] = 1;
+        bytes
+    }
+    fn capture(bytes: &[u8], output: &mut Vec<Row>) -> Outcome {
+        walk(&SliceMemory { base: 0, bytes }, 0, GS, output)
+    }
+
+    #[test]
+    fn state_strengths_preserve_native_aliases_and_all_i64_bits() {
+        let bytes = fixture();
+        let mut output = vec![Row::default(); 2];
+        assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 2 });
+        assert_eq!(
+            output[0],
+            Row {
+                native_ordinal: 0,
+                owner_country: 3,
+                target_country: 2,
+                state_id: 1,
+                strength_raw: Some(i64::MIN),
+                subnetwork_selector: 0,
+                local_strength_raw: i64::MAX,
+                gain_raw: 11,
+                gain_from_operatives_raw: 12,
+                gain_from_adjacency_raw: 13,
+                local_quiet: 0,
+                gain_factor_raw: Some(14),
+                strength_target_raw: Some(15),
+                target_from_operatives_raw: Some(16),
+                target_from_counterintelligence_raw: Some(17),
+                subnetwork_quiet: 0,
+            }
+        );
+        assert_eq!(
+            output[1],
+            Row {
+                native_ordinal: 1,
+                owner_country: 3,
+                target_country: 2,
+                state_id: i32::MAX,
+                strength_raw: Some(i64::MAX),
+                subnetwork_selector: 1,
+                local_strength_raw: i64::MIN,
+                gain_raw: 21,
+                gain_from_operatives_raw: 22,
+                gain_from_adjacency_raw: 23,
+                local_quiet: 1,
+                gain_factor_raw: Some(24),
+                strength_target_raw: Some(25),
+                target_from_operatives_raw: Some(26),
+                target_from_counterintelligence_raw: Some(27),
+                subnetwork_quiet: 1,
+            }
+        );
+        assert_eq!(
+            count(&SliceMemory { base: 0, bytes: &bytes }, 0, GS),
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_selector_past_the_local_quiet_list_is_not_quiet_but_keeps_its_subnetwork_flag() {
+        let mut bytes = fixture();
+        header(
+            &mut bytes,
+            NETWORK + LOCAL_NETWORK + clocal_intel_network::QUIET_DATA,
+            QUIET,
+            1,
+        );
+        let mut output = vec![Row::default(); 2];
+        assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 2 });
+        assert_eq!(output[1].local_quiet, 0);
+        assert_eq!(output[1].subnetwork_quiet, 1);
+        header(
+            &mut bytes,
+            NETWORK + LOCAL_NETWORK + clocal_intel_network::QUIET_DATA,
+            QUIET,
+            2,
+        );
+        assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 2 });
+        assert_eq!(output[1].local_quiet, 1);
+    }
+
+    #[test]
+    fn a_graph_row_naming_another_state_than_its_vertex_fails() {
+        let mut bytes = fixture();
+        p32(
+            &mut bytes,
+            GRAPH_ROWS + intel_network_graph_row::STRIDE + intel_network_graph_row::STATE_ID,
+            7,
+        );
+        let mut output = vec![Row::default(); 2];
+        assert_eq!(
+            capture(&bytes, &mut output),
+            Outcome::Unavailable {
+                reason: "intel graph row state differs from its vertex"
+            }
+        );
+    }
+
+    #[test]
+    fn every_negative_selector_preserves_vertex_without_reading_a_subnetwork() {
+        let mut bytes = fixture();
+        header(&mut bytes, NETWORK + SUBNETWORKS_DATA, 0, 0);
+        let mut output = vec![Row::default(); 2];
+        for first in [-1_i32, -2, i32::MIN] {
+            for index in 0..2 {
+                p32(
+                    &mut bytes,
+                    GRAPH_ROWS
+                        + index * intel_network_graph_row::STRIDE
+                        + intel_network_graph_row::SUBNETWORK_SELECTOR,
+                    first as u32,
+                );
+            }
+            assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 2 });
+            assert_eq!(output[0].state_id, 1);
+            assert_eq!(output[1].state_id, i32::MAX);
+            assert!(
+                output
+                    .iter()
+                    .all(|row| row.strength_raw.is_none() && row.subnetwork_selector == first)
+            );
+        }
+    }
+
+    #[test]
+    fn scattered_graph_rows_cross_batch_boundary_and_capacity_remains_exact() {
+        let mut bytes = fixture();
+        bytes.resize(0x14000, 0);
+        let begin = 0x12000;
+        p64(
+            &mut bytes,
+            GRAPH + intel_network_graph::ROWS_BEGIN,
+            begin as u64,
+        );
+        p64(
+            &mut bytes,
+            GRAPH + intel_network_graph::ROWS_END,
+            (begin + 65 * intel_network_graph_row::STRIDE) as u64,
+        );
+        header(
+            &mut bytes,
+            GRAPH + intel_network_graph::VERTICES_DATA,
+            VERTICES,
+            65,
+        );
+        for index in 0..65 {
+            p32(
+                &mut bytes,
+                VERTICES + index * intel_network_graph_vertex::STRIDE,
+                index as u32 + 1,
+            );
+            p64(
+                &mut bytes,
+                VERTICES + index * intel_network_graph_vertex::STRIDE + 8,
+                (64 - index) as u64,
+            );
+            p32(
+                &mut bytes,
+                begin
+                    + (64 - index) * intel_network_graph_row::STRIDE
+                    + intel_network_graph_row::SUBNETWORK_SELECTOR,
+                if index % 2 == 0 { 1 } else { (-2_i32) as u32 },
+            );
+            p32(
+                &mut bytes,
+                begin
+                    + (64 - index) * intel_network_graph_row::STRIDE
+                    + intel_network_graph_row::STATE_ID,
+                index as u32 + 1,
+            );
+        }
+        let mut rows = vec![Row::default(); 65];
+        assert_eq!(capture(&bytes, &mut rows), Outcome::Rows { len: 65 });
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row.state_id, index as i32 + 1);
+            assert_eq!(row.strength_raw, (index % 2 == 0).then_some(i64::MAX));
+            assert_eq!(row.subnetwork_selector, if index % 2 == 0 { 1 } else { -2 });
+        }
+        p32(
+            &mut bytes,
+            begin + intel_network_graph_row::SUBNETWORK_SELECTOR,
+            2,
+        );
+        assert!(matches!(
+            capture(&bytes, &mut rows),
+            Outcome::Unavailable {
+                reason: "intel subnetwork selector outside array"
+            }
+        ));
+    }
+
+    #[test]
+    fn network_absence_and_empty_graph_are_valid_but_corrupt_headers_are_not() {
+        let mut bytes = fixture();
+        let mut output = vec![Row::default(); 2];
+        p64(&mut bytes, GS + cgame_state::STRATEGIC_OPERATIVE_MANAGER, 0);
+        assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 0 });
+        p64(
+            &mut bytes,
+            GS + cgame_state::STRATEGIC_OPERATIVE_MANAGER,
+            MANAGER as u64,
+        );
+        header(&mut bytes, GRAPH + intel_network_graph::VERTICES_DATA, 0, 0);
+        p64(&mut bytes, GRAPH + intel_network_graph::ROWS_BEGIN, 0);
+        p64(&mut bytes, GRAPH + intel_network_graph::ROWS_END, 0);
+        header(&mut bytes, NETWORK + SUBNETWORKS_DATA, 0, 0);
+        assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 0 });
+        p32(&mut bytes, NETWORK + SUBNETWORKS_COUNT, 1);
+        assert!(matches!(
+            capture(&bytes, &mut output),
+            Outcome::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn invalid_roots_graph_indices_selectors_and_partial_strength_reads_fail() {
+        let fixture = fixture();
+        let mut output = vec![Row::default(); 2];
+        for (offset, value) in [
+            (STRATEGIC + cstrategic_operative::OWNER, 2),
+            (NETWORK + TARGET, 3),
+            (NETWORK + SUBNETWORKS_COUNT, u32::MAX),
+            (GRAPH_ROWS + intel_network_graph_row::SUBNETWORK_SELECTOR, 2),
+            (VERTICES + intel_network_graph_vertex::STRIDE, 1),
+        ] {
+            let mut bytes = fixture.clone();
+            p32(&mut bytes, offset, value);
+            assert!(
+                matches!(capture(&bytes, &mut output), Outcome::Unavailable { .. }),
+                "offset {offset:#x}"
+            );
+        }
+        let mut bytes = fixture.clone();
+        p64(&mut bytes, VERTICES + 8, u64::MAX);
+        assert!(matches!(
+            capture(&bytes, &mut output),
+            Outcome::Unavailable { .. }
+        ));
+        let mut bytes = fixture.clone();
+        p64(&mut bytes, SUBNETWORKS, 0);
+        assert!(matches!(
+            capture(&bytes, &mut output),
+            Outcome::Unavailable { .. }
+        ));
+        let end = SUBNETWORKS + csub_intel_network::STRIDE + csub_intel_network::STRENGTH + 7;
+        assert!(matches!(
+            capture(&fixture[..end], &mut output),
+            Outcome::Unavailable { .. }
+        ));
     }
 }

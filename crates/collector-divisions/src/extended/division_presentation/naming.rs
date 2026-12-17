@@ -134,6 +134,16 @@ impl NamingPart {
         self.failed = true;
     }
 
+    #[cfg(test)]
+    pub(super) fn forget_staging(&mut self) {
+        self.keeps = Vec::new();
+    }
+
+    #[cfg(test)]
+    pub(super) fn named(&self) -> Option<usize> {
+        (!self.failed).then_some(self.len)
+    }
+
     pub(super) fn capture(
         &mut self,
         memory: &impl Memory,
@@ -567,6 +577,12 @@ impl Captured {
             store.as_deref(),
             changes,
         );
+        #[cfg(test)]
+        let mut store = store;
+        #[cfg(test)]
+        if let Some(store) = store.as_deref_mut() {
+            store.name_lookups += part.lookups;
+        }
         self.stitch_naming(std::slice::from_mut(&mut part), seeds.len(), store);
         self.serial_naming = part;
     }

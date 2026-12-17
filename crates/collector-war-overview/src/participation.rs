@@ -19,6 +19,8 @@ use std::{
 };
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static LOST: AtomicBool = AtomicBool::new(true);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -1253,3 +1255,805 @@ delivery!(fuel_sent, 11, 1);
 delivery!(industry_sent, 12, 0);
 delivery!(fuel_received, 13, 3);
 delivery!(industry_received, 14, 2);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(first: u32, second: u32) -> Held {
+        Held {
+            first,
+            second,
+            ledgers: Default::default(),
+            signatures: [None; 2],
+            seed: false,
+            seen: 0,
+            revision: 0,
+            dirty: [0; 2],
+        }
+    }
+
+    fn history_root(store: &mut Store, slot: u32, country: u32, diplomacy: usize) {
+        store.history_owners.insert(diplomacy, (slot, country));
+        store.history_slots.insert(country, slot);
+        store.history_roots.insert(
+            slot,
+            HistoryOwner {
+                country,
+                diplomacy,
+                statuses: HashSet::new(),
+                seen: store.generation,
+                seed: false,
+            },
+        );
+    }
+
+    struct SeedWorld {
+        count: u32,
+        matrices: std::cell::Cell<usize>,
+        statuses: std::cell::Cell<usize>,
+        roots: std::cell::Cell<usize>,
+        allowed: std::cell::Cell<Option<u64>>,
+        zero: std::cell::Cell<bool>,
+        zero_owner: std::cell::Cell<Option<u32>>,
+    }
+    impl SeedWorld {
+        const ROOT: usize = 0x10000;
+        const ROOT_STRIDE: usize = 0x1000;
+        const MATRIX: usize = 0x1000_0000;
+        const MATRIX_STRIDE: usize = 0x20000;
+        const STATUS: usize = 0x1_0000_0000;
+        const STATUS_STRIDE: usize = 0x1000;
+        fn new(count: u32) -> Self {
+            Self {
+                count,
+                matrices: 0.into(),
+                statuses: 0.into(),
+                roots: 0.into(),
+                allowed: None.into(),
+                zero: false.into(),
+                zero_owner: None.into(),
+            }
+        }
+        fn root(slot: u32) -> usize {
+            Self::ROOT + slot as usize * Self::ROOT_STRIDE
+        }
+        fn status(&self, owner: u32, target: u32) -> usize {
+            Self::STATUS
+                + (owner as usize * self.count as usize + target as usize) * Self::STATUS_STRIDE
+        }
+        fn check(&self, owner: u32) {
+            assert!(
+                owner < self.count,
+                "native root outside recorded war rosters"
+            );
+            if let Some(mask) = self.allowed.get() {
+                assert!(
+                    owner < 64 && mask & (1 << owner) != 0,
+                    "unaffected owner was re-read"
+                );
+            }
+        }
+        fn record(&self, pointer: usize) -> [u8; 52] {
+            assert_eq!((pointer - Self::STATUS) % Self::STATUS_STRIDE, 0);
+            let id = (pointer - Self::STATUS) / Self::STATUS_STRIDE;
+            let (owner, target) = (
+                (id / self.count as usize) as u32,
+                (id % self.count as usize) as u32,
+            );
+            self.check(owner);
+            let mut bytes = [0u8; 52];
+            bytes[..8].copy_from_slice(
+                &(engine_native::crelation::status::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            bytes[8..12].copy_from_slice(&(target + 1).to_le_bytes());
+            bytes[12..20].copy_from_slice(&(Self::root(owner) as u64).to_le_bytes());
+            if !self.zero.get()
+                && self.zero_owner.get() != Some(owner)
+                && [1, 2]
+                    .into_iter()
+                    .any(|n| target == (owner + n) % self.count)
+            {
+                bytes[20..28].copy_from_slice(&7i64.to_le_bytes());
+            }
+            bytes
+        }
+        fn countries(
+            &self,
+        ) -> impl Iterator<Item = engine_native::cwar_relation::overview::CountrySource> {
+            (0..=self.count).map(
+                |slot| engine_native::cwar_relation::overview::CountrySource {
+                    slot,
+                    country: slot + 1,
+                    diplomacy: Self::root(slot),
+                },
+            )
+        }
+        fn row(owner: u32, target: u32, count: u32) -> OwnedRow {
+            OwnedRow {
+                owner: owner + 1,
+                ordinal: target,
+                first_country: owner + 1,
+                second_country: target + 1,
+                source: engine_native::cwar_relation::overview::Source {
+                    relation: 0x1000 + (owner as usize * count as usize + target as usize) * 0x200,
+                    diplomacy: Self::root(owner),
+                    owner_slot: owner,
+                    first_slot: owner,
+                    second_slot: target,
+                },
+                ..Default::default()
+            }
+        }
+    }
+    impl Memory for SeedWorld {
+        fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+            if address >= Self::STATUS {
+                let offset = (address - Self::STATUS) % Self::STATUS_STRIDE;
+                let bytes = self.record(address - offset);
+                let at = match offset {
+                    engine_native::crelation::status::TARGET_COUNTRY => 8,
+                    engine_native::crelation::status::DIPLOMACY_STATUS => 12,
+                    0 => 0,
+                    offset
+                        if (native::DELIVERY_FIELDS[0]..native::DELIVERY_FIELDS[0] + 32)
+                            .contains(&offset) =>
+                    {
+                        20 + offset - native::DELIVERY_FIELDS[0]
+                    }
+                    _ => panic!("unexpected synthetic status field"),
+                };
+                out.copy_from_slice(&bytes[at..at + out.len()]);
+                return true;
+            }
+            if address >= Self::MATRIX {
+                let owner = ((address - Self::MATRIX) / Self::MATRIX_STRIDE) as u32;
+                let first = ((address - Self::MATRIX) % Self::MATRIX_STRIDE) / 8;
+                self.check(owner);
+                self.matrices.set(self.matrices.get() + out.len() / 8);
+                for (index, bytes) in out.chunks_exact_mut(8).enumerate() {
+                    bytes.copy_from_slice(
+                        &(self.status(owner, (first + index) as u32) as u64).to_le_bytes(),
+                    );
+                }
+                return true;
+            }
+            let owner = ((address - Self::ROOT) / Self::ROOT_STRIDE) as u32;
+            self.check(owner);
+            assert_eq!(
+                address,
+                Self::root(owner) + engine_native_parts::cdiplomacy_status_layout::RELATIONS
+            );
+            assert_eq!(out.len(), 16);
+            self.roots.set(self.roots.get() + 1);
+            out[..8].copy_from_slice(
+                &((Self::MATRIX + owner as usize * Self::MATRIX_STRIDE) as u64).to_le_bytes(),
+            );
+            out[8..12].copy_from_slice(&(self.count as i32).to_le_bytes());
+            out[12..16].copy_from_slice(&(self.count as i32).to_le_bytes());
+            true
+        }
+        fn copy_records(
+            &self,
+            sources: engine_native_memory::memory::RecordSources<'_>,
+            layout: &engine_native_memory::memory::RecordLayout<'_>,
+            out: &mut [u8],
+        ) -> usize {
+            assert_eq!(layout.stride(), 52);
+            assert_eq!(layout.fields().len(), 4);
+            self.statuses.set(self.statuses.get() + sources.len());
+            for index in 0..sources.len() {
+                out[index * 52..index * 52 + 52]
+                    .copy_from_slice(&self.record(sources.pointer(index).unwrap()));
+            }
+            sources.len() * layout.fields().len()
+        }
+    }
+
+    #[test]
+    fn participation_seed_work_is_roster_plus_native_entries_for_overlapping_sides() {
+        let count = 10u32;
+        let world = SeedWorld::new(count);
+        let half = count / 2;
+        let rows = (0..count).flat_map(|owner| {
+            (0..half)
+                .filter(move |&member| member != owner % half)
+                .map(move |member| {
+                    SeedWorld::row(
+                        owner,
+                        if owner < half { half + member } else { member },
+                        count,
+                    )
+                })
+        });
+        let mut store = Store {
+            generation: 1,
+            ..Default::default()
+        };
+        let roster_entries =
+            reconcile_histories(rows, world.countries(), &mut store, true).unwrap();
+        assert_eq!(roster_entries, count as usize * (half - 1) as usize);
+        assert_eq!(store.history_roots.len(), count as usize);
+        let work = seed_history_owners(&world, 0, 0, &mut store).unwrap();
+        let native_entries = count as usize * count as usize;
+        assert_eq!(work.matrix_entries, native_entries);
+        assert_eq!(work.status_entries, native_entries);
+        assert_eq!(world.matrices.get(), native_entries);
+        assert_eq!(world.statuses.get(), native_entries);
+        assert_eq!(world.roots.get(), count as usize);
+        assert_eq!(
+            roster_entries + work.status_entries,
+            140
+        );
+        assert_eq!(work.nonzero_histories, count as usize * 2);
+        assert_eq!(store.histories.len(), count as usize * 2);
+        assert!(store.histories.capacity() < count as usize * 4);
+        assert!(
+            store
+                .history_roots
+                .values()
+                .all(|root| root.statuses.len() == 2)
+        );
+        world.allowed.set(Some(1));
+        world.zero_owner.set(Some(0));
+        queue_owner_seed(&mut store, 0).unwrap();
+        let work = seed_history_owners(&world, 0, 0, &mut store).unwrap();
+        assert_eq!(work.status_entries, count as usize);
+        assert_eq!(work.nonzero_histories, 0);
+        assert_eq!(store.histories.len(), count as usize * 2 - 2);
+    }
+
+    #[test]
+    fn participation_zero_history_seed_allocates_nothing_and_pure_revisions_carry_owners() {
+        let world = SeedWorld::new(4);
+        world.zero.set(true);
+        let mut store = Store {
+            generation: 1,
+            ..Default::default()
+        };
+        let rows = [SeedWorld::row(0, 1, 4), SeedWorld::row(1, 0, 4)];
+        reconcile_histories(rows, world.countries(), &mut store, true).unwrap();
+        let work = collector_test_support::with_allocations_denied(|| {
+            seed_history_owners(&world, 0, 0, &mut store)
+        })
+        .unwrap();
+        assert_eq!(work.status_entries, 8);
+        assert!(store.histories.is_empty());
+        assert_eq!(store.histories.capacity(), 0);
+        assert!(
+            store
+                .history_roots
+                .values()
+                .all(|root| root.statuses.capacity() == 0)
+        );
+        world.allowed.set(Some(0));
+        store.generation += 1;
+        reconcile_histories(rows, world.countries(), &mut store, false).unwrap();
+        assert!(store.pending_owner_seeds.is_empty());
+        assert_eq!(
+            seed_history_owners(&world, 0, 0, &mut store).unwrap(),
+            native::DeliverySeedWork::default()
+        );
+    }
+
+    #[test]
+    fn participation_lifetime_and_roster_changes_seed_only_affected_owners_and_wars() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let world = SeedWorld::new(4);
+        let mut store = Store {
+            generation: 1,
+            ..Default::default()
+        };
+        let rows = [SeedWorld::row(0, 1, 4), SeedWorld::row(1, 0, 4)];
+        reconcile_histories(rows, world.countries(), &mut store, true).unwrap();
+        seed_history_owners(&world, 0, 0, &mut store).unwrap();
+        let untouched = store.histories[&world.status(1, 2)].value;
+        store
+            .history_roots
+            .get_mut(&0)
+            .unwrap()
+            .statuses
+            .insert(world.status(1, 2));
+        store.held.insert(0x10000, held(1, 2));
+        store.held.insert(0x20000, held(3, 4));
+        let mut status = vec![0u8; engine_native::crelation::status::WAR_RELATION + 8];
+        status[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&(SeedWorld::root(0) as u64).to_le_bytes());
+        status[engine_native::crelation::status::WAR_RELATION..][..8]
+            .copy_from_slice(&0x10000u64.to_le_bytes());
+        *STORE.lock().unwrap() = Some(store);
+        ENABLED.store(true, Ordering::SeqCst);
+        LOST.store(false, Ordering::SeqCst);
+        collector_test_support::with_allocations_denied(|| {
+            lifetime_changed(
+                war_changes::Site::ReplaceRelation,
+                status.as_ptr() as usize,
+                0,
+            );
+            lifetime_changed(
+                war_changes::Site::ReplaceRelation,
+                status.as_ptr() as usize,
+                0,
+            );
+        });
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.pending_owner_seeds, [0]);
+        assert!(store.held[&0x10000].seed);
+        assert!(!store.held[&0x20000].seed);
+        world.allowed.set(Some(1));
+        world.zero_owner.set(Some(0));
+        store.generation += 1;
+        reconcile_histories(rows, world.countries(), store, false).unwrap();
+        assert_eq!(
+            seed_history_owners(&world, 0, 0, store)
+                .unwrap()
+                .status_entries,
+            4
+        );
+        assert_eq!(store.histories[&world.status(1, 2)].value, untouched);
+        let expanded = rows.into_iter().chain([SeedWorld::row(0, 2, 4)]);
+        store.generation += 1;
+        reconcile_histories(expanded, world.countries(), store, false).unwrap();
+        assert_eq!(store.pending_owner_seeds, [2]);
+        world.allowed.set(Some(1 << 2));
+        assert_eq!(
+            seed_history_owners(&world, 0, 0, store)
+                .unwrap()
+                .status_entries,
+            4
+        );
+        store.generation += 1;
+        reconcile_histories(rows, world.countries(), store, false).unwrap();
+        world.allowed.set(Some(0));
+        assert_eq!(
+            seed_history_owners(&world, 0, 0, store)
+                .unwrap()
+                .status_entries,
+            0
+        );
+        assert!(!store.history_roots.contains_key(&2));
+        assert!(store.histories.values().all(|history| history.country != 3));
+        assert!(!LOST.load(Ordering::SeqCst));
+        ENABLED.store(false, Ordering::SeqCst);
+        *slot = None;
+    }
+
+    #[test]
+    fn participation_token_revisions_preserve_unaffected_owner_and_war_certificates() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ENABLED.store(false, Ordering::SeqCst);
+                *STORE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                for family in [
+                    war_changes::Forwarder::CountryInputs,
+                    war_changes::Forwarder::Opinions,
+                    war_changes::Forwarder::Relations,
+                ] {
+                    war_changes::forwarder(family, false);
+                }
+            }
+        }
+        let _restore = Restore;
+        for family in [
+            war_changes::Forwarder::CountryInputs,
+            war_changes::Forwarder::Opinions,
+            war_changes::Forwarder::Relations,
+        ] {
+            war_changes::forwarder(family, true);
+        }
+        const WARS: usize = 0x8000_0000;
+        const STRIDE: usize = 0x400;
+        const TREE_NIL: usize = 0x19;
+        struct World {
+            histories: SeedWorld,
+            bytes: Vec<u8>,
+            scores: std::cell::Cell<usize>,
+            allowed_war: std::cell::Cell<Option<usize>>,
+        }
+        impl Memory for World {
+            fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+                if (WARS..WARS + self.bytes.len()).contains(&address) {
+                    let index = (address - WARS) / STRIDE;
+                    if let Some(allowed) = self.allowed_war.get() {
+                        assert_eq!(index, allowed, "unaffected war was re-seeded");
+                    }
+                    if out.len() == 0x60 {
+                        self.scores.set(self.scores.get() + 1);
+                    }
+                    return engine_native_memory::memory::SliceMemory {
+                        base: WARS,
+                        bytes: &self.bytes,
+                    }
+                    .copy(address, out);
+                }
+                self.histories.copy(address, out)
+            }
+            fn copy_records(
+                &self,
+                sources: engine_native_memory::memory::RecordSources<'_>,
+                layout: &engine_native_memory::memory::RecordLayout<'_>,
+                out: &mut [u8],
+            ) -> usize {
+                self.histories.copy_records(sources, layout, out)
+            }
+        }
+        let mut bytes = vec![0u8; STRIDE * 2];
+        for war in 0..2 {
+            let start = war * STRIDE;
+            let head = start + 0x200;
+            bytes[head + TREE_NIL] = 1;
+            for at in [0, 8, 16] {
+                bytes[head + at..head + at + 8]
+                    .copy_from_slice(&((WARS + head) as u64).to_le_bytes());
+            }
+            for (side, ledger) in native::DIRECTIONAL_LEDGERS.into_iter().enumerate() {
+                let at = start + ledger;
+                bytes[at..at + 8]
+                    .copy_from_slice(&(native::LEDGER_VTABLE_RVA.0 as u64).to_le_bytes());
+                bytes[at + native::FIRST..at + native::FIRST + 4]
+                    .copy_from_slice(&((war * 2 + side + 1) as u32).to_le_bytes());
+                bytes[at + native::SECOND..at + native::SECOND + 4]
+                    .copy_from_slice(&((war * 2 + 2 - side) as u32).to_le_bytes());
+                bytes[at + native::CAPTURED_PROVINCES..at + native::CAPTURED_PROVINCES + 8]
+                    .copy_from_slice(&((WARS + head) as u64).to_le_bytes());
+            }
+        }
+        let world = World {
+            histories: SeedWorld::new(4),
+            bytes,
+            scores: 0.into(),
+            allowed_war: None.into(),
+        };
+        let mut sources = [SeedWorld::row(0, 1, 4), SeedWorld::row(2, 3, 4)];
+        for (index, row) in sources.iter_mut().enumerate() {
+            row.source.relation = WARS + index * STRIDE;
+        }
+        *STORE.lock().unwrap() = None;
+        ENABLED.store(true, Ordering::SeqCst);
+        let first =
+            capture_inner(&world, 0, 0, &sources, world.histories.countries(), true).unwrap();
+        assert_eq!(world.scores.get(), 4);
+        assert_eq!(world.histories.statuses.get(), 16);
+        world.allowed_war.set(Some(usize::MAX));
+        world.histories.allowed.set(Some(0));
+        drop(war_changes::forwarded(war_changes::Site::SetInstigator));
+        let carried =
+            capture_inner(&world, 0, 0, &sources, world.histories.countries(), false).unwrap();
+        assert_eq!(world.scores.get(), 4);
+        assert_eq!(world.histories.statuses.get(), 16);
+        for index in 0..3 {
+            assert!(Arc::ptr_eq(&first[index], &carried[index]));
+        }
+        let mut status = vec![0u8; engine_native::crelation::status::WAR_RELATION + 8];
+        status[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&(SeedWorld::root(0) as u64).to_le_bytes());
+        let mutation = war_changes::forwarded(war_changes::Site::StatusReset);
+        lifetime_changed(war_changes::Site::StatusReset, status.as_ptr() as usize, 0);
+        world.histories.allowed.set(Some(1));
+        world.histories.zero_owner.set(Some(0));
+        drop(mutation);
+        let changed =
+            capture_inner(&world, 0, 0, &sources, world.histories.countries(), false).unwrap();
+        assert_eq!(world.scores.get(), 4);
+        assert_eq!(world.histories.statuses.get(), 20);
+        assert_eq!(changed[2].len(), 6);
+        assert!(Arc::ptr_eq(&first[0], &changed[0]));
+        assert!(Arc::ptr_eq(&first[1], &changed[1]));
+        world.allowed_war.set(Some(0));
+        world.histories.allowed.set(Some(0));
+        replace(WARS);
+        let replaced =
+            capture_inner(&world, 0, 0, &sources, world.histories.countries(), false).unwrap();
+        assert_eq!(world.scores.get(), 6);
+        assert_eq!(world.histories.statuses.get(), 20);
+        assert!(Arc::ptr_eq(&changed[2], &replaced[2]));
+    }
+
+    #[test]
+    fn participation_delivery_events_retain_non_same_side_histories_without_alias_or_graph_work() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let mut bytes = vec![0u8; 0x800];
+        let status = bytes.as_ptr() as usize;
+        let diplomacy = 0x12300usize;
+        bytes[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&(diplomacy as u64).to_le_bytes());
+        bytes[engine_native::crelation::status::TARGET_COUNTRY..][..4]
+            .copy_from_slice(&99u32.to_le_bytes());
+        bytes[native::DELIVERY_FIELDS[0]..][..8].copy_from_slice(&7i64.to_le_bytes());
+        let mut store = Store::default();
+        history_root(&mut store, 1, 11, diplomacy);
+        store.unseen_histories.reserve(1);
+        *STORE.lock().unwrap() = Some(store);
+        LOST.store(false, Ordering::SeqCst);
+        collector_test_support::with_allocations_denied(|| history_changed(status, 0));
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.unseen_histories, [(status, 11, 99, 1)]);
+        read_marked(
+            &engine_native_memory::memory::SliceMemory {
+                base: status,
+                bytes: &bytes,
+            },
+            store,
+        )
+        .unwrap();
+        assert_eq!(store.histories[&status].target, 99);
+        assert_eq!(store.histories[&status].value.industry_sent, 7);
+        assert!(store.history_roots[&1].statuses.contains(&status));
+        assert!(!LOST.load(Ordering::SeqCst));
+        *slot = None;
+    }
+
+    #[test]
+    fn participation_province_hook_queues_identity_and_worker_deduplicates_first_credit() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let mut store = Store::default();
+        let mut value = held(1, 2);
+        value.ledgers[0].captured_provinces = (0..5_000).collect();
+        store.held.insert(0x10000, value);
+        store.events.reserve(3);
+        let events = store.events.as_ptr();
+        *STORE.lock().unwrap() = Some(store);
+        LOST.store(false, Ordering::SeqCst);
+        let ledger = 0x10000 + native::DIRECTIONAL_LEDGERS[0];
+        collector_test_support::with_allocations_denied(|| {
+            changed(ledger, SITES[4].columns, Some(4_999))
+        });
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.events, [(ledger, 4_999, 0)]);
+        assert!(store.pending_scores.is_empty());
+        read_province_events(store).unwrap();
+        assert!(store.pending_scores.is_empty());
+        assert!(!store.captures_changed);
+        drop(slot);
+        collector_test_support::with_allocations_denied(|| {
+            changed(ledger, SITES[4].columns, Some(-7));
+            changed(ledger, SITES[4].columns, Some(-7));
+        });
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.events.as_ptr(), events);
+        assert_eq!(store.events.len(), 2);
+        read_province_events(store).unwrap();
+        assert_eq!(store.pending_scores, [ledger]);
+        let held = &store.held[&0x10000];
+        assert_eq!(held.dirty[0], SITES[4].columns);
+        assert_eq!(held.ledgers[0].captured_provinces.len(), 5_001);
+        assert_eq!(held.ledgers[0].captured_provinces[0], -7);
+        assert!(store.captures_changed);
+        store.events.push((ledger, -8, 0));
+        store.held.get_mut(&0x10000).unwrap().revision = 1;
+        read_province_events(store).unwrap();
+        assert!(
+            store.held[&0x10000].ledgers[0]
+                .captured_provinces
+                .binary_search(&-8)
+                .is_err()
+        );
+        assert!(!LOST.load(Ordering::SeqCst));
+        *slot = None;
+    }
+
+    #[test]
+    fn participation_delivery_events_admit_nonzero_histories_and_remove_zero_rows() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let mut bytes = vec![0u8; 0x800];
+        let status = bytes.as_ptr() as usize;
+        let diplomacy = 0x12300usize;
+        bytes[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&(diplomacy as u64).to_le_bytes());
+        bytes[engine_native::crelation::status::TARGET_COUNTRY..][..4]
+            .copy_from_slice(&22u32.to_le_bytes());
+        bytes[native::DELIVERY_FIELDS[0]..][..8].copy_from_slice(&7i64.to_le_bytes());
+        bytes[native::DELIVERY_FIELDS[1]..][..8].copy_from_slice(&11i64.to_le_bytes());
+        let mut store = Store::default();
+        history_root(&mut store, 1, 11, diplomacy);
+        store.history_slots.insert(22, 2);
+        store.unseen_histories.reserve(3);
+        let events = store.unseen_histories.as_ptr();
+        *STORE.lock().unwrap() = Some(store);
+        LOST.store(false, Ordering::SeqCst);
+        bytes[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&((diplomacy + 8) as u64).to_le_bytes());
+        bytes[engine_native::crelation::status::TARGET_COUNTRY..][..4].fill(0);
+        collector_test_support::with_allocations_denied(|| history_changed(status, 0));
+        assert!(!LOST.load(Ordering::SeqCst));
+        bytes[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&(diplomacy as u64).to_le_bytes());
+        bytes[engine_native::crelation::status::TARGET_COUNTRY..][..4]
+            .copy_from_slice(&22u32.to_le_bytes());
+        collector_test_support::with_allocations_denied(|| {
+            history_changed(status, 0);
+            history_changed(status, 0);
+            history_changed(status, 1);
+        });
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.unseen_histories.len(), 3);
+        assert_eq!(store.unseen_histories.as_ptr(), events);
+        read_marked(
+            &engine_native_memory::memory::SliceMemory {
+                base: status,
+                bytes: &bytes,
+            },
+            store,
+        )
+        .unwrap();
+        assert_eq!(store.histories.len(), 1);
+        let rows = publish(store).unwrap();
+        assert_eq!(rows[2].len(), 1);
+        assert_eq!(store.histories[&status].value.industry_sent, 7);
+        assert_eq!(store.histories[&status].value.fuel_sent, 11);
+        drop(slot);
+        bytes[native::DELIVERY_FIELDS[0]..][..8].fill(0);
+        bytes[native::DELIVERY_FIELDS[1]..][..8].fill(0);
+        collector_test_support::with_allocations_denied(|| {
+            history_changed(status, 0);
+            history_changed(status, 1);
+        });
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.pending_histories, [status]);
+        read_marked(
+            &engine_native_memory::memory::SliceMemory {
+                base: status,
+                bytes: &bytes,
+            },
+            store,
+        )
+        .unwrap();
+        assert!(store.histories.is_empty());
+        assert_eq!(publish(store).unwrap()[2].len(), 0);
+        assert!(!LOST.load(Ordering::SeqCst));
+        *slot = None;
+    }
+
+    #[test]
+    fn participation_delivery_event_with_an_unreadable_owner_refuses_rather_than_ignoring_it() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let mut store = Store::default();
+        history_root(&mut store, 1, 11, 0x12300);
+        store.unseen_histories.reserve(1);
+        *STORE.lock().unwrap() = Some(store);
+        LOST.store(false, Ordering::SeqCst);
+        collector_test_support::with_allocations_denied(|| history_changed(0x1000, 0));
+        assert!(LOST.load(Ordering::SeqCst));
+        assert!(
+            STORE
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .unseen_histories
+                .is_empty()
+        );
+        LOST.store(false, Ordering::SeqCst);
+        let mut bytes = vec![0u8; 0x800];
+        let status = bytes.as_ptr() as usize;
+        bytes[engine_native::crelation::status::DIPLOMACY_STATUS..][..8]
+            .copy_from_slice(&0x45600u64.to_le_bytes());
+        collector_test_support::with_allocations_denied(|| history_changed(status, 0));
+        assert!(!LOST.load(Ordering::SeqCst));
+        assert!(
+            STORE
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .unseen_histories
+                .is_empty()
+        );
+        *STORE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn participation_publication_shares_membership_across_scalar_changes() {
+        let count = 6;
+        let mut store = Store::default();
+        for index in 0..count {
+            let mut value = held(index, index + 1);
+            value.ledgers[0].captured_provinces = vec![-7, index as i32];
+            store.held.insert(0x10000 + index as usize * 0x200, value);
+        }
+        let first = publish(&mut store).unwrap();
+        assert_eq!(first[0].len(), count as usize * 2);
+        assert_eq!(first[1].len(), count as usize * 2);
+        store.held.get_mut(&0x10000).unwrap().ledgers[0]
+            .scores
+            .equipment_damage = 7;
+        store.scores_changed = true;
+        let changed = publish(&mut store).unwrap();
+        assert!(!Arc::ptr_eq(&first[0], &changed[0]));
+        assert!(Arc::ptr_eq(&first[1], &changed[1]));
+        assert!(Arc::ptr_eq(&first[2], &changed[2]));
+        let quiet = publish(&mut store).unwrap();
+        for index in 0..3 {
+            assert!(Arc::ptr_eq(&changed[index], &quiet[index]));
+        }
+    }
+
+    #[test]
+    fn participation_casualty_refresh_deduplicates_operands_and_replacement_revokes_them() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let mut store = Store::default();
+        store.held.insert(0x10000, held(1, 2));
+        *STORE.lock().unwrap() = Some(store);
+        let ledger = 0x10000 + native::DIRECTIONAL_LEDGERS[0];
+        assert_eq!(casualty_changed(ledger, 1050, 2077, false), 192);
+        assert_eq!(casualty_changed(ledger, 1999, 2999, false), 0);
+        assert_eq!(casualty_changed(ledger, 2050, 2077, false), 64);
+        assert_eq!(casualty_changed(ledger, 2050, 3077, false), 128);
+        assert_eq!(casualty_changed(ledger, 2050, 3077, true), 192);
+        assert_eq!(casualty_changed(ledger + 0x100000, 2050, 3077, true), 0);
+        replace(0x10000);
+        let mut slot = STORE.lock().unwrap();
+        let value = &slot.as_ref().unwrap().held[&0x10000];
+        assert!(value.seed);
+        assert_eq!(value.revision, 1);
+        *slot = None;
+    }
+
+    #[test]
+    fn participation_marks_coalesce_and_worker_reads_only_changed_columns_without_membership() {
+        use std::cell::RefCell;
+        let _lock = TEST_LOCK.lock().unwrap();
+        let mut store = Store::default();
+        let mut value = held(1, 2);
+        value.ledgers[0].captured_provinces = vec![-1, 5];
+        value.ledgers[0].scores.lend_lease_sent = 99;
+        store.held.insert(0x10000, value);
+        store.pending_scores.reserve(2);
+        let allocation = store.pending_scores.as_ptr();
+        *STORE.lock().unwrap() = Some(store);
+        let ledger = 0x10000 + native::DIRECTIONAL_LEDGERS[0];
+        changed(ledger, 1, None);
+        changed(ledger, 1, None);
+        changed(ledger, 4, None);
+        struct Traced {
+            bytes: Vec<u8>,
+            reads: RefCell<Vec<(usize, usize)>>,
+        }
+        impl Memory for Traced {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                self.reads.borrow_mut().push((address, destination.len()));
+                engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &self.bytes,
+                }
+                .copy(address, destination)
+            }
+        }
+        let mut memory = Traced {
+            bytes: vec![0; ledger + native::AIR_DAMAGE + 8],
+            reads: RefCell::default(),
+        };
+        memory.bytes[ledger + native::EQUIPMENT_DAMAGE..ledger + native::EQUIPMENT_DAMAGE + 8]
+            .copy_from_slice(&7i64.to_le_bytes());
+        memory.bytes[ledger + native::AIR_DAMAGE..ledger + native::AIR_DAMAGE + 8]
+            .copy_from_slice(&11i64.to_le_bytes());
+        let mut slot = STORE.lock().unwrap();
+        let store = slot.as_mut().unwrap();
+        assert_eq!(store.pending_scores, [ledger]);
+        read_marked(&memory, store).unwrap();
+        assert_eq!(
+            *memory.reads.borrow(),
+            [
+                (ledger + native::EQUIPMENT_DAMAGE, 8),
+                (ledger + native::AIR_DAMAGE, 8)
+            ]
+        );
+        let value = &store.held[&0x10000].ledgers[0];
+        assert_eq!(value.scores.equipment_damage, 7);
+        assert_eq!(value.scores.air_damage, 11);
+        assert_eq!(value.scores.lend_lease_sent, 99);
+        assert_eq!(value.captured_provinces, [-1, 5]);
+        assert_eq!(store.pending_scores.as_ptr(), allocation);
+        *slot = None;
+    }
+}

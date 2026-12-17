@@ -2109,3 +2109,7 @@ pub fn demand(
     }
     Ok(count)
 }
+
+#[cfg(test)]
+#[path = "fuel_awards/tests.rs"]
+mod tests;

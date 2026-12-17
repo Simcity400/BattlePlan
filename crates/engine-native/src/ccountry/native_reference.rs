@@ -490,3 +490,6 @@ impl<M: Memory> Memory for ObservedLinks<'_, '_, M> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -490,3 +490,149 @@ fn copy_visible<const N: usize>(
     };
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn singleton_projection_keeps_only_printable_escort_sources() {
+        let key = engine_executable::modifier_keys::CONVOY_ESCORT_EFFICIENCY;
+        let nodes = [
+            RawNode::<1> {
+                children: 2,
+                values: [25_000],
+                ..Default::default()
+            },
+            RawNode {
+                name: [0, 4],
+                values: [25_000],
+                ..Default::default()
+            },
+            RawNode {
+                name: [usize::MAX, usize::MAX],
+                ..Default::default()
+            },
+        ];
+        let projected = project_keys(&nodes, b"Idea", &[key]).unwrap();
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0].key, key);
+        assert_eq!(projected[0].nodes.len(), 2);
+        assert_eq!(projected[0].nodes[0].children, 1);
+        assert_eq!(projected[0].nodes[1].name, b"Idea");
+    }
+
+    fn lane(key: u32) -> usize {
+        KEYS.iter().position(|&candidate| candidate == key).unwrap()
+    }
+
+    fn node(children: u32, name: [usize; 2], values: &[(u32, i64)]) -> RawNode {
+        let mut out = RawNode {
+            children,
+            name,
+            values: [0; KEYS.len()],
+        };
+        for &(key, value) in values {
+            out.values[lane(key)] = value;
+        }
+        out
+    }
+
+    #[test]
+    fn projection_prunes_per_key_and_keeps_interior_roots_interior() {
+        let text = b"zerokept";
+        let nodes = [
+            node(2, [0, 0], &[(0x1b2, 900), (0x5b, 77)]),
+            node(0, [0, 4], &[(0x5b, 77)]),
+            node(0, [4, 4], &[(0x1b2, 900)]),
+        ];
+        let trees = project(&nodes, text).unwrap();
+        assert_eq!(
+            trees.iter().map(|tree| tree.key).collect::<Vec<_>>(),
+            [0x5b, 0x1b2]
+        );
+        let positioning = &trees[1].nodes;
+        assert_eq!(positioning.len(), 2);
+        assert_eq!(positioning[0].children, 1);
+        assert_eq!(positioning[0].value, 900);
+        assert!(positioning[0].name.is_empty());
+        assert_eq!(positioning[1].name, b"kept");
+        assert_eq!(positioning[1].value, 900);
+        let nodes = [node(1, [0, 0], &[(0x24, 123)]), node(0, [0, 0], &[])];
+        let trees = project(&nodes, text).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].nodes[0].children, 1);
+        assert_eq!(trees[0].nodes[0].value, 123);
+        assert_eq!(trees[0].nodes[1], rows::ModifierBreakdownNode::default());
+        let trees = project(&[node(0, [4, 4], &[(0x5a, -5)])], text).unwrap();
+        assert_eq!(trees[0].key, 0x5a);
+        assert_eq!(trees[0].nodes[0].name, b"kept");
+    }
+
+    struct Fixed(Option<(u64, u64)>);
+    impl Changes for Fixed {
+        fn sequence(&self, _receiver: usize) -> Option<(u64, u64)> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_certified_country_tree_is_copied_and_a_moved_one_is_read() {
+        let mut trees = Trees::default();
+        trees.requests.push(Request {
+            accumulator: 0x15b8,
+            receiver: 0x1000,
+            kind: Kind::Country as u8,
+            owner: 7,
+            ..Default::default()
+        });
+        let mut store = Box::new(Store::default());
+        store.held.insert(
+            0x1000,
+            Held {
+                certificate: (1, 4),
+                accumulator: 0x15b8,
+                nodes: vec![node(0, [0, 5], &[(0x1b2, 5_000)])],
+                text: b"Ideas".to_vec(),
+            },
+        );
+        let roots = trees.copy_certified(&mut store, &Fixed(Some((1, 4))));
+        assert_eq!(roots, Some(1));
+        let projected = project(range(&trees.nodes, trees.roots[0].nodes), &trees.text).unwrap();
+        assert_eq!(projected[0].nodes[0].name, b"Ideas");
+        assert!(store.held.contains_key(&0x1000));
+        let mut trees = Trees::default();
+        trees.requests.push(Request {
+            accumulator: 0x15b8,
+            receiver: 0x1000,
+            kind: Kind::Country as u8,
+            owner: 7,
+            ..Default::default()
+        });
+        assert_eq!(trees.copy_certified(&mut store, &Fixed(Some((1, 6)))), None);
+    }
+
+    impl Trees {
+        fn copy_certified(&mut self, store: &mut Store, changes: &impl Changes) -> Option<usize> {
+            let requests = self.requests.clone();
+            for request in requests {
+                let certificate = changes.sequence(request.receiver)?;
+                let held = store.held.remove(&request.receiver)?;
+                if held.certificate != certificate || held.accumulator != request.accumulator {
+                    store.held.insert(request.receiver, held);
+                    return None;
+                }
+                let first = self.nodes.len();
+                self.copy_held(&held).ok()?;
+                self.roots.push(Root {
+                    accumulator: request.accumulator,
+                    nodes: [first, self.nodes.len() - first],
+                });
+                self.root_of.push(self.roots.len() - 1);
+                store.held.insert(request.receiver, held);
+            }
+            Some(self.roots.len())
+        }
+    }
+
+}

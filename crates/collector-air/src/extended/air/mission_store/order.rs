@@ -260,3 +260,51 @@ fn assign_labels(rows: &mut [OrderLabel]) {
         first = end;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removals_preserve_labels_and_insertions_use_the_gap() {
+        let mut rows: Vec<_> = [0, 0, 0, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(at, label)| OrderLabel {
+                wing: at as u64 + 1,
+                label,
+            })
+            .collect();
+        assign_labels(&mut rows);
+        let original = rows.clone();
+        rows.remove(1);
+        assign_labels(&mut rows);
+        assert_eq!(rows, [original[0], original[2], original[3]]);
+        rows.insert(1, OrderLabel { wing: 5, label: 0 });
+        assign_labels(&mut rows);
+        assert_eq!(rows[0], original[0]);
+        assert_eq!(&rows[2..], &original[2..]);
+        assert!(rows.windows(2).all(|p| p[0].label < p[1].label));
+    }
+
+    #[test]
+    fn reordered_or_exhausted_labels_still_prove_the_exact_vector_order() {
+        for labels in [vec![30, 20, 10], vec![0, 1, 2], vec![u64::MAX, 0]] {
+            let mut rows: Vec<_> = labels
+                .into_iter()
+                .enumerate()
+                .map(|(at, label)| OrderLabel {
+                    wing: at as u64,
+                    label,
+                })
+                .collect();
+            assign_labels(&mut rows);
+            assert!(rows[0].label > 0);
+            assert!(rows.windows(2).all(|p| p[0].label < p[1].label));
+            assert_eq!(
+                rows.iter().map(|r| r.wing).collect::<Vec<_>>(),
+                (0..rows.len() as u64).collect::<Vec<_>>()
+            );
+        }
+    }
+}

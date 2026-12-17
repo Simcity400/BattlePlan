@@ -294,3 +294,186 @@ fn railway_gun(memory: &impl Memory, base: usize, gun: usize) -> Result<Unit, &'
         )?),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::cgame_state;
+    use engine_native_memory::memory::SliceMemory;
+
+    const NUKE: usize = 0x100;
+    const PROVINCE: usize = 0x400;
+    const STATE: usize = 0x800;
+    const COUNTRY: usize = 0xa00;
+    const OCCUPANTS: usize = 0xc00;
+    const ARMY: usize = 0x1000;
+    const GUN: usize = 0x2000;
+    const SHIPS: usize = 0x3000;
+    const MANPOWER: usize = 0x3800;
+    const GAME: usize = 0x4000;
+    const SLOTS: usize = 0x4400;
+    const LINKS: usize = 0x4500;
+    const RESERVED: usize = 0x4600;
+    const OWNER: usize = 0x4700;
+
+    struct World(Vec<u8>);
+    impl World {
+        fn new() -> Self {
+            let mut world = Self(vec![0; 0x4800]);
+            world.u64(NUKE, cnuke::VTABLE_RVA.0 as u64);
+            world.u64(NUKE + cnuke::COUNTRY, COUNTRY as u64);
+            world.u32(NUKE + cnuke::TYPE, 1);
+            world.array(GAME + cgame_state::COUNTRIES, SLOTS, 3);
+            world.array(GAME + cgame_state::COUNTRY_LINKS, LINKS, 4);
+            for (slot, country, id, instance) in [
+                (0, RESERVED, 0, 0xaaaa),
+                (1, COUNTRY, 1, 0xbbbb),
+                (2, OWNER, 2, 0xcccc),
+            ] {
+                world.u64(SLOTS + slot * 8, country as u64);
+                world.u64(country, ccountry::VTABLE_RVA.0 as u64);
+                world.u32(country + ccountry::ID, id);
+                world.u32(country + ccountry::SURRENDER_TARGET, instance);
+            }
+            for (raw, slot) in [0, 1, 2, 2].into_iter().enumerate() {
+                world.u32(LINKS + raw * 4, slot);
+            }
+            world.u64(PROVINCE, cprovince::VTABLE_RVA.0 as u64);
+            world.u32(PROVINCE + cprovince::ID, 13_000);
+            world.u64(PROVINCE + cprovince::STATE, STATE as u64);
+            world.u32(PROVINCE + cprovince::CONTROLLER, 77);
+            world.u64(STATE, cstate::VTABLE_RVA.0 as u64);
+            world.u32(STATE + cstate::ID, 1_204);
+            world.u32(STATE + cstate::OWNER, 3);
+            world
+        }
+        fn u32(&mut self, at: usize, value: u32) {
+            self.0[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        fn u64(&mut self, at: usize, value: u64) {
+            self.0[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        fn array(&mut self, at: usize, data: usize, count: u32) {
+            self.u64(at, data as u64);
+            self.u32(at + 8, count);
+            self.u32(at + 12, count);
+        }
+        fn memory(&self) -> SliceMemory<'_> {
+            SliceMemory {
+                base: 0,
+                bytes: &self.0,
+            }
+        }
+    }
+
+    #[test]
+    fn a_strike_names_the_state_owner_apart_from_the_controller() {
+        let world = World::new();
+        assert_eq!(
+            strike(&world.memory(), 0, GAME, NUKE, PROVINCE),
+            Ok(Strike {
+                launcher: CountryIdentity {
+                    reference: 1,
+                    id: 1,
+                    instance: 0xbbbb,
+                },
+                nuke_type: 1,
+                province: 13_000,
+                state: 1_204,
+                owner: CountryIdentity {
+                    reference: 3,
+                    id: 2,
+                    instance: 0xcccc,
+                },
+                controller: 77,
+            })
+        );
+    }
+
+    #[test]
+    fn a_stateless_province_falls_on_the_reserved_country() {
+        let mut world = World::new();
+        world.u64(PROVINCE + cprovince::STATE, 0);
+        let read = strike(&world.memory(), 0, GAME, NUKE, PROVINCE).unwrap();
+        assert_eq!((read.state, read.controller), (0, 77));
+        assert_eq!(
+            read.owner,
+            CountryIdentity {
+                reference: 0,
+                id: 0,
+                instance: 0xaaaa,
+            }
+        );
+    }
+
+    #[test]
+    fn a_strike_refuses_an_unauthenticated_nuke_province_or_launcher() {
+        let mut world = World::new();
+        world.u64(NUKE, 0);
+        assert!(strike(&world.memory(), 0, GAME, NUKE, PROVINCE).is_err());
+        let mut world = World::new();
+        world.u64(PROVINCE, 0);
+        assert!(strike(&world.memory(), 0, GAME, NUKE, PROVINCE).is_err());
+        let mut world = World::new();
+        world.u32(COUNTRY + ccountry::ID, 2);
+        assert!(strike(&world.memory(), 0, GAME, NUKE, PROVINCE).is_err());
+    }
+
+    #[test]
+    fn units_follow_native_order_skip_task_forces_and_name_other_classes() {
+        let mut world = World::new();
+        world.array(PROVINCE + cprovince::OCCUPANTS, OCCUPANTS, 4);
+        for (index, unit) in [ARMY, SHIPS, GUN, 0x3400].into_iter().enumerate() {
+            world.u64(OCCUPANTS + index * 8, unit as u64);
+        }
+        world.u64(ARMY, carmy::VTABLE_RVA.0 as u64);
+        world.u32(ARMY + cunit::CLASS, ARMY_CLASS);
+        world.u64(ARMY + cunit::HANDLE, (7 << 32) | 0x41);
+        world.u32(ARMY + cunit::ROSTER_OWNER, 3);
+        world.u32(ARMY + cunit::EXPEDITIONARY_OWNER, 9);
+        world.u64(ARMY + carmy::STRENGTH, 4_200_000);
+        world.u64(ARMY + carmy::ORGANISATION, (-1_i64) as u64);
+        world.array(ARMY + carmy::MANPOWER_DATA, MANPOWER, 2);
+        world.u32(MANPOWER + manpower_value_entry::COUNT, 9_000);
+        world.u32(MANPOWER + 8 + manpower_value_entry::COUNT, (-1_i32) as u32);
+        world.u32(SHIPS + cunit::CLASS, SKIPPED_CLASS);
+        world.u64(GUN, crailway_gun::VTABLE_RVA.0 as u64);
+        world.u32(GUN + cunit::CLASS, RAILWAY_GUN_CLASS);
+        world.u64(GUN + cunit::HANDLE, (8 << 32) | 0x42);
+        world.u32(GUN + cunit::ROSTER_OWNER, 5);
+        world.u64(GUN + crailway_gun::CURRENT_STRENGTH, 100_000);
+        world.u32(GUN + crailway_gun::MANPOWER, 250);
+        world.u32(0x3400 + cunit::CLASS, 2);
+        let mut seen = Vec::new();
+        units(&world.memory(), 0, PROVINCE, |unit| seen.push(unit)).unwrap();
+        assert_eq!(
+            seen,
+            [
+                Ok(Unit {
+                    handle: (7 << 32) | 0x41,
+                    class: ARMY_CLASS,
+                    owner: 9,
+                    strength: 4_200_000,
+                    organisation: Some(-1),
+                    manpower: 8_999,
+                }),
+                Ok(Unit {
+                    handle: (8 << 32) | 0x42,
+                    class: RAILWAY_GUN_CLASS,
+                    owner: 5,
+                    strength: 100_000,
+                    organisation: None,
+                    manpower: 250,
+                }),
+                Err("nuclear strike unit class unsupported"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_occupant_list_fails_the_walk() {
+        let mut world = World::new();
+        world.array(PROVINCE + cprovince::OCCUPANTS, 0x10_0000, 1);
+        assert!(units(&world.memory(), 0, PROVINCE, |_| {}).is_err());
+    }
+}

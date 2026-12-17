@@ -9,8 +9,10 @@ pub mod numeric;
 pub mod pe;
 pub mod recorded;
 pub mod registries;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod synthetic;
+#[cfg(test)]
+mod synthetic_image;
 pub mod variables;
 
 pub use pe::PeImage;
@@ -541,4 +543,79 @@ fn hex_digest(bytes: &[u8; 32]) -> String {
         write!(&mut text, "{byte:02x}").expect("writing a digest to a String cannot fail");
     }
     text
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod runtime_table_tests {
+    use super::RuntimeTable;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn in_scope(work: impl FnOnce()) {
+        super::scope(Some(super::unscoped()), work);
+    }
+
+    #[test]
+    fn failed_view_initialization_can_be_retried_and_then_is_shared() {
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        in_scope(|| {
+            let table = RuntimeTable::new(|| {
+                let attempt = ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                assert_ne!(attempt, 0, "first metadata view initialization fails");
+                Ok(7usize)
+            });
+            assert!(std::panic::catch_unwind(|| *table).is_err());
+            assert_eq!(*table, 7);
+            assert_eq!(*table, 7);
+            assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
+        });
+    }
+
+    #[test]
+    fn concurrent_misses_keep_one_view_and_dispose_of_the_other() {
+        static ENTERED: std::sync::Barrier = std::sync::Barrier::new(2);
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        struct Counted(usize);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                DROPPED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        static TABLE: RuntimeTable<Counted> = RuntimeTable::new(|| {
+            ENTERED.wait();
+            Ok(Counted(7))
+        });
+        let views: Vec<usize> = std::thread::scope(|threads| {
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    threads.spawn(|| {
+                        let mut kept = 0;
+                        in_scope(|| kept = std::ptr::from_ref(&*TABLE) as usize);
+                        kept
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|caller| caller.join().unwrap()).collect()
+        });
+        assert_eq!(views[0], views[1]);
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
+        in_scope(|| assert_eq!(TABLE.0, 7));
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_withheld_view_is_kept_and_stops_its_caller_with_the_reason() {
+        in_scope(|| {
+            let table: RuntimeTable<usize> =
+                RuntimeTable::new(|| Err(super::Withheld::new("synthetic table", "absent")));
+            assert_eq!(table.get().unwrap_err().reason, "absent");
+            let stopped = std::panic::catch_unwind(|| *table).unwrap_err();
+            assert_eq!(
+                stopped.downcast_ref::<String>().unwrap(),
+                "synthetic table withheld: absent"
+            );
+        });
+    }
 }

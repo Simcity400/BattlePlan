@@ -522,3 +522,87 @@ fn land_base_province(
         true,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const REGION: usize = 0x9000;
+
+    fn world() -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x40_000];
+        let mut put =
+            |at: usize, value: u64| bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        put(0x100, 0x200);
+        put(0x200, cair_wing_pool::VTABLE_RVA.0 as u64);
+        put(0x200 + cair_wing_pool::WINGS, 0x400);
+        put(0x200 + cair_wing_pool::WINGS + 8, 70 << 32 | 70);
+        for index in 0..70usize {
+            let wing = 0x1000 + index * 0x800;
+            put(0x400 + index * 8, wing as u64);
+            put(wing, engine_native_parts::cair_wing_layout::VTABLE_RVA.0 as u64);
+            put(wing + 0xc0, if index % 3 == 0 { REGION as u64 } else { 0 });
+            put(wing + 0x90 + crate::air_mission::WING, wing as u64);
+            put(wing + 0xa0, 4 | index as u64);
+            put(wing + 0x30, 4);
+            put(wing + cair_wing::PLANE_COUNT, 10 + index as u64);
+        }
+        put(0x400 + 69 * 8, 0x1000 + 5 * 0x800);
+        bytes
+    }
+
+    fn run(bytes: &[u8], rows: &mut Vec<Row>) -> (Result<(), &'static str>, usize) {
+        let mut sink = Sink {
+            rows: engine_native_memory::walk::Buffer::Growing(rows),
+            required: 0,
+            raid: 7,
+            ordinal: 0,
+        };
+        let pools = Array {
+            data: 0x100,
+            count: 1,
+        };
+        let memory = SliceMemory { base: 0, bytes };
+        let result = interceptors(&memory, 0, pools, (REGION, 61), &mut sink);
+        (result, sink.required)
+    }
+
+    #[test]
+    fn only_target_region_wings_are_read_in_occurrence_order() {
+        let bytes = world();
+        let mut rows = vec![Row::default(); 200];
+        let (result, required) = run(&bytes, &mut rows);
+        assert_eq!(result, Ok(()));
+        assert_eq!(required, 23 * 4);
+        let planes: Vec<_> = rows[..required]
+            .iter()
+            .filter(|row| row.kind == INTERCEPTION_PLANES)
+            .map(|row| (row.key, row.raw))
+            .collect();
+        assert_eq!(planes[..3], [(0, 10), (1, 13), (2, 16)]);
+        assert!(
+            rows[..required]
+                .iter()
+                .filter(|row| row.kind == INTERCEPTION_REGION)
+                .all(|row| row.raw == 61)
+        );
+    }
+
+    #[test]
+    fn a_repeated_wing_counts_twice_and_a_bad_wing_fails_the_raid() {
+        let mut bytes = world();
+        bytes[0x400 + 69 * 8..0x400 + 70 * 8]
+            .copy_from_slice(&(0x1000u64 + 3 * 0x800).to_le_bytes());
+        let mut rows = vec![Row::default(); 200];
+        let (result, required) = run(&bytes, &mut rows);
+        assert_eq!((result, required), (Ok(()), 24 * 4));
+        assert_eq!(rows[required - 1].raw, 13);
+        let wing = 0x1000 + 40 * 0x800;
+        bytes[wing] ^= 1;
+        assert_eq!(
+            run(&bytes, &mut rows).0,
+            Err("raid tooltip context vtable mismatch")
+        );
+    }
+}

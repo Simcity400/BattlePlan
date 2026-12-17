@@ -50,9 +50,13 @@ fn effective(
 
 pub const BAD_EFFICIENCY_THRESHOLD_RVA: Rva = Rva(0x33e_3598);
 
+#[cfg(test)]
+pub const CLIENT_HANDLE_TYPE: usize = 0x08;
 pub const CLIENT_HANDLE_ID: usize = 0x0c;
 pub const CLIENT_CONVOYS: usize = 0x28;
 pub const CLIENT_EFFICIENCY_A: usize = 0x48;
+#[cfg(test)]
+pub const CLIENT_EFFICIENCY_B: usize = 0x50;
 pub const CLIENT_CONVOYS_BASE: usize = 0x78;
 
 pub const ORIGIN_VTABLE_RVA: Rva = Rva(0x29d_8dc0);
@@ -79,6 +83,8 @@ pub const CONTRACT_CLIENT: usize = 0xf0;
 pub const CONTRACT_CLIENT_VTABLE_RVA: Rva = Rva(0x29e_8330);
 pub const CONTRACT_CLIENT_ROUTE: usize = 0xc8;
 pub const CONTRACT_SELLER: usize = 0x58;
+#[cfg(test)]
+pub const CONTRACT_BUYER: usize = 0x5c;
 pub const MARKET_OWNED_CONTRACTS: usize = 0;
 pub const SUPPLY_VTABLE_RVA: Rva = Rva(0x2a1_eb80);
 pub const SUPPLY_ROUTE: usize = 0xa0;
@@ -357,6 +363,100 @@ pub fn client_bad(
 ) -> Result<bool, &'static str> {
     let factors = client_efficiency(memory, client)?;
     Ok(efficiency_product(factors[0], factors[1]) < i128::from(threshold))
+}
+
+#[cfg(test)]
+fn client_convoys(memory: &impl Memory, client: usize) -> Result<[i32; 2], &'static str> {
+    let [assigned, required] =
+        pair_u32(memory, at(client, CLIENT_CONVOYS)?).ok_or("convoy client convoys unreadable")?;
+    Ok([assigned as i32, required as i32])
+}
+
+#[cfg(test)]
+fn client_convoys_base(memory: &impl Memory, client: usize) -> Result<i32, &'static str> {
+    read::<i32>(memory, at(client, CLIENT_CONVOYS_BASE)?)
+        .ok_or("convoy client base convoys unreadable")
+}
+
+#[cfg(test)]
+fn client_status(
+    memory: &impl Memory,
+    client: usize,
+    threshold: i64,
+) -> Result<ClientStatus, &'static str> {
+    let spans = [
+        (CLIENT_EFFICIENCY_A, 16),
+        (CLIENT_CONVOYS, 8),
+        (CLIENT_CONVOYS_BASE, 4),
+    ]
+    .map(|(offset, len)| {
+        client
+            .checked_add(offset)
+            .filter(|at| at.checked_add(len).is_some())
+    });
+    let [Some(factors), Some(convoys), Some(base)] = spans else {
+        let efficiency = client_efficiency(memory, client)?;
+        let convoys = client_convoys(memory, client)?;
+        let base = client_convoys_base(memory, client)?;
+        return Ok(ClientStatus::new(efficiency, convoys, base, threshold));
+    };
+    let mut factor_bytes = [0; 16];
+    let mut convoy_bytes = [0; 8];
+    let mut base_bytes = [0; 4];
+    match memory.copy_scattered(
+        [factors, convoys, base],
+        &mut [
+            factor_bytes.as_mut_slice(),
+            convoy_bytes.as_mut_slice(),
+            base_bytes.as_mut_slice(),
+        ],
+    ) {
+        0 => return Err("convoy client efficiency unreadable"),
+        1 => return Err("convoy client convoys unreadable"),
+        2 => return Err("convoy client base convoys unreadable"),
+        _ => {}
+    }
+    let a = i64::from_le_bytes(factor_bytes[..8].try_into().expect("eight bytes"));
+    let b = i64::from_le_bytes(factor_bytes[8..].try_into().expect("eight bytes"));
+    Ok(ClientStatus::new(
+        [a, b],
+        [
+            i32::from_le_bytes(convoy_bytes[..4].try_into().expect("four bytes")),
+            i32::from_le_bytes(convoy_bytes[4..].try_into().expect("four bytes")),
+        ],
+        i32::from_le_bytes(base_bytes),
+        threshold,
+    ))
+}
+
+#[cfg(test)]
+fn origin_factors(memory: &impl Memory, origin: usize) -> Result<(i64, i64), &'static str> {
+    let addresses = [ORIGIN_EFFICIENCY, ORIGIN_ROUTE_FACTOR].map(|offset| {
+        origin
+            .checked_add(offset)
+            .filter(|at| at.checked_add(8).is_some())
+    });
+    let [Some(efficiency), Some(route_factor)] = addresses else {
+        let efficiency =
+            read(memory, at(origin, ORIGIN_EFFICIENCY)?).ok_or("origin efficiency unreadable")?;
+        let route_factor = read(memory, at(origin, ORIGIN_ROUTE_FACTOR)?)
+            .ok_or("origin route factor unreadable")?;
+        return Ok((efficiency, route_factor));
+    };
+    let mut words = [[0; 8]; 2];
+    match memory.copy_scattered(
+        [efficiency, route_factor],
+        &mut words.each_mut().map(|word| word.as_mut_slice()),
+    ) {
+        0 => Err("origin efficiency unreadable"),
+        1 => Err("origin route factor unreadable"),
+        _ => Ok((i64::from_le_bytes(words[0]), i64::from_le_bytes(words[1]))),
+    }
+}
+
+#[cfg(test)]
+fn client_handle(memory: &impl Memory, client: usize) -> Result<u32, &'static str> {
+    read(memory, at(client, CLIENT_HANDLE_ID)?).ok_or("convoy client handle unreadable")
 }
 
 fn delivery_route(
@@ -722,6 +822,105 @@ impl<M: Memory> Walk<'_, M> {
             importer.canonical_slot,
         )?;
         Ok((bytes, route, ends.exporter_country.id))
+    }
+
+    #[cfg(test)]
+    fn authenticate_route(&self, route: usize) -> Result<(), &'static str> {
+        if pointer(self.memory, route, "route vtable unreadable")?
+            != vtable(self.base, ROUTE_VTABLE_RVA)?
+        {
+            return Err("route vtable mismatch");
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn client(
+        &self,
+        client: usize,
+        expected: Rva,
+        category: u8,
+        owner: u32,
+        other: u32,
+        route: (RouteKey, usize),
+    ) -> Result<ClientRow, &'static str> {
+        if pointer(self.memory, client, "convoy client vtable unreadable")?
+            != vtable(self.base, expected)?
+        {
+            return Err("convoy client of an unexpected type");
+        }
+        let handle = client_handle(self.memory, client)?;
+        let status = client_status(self.memory, client, self.threshold)?;
+        Ok(ClientRow {
+            owner_ordinal: None,
+            other_ordinal: None,
+            address: client,
+            handle,
+            category,
+            owner,
+            other,
+            route: route.0,
+            bad: status.bad,
+            convoys: status.convoys,
+            efficiency: status.efficiency,
+            convoys_base: status.convoys_base,
+            route_address: route.1,
+        })
+    }
+
+    #[cfg(test)]
+    fn origin(
+        &self,
+        origin: usize,
+        list: u8,
+        ordinal: u32,
+        country: engine_native_memory::country_identity::Country,
+    ) -> Result<(OriginRow, usize), &'static str> {
+        let memory = self.memory;
+        if pointer(memory, origin, "origin vtable unreadable")?
+            != vtable(self.base, ORIGIN_VTABLE_RVA)?
+        {
+            return Err("origin vtable mismatch");
+        }
+        let state_pointer = pointer(memory, at(origin, ORIGIN_STATE)?, "origin state unreadable")?;
+        if state_pointer == 0 {
+            return Err("origin without a state");
+        }
+        let state = read::<u32>(memory, at(state_pointer, cstate::ID)?)
+            .ok_or("origin state id unreadable")?;
+        let (efficiency, route_factor) = origin_factors(memory, origin)?;
+        let accumulator = cstate::country_modifier_accumulator(
+            memory,
+            self.game_state,
+            state_pointer,
+            country.id,
+        )?;
+        let local_resources_factor = effective(
+            memory,
+            self.base,
+            accumulator,
+            LOCAL_RESOURCES_FACTOR,
+            &self.local_resources,
+        )?;
+        let route_address = at(origin, ORIGIN_ROUTE)?;
+        self.authenticate_route(route_address)?;
+        let status = client_status(memory, origin, self.threshold)?;
+        Ok((
+            OriginRow {
+                state,
+                country: country.id,
+                list,
+                ordinal,
+                efficiency,
+                route_factor,
+                local_resources_factor,
+                bad: status.bad,
+                convoys: status.convoys,
+                convoys_base: status.convoys_base,
+                route_address,
+            },
+            state_pointer,
+        ))
     }
 }
 
@@ -3352,3 +3551,6 @@ fn route_path(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

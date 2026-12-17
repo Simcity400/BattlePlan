@@ -14,6 +14,8 @@ pub const STRIDE: usize = 24;
 const ENTRY_BATCH: usize = 32;
 const GROUP: usize = 16;
 pub const VIEWER: usize = 0x00;
+#[cfg(test)]
+pub const TIMER: usize = 0x08;
 pub const LEVEL: usize = 0x10;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -397,3 +399,6 @@ impl<M: Memory> Reader<'_, M> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

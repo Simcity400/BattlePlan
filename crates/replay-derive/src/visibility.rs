@@ -320,6 +320,14 @@ impl ZeroVisibility {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn for_tests(forward: impl IntoIterator<Item = (u32, Result<bool, &'static str>)>) -> Self {
+        Self {
+            forward: Ok(forward.into_iter().collect()),
+            reverse: Err("ReservedCountryNaming"),
+            reverse_sample_hour: None,
+        }
+    }
 
     pub fn read_tables<F: Tables + ?Sized>(
         frame: &F,
@@ -907,6 +915,14 @@ impl Families {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn factions_for_tests(pairs: &[(u32, u32)]) -> Self {
+        let mut out = Self::default();
+        for (faction, &(a, b)) in (1..).zip(pairs) {
+            out.factions.extend([(a, faction), (b, faction)]);
+        }
+        out
+    }
 
     pub fn with_attaches(
         mut self,
@@ -968,6 +984,13 @@ pub struct Relations {
 }
 
 impl Relations {
+    #[cfg(feature = "test-support")]
+    pub fn factions_for_tests(pairs: &[(u32, u32)]) -> Self {
+        Self {
+            families: Families::factions_for_tests(pairs),
+            wars: BTreeSet::new(),
+        }
+    }
 
     pub fn read(
         frame: &dyn DecodedSource,

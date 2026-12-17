@@ -1281,3 +1281,656 @@ impl Hooks {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::*;
+    pub(super) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub struct Session(std::sync::MutexGuard<'static, ()>);
+    impl Session {
+        /// # Safety
+        /// Caller must run in a detached, isolated test process with no live collector session
+        /// for the lifetime of the returned guard; creating a `Session` resets and enables the
+        /// process-wide market observer state.
+        pub unsafe fn new() -> Self {
+            let guard = SERIAL.lock().unwrap();
+            LEDGER.reset();
+            VARIABLES_UNOBSERVED.store(false, Ordering::SeqCst);
+            ENABLED.store(true, Ordering::SeqCst);
+            observe_resets(true);
+            observe_variables(true);
+            // SAFETY: Test session holds `SERIAL`, owning the global market observer state.
+            unsafe { presize(16, 16) };
+            held::invalidate();
+            Self(guard)
+        }
+    }
+    impl Session {
+        pub fn seed(&self, rows: [replay_data::rows::TableRows; 3]) {
+            held::test_census(rows);
+        }
+        pub fn lose_interval(&self) {
+            // SAFETY: Test session holds `SERIAL`, owning the global market observer state.
+            unsafe { LEDGER.lost_output(1) };
+        }
+        pub fn emit(&self, row: MarketEventRow) {
+            append(row).unwrap();
+        }
+        pub fn create_contract(&self, memory: &impl Memory, pointer: usize) {
+            contract_created(memory, 0, pointer, false).unwrap();
+        }
+        pub fn remove_contract(&self, memory: &impl Memory, pointer: usize) {
+            assert!(OBSERVED_SITES.contains(&native::CONTRACT_REMOVAL_SITE));
+            contract_removing(memory, 0, pointer, false).unwrap();
+        }
+        pub fn destroy_contract(
+            &self,
+            memory: &impl Memory,
+            pointer: usize,
+        ) -> Result<(), &'static str> {
+            contract_removing(memory, 0, pointer, true)
+        }
+        pub fn reset_country(&self, memory: &impl Memory, owner: u32) {
+            let _reset = RESET_WATCH.notify(country_receiver(owner));
+            let _domains: [_; 3] =
+                std::array::from_fn(|i| WATCHES[i].notify(country_receiver(owner)));
+            country_reset_completed(memory, 0, owner).unwrap();
+        }
+        pub fn automation(&self, owner: u32) {
+            drop(WATCHES[AUTOMATION].notify(country_receiver(owner)));
+        }
+        pub fn country_domain(&self, owner: u32, domain: usize) {
+            drop(WATCHES[domain].notify(country_receiver(owner)));
+        }
+        pub fn country_domain_running(
+            &self,
+            domain: usize,
+        ) -> crate::watch_registry::Running<'static> {
+            WATCHES[domain].running()
+        }
+        pub fn fill_country_domain(&self, domain: usize) -> u32 {
+            (10_000..=u32::MAX)
+                .find(|&owner| WATCHES[domain].register(country_receiver(owner)).is_none())
+                .unwrap()
+        }
+        pub fn offer_country_domain_growth(&self, domain: usize, countries: usize) {
+            WATCHES.get(domain).unwrap_or(&RESET_WATCH).offer(countries);
+        }
+        pub fn defer_country_domain_retirement(&self, domain: usize) {
+            WATCHES[domain].defer_retirement();
+        }
+        pub fn collect_country_domain(&self, domain: usize) {
+            WATCHES.get(domain).unwrap_or(&RESET_WATCH).collect();
+        }
+        pub fn country_domain_capacity(&self, domain: usize) -> usize {
+            WATCHES[domain].capacity()
+        }
+        pub fn inventory(&self, memory: &impl Memory, owner: u32) {
+            let event = root(
+                memory,
+                0,
+                lease::Identity {
+                    giver: owner,
+                    ..Default::default()
+                },
+                INVENTORY,
+            )
+            .unwrap();
+            mark_holder(event, 0, INVENTORY_MARK, 0).unwrap();
+        }
+        pub fn contract_delivery(&self, memory: &impl Memory, pointer: usize) {
+            let event = contract_root(memory, 0, pointer, CONTRACT_STATE).unwrap();
+            mark_holder(event, pointer, CONTRACT_MARK, READ_PURCHASE_TOTAL).unwrap();
+        }
+    }
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = &self.0;
+            ENABLED.store(false, Ordering::SeqCst);
+            observe_resets(false);
+            observe_variables(false);
+            held::invalidate();
+            LEDGER.reset();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn country_receiver_keys_cover_zero_and_the_full_native_id_domain() {
+        let _session = unsafe { test_support::Session::new() };
+        unsafe { boundary(
+            Some(engine_native::cgame_state::Clock {
+                hour: 1,
+                ..Default::default()
+            }),
+            false,
+        ) };
+        for owner in [0, 1, 5000, u32::MAX] {
+            let key = country_receiver(owner);
+            assert_ne!(key, 0);
+            assert_eq!(((key >> 3) - 1) as u32, owner);
+            RESET_WATCH.register(key).unwrap();
+            drop(RESET_WATCH.notify(key));
+        }
+        let mut owners = Vec::new();
+        RESET_WATCH
+            .take(|key| owners.push(((key >> 3) - 1) as u32))
+            .unwrap();
+        owners.sort_unstable();
+        assert_eq!(owners, [0, 1, 5000, u32::MAX]);
+    }
+    #[test]
+    fn contract_removal_copies_only_fixed_scalars_without_allocation() {
+        let _session = unsafe { test_support::Session::new() };
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock {
+            hour: 1,
+            ..Default::default()
+        })) };
+        assert!(
+            unsafe { LEDGER.drain(&mut Vec::new()) }
+                .unwrap_err()
+                .contains("partial")
+        );
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock {
+            hour: 2,
+            ..Default::default()
+        })) };
+        const POINTER: usize = 0x100;
+        struct FixedOperands {
+            identity: Option<u64>,
+            registered: Option<u8>,
+            reads: std::cell::Cell<usize>,
+        }
+        impl Memory for FixedOperands {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                self.reads.set(self.reads.get() + 1);
+                let value: u64 = if at == POINTER + engine_production::cpurchase_contract::ID_TYPE {
+                    let Some(identity) = self.identity else {
+                        return false;
+                    };
+                    identity
+                } else if at == POINTER + engine_production::cpurchase_contract::REGISTERED {
+                    let Some(registered) = self.registered else {
+                        return false;
+                    };
+                    u64::from(registered)
+                } else if at == POINTER + engine_production::cpurchase_contract::SELLER {
+                    5000
+                } else if at == POINTER + engine_production::cpurchase_contract::BUYER {
+                    0
+                } else if at == engine_native::cgame_state::SINGLETON_RVA.0 {
+                    0x1000
+                } else if at == 0x1000 + engine_native::cgame_state::CURRENT_HOUR {
+                    2
+                } else if at
+                    == POINTER
+                        + engine_production::market_ledger::DRAFT
+                        + engine_production::market_ledger::DEFINITION_COST_VALID
+                {
+                    1
+                } else if at == POINTER + engine_production::cpurchase_contract::COMPLETED {
+                    3
+                } else if at == POINTER + engine_production::cpurchase_contract::EQUIPMENT_PROGRESS
+                {
+                    50_000
+                } else if at
+                    == POINTER
+                        + engine_production::market_ledger::DRAFT
+                        + engine_production::market_ledger::DEFINITION_TOTAL_COST
+                {
+                    100_000
+                } else {
+                    panic!("removal callback walked a pool or definition");
+                };
+                out.copy_from_slice(&value.to_le_bytes()[..out.len()]);
+                true
+            }
+        }
+        let operands = |identity, registered| FixedOperands {
+            identity,
+            registered,
+            reads: std::cell::Cell::new(0),
+        };
+        let identity = (17_u64 << 32) | u64::from(engine_production::cpurchase_contract::TYPE);
+        let memory = operands(Some(identity), Some(1));
+        crate::test_support::with_allocations_denied(|| {
+            contract_removing(&memory, 0, POINTER, false)
+        })
+        .unwrap();
+        assert_eq!(memory.reads.get(), 9);
+        let retired = (u64::from(native::RETIRED_REFERENCE_ID) << 32) | 17;
+        let memory = operands(Some(retired), Some(0));
+        crate::test_support::with_allocations_denied(|| {
+            contract_removing(&memory, 0, POINTER, true)
+        })
+        .unwrap();
+        assert_eq!(memory.reads.get(), 2);
+
+        let marker_identity = (u64::from(native::RETIRED_REFERENCE_ID) << 32)
+            | u64::from(engine_production::cpurchase_contract::TYPE);
+        let memory = operands(Some(marker_identity), Some(1));
+        crate::test_support::with_allocations_denied(|| {
+            contract_removing(&memory, 0, POINTER, true)
+        })
+        .unwrap();
+        assert_eq!(memory.reads.get(), 10);
+        let memory = operands(Some(marker_identity), Some(0));
+        crate::test_support::with_allocations_denied(|| {
+            contract_removing(&memory, 0, POINTER, true)
+        })
+        .unwrap();
+        assert_eq!(memory.reads.get(), 2);
+
+        for identity in [
+            0,
+            (17_u64 << 32) | u64::from(native::RETIRED_REFERENCE_ID),
+            (17_u64 << 32) | u64::from(engine_production::cpurchase_contract::TYPE + 1),
+            retired,
+            marker_identity,
+        ] {
+            let memory = operands(Some(identity), Some(0));
+            assert_eq!(
+                crate::test_support::with_allocations_denied(|| {
+                    contract_removing(&memory, 0, POINTER, false)
+                }),
+                Err("market removal contract identity invalid")
+            );
+        }
+        for identity in [
+            0,
+            (17_u64 << 32) | u64::from(native::RETIRED_REFERENCE_ID),
+            (17_u64 << 32) | u64::from(engine_production::cpurchase_contract::TYPE + 1),
+        ] {
+            let memory = operands(Some(identity), Some(0));
+            assert_eq!(
+                crate::test_support::with_allocations_denied(|| {
+                    contract_removing(&memory, 0, POINTER, true)
+                }),
+                Err("market removal contract identity invalid")
+            );
+        }
+        for destructor in [false, true] {
+            let memory = operands(Some(retired), Some(1));
+            assert_eq!(
+                crate::test_support::with_allocations_denied(|| {
+                    contract_removing(&memory, 0, POINTER, destructor)
+                }),
+                Err("market removal contract identity invalid")
+            );
+            for identity in [None, Some(retired)] {
+                let memory = operands(identity, None);
+                assert_eq!(
+                    crate::test_support::with_allocations_denied(|| {
+                        contract_removing(&memory, 0, POINTER, destructor)
+                    }),
+                    Err("market writer operand unreadable")
+                );
+            }
+        }
+        let mut events = Vec::new();
+        assert_eq!(unsafe { LEDGER.drain(&mut events) }, Ok(4));
+        assert_eq!(
+            (events[0].kind, events[0].mode),
+            (AMENDMENT_COST, FINAL_CONTRACT)
+        );
+        assert_eq!(events[1].kind, CONTRACT_REMOVED);
+        assert_eq!(events[0].agreement, events[1].agreement);
+        assert_eq!(events[0].agreement, identity);
+        assert_eq!(events[2].agreement, marker_identity);
+        assert_eq!(events[3].agreement, marker_identity);
+        assert_eq!(
+            (events[2].kind, events[2].mode),
+            (AMENDMENT_COST, FINAL_CONTRACT)
+        );
+        assert_eq!(events[3].kind, CONTRACT_REMOVED);
+        assert_eq!(
+            (
+                events[0].amount_raw,
+                events[0].auxiliary_raw,
+                events[0].ordinal
+            ),
+            (50_000, 100_000, 3)
+        );
+    }
+
+    #[test]
+    fn a_removed_requests_terms_are_copied_in_order_ahead_of_its_removal_with_no_allocation() {
+        let _serial = test_support::SERIAL.lock().unwrap();
+        use engine_native::{
+            ccountry::synthetic::World,
+            cequipment_variant::{self as variant, pool},
+        };
+        struct Memory<'a>(&'a World);
+        impl engine_native_memory::Memory for Memory<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.0.memory().copy(address, output)
+            }
+        }
+        let mut world = World::new(0, 5000, 0x20);
+        let request = world.alloc(0x400);
+        let model = world.alloc(16);
+        world.u64(model, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(model + 8, (31_u64 << 32) | variant::REFERENCE_TYPE as u64);
+        let items = world.alloc(2 * 16);
+        for index in 0..2 {
+            world.u64(items + index * 16, model as u64);
+            world.u64(items + index * 16 + 8, (index as u64 + 1) * 100_000);
+        }
+        let terms = request + engine_production::market_ledger::DRAFT + engine_production::market_ledger::DRAFT_EQUIPMENT;
+        world.u64(terms, pool::VTABLE_RVA.0 as u64);
+        world.array(terms + pool::ITEMS, items, 2);
+        LEDGER.reset();
+        LEDGER.prepare(64);
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock { hour: 76, ..Default::default() })) };
+        let _ = unsafe { LEDGER.drain(&mut Vec::new()) };
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock { hour: 77, ..Default::default() })) };
+        let removal = MarketEventRow { kind: CONTRACT_REMOVED, country: 5000, agreement: 17, ..Default::default() };
+        let memory = Memory(&world);
+        crate::test_support::with_allocations_denied(|| {
+            request_terms(&memory, 0, request, removal).unwrap();
+            append(removal).unwrap();
+        });
+        let mut drained = Vec::new();
+        unsafe { LEDGER.drain(&mut drained) }.unwrap();
+        let said: Vec<(u8, u32, i64)> = drained.iter().map(|row| (row.kind, row.ordinal, row.amount_raw)).collect();
+        assert_eq!(said, [(REQUEST_TERMS, 0, 100_000), (REQUEST_TERMS, 1, 200_000), (CONTRACT_REMOVED, 0, 0)], "each item of the request's terms, in order, then its removal");
+        assert!(drained[..2].iter().all(|row| row.variant != 0 && row.flags == 0 && row.agreement == 17 && row.country == 5000), "copied as a request's own terms: {drained:?}");
+    }
+    #[test]
+    fn quiet_fuel_stores_do_no_guarded_reads_or_allocation() {
+        struct NoReads;
+        impl Memory for NoReads {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                panic!("quiet fuel store read native memory");
+            }
+        }
+        crate::test_support::with_allocations_denied(|| {
+            for lost in [false, true] {
+                fuel_store(&NoReads, usize::MAX, usize::MAX, 0, lost).unwrap();
+            }
+        });
+    }
+    #[test]
+    fn market_amendment_stream_and_removal_witness_use_only_prepared_storage() {
+        let _serial = test_support::SERIAL.lock().unwrap();
+        use engine_native::{
+            ccountry::synthetic::World,
+            cequipment_variant::{self as variant, pool as pool},
+        };
+        struct Memory<'a>(&'a World);
+        impl engine_native_memory::Memory for Memory<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address == engine_native::cgame_state::SINGLETON_RVA.0 && output.len() == 8 {
+                    output.copy_from_slice(&(self.0.game_state() as u64).to_le_bytes());
+                    true
+                } else {
+                    self.0.memory().copy(address, output)
+                }
+            }
+        }
+        let mut world = World::new(0, 5000, 0x20);
+        world.u32(
+            world.game_state() + engine_native::cgame_state::CURRENT_HOUR,
+            77,
+        );
+        let resources = world.alloc(0x30);
+        world.u64(
+            resources,
+            engine_resources::ccountry_resources::VTABLE_RVA.0 as u64,
+        );
+        world.u32(
+            resources + engine_resources::ccountry_resources::OWNER,
+            5000,
+        );
+        let exchange = world.alloc(lease::SIZE);
+        world.u64(exchange, lease::VTABLE_RVA.0 as u64);
+        world.u64(exchange + lease::HANDLE, (17_u64 << 32) | 9001);
+        world.u64(exchange + lease::GIVER_RESOURCES, resources as u64);
+        world.u32(exchange + lease::RECEIVER, 4999);
+        let model = world.alloc(16);
+        world.u64(model, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(model + 8, (31_u64 << 32) | variant::REFERENCE_TYPE as u64);
+        for offset in [
+            lease::MONTHLY_NEED,
+            lease::PERCENTAGE_NEED,
+            lease::ONCE_NEED,
+        ] {
+            let items = world.alloc(5000 * 16);
+            for index in 0..5000 {
+                world.u64(items + index * 16, model as u64);
+                world.u64(items + index * 16 + 8, index as u64);
+            }
+            world.u64(exchange + offset, pool::VTABLE_RVA.0 as u64);
+            world.array(exchange + offset + pool::ITEMS, items, 5000);
+        }
+        LEDGER.reset();
+        LEDGER.prepare(30030);
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock {
+            hour: 76,
+            ..Default::default()
+        })) };
+        assert_eq!(
+            unsafe { LEDGER.drain(&mut Vec::new()) },
+            Err("event ledger first/branch/recovery interval is partial")
+        );
+        unsafe { LEDGER.boundary(Some(engine_native::cgame_state::Clock {
+            hour: 77,
+            ..Default::default()
+        })) };
+        let memory = Memory(&world);
+        crate::test_support::with_allocations_denied(|| {
+            replacement(&memory, 0, exchange).unwrap();
+            append(
+                root(
+                    &memory,
+                    0,
+                    lease::identity(&memory, 0, exchange).unwrap(),
+                    REMOVED,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        });
+        assert_eq!(LEDGER.events.load(Ordering::Relaxed), 15003);
+        assert_eq!(LEDGER.overflow.load(Ordering::Relaxed), 0);
+        assert_eq!(LEDGER.lost_events_unknown.load(Ordering::Relaxed), 0);
+        const CONTRACT: usize = 0x100;
+        struct StackBirth;
+        impl engine_native_memory::Memory for StackBirth {
+            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
+                let value = if at == CONTRACT + engine_production::cpurchase_contract::ID_TYPE {
+                    17_u64
+                } else if at == CONTRACT + engine_production::cpurchase_contract::SELLER {
+                    5000
+                } else if at == CONTRACT + engine_production::cpurchase_contract::BUYER {
+                    4999
+                } else if at == engine_native::cgame_state::SINGLETON_RVA.0 {
+                    0x1000
+                } else if at == 0x1000 + engine_native::cgame_state::CURRENT_HOUR {
+                    77
+                } else {
+                    panic!("birth callback read a definition");
+                };
+                output.copy_from_slice(&value.to_le_bytes()[..output.len()]);
+                true
+            }
+        }
+        crate::test_support::with_allocations_denied(|| {
+            contract_created(&StackBirth, 0, CONTRACT, true).unwrap();
+            contract_created(&StackBirth, 0, CONTRACT, false).unwrap();
+        });
+        let mut events = Vec::new();
+        unsafe { LEDGER.drain(&mut events) }.unwrap();
+        let births: Vec<_> = events
+            .iter()
+            .filter(|row| matches!(row.kind, REQUEST_CREATED | CONTRACT_CREATED))
+            .collect();
+        assert_eq!(births.len(), 2);
+        assert!(
+            births
+                .iter()
+                .all(|row| row.country == 5000 && row.receiver == 4999 && row.agreement == 17)
+        );
+        assert!(events.iter().all(|row| !(13..=18).contains(&row.kind)));
+        struct Counted<'a> {
+            memory: Memory<'a>,
+            reads: std::cell::Cell<usize>,
+        }
+        impl engine_native_memory::Memory for Counted<'_> {
+            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
+                self.reads.set(self.reads.get() + 1);
+                self.memory.copy(at, output)
+            }
+        }
+        let counted = Counted {
+            memory: Memory(&world),
+            reads: std::cell::Cell::new(0),
+        };
+        for destination in [lease::DELIVERED, lease::SUNK] {
+            counted.reads.set(0);
+            crate::test_support::with_allocations_denied(|| {
+                equipment(
+                    &counted,
+                    0,
+                    destination == lease::DELIVERED,
+                    exchange + destination,
+                    usize::MAX,
+                )
+                .unwrap()
+            });
+            assert!(
+                counted.reads.get() <= 8,
+                "transfer callback walked an operand pool"
+            );
+        }
+        let stockpile = world.alloc(0x78);
+        world.u32(stockpile + STOCKPILE_COUNTRY, 5000);
+        let counted = Counted {
+            memory: Memory(&world),
+            reads: std::cell::Cell::new(0),
+        };
+        for site in 7..=10 {
+            counted.reads.set(0);
+            crate::test_support::with_allocations_denied(|| {
+                inventory(&counted, 0, site, stockpile + STOCKPILE_POOL, usize::MAX, 0).unwrap()
+            });
+            assert_eq!(
+                counted.reads.get(),
+                3,
+                "inventory callback read source/destination items"
+            );
+        }
+        for offset in [lease::DELIVERED, lease::SUNK] {
+            let items = world.alloc(5000 * 16);
+            for index in 0..5000 {
+                world.u64(items + index * 16, model as u64);
+                world.u64(items + index * 16 + 8, index as u64);
+            }
+            world.u64(exchange + offset, pool::VTABLE_RVA.0 as u64);
+            world.array(exchange + offset + pool::ITEMS, items, 5000);
+        }
+        crate::test_support::with_allocations_denied(|| {
+            final_pools(&Memory(&world), 0, exchange).unwrap();
+            append(
+                root(
+                    &Memory(&world),
+                    0,
+                    lease::identity(&Memory(&world), 0, exchange).unwrap(),
+                    REMOVED,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        });
+        unsafe { LEDGER.drain(&mut events) }.unwrap();
+        assert_eq!(
+            events.iter().filter(|row| row.kind == FINAL_ITEM).count(),
+            10_000
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|row| row.kind == AMENDMENT_COST && row.mode == HOLDER_MARK)
+                .count(),
+            6
+        );
+        publish(&mut events).unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|row| row.kind != AMENDMENT_COST && row.kind < FINAL_BEGIN)
+        );
+        assert!(events.windows(2).all(|pair| pair[0].id < pair[1].id));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, REMOVED);
+        let previous = events.last().unwrap().id;
+        restore_sequence(Some(previous)).unwrap();
+        events.clear();
+        events.push(root(&StackBirth, 0, lease::Identity::default(), REQUEST_CREATED).unwrap());
+        publish(&mut events).unwrap();
+        assert!(events[0].id > previous);
+        assert!(events[0].occurrence > previous);
+    }
+
+    #[test]
+    fn preserving_growth_keeps_variable_watch_bloom_bits_live() {
+        let _serial = test_support::SERIAL.lock().unwrap();
+        let was_enabled = ENABLED.load(Ordering::SeqCst);
+        let was_reset = RESET_FORWARDED.load(Ordering::SeqCst);
+        let was_vars = VARIABLES_FORWARDED.load(Ordering::SeqCst);
+        ENABLED.store(true, Ordering::SeqCst);
+        RESET_FORWARDED.store(true, Ordering::SeqCst);
+        VARIABLES_FORWARDED.store(true, Ordering::SeqCst);
+        refresh_coverage();
+        LEDGER.reset();
+        // SAFETY: Isolated serial unit test; no hook or capture runs, so the registry an earlier test left draining is freed whole.
+        unsafe { VARIABLES_WATCH.release() };
+        let base_cap = VARIABLES_WATCH.capacity().max(8);
+        // SAFETY: Isolated serial unit test owns market observer sizing state.
+        unsafe { presize(8, base_cap) };
+        let clock = |hour| {
+            Some(engine_native::cgame_state::Clock {
+                hour,
+                ..Default::default()
+            })
+        };
+        unsafe { boundary(clock(10), true) };
+        unsafe { boundary(clock(11), false) };
+        let cap_before = VARIABLES_WATCH.capacity();
+        assert!(cap_before >= 8);
+        let watched = 0x55aa_1000_usize;
+        assert!(register_variable_watch(watched).is_some());
+        assert!(variables_bloom_contains(watched));
+        VARIABLES_WATCH.offer(cap_before * 2);
+        unsafe {
+            collector_certificates::watch_registry::with_quiescent_growth(|| {
+                boundary(clock(12), false);
+            });
+        }
+        assert!(VARIABLES_WATCH.capacity() > cap_before);
+        assert!(VARIABLES_WATCH.registered() >= 1);
+        assert!(variables_bloom_contains(watched));
+        drop(variable_write(watched));
+        let mut seen = false;
+        assert!(
+            VARIABLES_WATCH
+                .take(|at| {
+                    if at == watched {
+                        seen = true;
+                    }
+                })
+                .is_some()
+        );
+        assert!(
+            seen,
+            "variable write must still hit live watch after preserving growth"
+        );
+        VARIABLES_WATCH.collect();
+        ENABLED.store(was_enabled, Ordering::SeqCst);
+        RESET_FORWARDED.store(was_reset, Ordering::SeqCst);
+        VARIABLES_FORWARDED.store(was_vars, Ordering::SeqCst);
+        refresh_coverage();
+    }
+}

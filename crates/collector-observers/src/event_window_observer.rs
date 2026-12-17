@@ -630,3 +630,6 @@ pub unsafe fn taps(base: usize) -> Vec<Tap> {
     }
     installed
 }
+
+#[cfg(test)]
+mod tests;

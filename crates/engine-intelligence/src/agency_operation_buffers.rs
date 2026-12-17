@@ -397,3 +397,113 @@ fn walk_buffer(
         required_entries: 0,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::ccountry::synthetic::World;
+    use engine_native_parts::creference_registry::test_support::Fixture;
+
+    fn fixture(buckets: [&[u64]; 4]) -> (World, Fixture) {
+        let mut world = World::new(0, 1, ccountry::CAPITAL + 8);
+        let state = world.game_state();
+        world.u32(state + cgame_state::LOCAL_PLAYER_COUNTRY, 1);
+        let mut memory = Fixture::new(coperation_instance::REFERENCE_TYPE);
+        memory.put(BUFFER_RVA.0 + BUCKET_OFFSETS[4], &[0; 16]);
+        for (offset, entries) in BUCKET_OFFSETS.into_iter().zip(buckets) {
+            let data = world.alloc(entries.len() * 8);
+            for (i, handle) in entries.iter().enumerate() {
+                world.u64(data + i * 8, *handle);
+            }
+            memory.put(BUFFER_RVA.0 + offset, &(data as u64).to_le_bytes());
+            memory.put(
+                BUFFER_RVA.0 + offset + 8,
+                &(entries.len() as u32).to_le_bytes(),
+            );
+            memory.put(
+                BUFFER_RVA.0 + offset + 12,
+                &(entries.len() as u32).to_le_bytes(),
+            );
+        }
+        memory.put(BUFFER_RVA.0 + REVISION, &3_u32.to_le_bytes());
+        (world, memory)
+    }
+
+    fn capture(world: &World, memory: &mut Fixture) -> (Walk, Vec<Row>, Vec<Entry>) {
+        memory.put(engine_native::ccountry::synthetic::START, &world.bytes);
+        let mut rows = Vec::new();
+        let mut entries = Vec::new();
+        let result = walk(memory, 0, world.game_state(), &mut rows, &mut entries, &mut speed_key());
+        (result, rows, entries)
+    }
+
+    #[test]
+    fn empty_is_a_snapshot_and_stale_references_keep_native_bucket_order() {
+        let (world, mut memory) = fixture([&[], &[], &[], &[]]);
+        let (result, rows, entries) = capture(&world, &mut memory);
+        assert_eq!(result.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(rows, [Row::default()]);
+        assert!(entries.is_empty());
+        let a = (9_u64 << 32) | u64::from(coperation_instance::REFERENCE_TYPE);
+        let b = (3_u64 << 32) | u64::from(coperation_instance::REFERENCE_TYPE);
+        let (world, mut memory) = fixture([&[a, 0], &[b], &[], &[a]]);
+        let (result, rows, entries) = capture(&world, &mut memory);
+        assert_eq!(result.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(rows[0].counts, [2, 1, 0, 1, 0]);
+        assert_eq!(
+            entries,
+            [a, 0, b, a].map(|operation| Entry {
+                operation,
+                state: None,
+                ..Entry::default()
+            })
+        );
+    }
+
+    #[test]
+    fn resolved_capital_is_authenticated_and_bad_headers_are_unavailable() {
+        let handle = (9_u64 << 32) | u64::from(coperation_instance::REFERENCE_TYPE);
+        let (mut world, mut memory) = fixture([&[handle], &[], &[], &[]]);
+        let operation = world.alloc(coperation_instance::TARGET_PROVINCE + 8);
+        world.u64(operation, coperation_instance::VTABLE_RVA.0 as u64);
+        world.u64(operation + coperation_instance::HANDLE, handle);
+        world.u32(operation + coperation_instance::TARGET_COUNTRY_ID, 1);
+        let capital = world.alloc(cstate::ID + 4);
+        world.u64(capital, cstate::VTABLE_RVA.0 as u64);
+        world.u32(capital + cstate::ID, 1);
+        let states = world.alloc(16);
+        world.u64(states + 8, capital as u64);
+        world.array(world.game_state() + cgame_state::STATES, states, 2);
+        world.u32(world.object(1) + ccountry::CAPITAL, 1);
+        memory.entry(Fixture::index(handle), 1, handle, operation as u64);
+        let (result, _, entries) = capture(&world, &mut memory);
+        assert_eq!(result.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(
+            entries,
+            [Entry {
+                operation: handle,
+                state: Some(1),
+                ..Entry::default()
+            }]
+        );
+        for index in [2, i32::MAX] {
+            world.u32(world.object(1) + ccountry::CAPITAL, index as u32);
+            let (result, _, entries) = capture(&world, &mut memory);
+            assert_eq!(result.outcome, Outcome::Rows { len: 1 });
+            assert_eq!(entries[0].state, Some(0));
+        }
+        world.u32(world.object(1) + ccountry::CAPITAL, 1);
+        world.u64(capital, 0);
+        assert!(matches!(
+            capture(&world, &mut memory).0.outcome,
+            Outcome::Unavailable { .. }
+        ));
+        memory.put(BUFFER_RVA.0 + 12, &2_u32.to_le_bytes());
+        assert_eq!(
+            capture(&world, &mut memory).0.outcome,
+            Outcome::Unavailable {
+                reason: "agency operation bucket header invalid"
+            }
+        );
+    }
+}

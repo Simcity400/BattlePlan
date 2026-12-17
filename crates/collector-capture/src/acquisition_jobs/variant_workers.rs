@@ -7,6 +7,8 @@ pub struct Request {
 }
 pub enum Work {
     Variant(production::VariantPart),
+    #[cfg(test)]
+    Probe(Arc<std::sync::atomic::AtomicUsize>),
     Context(production::DesignContextPart),
     Setup(production::ColdSetupPart),
     Snapshots(production::SnapshotPart),
@@ -156,6 +158,10 @@ impl Work {
         match self {
             Self::Variant(part) => part.capture(memory, base),
             Self::Variables(part) => part.capture(memory, base),
+            #[cfg(test)]
+            Self::Probe(calls) => {
+                calls.fetch_add(1, Ordering::Relaxed);
+            }
             Self::Context(part) => part.capture(memory, base),
             Self::Setup(part) => part.capture(),
             Self::Snapshots(part) => part.capture(),
@@ -721,6 +727,10 @@ impl Dispatch {
     }
     pub fn lanes(&self) -> usize {
         self.workers.max(1)
+    }
+    #[cfg(test)]
+    pub fn priority(&self) -> u8 {
+        self.priority
     }
     pub(super) fn acquire(
         &self,
@@ -1344,5 +1354,164 @@ impl Drop for Children<'_> {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod fanout_tests {
+    use super::*;
+    #[test]
+    fn nonblocking_parent_admission_always_leaves_a_worker_for_children_and_releases_on_unwind() {
+        for workers in [1, 2, 3, 4, collector_workers::acquisition::MAX_WORKERS] {
+            let active = std::sync::atomic::AtomicUsize::new(0);
+            let mut parents: Vec<_> = (0..workers.saturating_sub(1))
+                .map(|_| Fanout::enter(&active, workers).unwrap())
+                .collect();
+            assert!(Fanout::enter(&active, workers).is_none());
+            assert_eq!(active.load(Ordering::Acquire), workers - 1);
+            if !parents.is_empty() {
+                drop(parents.pop());
+                let unwind = std::panic::catch_unwind(|| {
+                    let _parent = Fanout::enter(&active, workers).unwrap();
+                    assert!(Fanout::enter(&active, workers).is_none());
+                    panic!("synthetic cold parent unwind");
+                });
+                assert!(unwind.is_err());
+                assert!(Fanout::enter(&active, workers).is_some());
+            }
+            drop(parents);
+            assert_eq!(active.load(Ordering::Acquire), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, mpsc};
+    use engine_native_memory::test_memory::TestMemory;
+    struct NoReads;
+    impl engine_native_memory::Memory for NoReads {
+        fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+            panic!("owned setup read native memory")
+        }
+    }
+    #[test]
+    fn cold_setup_overlaps_the_parent_and_drains_before_normal_or_unwound_return() {
+        for unwind in [false, true] {
+            let (started, start) = mpsc::channel();
+            let (released, release) = mpsc::channel();
+            let release = std::sync::Mutex::new(release);
+            let pool = Pool::with_test_runner(3, move |job| {
+                let Job::VariantPart(Request {
+                    part: Work::Probe(calls),
+                    ..
+                }) = job
+                else {
+                    unreachable!()
+                };
+                started.send(()).unwrap();
+                release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(collector_test_support::TEST_HANG_GUARD)
+                    .unwrap();
+                calls.fetch_add(1, Ordering::Release);
+                Report::VariantPart
+            });
+            let mut dispatch = Dispatch::default();
+            dispatch.arm(&pool);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dispatch.during(Work::Probe(Arc::clone(&calls)), &TestMemory::new(&NoReads), 0, &mut || {
+                    start
+                        .recv_timeout(collector_test_support::TEST_HANG_GUARD)
+                        .unwrap();
+                    assert_eq!(calls.load(Ordering::Acquire), 0);
+                    released.send(()).unwrap();
+                    assert!(!unwind, "synthetic context unwind");
+                });
+            }));
+            assert_eq!(result.is_err(), unwind);
+            assert_eq!(calls.load(Ordering::Acquire), 1);
+            assert_eq!(pool.calibration().executor.uncollected, 0);
+            assert_eq!(pool.calibration.cold_parents.load(Ordering::Acquire), 0);
+        }
+    }
+    #[test]
+    fn work_beside_the_parent_runs_on_a_worker_meanwhile_and_comes_back() {
+        let (started, start) = mpsc::channel();
+        let (released, release) = mpsc::channel();
+        let release = std::sync::Mutex::new(release);
+        let pool = Pool::with_test_runner(3, move |job| {
+            let Job::VariantPart(Request {
+                part: Work::Probe(calls),
+                ..
+            }) = job
+            else {
+                unreachable!()
+            };
+            started.send(()).unwrap();
+            release
+                .lock()
+                .unwrap()
+                .recv_timeout(collector_test_support::TEST_HANG_GUARD)
+                .unwrap();
+            calls.fetch_add(1, Ordering::Release);
+            Report::VariantPart
+        });
+        let mut dispatch = Dispatch::default();
+        dispatch.arm(&pool);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut parent = 0;
+        let returned = dispatch.beside(
+            Work::Probe(Arc::clone(&calls)),
+            &TestMemory::new(&NoReads),
+            0,
+            collector_workers::hour_stages::Part::ProjectsRestWait,
+            &mut || {
+                start
+                    .recv_timeout(collector_test_support::TEST_HANG_GUARD)
+                    .unwrap();
+                assert_eq!(calls.load(Ordering::Acquire), 0);
+                parent += 1;
+                released.send(()).unwrap();
+            },
+        );
+        assert!(matches!(returned, Some(Work::Probe(_))));
+        assert_eq!((parent, calls.load(Ordering::Acquire)), (1, 1));
+        assert_eq!(pool.calibration().executor.uncollected, 0);
+        assert_eq!(pool.calibration.cold_parents.load(Ordering::Acquire), 0);
+        let single = Pool::with_test_runner(1, |_| unreachable!());
+        let mut alone = Dispatch::default();
+        alone.arm(&single);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let returned = alone.beside(
+            Work::Probe(Arc::clone(&calls)),
+            &TestMemory::new(&NoReads),
+            0,
+            collector_workers::hour_stages::Part::ProjectsRestWait,
+            &mut || assert_eq!(calls.load(Ordering::Acquire), 1),
+        );
+        assert!(matches!(returned, Some(Work::Probe(_))));
+    }
+
+    #[test]
+    fn optional_setup_ticket_denial_keeps_local_setup_and_parent_work_nonterminal() {
+        let pool = Pool::with_test_runner(3, |_| unreachable!());
+        let mut dispatch = Dispatch::default();
+        dispatch.arm(&pool);
+        let calls = Arc::new(AtomicUsize::new(0));
+        collector_test_support::with_allocations_denied(|| {
+            dispatch.during(Work::Probe(Arc::clone(&calls)), &TestMemory::new(&NoReads), 0, &mut || {
+                assert_eq!(calls.load(Ordering::Acquire), 1);
+            });
+        });
+        assert_eq!(pool.calibration().executor.uncollected, 0);
+        assert_eq!(pool.calibration.cold_parents.load(Ordering::Acquire), 0);
+        assert_eq!(
+            super::jobs_per_hour(Role::Variants),
+            2 * collector_workers::acquisition::MAX_WORKERS
+        );
     }
 }

@@ -11,6 +11,9 @@ doctest = false
 test = false
 bench = false
 
+[features]
+test-support = []
+
 [dependencies]
 blake3.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }

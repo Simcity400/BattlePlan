@@ -137,3 +137,49 @@ impl Demand {
         extended.raise_for_states(core[3]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periodic_source_sizing_skips_worker_walks_without_failures_or_lost_floors() {
+        struct Registry;
+        impl Memory for Registry {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                const STATE: usize = 0x1000;
+                if address == cgame_state::SINGLETON_RVA.0 && output.len() == 8 {
+                    output.copy_from_slice(&(STATE as u64).to_le_bytes());
+                    return true;
+                }
+                if address == STATE + cgame_state::COUNTRIES && output.len() == 16 {
+                    output[..8].copy_from_slice(&0x3000u64.to_le_bytes());
+                    output[8..12].copy_from_slice(&2u32.to_le_bytes());
+                    output[12..].copy_from_slice(&2u32.to_le_bytes());
+                    return true;
+                }
+                false
+            }
+        }
+        let skipped =
+        // SAFETY: Session sizing or the isolated fixture owns the census and its observer demand.
+        unsafe { Demand::observe_periodic(&Registry, 0, false) }
+            .unwrap()
+            .unwrap();
+        assert!(skipped.state_names.is_none());
+        assert!(skipped.faction_members.is_none());
+        assert!(skipped.wars.is_none());
+        assert!(skipped.refused());
+        let mut sizing = Sizing::for_slots(1);
+        let previous = sizing.core;
+        skipped.apply(&mut sizing);
+        assert_eq!(sizing.core, previous);
+        let attach =
+        // SAFETY: Attach or the isolated fixture owns this authenticated census and its observer
+        // demand.
+        unsafe { Demand::observe(&Registry, 0) }.unwrap().unwrap();
+        assert!(attach.state_names.unwrap().is_err());
+        assert!(attach.faction_members.unwrap().is_err());
+        assert!(attach.wars.unwrap().is_err());
+    }
+}

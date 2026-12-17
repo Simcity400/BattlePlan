@@ -178,6 +178,10 @@ impl QuietWalk {
             + self.gathered.capacity()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn counts(&self) -> Counts {
+        self.counts
+    }
 
     fn same_countries<M: Memory>(&self, countries: &ccountry::Reader<'_, M>) -> bool {
         let held = &self.held.countries;

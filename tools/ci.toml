@@ -13,7 +13,7 @@ files = []
 files = ["tools/python-requirements.txt", "tools/comment-lint-requirements.txt"]
 
 [toolchain.rust]
-files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy.toml", ".clippy.toml", "vendor/**"]
+files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy.toml", ".clippy.toml", "vendor/**", "crates/test-unify/**"]
 
 [pipeline]
 implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]

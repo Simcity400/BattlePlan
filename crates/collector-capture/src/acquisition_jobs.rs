@@ -157,6 +157,11 @@ pub(crate) struct GovernanceReport {
     pub buildings: u64,
 }
 impl GovernanceRequest {
+    #[cfg(test)]
+    pub fn allocated_bytes(&self) -> usize {
+        self.captured.allocated_bytes() + self.buildings.allocated_bytes()
+    }
+
     pub(crate) fn take_buildings(&mut self) -> Box<BuildingsPart> {
         self.buildings_lent = true;
         Box::new(BuildingsPart {
@@ -201,6 +206,13 @@ pub(crate) struct VariantsRequest {
     pub workers: variant_workers::Dispatch,
 }
 impl VariantsRequest {
+    #[cfg(test)]
+    pub fn allocated_bytes(&self) -> usize {
+        self.registry.allocated_bytes()
+            + self.variants.allocated_bytes()
+            + self.changes.allocated_bytes()
+    }
+
     pub fn fail(&mut self, reason: &'static str) -> [u64; production::N] {
         if !self.changes_finished {
             self.changes.fail(reason);
@@ -341,6 +353,11 @@ pub(crate) struct OrdinaryRequest {
     pub counters: Option<Box<collector_country_counters::country_counters::CounterStore>>,
 }
 impl OrdinaryRequest {
+    #[cfg(test)]
+    pub fn allocated_bytes(&self) -> usize {
+        self.packs.allocated_bytes()
+    }
+
     pub fn fail(&mut self, reason: &'static str) -> OrdinaryReport {
         self.packs.fail(reason);
         OrdinaryReport
@@ -356,6 +373,11 @@ pub(crate) struct OrdinaryPartRequest {
     pub(crate) part: crate::extended::OrdinaryPart,
 }
 impl OrdinaryPartRequest {
+    #[cfg(test)]
+    pub fn allocated_bytes(&self) -> usize {
+        self.part.allocated_bytes()
+    }
+
     pub fn fail(&mut self, reason: &'static str) -> OrdinaryReport {
         self.part.fail(reason);
         OrdinaryReport
@@ -787,6 +809,8 @@ pub(crate) struct OrdersReport;
 pub(crate) struct StitchReport {
     pub(crate) contained_panic: bool,
 }
+#[cfg(test)]
+pub(crate) const STITCH_PANIC_BASE: usize = usize::MAX - 0x5717;
 pub(crate) struct GatedRequest {
     pub base: usize,
     pub game_state: usize,
@@ -1079,6 +1103,10 @@ pub(crate) struct PresentationSpeedTermsRequest {
     pub pass: division_presentation::SpeedTermsPass,
 }
 impl PresentationSpeedTermsRequest {
+    #[cfg(test)]
+    pub fn allocated_bytes(&self) -> usize {
+        self.pass.allocated_bytes()
+    }
 }
 
 pub(crate) struct PresentationMovementRequest {
@@ -1670,6 +1698,16 @@ fn run_economy_shared(
     unsafe { economy::copy_economy_rest_refresh(&cached, request.context, &mut request.payload) }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn run_for_test(
+    job: &mut Job,
+    memory: &engine_native_memory::test_memory::TestMemory<'_>,
+) -> Report {
+    if let Job::ObserverBoundary(request) = job {
+        return Report::ObserverBoundary(request.capture());
+    }
+    run_with_memory(job, memory, &SharedCalibration::default())
+}
 
 fn run_with_memory(
     job: &mut Job,
@@ -3272,6 +3310,10 @@ fn run_with_memory(
         }
         Job::OrdersStitch(request) => {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(test)]
+                if request.base == STITCH_PANIC_BASE {
+                    panic!("synthetic stitch panic");
+                }
                 let countries = engine_allocation::SharedBox::clone(&request.countries);
                 let cached = countries.roster_view(memory);
                 request.stitch(&cached);
@@ -3718,7 +3760,39 @@ fn behind_division_status() -> u8 {
 }
 
 impl Pool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_test_runner(
+        workers: usize,
+        run: impl Fn(&mut Job) -> Report + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_test_runner_capacity(workers, MAX_JOBS, run)
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn with_test_runner_capacity(
+        workers: usize,
+        capacity: usize,
+        run: impl Fn(&mut Job) -> Report + Send + Sync + 'static,
+    ) -> Self {
+        // SAFETY: Test owns this local acquisition pool and drops it before test exit.
+        let executor =
+            unsafe { collector_workers::acquisition::Pool::start(workers, capacity, run) }.unwrap();
+        executor.set_on_completed(presentation::completed);
+        executor.reserve_worker_slots(WORKER_ONLY_JOBS).unwrap();
+        let executor = Arc::new(executor);
+        let calibration = Arc::new(SharedCalibration::default());
+        Self {
+            presentation_inputs: Arc::new(PresentationInputs::new(&executor, &calibration)),
+            final_inputs: Arc::new(FinalInputsDispatch::new(&executor, &calibration)),
+            ship_details: Arc::new(ShipDetailsDispatch::new(&executor, &calibration)),
+            presentation_preparation: Arc::new(PresentationFanIn::new(&executor, &calibration)),
+            presentation_stitch: Arc::new(PresentationFanIn::new(&executor, &calibration)),
+            executor,
+            calibration,
+            worker_count: workers,
+            active_workers: AtomicUsize::new(workers.max(1)),
+        }
+    }
 
     /// # Safety
     /// Only the attaching runtime may create the acquisition pool. Keep it in its worker census and
@@ -4127,6 +4201,12 @@ impl<'a> Batch<'a> {
         self.parked[index] = false;
         true
     }
+    #[cfg(test)]
+    pub fn finish(&mut self, ticket: Ticket) -> Option<Completion<Job, Report>> {
+        let mut completed = None;
+        self.finish_into(ticket, &mut completed);
+        completed
+    }
     pub(crate) fn finish_into(
         &mut self,
         ticket: Ticket,
@@ -4206,3 +4286,1283 @@ fn drop_collected(pool: &Pool, ticket: Ticket) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod batch_drain_tests;
+#[cfg(test)]
+mod order_group_loan_tests;
+#[cfg(test)]
+mod scheduling_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use characters::CharactersCopyContext;
+    use collector_memory::read_accounting::{
+        self, Capture,
+        fixtures::{ReadTrace, copies},
+    };
+    use engine_native_memory::memory::ReadCounts;
+    use engine_native_memory::test_memory::TestMemory;
+    use replay_data::rows::TableId;
+
+    fn accounted_read(owner: TableId, len: usize) {
+        read_accounting::with_table(owner, || read_accounting::fixtures::read(len));
+    }
+
+    fn country_snapshot(
+        memory: &impl engine_native_memory::Memory,
+        cells: usize,
+    ) -> engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache> {
+        let mut storage = engine_allocation::shared(
+            engine_native_intelligence::country_memory::Cache::try_with_capacity(cells).unwrap(),
+        )
+        .unwrap();
+        engine_native_intelligence::country_memory::Cache::prepare_shared(&mut storage, memory, 0, 0x1000)
+            .unwrap()
+    }
+
+    fn empty_country_snapshot() -> engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>
+    {
+        country_snapshot(
+            &engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &empty_memory(),
+            },
+            64,
+        )
+    }
+
+    fn empty_memory() -> Vec<u8> {
+        let mut bytes = vec![0; 0x3000];
+        for (offset, pointer) in [
+            (engine_native::cgame_state::COUNTRIES, 0x2000_u64),
+            (engine_native::cgame_state::COUNTRY_LINKS, 0x2100),
+            (engine_native::cgame_state::PROVINCES, 0x2200),
+        ] {
+            let at = 0x1000 + offset;
+            bytes[at..at + 8].copy_from_slice(&pointer.to_le_bytes());
+            bytes[at + 8..at + 12].copy_from_slice(&2_u32.to_le_bytes());
+            bytes[at + 12..at + 16].copy_from_slice(&2_u32.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn economy_request() -> EconomyRequest {
+        let mut request = EconomyRequest {
+            countries: empty_country_snapshot(),
+            context: economy::EconomyRestCopyContext {
+                base: 0,
+                game_state: 0x1000,
+                resource_rows: [0; 3],
+                resource_scratch: 0,
+                resources_active: true,
+                other_active: true,
+            },
+            payload: Default::default(),
+        };
+        request.payload.log = collector_raw::raw::RawLog::new(512, 65536);
+        request
+    }
+
+    fn world_request() -> WorldRequest {
+        let mut request = WorldRequest {
+            workers: Default::default(),
+            countries: empty_country_snapshot(),
+            construction: Some(WorldPart {
+                context: construction::ConstructionRestCopyContext {
+                    base: 0,
+                    game_state: 0x1000,
+                },
+                payload: Default::default(),
+            }),
+            production: Some(WorldPart {
+                context: production::ProductionRestCopyContext {
+                    base: 0,
+                    game_state: 0x1000,
+                },
+                payload: Default::default(),
+            }),
+        };
+        request.construction.as_mut().unwrap().payload.log =
+            collector_raw::raw::RawLog::new(512, 65536);
+        request.production.as_mut().unwrap().payload.log =
+            collector_raw::raw::RawLog::new(512, 65536);
+        request
+    }
+
+    fn synthetic_pool(run: impl Fn(&mut Job) -> Report + Send + Sync + 'static) -> Pool {
+        Pool::with_test_runner(1, run)
+    }
+
+    #[test]
+    fn the_stability_tables_are_their_own_job_beside_slow() {
+        for (index, role) in ROLES.iter().enumerate() {
+            assert_eq!(*role as usize, index, "{role:?}");
+        }
+        assert!(Role::Stability.priority() <= Role::Slow.priority());
+        assert_eq!(
+            Role::Stability.read_anchor(),
+            TableId::CountryStabilityInputs
+        );
+        let mut captured =
+            crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
+        let countries = empty_country_snapshot();
+        let bytes = empty_memory();
+        let source = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let memory = TestMemory::counted(&source);
+        let mut job = Job::Stability(captured.take_stability_request(
+            &countries,
+            0,
+            0x1000,
+            1,
+            true,
+            Some(Box::new(
+                collector_certificates::slicing::SliceFingerprints::new(),
+            )),
+        ));
+        assert_eq!(job.role(), Role::Stability);
+        let reads = Capture::new();
+        let report = run_for_test(&mut job, &memory);
+        let reads = reads.finish();
+        assert!(matches!(report, Report::Stability(StabilityReport)));
+        for (index, counts) in reads.iter().enumerate() {
+            if index != TableId::CountryStabilityInputs.index() {
+                assert_eq!(*counts, ReadCounts::ZERO, "table {index}");
+            }
+        }
+        let Job::Stability(request) = job else {
+            unreachable!()
+        };
+        assert!(captured.restore_stability_request(request, true).is_some());
+    }
+
+    #[test]
+    fn the_daily_production_tables_are_their_own_job_beside_slow() {
+        use crate::extended::ProductionDailyPacks;
+        use collector_production_daily::industrial_organisations;
+        use collector_production_daily::production_modifiers;
+        assert!(Role::ProductionDaily.priority() <= Role::Slow.priority());
+        assert_eq!(
+            Role::IndustrialOrganisations.priority(),
+            Role::ProductionDaily.priority()
+        );
+        assert!(Role::IndustrialOrganisations.worker_only());
+        assert_eq!(
+            Role::IndustrialOrganisations.read_anchor(),
+            TableId::IndustrialOrganisations
+        );
+        assert_eq!(
+            Role::ProductionDaily.read_anchor(),
+            TableId::CountryProductionModifiers
+        );
+        for hour in 0..48 {
+            assert_eq!(
+                ProductionDailyPacks::due(hour, false),
+                hour % 24 == 8,
+                "hour {hour}"
+            );
+        }
+        assert!(ProductionDailyPacks::due(3, true));
+        let mut captured =
+            crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
+        let countries = empty_country_snapshot();
+        let bytes = empty_memory();
+        let source = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let memory = TestMemory::counted(&source);
+        let mut mio = Job::IndustrialOrganisations(
+            captured.take_industrial_organisations_request(&countries, 0, 0x1000, 8, false),
+        );
+        let mut job = Job::ProductionDaily(
+            captured.take_production_daily_request(&countries, 0, 0x1000, 8, false),
+        );
+        assert_eq!(mio.role(), Role::IndustrialOrganisations);
+        assert_eq!(job.role(), Role::ProductionDaily);
+        let mio_reads = Capture::new();
+        let Report::IndustrialOrganisations(mio_report) = run_for_test(&mut mio, &memory) else {
+            unreachable!()
+        };
+        let mio_reads = mio_reads.finish();
+        for (index, counts) in mio_reads.iter().enumerate() {
+            if index != industrial_organisations::TABLES[0].index() {
+                assert_eq!(*counts, ReadCounts::ZERO, "MIO table {index}");
+            }
+        }
+        let reads = Capture::new();
+        let report = run_for_test(&mut job, &memory);
+        let reads = reads.finish();
+        assert!(matches!(
+            report,
+            Report::ProductionDaily(ProductionDailyReport)
+        ));
+        for (index, counts) in reads.iter().enumerate() {
+            if index != production_modifiers::TABLES[0].index() {
+                assert_eq!(*counts, ReadCounts::ZERO, "table {index}");
+            }
+        }
+        let Job::IndustrialOrganisations(mio) = mio else {
+            unreachable!()
+        };
+        let Job::ProductionDaily(mut request) = job else {
+            unreachable!()
+        };
+        captured.restore_industrial_organisations_request(
+            mio,
+            true,
+            mio_report.ticks,
+            &mut request.packs,
+        );
+        captured.restore_production_daily_request(request, true);
+    }
+
+    #[test]
+    fn the_war_overview_tables_are_their_own_job_beside_slow() {
+        assert!(Role::WarOverview.priority() <= Role::Slow.priority());
+        assert_eq!(Role::WarOverview.read_anchor(), TableId::WarOwnedRelations);
+        let mut captured =
+            crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
+        let countries = empty_country_snapshot();
+        let bytes = empty_memory();
+        let source = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let memory = TestMemory::counted(&source);
+        let mut job =
+            Job::WarOverview(captured.take_war_overview_request(&countries, 0, 0x1000, 1, true));
+        assert_eq!(job.role(), Role::WarOverview);
+        let reads = Capture::new();
+        let report = run_for_test(&mut job, &memory);
+        let reads = reads.finish();
+        assert!(matches!(report, Report::WarOverview(WarOverviewReport)));
+        for (index, counts) in reads.iter().enumerate() {
+            if index != TableId::WarOwnedRelations.index() && index != TableId::WarNameRules.index()
+            {
+                assert_eq!(*counts, ReadCounts::ZERO, "table {index}");
+            }
+        }
+        let Job::WarOverview(request) = job else {
+            unreachable!()
+        };
+        captured.restore_war_overview_request(request, true);
+    }
+
+    fn run_counted(
+        job: &mut Job,
+        memory: &TestMemory<'_>,
+    ) -> (Report, read_accounting::TableCounts) {
+        let reads = Capture::new();
+        let report = run_for_test(job, memory);
+        (report, reads.finish())
+    }
+
+    fn snapshot_at(
+        memory: &impl engine_native_memory::Memory,
+        cells: usize,
+        base: usize,
+        game_state: usize,
+    ) -> engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache> {
+        let mut storage = engine_allocation::shared(
+            engine_native_intelligence::country_memory::Cache::try_with_capacity(cells).unwrap(),
+        )
+        .unwrap();
+        engine_native_intelligence::country_memory::Cache::prepare_shared(&mut storage, memory, base, game_state)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_air_bases_census_takes_the_hours_country_snapshot() {
+        use collector_air::extended::air::{
+            AirBasesCopyContext, AirBasesJob, air_bases_test_kit as kit,
+        };
+        let bytes = kit::fixture();
+        let run = |cells| {
+            let countries = snapshot_at(&kit::memory(&bytes), cells, kit::BASE, kit::GAME_STATE);
+            let source = kit::memory(&bytes);
+            let memory = TestMemory::counted(&source);
+            let mut job = Job::AirBases(AirBasesRequest {
+                workers: variant_workers::Dispatch::default(),
+                countries,
+                context: AirBasesCopyContext {
+                    base: kit::BASE,
+                    game_state: kit::GAME_STATE,
+                    hour: 0,
+                    force_full: true,
+                },
+                payload: AirBasesJob::default(),
+            });
+            let (report, reads) = run_counted(&mut job, &memory);
+            assert!(matches!(report, Report::AirBases(report) if report.raw_ok));
+            let Job::AirBases(request) = job else {
+                unreachable!()
+            };
+            (request.payload, reads[TableId::AirBases.index()])
+        };
+        let (native, native_reads) = run(0);
+        let (loaned, loaned_reads) = run(1 << 12);
+        let header = kit::GAME_STATE + engine_native::cgame_state::COUNTRIES;
+        assert!(native.roster.roster(kit::BASE, kit::GAME_STATE).is_none());
+        assert!(native.log.spans.iter().any(|span| span.addr == header));
+        assert!(loaned.roster.roster(kit::BASE, kit::GAME_STATE).is_some());
+        assert!(!loaned.log.spans.iter().any(|span| span.addr == header));
+        assert!(loaned.log.spans.len() < native.log.spans.len());
+        kit::assert_matches_direct(&kit::decode(&loaned), &kit::decode(&native));
+        assert!(
+            loaned_reads.copy_calls + loaned_reads.scattered_calls
+                < native_reads.copy_calls + native_reads.scattered_calls,
+            "{loaned_reads:?} {native_reads:?}"
+        );
+    }
+
+    #[test]
+    fn the_score_walk_resolves_countries_through_the_hours_snapshot() {
+        use engine_native::{ccountry, cgame_state};
+        use engine_native_parts::cstrategic_region;
+        use engine_native_memory::memory::SliceMemory;
+        use engine_native_air::{cstrategic_air, cstrategic_air_manager};
+        use engine_raid_inputs::raid_air_scores::COMBAT_DELAY_RVA;
+        const MEMORY: usize = 0x1000_0000;
+        const BASE: usize = MEMORY + 0x100 - COMBAT_DELAY_RVA.0;
+        const GAME: usize = MEMORY + 0x1000;
+        let world = |alias: bool| {
+            let mut bytes = vec![0_u8; 0x4000];
+            let mut put = |at: usize, value: u64, len: usize| {
+                bytes[at..at + len].copy_from_slice(&value.to_le_bytes()[..len]);
+            };
+            put(0x100, 4, 4);
+            for (header, data) in [
+                (cgame_state::COUNTRIES, 0x3000),
+                (cgame_state::COUNTRY_LINKS, 0x3100),
+                (cgame_state::STRATEGIC_REGIONS, 0x3400),
+            ] {
+                put(0x1000 + header, (MEMORY + data) as u64, 8);
+                put(0x1000 + header + 8, 2 << 32 | 2, 8);
+            }
+            put(0x3008, (MEMORY + 0x3200) as u64, 8);
+            put(0x3104, 1, 4);
+            put(0x3200, (BASE + ccountry::VTABLE_RVA.0) as u64, 8);
+            put(0x3200 + ccountry::ID, u64::from(!alias), 4);
+            put(0x3408, (MEMORY + 0x3600) as u64, 8);
+            put(0x3600, (BASE + cstrategic_region::VTABLE_RVA.0) as u64, 8);
+            put(0x3600 + cstrategic_region::PROVINCES_COUNT, 1, 4);
+            put(0x3600 + cstrategic_region::ID, 1_001, 4);
+            put(0x3600 + cstrategic_region::RUNTIME_SLOT, 1, 4);
+            put(0x3600 + cstrategic_region::AIR_PHASE, 1, 4);
+            if alias {
+                put(0x3000, (MEMORY + 0x3200) as u64, 8);
+                put(
+                    0x1000 + cgame_state::STRATEGIC_AIR_MANAGER,
+                    (MEMORY + 0x3800) as u64,
+                    8,
+                );
+                put(
+                    0x3800,
+                    (BASE + cstrategic_air_manager::VTABLE_RVA.0) as u64,
+                    8,
+                );
+                let roster = 0x3800 + cstrategic_air_manager::COUNTRY_AIR;
+                put(roster, (MEMORY + 0x3900) as u64, 8);
+                put(roster + 8, 2 << 32 | 2, 8);
+                put(0x3908, (MEMORY + 0x3a00) as u64, 8);
+                put(0x3a00, (BASE + cstrategic_air::VTABLE_RVA.0) as u64, 8);
+                put(0x3a00 + cstrategic_air::COUNTRY, 1, 4);
+            }
+            bytes
+        };
+        for (alias, reason) in [
+            (
+                false,
+                "strategic air manager vtable unreadable or mismatched",
+            ),
+            (true, "country id is zero"),
+        ] {
+            let bytes = world(alias);
+            let source = || SliceMemory {
+                base: MEMORY,
+                bytes: &bytes,
+            };
+            let run = |cells| {
+                let mut captured = crate::extended::Captured::with_capacities(
+                    &crate::extended::Capacities::default(),
+                );
+                captured.prepare_hour(1, true);
+                let countries = snapshot_at(&source(), cells, BASE, GAME);
+                let request = captured.take_scores_rails_request(
+                    &countries,
+                    BASE,
+                    GAME,
+                    1,
+                    true,
+                    Box::default(),
+                    None,
+                );
+                let mut job = Job::ScoresRails(request);
+                let (_, reads) = run_counted(&mut job, &TestMemory::counted(&source()));
+                let Job::ScoresRails(request) = job else {
+                    unreachable!()
+                };
+                let _ = captured.restore_scores_rails_request(request, true);
+                (
+                    captured.outcomes()[TableId::RaidAirScores.index()],
+                    reads[TableId::RaidAirScores.index()],
+                )
+            };
+            let (native, native_reads) = run(0);
+            let (loaned, loaned_reads) = run(1 << 12);
+            assert_eq!(native, engine_native_memory::walk::Outcome::Unavailable { reason });
+            assert_eq!(loaned, native, "alias {alias}");
+            assert!(
+                loaned_reads.copy_calls + loaned_reads.scattered_calls
+                    < native_reads.copy_calls + native_reads.scattered_calls,
+                "{loaned_reads:?} {native_reads:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_economy_rest_is_its_own_job_beside_world() {
+        for (index, role) in ROLES.iter().enumerate() {
+            assert_eq!(*role as usize, index, "{role:?}");
+        }
+        assert_eq!(Role::Economy.priority(), Role::World.priority());
+        assert_eq!(Role::Economy.read_anchor(), TableId::ProvinceSupply);
+        assert_eq!(Role::World.read_anchor(), TableId::ProvinceSupply);
+        let bytes = empty_memory();
+        let source = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let memory = TestMemory::counted(&source);
+        let calibration = SharedCalibration::default();
+        let mut economy = Job::Economy(economy_request());
+        assert_eq!(economy.role(), Role::Economy);
+        let reads = Capture::new();
+        let report = run_with_memory(&mut economy, &memory, &calibration);
+        let economy_reads = reads.finish();
+        assert!(matches!(report, Report::Economy(_)));
+        for (index, counts) in economy_reads.iter().enumerate() {
+            if !economy::TABLES.iter().any(|table| table.index() == index) {
+                assert_eq!(*counts, ReadCounts::ZERO, "table {index}");
+            }
+        }
+        assert_ne!(economy_reads, read_accounting::ZERO);
+        let mut world = Job::World(world_request());
+        let reads = Capture::new();
+        let report = run_with_memory(&mut world, &memory, &calibration);
+        let world_reads = reads.finish();
+        assert!(matches!(report, Report::World(_)));
+        for &table in &economy::TABLES {
+            assert_eq!(world_reads[table.index()], ReadCounts::ZERO, "{table:?}");
+        }
+    }
+
+    #[test]
+    fn intel_roster_view_preserves_aliases_native_reads_and_first_faults() {
+        use engine_native_memory::{Memory, walk::Outcome};
+        use engine_native::{ccountry, cgame_state, cunit};
+        use engine_visibility::unit_viewer_entry;
+        use fog::intel_test_kit as kit;
+        use std::cell::RefCell;
+
+        struct Traced<'a> {
+            source: engine_native_memory::memory::SliceMemory<'a>,
+            reads: &'a RefCell<Vec<(usize, usize)>>,
+            faults: &'a [usize],
+        }
+        impl Memory for Traced<'_> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                self.reads.borrow_mut().push((address, destination.len()));
+                if self
+                    .faults
+                    .iter()
+                    .any(|&fault| fault >= address && fault - address < destination.len())
+                {
+                    return false;
+                }
+                self.source.copy(address, destination)
+            }
+        }
+        fn decoded(job: &fog::IntelJob) -> (Outcome, replay_frame::frame::TableView) {
+            let mut captured = fog::Captured::with_capacities(&fog::Capacities {
+                rows: [0, 0, 0, 0, 4, 0, 0],
+                radar_provinces: 0,
+                area_provinces: 0,
+                wings: 0,
+            });
+            captured.decode_intel_payload(job, &mut [0]);
+            (captured.outcomes()[4], captured.tables()[4].clone())
+        }
+
+        let mut bytes = kit::fixture();
+        bytes[kit::C0 + ccountry::ID..kit::C0 + ccountry::ID + 4]
+            .copy_from_slice(&2_u32.to_le_bytes());
+        let links = engine_native_memory::read::<u64>(
+            &kit::memory(&bytes),
+            kit::GAME_STATE + cgame_state::COUNTRY_LINKS,
+        )
+        .unwrap() as usize;
+        bytes[links + 8..links + 12].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[kit::VIEWERS + unit_viewer_entry::LEVEL] = (-7_i8) as u8;
+        let context = fog::IntelCopyContext {
+            base: kit::BASE,
+            game_state: kit::GAME_STATE,
+            row_limit: 4,
+        };
+        for cells in [0, 64] {
+            let reads = RefCell::new(Vec::new());
+            let seed = Traced {
+                source: kit::memory(&bytes),
+                reads: &reads,
+                faults: &[],
+            };
+            let mut storage = engine_allocation::shared(
+                engine_native_intelligence::country_memory::Cache::try_with_capacity(cells).unwrap(),
+            )
+            .unwrap();
+            let countries = engine_native_intelligence::country_memory::Cache::prepare_shared(
+                &mut storage,
+                &seed,
+                kit::BASE,
+                kit::GAME_STATE,
+            )
+            .unwrap();
+            let authentication = reads.take();
+            let cached = countries.view(&seed);
+            assert_eq!(
+                cached
+                    .authenticated_countries(kit::BASE, kit::GAME_STATE)
+                    .is_some(),
+                cells != 0
+            );
+            let reader = ccountry::Reader::new(&cached, kit::BASE, kit::GAME_STATE).unwrap();
+            assert_eq!(reader.count(), 2);
+            assert_eq!(reader.at(1).unwrap().unwrap().id, 2);
+            reads.borrow_mut().clear();
+
+            for shared in [false, true] {
+                let inputs = shared.then(|| {
+                    engine_allocation::shared(
+                        collector_divisions::division_census::UnitInputs::fixture(
+                            vec![engine_native::carmy::DivisionSeed {
+                                pointer: kit::DIVISION,
+                                roster_owner: Some(1),
+                                ..Default::default()
+                            }],
+                            Outcome::Rows { len: 1 },
+                        ),
+                    )
+                    .unwrap()
+                });
+                for faults in [
+                    &[][..],
+                    &[kit::VIEWERS][..],
+                    &[kit::DIVISION + cunit::HANDLE, kit::VIEWERS][..],
+                ] {
+                    let traced = Traced {
+                        source: kit::memory(&bytes),
+                        reads: &reads,
+                        faults,
+                    };
+                    let source = TestMemory::counted(&traced);
+                    let mut previous = fog::IntelJob::new();
+                    let capture = Capture::new();
+                    let expected = fog::copy_intel_refresh_with_divisions(
+                        &countries.view(&source),
+                        context,
+                        &mut previous,
+                        Some(
+                            inputs
+                                .as_ref()
+                                .map(|inputs| inputs.intel_sources())
+                                .unwrap_or(unit_viewer_entry::DivisionSources {
+                                    entries: &[],
+                                    outcome: Outcome::Unavailable {
+                                        reason: "division input acquisition not supplied",
+                                    },
+                                }),
+                        ),
+                    );
+                    let expected_counts = capture.finish();
+                    let expected_reads = reads.take();
+                    let mut job = Job::Intel(IntelRequest {
+                        countries: engine_allocation::SharedBox::clone(&countries),
+                        context,
+                        payload: fog::IntelJob::new(),
+                        inputs: inputs.clone(),
+                        input_failure: None,
+                    });
+                    let capture = Capture::new();
+                    let Report::Intel(actual) =
+                        run_with_memory(&mut job, &source, &SharedCalibration::default())
+                    else {
+                        unreachable!();
+                    };
+                    let counts = capture.finish();
+                    let actual_reads = reads.take();
+                    let Job::Intel(request) = job else {
+                        unreachable!();
+                    };
+                    assert!(expected.raw_ok && actual.raw_ok);
+                    assert_eq!(counts, expected_counts);
+                    assert_eq!(actual_reads, expected_reads);
+                    assert_eq!(decoded(&request.payload), decoded(&previous));
+                    match (&request.inputs, &inputs) {
+                        (Some(retained), Some(original)) => {
+                            assert!(engine_allocation::SharedBox::ptr_eq(retained, original));
+                        }
+                        (None, None) => {}
+                        _ => panic!("original division inputs must be retained"),
+                    }
+                    let native = counts[TableId::UnitIntel.index()];
+                    assert_eq!(native.spans > 0, shared);
+                    assert_eq!(native.record_calls > 0, shared);
+                    let mut attributed = read_accounting::ZERO;
+                    attributed[TableId::UnitIntel.index()] = native;
+                    assert_eq!(counts, attributed);
+                    assert_eq!(
+                        actual_reads
+                            .iter()
+                            .any(|span| authentication.contains(span)),
+                        shared && cells == 0,
+                        "ready rosters must not repeat native country authentication",
+                    );
+                    let (outcome, table) = decoded(&request.payload);
+                    if !shared {
+                        let reason = "division input acquisition not supplied";
+                        assert_eq!(outcome, Outcome::Unavailable { reason });
+                        assert_eq!(
+                            table,
+                            replay_frame::frame::TableView::Unavailable {
+                                reason: reason.to_owned(),
+                            }
+                        );
+                        assert!(actual_reads.is_empty());
+                        assert_eq!(counts, read_accounting::ZERO);
+                        continue;
+                    }
+                    match faults.first() {
+                        None => {
+                            assert_eq!(outcome, Outcome::Rows { len: 2 });
+                            let replay_frame::frame::TableView::Complete(rows) = table else {
+                                unreachable!();
+                            };
+                            assert_eq!(
+                                rows.rows::<replay_data::rows::tables::UnitIntel>().unwrap()[0]
+                                    .level,
+                                -7
+                            );
+                            assert!(
+                                actual_reads
+                                    .contains(&(kit::VIEWERS, 2 * unit_viewer_entry::STRIDE,))
+                            );
+                        }
+                        Some(&fault) => {
+                            let reason = if fault == kit::VIEWERS {
+                                "unit viewer entry block unreadable"
+                            } else {
+                                "unit handle or viewer vector header unreadable"
+                            };
+                            assert_eq!(outcome, Outcome::Unavailable { reason });
+                            assert_eq!(actual_reads.last().unwrap().0, fault);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn world_single_payload_matches_direct_copy_and_returns_storage() {
+        let bytes = empty_memory();
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut direct = world_request();
+        let expected = run_world_shared(&mut direct, &memory);
+        // SAFETY: Test owns this local acquisition pool and drops it before test exit.
+        let pool = unsafe {
+            collector_workers::acquisition::Pool::start(1, 1, move |request: &mut WorldRequest| {
+                run_world_shared(
+                    request,
+                    &engine_native_memory::memory::SliceMemory {
+                        base: 0,
+                        bytes: &bytes,
+                    },
+                )
+            })
+        }
+        .unwrap();
+        let request = world_request();
+        let pointers = [
+            request
+                .construction
+                .as_ref()
+                .unwrap()
+                .payload
+                .log
+                .bytes
+                .as_ptr(),
+            request
+                .production
+                .as_ref()
+                .unwrap()
+                .payload
+                .log
+                .bytes
+                .as_ptr(),
+        ];
+        let mut pending = Some(request);
+        let ticket = unsafe { pool.submit(&mut pending) }.unwrap();
+        let completed = pool.finish(ticket).unwrap();
+        let report = completed.report.unwrap();
+        macro_rules! compare {
+            ($family:ident, $pointer:expr) => {{
+                let part = completed.request.$family.as_ref().unwrap();
+                assert_eq!(part.payload.log.bytes.as_ptr(), $pointer);
+                assert_eq!(report.$family.raw_ok, expected.$family.raw_ok);
+                assert_eq!(report.$family.raw_bytes, expected.$family.raw_bytes);
+                assert_eq!(
+                    part.payload.log.bytes,
+                    direct.$family.as_ref().unwrap().payload.log.bytes
+                );
+            }};
+        }
+        compare!(construction, pointers[0]);
+        compare!(production, pointers[1]);
+        assert_eq!(pool.calibration().uncollected, 0);
+    }
+
+    #[test]
+    fn the_economy_job_matches_the_direct_copy_and_returns_its_storage() {
+        for workers in [0, 1] {
+            let bytes = empty_memory();
+            let mut direct = economy_request();
+            let source = engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            };
+            let memory = TestMemory::counted(&source);
+            let reads = Capture::new();
+            // SAFETY: Isolated unit test with synthetic memory and no live market hooks.
+            let expected = unsafe {
+                economy::copy_economy_rest_refresh(
+                    &direct.countries.view(&memory),
+                    direct.context,
+                    &mut direct.payload,
+                )
+            };
+            let expected_reads = reads.finish();
+            let trace = Arc::new(ReadTrace::default());
+            let runner_trace = Arc::clone(&trace);
+            // SAFETY: Test owns this local acquisition pool and drops it before test exit.
+            let pool = unsafe {
+                collector_workers::acquisition::Pool::start(
+                    workers,
+                    1,
+                    move |request: &mut EconomyRequest| {
+                        runner_trace.record((), || {
+                            run_economy_shared(
+                                request,
+                                &TestMemory::counted(&engine_native_memory::memory::SliceMemory {
+                                    base: 0,
+                                    bytes: &bytes,
+                                }),
+                            )
+                        })
+                    },
+                )
+            }
+            .unwrap();
+            let request = economy_request();
+            let pointer = request.payload.log.bytes.as_ptr();
+            let mut pending = Some(request);
+            let ticket = unsafe { pool.submit(&mut pending) }.unwrap();
+            let completed = pool.finish(ticket).unwrap();
+            let report = completed.report.unwrap();
+            assert_eq!(completed.request.payload.log.bytes.as_ptr(), pointer);
+            assert_eq!(
+                completed.request.payload.log.bytes,
+                direct.payload.log.bytes
+            );
+            assert_eq!(report.raw_ok, expected.raw_ok);
+            assert_eq!(report.raw_bytes, expected.raw_bytes);
+            let observed = trace.take(());
+            assert_eq!(observed, expected_reads);
+            #[cfg(feature = "acquisition_profile")]
+            assert_eq!(completed.table_reads, observed);
+            assert_eq!(pool.calibration().uncollected, 0);
+        }
+    }
+
+    #[test]
+    fn absent_world_parts_read_nothing_and_keep_no_economy_attempt() {
+        for workers in [0, 1] {
+            let bytes = empty_memory();
+            let trace = Arc::new(ReadTrace::default());
+            let runner_trace = Arc::clone(&trace);
+            // SAFETY: Test owns this local acquisition pool and drops it before test exit.
+            let pool = unsafe {
+                collector_workers::acquisition::Pool::start(
+                    workers,
+                    1,
+                    move |request: &mut WorldRequest| {
+                        runner_trace.record((), || {
+                            run_world_shared(
+                                request,
+                                &TestMemory::counted(&engine_native_memory::memory::SliceMemory {
+                                    base: 0,
+                                    bytes: &bytes,
+                                }),
+                            )
+                        })
+                    },
+                )
+            }
+            .unwrap();
+            let mut request = world_request();
+            request.production = None;
+            request.construction = None;
+            let mut pending = Some(request);
+            let ticket = unsafe { pool.submit(&mut pending) }.unwrap();
+            let completed = pool.finish(ticket).unwrap();
+            let report = completed.report.unwrap();
+            assert!(completed.request.production.is_none());
+            assert!(completed.request.construction.is_none());
+            let observed = trace.take(());
+            assert_eq!(observed, read_accounting::ZERO);
+            #[cfg(feature = "acquisition_profile")]
+            assert_eq!(completed.table_reads, read_accounting::ZERO);
+            macro_rules! empty {
+                ($part:ident) => {{
+                    assert!(!report.$part.raw_ok);
+                    assert!(report.$part.copy_ticks.iter().all(|&value| value == 0));
+                    assert!(report.$part.raw_bytes.iter().all(|&value| value == 0));
+                }};
+            }
+            empty!(production);
+            empty!(construction);
+            assert!(!report.production.plan_failed);
+            assert_eq!(pool.calibration().uncollected, 0);
+        }
+    }
+
+    #[test]
+    fn single_requests_share_executor_without_mixing_reports() {
+        let capture = Capture::new();
+        accounted_read(TableId::Clock, 1);
+        let trace = Arc::new(ReadTrace::default());
+        let runner_trace = Arc::clone(&trace);
+        let pool = synthetic_pool(move |job| {
+            runner_trace.record(job.role() as usize, || match job {
+                Job::World(_) => {
+                    accounted_read(TableId::ProductionLines, 3);
+                    Report::World(WorldReport::default())
+                }
+                Job::Characters(_) => {
+                    accounted_read(TableId::Characters, 2);
+                    Report::Characters(characters::CharactersCopyReport::default())
+                }
+                _ => panic!("unexpected test job"),
+            })
+        });
+        let mut batch = Batch::new(&pool);
+        let mut world = Some(Job::World(world_request()));
+        let mut characters = Some(Job::Characters(CharactersRequest {
+            workers: Default::default(),
+            final_inputs: None,
+            context: CharactersCopyContext {
+                force_full: false,
+                base: 0,
+                game_state: 0x1000,
+                active: [true; collector_characters::extended::characters::N],
+            },
+            payload: Default::default(),
+            roles: characters::Roles::Independent,
+        }));
+        let world_ticket = unsafe { batch.submit(&mut world) }.unwrap();
+        let characters_ticket = unsafe { batch.submit(&mut characters) }.unwrap();
+        let completed = batch.finish(characters_ticket).unwrap();
+        assert!(matches!(completed.request, Job::Characters(_)));
+        assert!(matches!(completed.report, Ok(Report::Characters(_))));
+        let mut expected = read_accounting::ZERO;
+        expected[TableId::Characters.index()] = copies(1, 2);
+        let character_reads = trace.take(completed.request.role() as usize);
+        assert_eq!(character_reads, expected);
+        #[cfg(feature = "acquisition_profile")]
+        assert_eq!(completed.table_reads, character_reads);
+        #[cfg(not(feature = "acquisition_profile"))]
+        read_accounting::merge(&character_reads);
+        expected[TableId::Clock.index()] = copies(1, 1);
+        assert_eq!(read_accounting::snapshot(), expected);
+        let completed = batch.finish(world_ticket).unwrap();
+        assert!(matches!(completed.report, Ok(Report::World(_))));
+        let world_reads = trace.take(completed.request.role() as usize);
+        let mut expected_world = read_accounting::ZERO;
+        expected_world[TableId::ProductionLines.index()] = copies(1, 3);
+        assert_eq!(world_reads, expected_world);
+        #[cfg(feature = "acquisition_profile")]
+        assert_eq!(completed.table_reads, world_reads);
+        #[cfg(not(feature = "acquisition_profile"))]
+        read_accounting::merge(&world_reads);
+        let roles = pool.calibration().roles;
+        for role in [Role::World, Role::Characters] {
+            assert_eq!(roles[role as usize].counters.accepted, 1);
+            assert_eq!(roles[role as usize].counters.completed, 1);
+        }
+        assert_eq!(roles[Role::Intel as usize].counters.accepted, 0);
+        expected[TableId::ProductionLines.index()] = copies(1, 3);
+        assert_eq!(read_accounting::snapshot(), expected);
+        assert!(batch.finish(characters_ticket).is_none());
+        assert!(batch.finish(world_ticket).is_none());
+        drop(batch);
+        assert_eq!(capture.finish(), expected);
+    }
+
+    #[test]
+    fn rejected_provinces_worker_retains_its_storage_without_inline_reads() {
+        for workers in [0, 1] {
+            let source = vec![0_u8; engine_native::cgame_state::PROVINCES + 16];
+            for (game_state, reason, reads) in [
+                (
+                    usize::MAX,
+                    "province array unreadable or invalid",
+                    ReadCounts::ZERO,
+                ),
+                (
+                    source.as_ptr() as usize,
+                    "province table has no province slots",
+                    copies(1, 16),
+                ),
+            ] {
+                let capture = Capture::new();
+                accounted_read(TableId::Clock, 3);
+                let trace = Arc::new(ReadTrace::default());
+                let runner_trace = Arc::clone(&trace);
+                let memory_base = source.as_ptr() as usize;
+                let bytes = source.clone();
+                let pool = Pool::with_test_runner_capacity(
+                    workers.max(1),
+                    WORKER_ONLY_JOBS + 1,
+                    move |job| {
+                        let Job::Provinces(request) = job else {
+                            panic!("unexpected province fixture job");
+                        };
+                        let key = request.payload.rows.as_ptr() as usize;
+                        runner_trace.record(key, || {
+                            let source = engine_native_memory::memory::SliceMemory {
+                                base: memory_base,
+                                bytes: &bytes,
+                            };
+                            let memory = TestMemory::counted(&source);
+                            run_for_test(job, &memory)
+                        })
+                    },
+                );
+                let make = || {
+                    Job::Provinces(ProvincesRequest {
+                        base: 0,
+                        game_state,
+                        payload: engine_native::cprovince::Capture::try_with_capacity(2, 0, 0)
+                            .unwrap(),
+                    })
+                };
+                let mut retained = Some(make());
+                let pointer = match retained.as_ref().unwrap() {
+                    Job::Provinces(request) => request.payload.rows.as_ptr(),
+                    _ => unreachable!(),
+                };
+                let mut batch = Batch::new(&pool);
+                let mut tickets = Vec::with_capacity(WORKER_ONLY_JOBS);
+                for _ in 0..WORKER_ONLY_JOBS {
+                    let mut accepted = Some(make());
+                    tickets.push(unsafe { batch.submit(&mut accepted) }.unwrap());
+                    assert!(accepted.is_none());
+                }
+                assert_eq!(
+                    unsafe { batch.submit(&mut retained) },
+                    Err(SubmitError::Full)
+                );
+                assert!(retained.is_some());
+                let rejected = retained.take().unwrap();
+                assert!(rejected.role().worker_only());
+                let Job::Provinces(request) = &rejected else {
+                    panic!("province request routing changed");
+                };
+                assert_eq!(request.payload.rows.as_ptr(), pointer);
+                let mut job_reads = read_accounting::ZERO;
+                job_reads[TableId::Provinces.index()] = reads;
+                let mut expected = read_accounting::ZERO;
+                expected[TableId::Clock.index()] = copies(1, 3);
+                assert_eq!(read_accounting::snapshot(), expected);
+                for ticket in tickets {
+                    let completed = batch.finish(ticket).unwrap();
+                    let Job::Provinces(request) = &completed.request else {
+                        panic!("province request routing changed");
+                    };
+                    let observed = trace.take(request.payload.rows.as_ptr() as usize);
+                    assert_eq!(observed, job_reads);
+                    #[cfg(feature = "acquisition_profile")]
+                    assert_eq!(completed.table_reads, observed);
+                    #[cfg(not(feature = "acquisition_profile"))]
+                    read_accounting::merge(&observed);
+                    let Ok(Report::Provinces(report)) = completed.report else {
+                        panic!("province report routing changed");
+                    };
+                    assert_eq!(
+                        report.result,
+                        engine_native_memory::walk::Outcome::Unavailable { reason }
+                    );
+                    expected[TableId::Provinces.index()] += reads;
+                }
+                assert_eq!(trace.take(pointer as usize), read_accounting::ZERO);
+                let calibration = pool.calibration();
+                let counts = calibration.roles[Role::Provinces as usize].counters;
+                assert_eq!(counts.accepted, WORKER_ONLY_JOBS as u64);
+                assert_eq!(counts.completed, WORKER_ONLY_JOBS as u64);
+                assert_eq!(counts.rejected, 1);
+                assert_eq!(counts.inline_completed, 0);
+                assert_eq!(calibration.executor.uncollected, 0);
+                drop(batch);
+                assert_eq!(capture.finish(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_relations_worker_returns_its_slice_without_callback_reads() {
+        use collector_certificates::slicing::{SliceFingerprints, SliceSelection};
+        for workers in [0, 1] {
+            let capture = Capture::new();
+            let pool =
+            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+            unsafe { Pool::start(workers, WORKER_ONLY_JOBS + 1) }.unwrap();
+            let make = || {
+                let selection = SliceSelection::for_test(5, false, &[7]).with_census(&[7]);
+                Job::Relations(RelationsRequest {
+                    workers: variant_workers::Dispatch::default(),
+                    countries: empty_country_snapshot(),
+                    context: intel::RelationsCopyContext {
+                        base: 0,
+                        game_state: usize::MAX,
+                        active: [true; 2],
+                        epoch: 0,
+                    },
+                    payload: {
+                        let mut job = intel::RelationsJob::new();
+                        job.selection = Some(selection);
+                        job.fingerprints = Some(Box::new(SliceFingerprints::new()));
+                        job
+                    },
+                })
+            };
+            let mut retained = Some(make());
+            let store = |job: &Job| match job {
+                Job::Relations(request) => {
+                    std::ptr::from_ref::<SliceFingerprints>(request.payload.fingerprints.as_deref().unwrap())
+                }
+                _ => unreachable!(),
+            };
+            let original_store = store(retained.as_ref().unwrap());
+            let Job::Relations(request) = retained.as_ref().unwrap() else {
+                unreachable!()
+            };
+            let original_selection = request.payload.selection.as_ref().unwrap();
+            let selected: Vec<_> = (0..32)
+                .map(|owner| original_selection.contains(owner))
+                .collect();
+            let mut batch = Batch::new(&pool);
+            let mut tickets = Vec::new();
+            for _ in 0..WORKER_ONLY_JOBS {
+                let mut accepted = Some(make());
+                tickets.push(unsafe { batch.submit(&mut accepted) }.unwrap());
+            }
+            assert_eq!(
+                unsafe { batch.submit(&mut retained) },
+                Err(SubmitError::Full)
+            );
+            let Job::Relations(request) = retained.take().unwrap() else {
+                panic!("relations request routing changed");
+            };
+            let reason = "acquisition worker stopped before completion";
+            assert!(!request.payload.published());
+            let mut pack = intel::Captured::vacant();
+            let (fingerprints, payload) = pack.join_relations(
+                request.payload,
+                intel::RelationsCopyReport::default(),
+                Some(reason),
+            );
+            assert_eq!(
+                fingerprints
+                    .as_deref()
+                    .map(|store| std::ptr::from_ref::<SliceFingerprints>(store)),
+                Some(original_store)
+            );
+            assert_eq!(
+                (0..32)
+                    .map(|owner| pack.relations_selection().contains(owner))
+                    .collect::<Vec<_>>(),
+                selected
+            );
+            assert_eq!(
+                pack.relations_selection().read_owners().collect::<Vec<_>>(),
+                [7]
+            );
+            let Err(job) = payload else {
+                panic!("a rejected worker payload must be recycled");
+            };
+            assert!(job.selection.is_none() && job.fingerprints.is_none());
+            assert!(pack.relations_raw_mode, "no typed fallback read");
+            pack.fail_relations_capture([true; 2], reason);
+            for index in [13, 14] {
+                assert_eq!(
+                    pack.outcomes()[index],
+                    engine_native_memory::walk::Outcome::Unavailable { reason }
+                );
+            }
+            assert_eq!(read_accounting::snapshot(), read_accounting::ZERO);
+            for ticket in tickets {
+                assert!(batch.finish(ticket).is_some());
+            }
+            let counts = pool.calibration().roles[Role::Relations as usize].counters;
+            assert_eq!(counts.accepted, WORKER_ONLY_JOBS as u64);
+            assert_eq!(counts.completed, WORKER_ONLY_JOBS as u64);
+            assert_eq!(counts.rejected, 1);
+            assert_eq!(counts.inline_completed, 0);
+            drop(batch);
+            assert_eq!(capture.finish(), read_accounting::ZERO);
+        }
+    }
+
+    #[test]
+    fn callback_unwind_drains_jobs_and_releases_single_country_leases() {
+        let capture = Capture::new();
+        accounted_read(TableId::Clock, 2);
+        let trace = Arc::new(ReadTrace::default());
+        let runner_trace = Arc::clone(&trace);
+        let calls = Arc::new(AtomicU64::new(0));
+        let observed = Arc::clone(&calls);
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let pool = synthetic_pool(move |job| {
+            runner_trace.record(job.role() as usize, || {
+                assert!(wait.lock().unwrap().recv().is_err());
+                observed.fetch_add(1, Ordering::Relaxed);
+                accounted_read(TableId::ProductionLines, 3);
+                accounted_read(TableId::Focus, 4);
+                panic!("synthetic acquisition panic");
+            })
+        });
+        let countries = empty_country_snapshot();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut batch = Batch::new(&pool);
+            let _release = release;
+            for _ in 0..3 {
+                let mut request = world_request();
+                request.countries = engine_allocation::SharedBox::clone(&countries);
+                let mut pending = Some(Job::World(request));
+                unsafe { batch.submit(&mut pending) }.unwrap();
+            }
+            panic!("synthetic callback unwind");
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(engine_allocation::SharedBox::strong_count(&countries), 1);
+        let stats = pool.calibration();
+        assert_eq!(stats.executor.active, 0);
+        assert_eq!(stats.executor.uncollected, 0);
+        assert_eq!(stats.roles[Role::World as usize].counters.completed, 3);
+        assert_eq!(stats.roles[Role::World as usize].counters.panicked, 1);
+        assert_eq!(stats.roles[Role::World as usize].counters.stopped, 2);
+        let mut expected = read_accounting::ZERO;
+        expected[TableId::ProductionLines.index()] = copies(1, 3);
+        expected[TableId::Focus.index()] = copies(1, 4);
+        assert_eq!(trace.take(Role::World as usize), expected);
+        #[cfg(not(feature = "acquisition_profile"))]
+        {
+            let mut caller = read_accounting::ZERO;
+            caller[TableId::Clock.index()] = copies(1, 2);
+            assert_eq!(capture.finish(), caller);
+        }
+        #[cfg(feature = "acquisition_profile")]
+        {
+            expected[TableId::Clock.index()] = copies(1, 2);
+            assert_eq!(capture.finish(), expected);
+        }
+    }
+
+    #[test]
+    fn caught_payload_destructor_cannot_interrupt_later_drainage() {
+        struct PanicOnDrop;
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("caught panic payload destructor must never run");
+            }
+        }
+        let result: Result<(), Failure> = catch_failure(|| std::panic::panic_any(PanicOnDrop));
+        assert_eq!(result, Err(Failure::Panicked));
+        assert_eq!(catch_failure(|| 7), Ok(7));
+    }
+
+    #[test]
+    fn the_model_witness_job_reads_the_census_under_its_own_role() {
+        use engine_native_memory::walk::Outcome;
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let table = TableId::DivisionModelInputs.index();
+        let mut captured =
+            crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
+        let empty =
+            engine_allocation::shared(collector_divisions::division_census::UnitInputs::fixture(
+                Vec::new(),
+                Outcome::Rows { len: 0 },
+            ))
+            .unwrap();
+        for (inputs, completed, outcome, training) in [
+            (Some(&empty), true, Outcome::Rows { len: 0 }, Some(0)),
+            (
+                None,
+                true,
+                Outcome::Unavailable {
+                    reason: "division census unavailable",
+                },
+                None,
+            ),
+            (
+                Some(&empty),
+                false,
+                Outcome::Unavailable {
+                    reason: "division model input acquisition failed",
+                },
+                None,
+            ),
+        ] {
+            captured.reset();
+            let mut job = Job::DivisionModelInputs(captured.take_division_model_inputs_request(
+                0,
+                0x1000,
+                inputs.cloned(),
+            ));
+            assert_eq!(job.role(), Role::DivisionModelInputs);
+            let Report::DivisionModelInputs(_) = run_for_test(&mut job, &TestMemory::new(&memory)) else {
+                unreachable!("model witness report type");
+            };
+            let Job::DivisionModelInputs(request) = job else {
+                unreachable!("model witness job type");
+            };
+            assert_eq!(
+                captured.restore_division_model_inputs_request(request, completed),
+                training
+            );
+            assert_eq!(captured.outcomes()[table], outcome);
+        }
+        assert_eq!(engine_allocation::SharedBox::strong_count(&empty), 1);
+    }
+}

@@ -276,3 +276,6 @@ pub fn fill_display(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

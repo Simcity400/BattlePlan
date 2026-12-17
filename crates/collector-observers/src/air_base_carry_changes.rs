@@ -61,7 +61,15 @@ impl Work {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bases(&self) -> [u64; 3] {
+        self.bases
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn spliced(&self) -> [u64; 2] {
+        self.spliced
+    }
 }
 
 pub fn record_work(work: &Work) {
@@ -135,13 +143,43 @@ impl Watches {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(bases: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(bases);
+        watches.registry.boundary(false);
+        watches.hooks.store(true, Ordering::SeqCst);
+        for forwarder in &watches.forwarders {
+            forwarder.store(true, Ordering::SeqCst);
+        }
+        watches.apply();
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn without_table() -> Self {
+        let watches = Self::new();
+        watches.hooks.store(true, Ordering::SeqCst);
+        for forwarder in &watches.forwarders {
+            forwarder.store(true, Ordering::SeqCst);
+        }
+        watches.apply();
+        watches
+    }
 
     pub fn offer(&self, bases: usize) {
         self.registry.offer(bases.saturating_add(1));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 }
 
 #[inline]
@@ -359,3 +397,71 @@ callback!(ensure_state_air_base, 10, (manager, state));
 callback!(ensure_rocket_air_base, 11, (manager, state));
 callback!(ensure_gun_air_base, 12, (manager, state));
 callback!(refresh_capacity, 13, (base));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_mutations::air_base_mutations::Receiver;
+
+    #[test]
+    fn a_site_names_its_base_by_handle_and_an_unread_receiver_names_none() {
+        let site = |name: &str| {
+            MUTATIONS
+                .iter()
+                .position(|(site, _)| site.name == name)
+                .unwrap()
+        };
+        let handle: u64 = (7 << 32) | 0x43;
+        let mut base = vec![0_u8; 0x20];
+        base[8..16].copy_from_slice(&handle.to_le_bytes());
+        let mut pool = vec![0_u8; 0x20];
+        pool[0x18..0x20].copy_from_slice(&handle.to_le_bytes());
+        let watches = Watches::enabled(16);
+        for (name, object) in [("register_pool", &base), ("add_wing", &pool)] {
+            let certified = watches.sequence(handle).unwrap();
+            drop(watches.notify_site(site(name), object.as_ptr() as usize));
+            assert_ne!(watches.sequence(handle), Some(certified), "{name}");
+        }
+        let other = watches.sequence(handle + 1).unwrap();
+        drop(watches.notify(None));
+        assert_ne!(watches.sequence(handle + 1), Some(other));
+        assert_eq!(watches.unnamed.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn creators_name_the_slots_and_capacity_refresh_names_its_base() {
+        let site = |name: &str| {
+            MUTATIONS
+                .iter()
+                .position(|(site, _)| site.name == name)
+                .unwrap()
+        };
+        let handle: u64 = (9 << 32) | 0x41;
+        let mut base = [0_u8; 0x20];
+        base[8..16].copy_from_slice(&handle.to_le_bytes());
+        let manager = [0_u8; 0x20];
+        let watches = Watches::enabled(16);
+        for name in [
+            "ensure_state_air_base",
+            "ensure_rocket_air_base",
+            "ensure_gun_air_base",
+        ] {
+            assert_eq!(MUTATIONS[site(name)].1, Receiver::Manager);
+            let (slots, base_certificate) = (
+                watches.membership().unwrap(),
+                watches.sequence(handle).unwrap(),
+            );
+            drop(watches.notify_site(site(name), manager.as_ptr() as usize));
+            assert_ne!(watches.membership(), Some(slots), "{name}");
+            assert_eq!(watches.sequence(handle), Some(base_certificate), "{name}");
+        }
+        let (slots, base_certificate) = (
+            watches.membership().unwrap(),
+            watches.sequence(handle).unwrap(),
+        );
+        drop(watches.notify_site(site("refresh_capacity"), base.as_ptr() as usize));
+        assert_ne!(watches.sequence(handle), Some(base_certificate));
+        assert_eq!(watches.membership(), Some(slots));
+        assert_eq!(watches.unnamed.load(Ordering::Relaxed), 0);
+    }
+}

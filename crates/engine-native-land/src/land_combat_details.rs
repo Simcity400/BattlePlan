@@ -7,3 +7,6 @@ pub use details::{
     Commanders, DetailArenas, DetailCounts, DetailsRow, Leaders, SKILL_HOVER_KEYS, SideDetails,
     Span, commander_sources, read_details, read_details_sharing,
 };
+
+#[cfg(test)]
+mod layout_tests;

@@ -446,3 +446,6 @@ pub fn walk_groups(
     report.required_sections = report.sections;
     report
 }
+
+#[cfg(test)]
+mod tests;

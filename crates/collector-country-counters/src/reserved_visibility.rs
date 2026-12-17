@@ -179,3 +179,6 @@ impl Captured {
         self.cells.grow(capacity);
     }
 }
+
+#[cfg(test)]
+mod tests;

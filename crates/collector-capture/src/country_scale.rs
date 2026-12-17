@@ -703,3 +703,1487 @@ impl Sizing {
             .raise_for_provinces(demand.provinces.unwrap_or(0));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn optional_political_hint_failures_preserve_floors_and_clear_after_recovery() {
+        let seen = PoliticsDemand {
+            reserved_naming_bytes: 300,
+            country_array: 5000,
+            ..Default::default()
+        };
+        let failed = PoliticsDemand {
+            optional_failures: [
+                Some("country naming sizing header changed"),
+                None,
+                None,
+                None,
+            ],
+            ..Default::default()
+        };
+        let retained = seen.max(failed);
+        assert_eq!(retained.reserved_naming_bytes, 300);
+        assert_eq!(retained.country_array, 5000);
+        assert_eq!(
+            retained.failures().collect::<Vec<_>>(),
+            ["country naming sizing header changed"]
+        );
+        assert!(
+            retained
+                .max(PoliticsDemand::default())
+                .failures()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn failed_co_belligerent_hint_keeps_prior_floor_and_requests_diagnostics() {
+        let seen = PoliticsDemand {
+            co_belligerents: 5_000,
+            ..Default::default()
+        };
+        let failed = PoliticsDemand {
+            co_belligerents: 3,
+            optional_failures: [None, None, None, Some("diplomacy vtable mismatch")],
+            ..Default::default()
+        };
+        let retained = seen.max(failed);
+        assert_eq!(retained.co_belligerents, 5_000);
+        assert_eq!(
+            retained.failures().collect::<Vec<_>>(),
+            ["diplomacy vtable mismatch"]
+        );
+        assert!(
+            retained
+                .max(PoliticsDemand::default())
+                .failures()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn observed_raid_demand_presizes_raid_arenas() {
+        let demand = RaidArenas {
+            type_tokens: 5_400,
+            reservation_words: 1_900,
+            path_rows: 5_000,
+            facility_rows: 10_000,
+            counteroperatives: 5000 * 11,
+            air_regions: 700,
+            ..Default::default()
+        };
+        let mut sizing = Sizing::for_slots(440);
+        let default_tokens = sizing.extended.projects.raid_type_tokens;
+        assert!(default_tokens < demand.type_tokens);
+        assert!(sizing.extended.projects.rows[12] < demand.path_rows);
+        sizing.extended.raise_for_raid_arenas(demand);
+        assert!(sizing.extended.projects.raid_type_tokens >= demand.type_tokens);
+        assert!(sizing.extended.projects.rows[12] >= demand.path_rows);
+        assert!(sizing.extended.projects.rows[16] >= demand.facility_rows);
+        assert!(sizing.extended.air.scores.regions >= demand.air_regions);
+        assert!(
+            sizing
+                .extended
+                .raid_launch_inputs
+                .holds_reservations(demand.reservation_words)
+        );
+        let before = sizing.extended;
+        sizing.extended.raise_for_raid_arenas(RaidArenas::default());
+        assert!(sizing.extended == before);
+    }
+
+    #[test]
+    fn observed_politics_demand_reads_the_registry_and_only_raises() {
+        assert_eq!(
+            observe_politics(&world(), BASE),
+            Err("character manager unreadable or null")
+        );
+        let demand = PoliticsDemand::default();
+        let mut sizing = Sizing::for_slots(COUNTRIES + 1);
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe { sizing.extended.raise_for_politics(demand) };
+        assert!(sizing.extended == before);
+        let intel = PoliticsDemand {
+            agency_upgrade_rows: 5_000 * 17,
+            agency_upgrade_definitions: 9_001,
+            operation_rows: 5_000 * 3,
+            operation_assignments: 5_000 * 7,
+            operation_description_bytes: 5_000 * 400,
+            operative_missions: 5_000 * 4,
+            operative_mission_bytes: 5_000 * 4 * 24,
+            operation_parts: 5_000 * 3 * 12,
+            strategic_operatives: 5_000,
+            strategic_operative_entries: 5_000 * 40,
+            ..Default::default()
+        };
+        assert!(intel.exceeds(&PoliticsDemand::default()));
+        assert_eq!(intel.max(PoliticsDemand::default()), intel);
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe { sizing.extended.raise_for_politics(intel) };
+        assert!(sizing.extended.intel.rows[17] >= intel.agency_upgrade_rows);
+        assert!(
+            sizing.extended.intel.agency_upgrade_definitions >= intel.agency_upgrade_definitions
+        );
+        assert!(sizing.extended.intel.rows[9] >= intel.operation_rows);
+        assert!(sizing.extended.intel.rows[10] >= intel.operation_assignments);
+        assert!(sizing.extended.intel.operation_descriptions >= intel.operation_description_bytes);
+        assert!(sizing.extended.intel.rows[18] >= intel.operative_missions);
+        assert!(sizing.extended.intel.operative_mission_bytes >= intel.operative_mission_bytes);
+        assert!(sizing.extended.intel.operation_parts >= intel.operation_parts);
+        assert!(sizing.extended.intel.rows[19] >= intel.strategic_operatives);
+        assert!(
+            sizing.extended.intel.strategic_operative_entries >= intel.strategic_operative_entries
+        );
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing
+                .extended
+                .raise_for_politics(PoliticsDemand::default())
+        };
+        assert!(sizing.extended == before);
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                active_characters: 1 << 20,
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                party_leaders: 1 << 20,
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                civil_wars: 1 << 20,
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                retired_characters: 1 << 20,
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                character_inputs: collector_characters::extended::character_inputs::Demand {
+                    traits: 1 << 20,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        let seen = PoliticsDemand {
+            war_overview: Default::default(),
+            agency_name_bytes: 0,
+            agency_upgrade_rows: 0,
+            agency_upgrade_definitions: 0,
+            operation_rows: 0,
+            operation_assignments: 0,
+            operation_description_bytes: 0,
+            operative_memberships: 0,
+            operative_name_bytes: 0,
+            active_characters: 5,
+            retired_characters: 1,
+            party_leaders: 3,
+            civil_wars: 1,
+            advisor_tokens: 4,
+            advisor_token_bytes: 40,
+            faction_advisors: 2,
+            faction_advisor_bytes: 20,
+            character_inputs: Default::default(),
+            ..Default::default()
+        };
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                faction_advisors: 1 << 16,
+                faction_advisor_bytes: 1 << 20,
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        let before = sizing.extended;
+        // SAFETY: Attach, session sizing or the isolated fixture owns the advisor demand update.
+        unsafe {
+            sizing.extended.raise_for_politics(PoliticsDemand {
+                advisor_tokens: 1 << 16,
+                advisor_token_bytes: 1 << 20,
+                ..Default::default()
+            })
+        };
+        assert!(sizing.extended != before);
+        assert!(!seen.exceeds(&seen) && seen.max(demand) == seen);
+        let modifiers = PoliticsDemand {
+            advisor_modifiers: engine_native::cadvisor::ModifierDemand {
+                rows: 15_000,
+                bytes: 1_000_000,
+                tooltip_bytes: 2_000_000,
+            },
+            ..Default::default()
+        };
+        assert!(modifiers.exceeds(&seen));
+        assert_eq!(
+            seen.max(modifiers).advisor_modifiers,
+            modifiers.advisor_modifiers
+        );
+    }
+
+    #[test]
+    fn demand_observers_distinguish_a_menu_from_an_unreadable_game_state() {
+        let missing = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        assert_eq!(
+            observe_politics(&missing, 0),
+            Err("input demand game state unreadable or address overflow")
+        );
+        assert_eq!(
+            observe_characters(&missing, 0),
+            Err("input demand game state unreadable or address overflow")
+        );
+        let null = [0; 8];
+        let menu = engine_native_memory::memory::SliceMemory {
+            base: cgame_state::SINGLETON_RVA.0,
+            bytes: &null,
+        };
+        assert_eq!(observe_politics(&menu, 0), Ok(None));
+        assert_eq!(observe_characters(&menu, 0), Ok(None));
+        assert!(observe_characters(&world(), BASE).is_err());
+    }
+
+    #[test]
+    fn zero_pride_hint_skips_registry_and_positive_unreadable_ref_is_not_empty() {
+        struct Unreadable(std::cell::Cell<usize>);
+        impl Memory for Unreadable {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                self.0.set(self.0.get() + 1);
+                false
+            }
+        }
+        let memory = Unreadable(std::cell::Cell::new(0));
+        let mut references = engine_native_parts::creference_registry::ScopedResolver::new(0);
+        assert_eq!(pride_name_demand(&memory, 0, 0, &mut references), Ok(0));
+        assert_eq!(memory.0.get(), 0);
+        assert_eq!(
+            pride_name_demand(&memory, 0, (3 << 32) | 51, &mut references),
+            Err("reference root unreadable")
+        );
+        assert_eq!(memory.0.get(), 1);
+    }
+
+    #[test]
+    fn failed_pride_hint_keeps_known_floor_and_independent_roster_growth() {
+        let seen = PoliticsDemand {
+            pride_name_bytes: 50000,
+            country_rosters: engine_native::ccountry::RosterDemand {
+                states: 30,
+                leaders: 20,
+            },
+            ..Default::default()
+        };
+        let failed = PoliticsDemand {
+            pride_name_failure: Some("ship cached name header invalid"),
+            country_rosters: engine_native::ccountry::RosterDemand {
+                states: 60,
+                leaders: 20,
+            },
+            ..Default::default()
+        };
+        assert!(failed.exceeds(&seen));
+        let combined = seen.max(failed);
+        assert_eq!(combined.pride_name_bytes, 50000);
+        assert_eq!(combined.pride_name_failure, failed.pride_name_failure);
+        assert_eq!(combined.country_rosters.states, 60);
+        let recovered = PoliticsDemand {
+            pride_name_bytes: 3,
+            ..Default::default()
+        };
+        assert!(!recovered.exceeds(&combined));
+        let retained = combined.max(recovered);
+        assert_eq!(retained.pride_name_bytes, 50000);
+        assert_eq!(retained.pride_name_failure, None);
+        assert_eq!(retained.country_rosters.states, 60);
+        let mut capacity = collector_country_counters::country_counters::Capacities::default();
+        let initial = capacity;
+        capacity.raise_for_pride_names(retained.pride_name_bytes);
+        assert!(capacity != initial);
+        let grown = capacity;
+        capacity.raise_for_pride_names(0);
+        assert!(capacity == grown);
+    }
+
+    #[test]
+    fn fuel_sizing_waits_for_the_late_air_manager_and_its_country_slots() {
+        struct Loading {
+            manager: usize,
+            slots: u32,
+        }
+        impl Memory for Loading {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let pointer = match address {
+                    address if address == cgame_state::SINGLETON_RVA.0 => Some(0x1000_u64),
+                    address if address == 0x1000 + cgame_state::STRATEGIC_AIR_MANAGER => {
+                        Some(self.manager as u64)
+                    }
+                    _ => None,
+                };
+                if let Some(pointer) = pointer {
+                    output.copy_from_slice(&pointer.to_le_bytes());
+                    return true;
+                }
+                let count = if address == 0x1000 + cgame_state::COUNTRIES {
+                    5_001
+                } else if self.manager != 0
+                    && address == self.manager + engine_native_air::cstrategic_air_manager::COUNTRY_AIR
+                {
+                    self.slots
+                } else {
+                    return false;
+                };
+                let mut header = [0; 16];
+                header[..8].copy_from_slice(&0x9000_u64.to_le_bytes());
+                header[8..12].copy_from_slice(&count.to_le_bytes());
+                header[12..].copy_from_slice(&count.to_le_bytes());
+                output.copy_from_slice(&header);
+                true
+            }
+        }
+        for loading in [
+            Loading {
+                manager: 0,
+                slots: 0,
+            },
+            Loading {
+                manager: 0x8000,
+                slots: 0,
+            },
+            Loading {
+                manager: 0x8000,
+                slots: 2,
+            },
+        ] {
+            assert_eq!(demand_air_game_state(&loading, 0), Ok(None));
+            assert_eq!(observe_fuel_unit_demand(&loading, 0), Ok(None));
+        }
+        let loaded = Loading {
+            manager: 0x8000,
+            slots: 5_001,
+        };
+        assert_eq!(demand_air_game_state(&loaded, 0), Ok(Some(0x1000)));
+    }
+
+    use engine_native::{ccountry, cgame_state as gs};
+    use engine_native_memory::{msvc_string, walk::Outcome};
+    use engine_native_intelligence::{ccountry_intel, country_intel_row};
+
+    const COUNTRIES: usize = 5_000;
+    const BASE: usize = 0x1_0000_0000;
+    const STATE: usize = 0x10_0000;
+    const TABLE: usize = 0x20_0000;
+    const LINKS: usize = 0x30_0000;
+    const TAGS: usize = 0x40_0000;
+    const DATABASE: usize = 0x50_0000;
+    const DIPLOMACY: usize = 0x60_0000;
+    const OBJECTS: usize = 0x100_0000;
+    const OBJECT: usize = 0x2000;
+    const INTEL_TABLES: usize = 0x5000_0000;
+    const INTEL_RECORDS: usize = 0x6000_0000;
+    const BLOC_LINKS: usize = 0x7000_0000;
+    const AIR_MANAGER: usize = 0x80_0000;
+    const AIR_ROOTS: usize = 0x90_0000;
+    const AIR_OBJECTS: usize = 0x8000_0000;
+    const AIR_OBJECT: usize = 0x200;
+    const AIR_TABLES: usize = 0x9000_0000;
+    const HISTORIES: usize = 0xa000_0000;
+    const WINDOWS: usize = 0xb000_0000;
+    const RECORD_SLOTS: usize = 0xc000_0000;
+    const RECORDS: usize = 0x20_0000_0000;
+    const VALUES: usize = 0x30_0000_0000;
+    const REGION_SLOTS: usize = 256;
+    const HISTORY: usize = 0x40;
+    const RECORD: usize = 0x20;
+    const VALUE_FIELDS: usize = 0x300;
+    const TACTIC_DATABASE: usize = 0x2_0000_0000;
+    const TACTIC_ENTRIES: usize = 0x2_0000_1000;
+    const TACTIC_OBJECTS: usize = 0x2_0001_0000;
+    const TACTIC_OBJECT: usize = 0x100;
+    const DOCTRINE_SYSTEM: usize = 0x2_0100_0000;
+    const DOCTRINE_ROWS: usize = 0x2_0200_0000;
+    const UNLOCK_LISTS: usize = 0x2_0400_0000;
+    const TACTICS: usize = 64;
+    const UNLOCKS: usize = 8;
+
+    struct World {
+        slots: usize,
+        intel: bool,
+        bloc: Option<(u32, u32)>,
+        air: Option<AirWorld>,
+        relocated: Option<usize>,
+    }
+
+    struct AirWorld {
+        every: usize,
+        regions: Vec<u32>,
+        ring: usize,
+        current: u64,
+    }
+
+    impl AirWorld {
+        fn holds(&self, slot: usize) -> bool {
+            slot % self.every == slot / self.every % self.every
+        }
+
+        fn has(&self, slot: usize, region: usize) -> bool {
+            self.holds(slot) && self.regions.contains(&(region as u32))
+        }
+    }
+
+    impl World {
+        fn tactic_byte(&self, address: usize) -> Option<u8> {
+            use engine_land_inputs::country_tactic_unlocks as doctrine;
+            use engine_native_parts::ccombat_tactic as tactic;
+            let word = |at: usize, value: u64| (value >> ((address - at) * 8)) as u8;
+            let header = |at: usize, pointer: usize, count: usize| match address - at {
+                0..8 => word(at, pointer as u64),
+                8..12 => word(at + 8, count as u64),
+                _ => word(at + 12, count as u64),
+            };
+            let within = |at: usize, len: usize| (at..at + len).contains(&address);
+            let singleton = BASE + tactic::DATABASE_RVA.0;
+            if within(singleton, 8) {
+                return Some(word(singleton, TACTIC_DATABASE as u64));
+            }
+            let entries = TACTIC_DATABASE + tactic::DATABASE_ENTRIES;
+            if within(entries, 16) {
+                return Some(header(entries, TACTIC_ENTRIES, TACTICS + 1));
+            }
+            if within(TACTIC_ENTRIES, (TACTICS + 1) * 8) {
+                let index = (address - TACTIC_ENTRIES) / 8;
+                let object = TACTIC_OBJECTS + index * TACTIC_OBJECT;
+                return Some(word(TACTIC_ENTRIES + index * 8, object as u64));
+            }
+            if within(TACTIC_OBJECTS, (TACTICS + 1) * TACTIC_OBJECT) {
+                let index = (address - TACTIC_OBJECTS) / TACTIC_OBJECT;
+                let object = TACTIC_OBJECTS + index * TACTIC_OBJECT;
+                let vtable = match index {
+                    0 => engine_native_parts::cnull_combat_tactic::VTABLE_RVA.0,
+                    _ => tactic::VTABLE_RVA.0,
+                };
+                return Some(match address - object {
+                    0..8 => word(object, (BASE + vtable) as u64),
+                    o if (tactic::ID..tactic::ID + 4).contains(&o) => {
+                        word(object + tactic::ID, index as u64)
+                    }
+                    _ => 0,
+                });
+            }
+            let system = STATE + doctrine::DOCTRINE_SYSTEM;
+            if within(system, 8) {
+                return Some(word(system, DOCTRINE_SYSTEM as u64));
+            }
+            let rows = DOCTRINE_SYSTEM + doctrine::DOCTRINE_ROWS;
+            if within(rows, 16) {
+                return Some(header(rows, DOCTRINE_ROWS, self.slots));
+            }
+            if within(DOCTRINE_ROWS, self.slots * doctrine::DOCTRINE_STRIDE) {
+                let slot = (address - DOCTRINE_ROWS) / doctrine::DOCTRINE_STRIDE;
+                let row = DOCTRINE_ROWS + slot * doctrine::DOCTRINE_STRIDE;
+                let (tag, list) = (row + doctrine::ROW_TAG, row + doctrine::TACTICS);
+                return Some(if within(list, 16) {
+                    header(list, UNLOCK_LISTS + slot * UNLOCKS * 8, UNLOCKS)
+                } else if within(tag, 4) {
+                    word(tag, slot as u64)
+                } else {
+                    0
+                });
+            }
+            if within(UNLOCK_LISTS, self.slots * UNLOCKS * 8) {
+                let entry = (address - UNLOCK_LISTS) / 8;
+                let object = TACTIC_OBJECTS + (1 + entry % TACTICS) * TACTIC_OBJECT;
+                return Some(word(UNLOCK_LISTS + entry * 8, object as u64));
+            }
+            None
+        }
+
+        fn byte(&self, address: usize) -> u8 {
+            if let Some(byte) = self.tactic_byte(address) {
+                return byte;
+            }
+            let slots = self.slots as u64;
+            let word = |at: usize, value: u64| (value >> ((address - at) * 8)) as u8;
+            let header = |at: usize, pointer: usize| match address - at {
+                0..8 => word(at, pointer as u64),
+                8..12 => word(at + 8, slots),
+                _ => word(at + 12, slots),
+            };
+            let singleton = BASE + gs::SINGLETON_RVA.0;
+            if (singleton..singleton + 8).contains(&address) {
+                return word(singleton, STATE as u64);
+            }
+            let database = BASE + engine_native_parts::ccountry_database::SINGLETON_RVA.0;
+            if (database..database + 8).contains(&address) {
+                return word(database, DATABASE as u64);
+            }
+            let boundary = DATABASE + engine_native_parts::ccountry_database::DYNAMIC_TAG_BOUNDARY;
+            if (boundary..boundary + 4).contains(&address) {
+                return word(boundary, slots);
+            }
+            if let Some(air) = &self.air
+                && let Some(value) = self.air_byte(air, address)
+            {
+                return value;
+            }
+            if (DIPLOMACY..DIPLOMACY + 8).contains(&address) {
+                return word(
+                    DIPLOMACY,
+                    (BASE + engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA.0) as u64,
+                );
+            }
+            if let Some((enemies, allies)) = self.bloc {
+                for (field, count) in [
+                    (engine_native_parts::cdiplomacy_status_layout::ENEMY_COUNTRIES, enemies),
+                    (engine_native_parts::cdiplomacy_status_layout::WARTIME_ALLIES, allies),
+                ] {
+                    let at = DIPLOMACY + field;
+                    if (at..at + 16).contains(&address) {
+                        return match address - at {
+                            0..8 => word(at, BLOC_LINKS as u64),
+                            8..12 => word(at + 8, u64::from(count)),
+                            _ => word(at + 12, u64::from(count)),
+                        };
+                    }
+                }
+                if (BLOC_LINKS..BLOC_LINKS + self.slots * 4).contains(&address) {
+                    let index = (address - BLOC_LINKS) / 4;
+                    return word(BLOC_LINKS + index * 4, index as u64 + 1);
+                }
+            }
+            for (field, pointer) in [
+                (gs::COUNTRIES, TABLE),
+                (gs::COUNTRY_LINKS, LINKS),
+                (gs::COUNTRY_TAGS, TAGS),
+            ] {
+                if (STATE + field..STATE + field + 16).contains(&address) {
+                    return header(STATE + field, pointer);
+                }
+            }
+            if (TABLE + 8..TABLE + self.slots * 8).contains(&address) {
+                let slot = (address - TABLE) / 8;
+                let object = if self.relocated == Some(slot) {
+                    self.slots
+                } else {
+                    slot
+                };
+                return word(TABLE + slot * 8, (OBJECTS + object * OBJECT) as u64);
+            }
+            if (LINKS + 4..LINKS + self.slots * 4).contains(&address) {
+                let id = (address - LINKS) / 4;
+                return word(LINKS + id * 4, id as u64);
+            }
+            let objects = self.slots + usize::from(self.relocated.is_some());
+            if (OBJECTS + OBJECT..OBJECTS + objects * OBJECT).contains(&address) {
+                let index = (address - OBJECTS) / OBJECT;
+                let object = OBJECTS + index * OBJECT;
+                let slot = match self.relocated {
+                    Some(slot) if index == self.slots => slot,
+                    _ => index,
+                };
+                let offset = address - object;
+                let capacity = ccountry::COSMETIC_TAG + msvc_string::CAPACITY;
+                let culture = ccountry::GRAPHICAL_CULTURE + msvc_string::CAPACITY;
+                let culture_2d = ccountry::GRAPHICAL_CULTURE_2D + msvc_string::CAPACITY;
+                return match offset {
+                    0..8 => word(object, (BASE + ccountry::VTABLE_RVA.0) as u64),
+                    o if (ccountry::ID..ccountry::ID + 4).contains(&o) => {
+                        word(object + ccountry::ID, slot as u64)
+                    }
+                    o if (capacity..capacity + 8).contains(&o) => {
+                        word(object + capacity, msvc_string::INLINE_CAPACITY)
+                    }
+                    o if (culture..culture + 8).contains(&o) => {
+                        word(object + culture, msvc_string::INLINE_CAPACITY)
+                    }
+                    o if (culture_2d..culture_2d + 8).contains(&o) => {
+                        word(object + culture_2d, msvc_string::INLINE_CAPACITY)
+                    }
+                    o if (ccountry::DIPLOMACY_STATUS..ccountry::DIPLOMACY_STATUS + 8)
+                        .contains(&o) =>
+                    {
+                        word(object + ccountry::DIPLOMACY_STATUS, DIPLOMACY as u64)
+                    }
+                    o if self.intel
+                        && (ccountry::INTEL_TABLE..ccountry::INTEL_TABLE + 8).contains(&o) =>
+                    {
+                        word(
+                            object + ccountry::INTEL_TABLE,
+                            (INTEL_TABLES + slot * 0x20) as u64,
+                        )
+                    }
+                    _ => 0,
+                };
+            }
+            if self.intel && (INTEL_TABLES..INTEL_TABLES + self.slots * 0x20).contains(&address) {
+                let table = INTEL_TABLES + (address - INTEL_TABLES) / 0x20 * 0x20;
+                return match address - table {
+                    0..8 => word(table, (BASE + ccountry_intel::VTABLE_RVA.0) as u64),
+                    0x10..0x18 => word(table + 0x10, INTEL_RECORDS as u64),
+                    0x18..0x1c => word(table + 0x18, slots),
+                    0x1c..0x20 => word(table + 0x1c, slots),
+                    _ => 0,
+                };
+            }
+            if self.intel && self.in_records(address) {
+                return 1;
+            }
+            0
+        }
+
+        fn air_byte(&self, air: &AirWorld, address: usize) -> Option<u8> {
+            let word = |at: usize, value: u64| (value >> ((address - at) * 8)) as u8;
+            let header = |at: usize, data: usize, count: usize| match address - at {
+                0..8 => word(at, data as u64),
+                8..12 => word(at + 8, count as u64),
+                _ => word(at + 12, count as u64),
+            };
+            let (slots, ring) = (self.slots, air.ring);
+            let pair = |at: usize, base: usize, stride: usize| {
+                let index = (at - base) / stride;
+                (
+                    index / REGION_SLOTS,
+                    index % REGION_SLOTS,
+                    base + index * stride,
+                )
+            };
+            Some(match address {
+                a if (STATE + gs::STRATEGIC_AIR_MANAGER..STATE + gs::STRATEGIC_AIR_MANAGER + 8)
+                    .contains(&a) =>
+                {
+                    word(STATE + gs::STRATEGIC_AIR_MANAGER, AIR_MANAGER as u64)
+                }
+                a if (AIR_MANAGER..AIR_MANAGER + 8).contains(&a) => word(
+                    AIR_MANAGER,
+                    (BASE + engine_native_air::cstrategic_air_manager::VTABLE_RVA.0) as u64,
+                ),
+                a if (AIR_MANAGER + 0x30..AIR_MANAGER + 0x40).contains(&a) => {
+                    match a - AIR_MANAGER - 0x30 {
+                        0..8 => word(AIR_MANAGER + 0x30, AIR_ROOTS as u64),
+                        8..12 => word(AIR_MANAGER + 0x38, slots as u64),
+                        _ => word(AIR_MANAGER + 0x3c, slots as u64),
+                    }
+                }
+                a if (AIR_ROOTS + 8..AIR_ROOTS + slots * 8).contains(&a) => {
+                    let slot = (a - AIR_ROOTS) / 8;
+                    word(
+                        AIR_ROOTS + slot * 8,
+                        (AIR_OBJECTS + slot * AIR_OBJECT) as u64,
+                    )
+                }
+                a if (AIR_OBJECTS + AIR_OBJECT..AIR_OBJECTS + slots * AIR_OBJECT).contains(&a) => {
+                    let slot = (a - AIR_OBJECTS) / AIR_OBJECT;
+                    let object = AIR_OBJECTS + slot * AIR_OBJECT;
+                    let table = engine_native_air::cstrategic_air::HISTORY_TABLE;
+                    match a - object {
+                        0..8 => word(
+                            object,
+                            (BASE + engine_native_air::cstrategic_air::VTABLE_RVA.0) as u64,
+                        ),
+                        o if (0x90..0x94).contains(&o) => word(object + 0x90, slot as u64),
+                        o if (table..table + 8).contains(&o) => word(
+                            object + table,
+                            (AIR_TABLES + slot * REGION_SLOTS * 8) as u64,
+                        ),
+                        o if (table + 8..table + 16).contains(&o) => {
+                            let at = object + table + 8;
+                            match a - at {
+                                0..4 => word(at, REGION_SLOTS as u64),
+                                _ => word(at + 4, REGION_SLOTS as u64),
+                            }
+                        }
+                        _ => 0,
+                    }
+                }
+                a if (AIR_TABLES..AIR_TABLES + slots * REGION_SLOTS * 8).contains(&a) => {
+                    let (slot, region, at) = pair(a, AIR_TABLES, 8);
+                    let history = HISTORIES + (slot * REGION_SLOTS + region) * HISTORY;
+                    word(
+                        at,
+                        if air.has(slot, region) {
+                            history as u64
+                        } else {
+                            0
+                        },
+                    )
+                }
+                a if (HISTORIES..HISTORIES + slots * REGION_SLOTS * HISTORY).contains(&a) => {
+                    let (slot, region, at) = pair(a, HISTORIES, HISTORY);
+                    let window = WINDOWS + (slot * REGION_SLOTS + region) * 3 * HISTORY;
+                    match a - at {
+                        0..8 => word(
+                            at,
+                            (BASE + engine_air_history::cloop_history::VTABLE_RVA.0) as u64,
+                        ),
+                        0x10..0x28 => {
+                            let level = (a - at - 0x10) / 8;
+                            word(at + 0x10 + level * 8, (window + level * HISTORY) as u64)
+                        }
+                        0x28..0x30 => word(at + 0x28, at as u64),
+                        0x34..0x38 => word(
+                            at + 0x34,
+                            u64::from(engine_air_history::cloop_history::air_stats::FIELD_COUNT),
+                        ),
+                        _ => 0,
+                    }
+                }
+                a if (WINDOWS..WINDOWS + slots * REGION_SLOTS * 3 * HISTORY).contains(&a) => {
+                    let index = (a - WINDOWS) / HISTORY;
+                    let at = WINDOWS + index * HISTORY;
+                    let history = HISTORIES + index / 3 * HISTORY;
+                    let level = index % 3;
+                    let records = RECORD_SLOTS + index * ring * 8;
+                    match a - at {
+                        0..8 => word(
+                            at,
+                            (BASE + engine_air_history::loop_history_window::VTABLE_RVA.0) as u64,
+                        ),
+                        8..24 => header(at + 8, records, ring),
+                        0x20..0x24 => word(at + 0x20, ring as u64),
+                        0x24..0x28 => word(at + 0x24, if level == 0 { air.current } else { 0 }),
+                        0x28 => u8::from(level == 0),
+                        0x38..0x40 => word(at + 0x38, history as u64),
+                        _ => 0,
+                    }
+                }
+                a if (RECORD_SLOTS..RECORD_SLOTS + slots * REGION_SLOTS * 3 * ring * 8)
+                    .contains(&a) =>
+                {
+                    let entry = (a - RECORD_SLOTS) / 8;
+                    word(RECORD_SLOTS + entry * 8, (RECORDS + entry * RECORD) as u64)
+                }
+                a if (RECORDS..RECORDS + slots * REGION_SLOTS * 3 * ring * RECORD).contains(&a) => {
+                    let entry = (a - RECORDS) / RECORD;
+                    let at = RECORDS + entry * RECORD;
+                    let level = (entry / ring) % 3;
+                    let history = HISTORIES + entry / (ring * 3) * HISTORY;
+                    match a - at {
+                        0..16 => header(
+                            at,
+                            VALUES + (level * ring + entry % ring) * VALUE_FIELDS,
+                            89,
+                        ),
+                        0x18..0x20 => word(at + 0x18, history as u64),
+                        _ => 0,
+                    }
+                }
+                a if (VALUES..VALUES + 3 * ring * VALUE_FIELDS).contains(&a) => {
+                    let entry = (a - VALUES) / VALUE_FIELDS;
+                    let at = VALUES + entry * VALUE_FIELDS;
+                    let channel = (a - at) / 8;
+                    let level = entry / ring;
+                    let record = entry % ring;
+                    let value = if [3, 43].contains(&channel) {
+                        if level == 0 && record.is_multiple_of(3) {
+                            100_000 * (record as u64 + 1)
+                        } else if level != 0 && record == 0 {
+                            (0..ring)
+                                .filter(|record| record.is_multiple_of(3))
+                                .map(|record| 100_000 * (record as u64 + 1))
+                                .sum()
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    };
+                    word(at + channel * 8, value)
+                }
+                _ => return None,
+            })
+        }
+
+        fn in_records(&self, address: usize) -> bool {
+            (INTEL_RECORDS..INTEL_RECORDS + self.slots * country_intel_row::STRIDE)
+                .contains(&address)
+        }
+    }
+
+    impl Memory for World {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            if self.in_records(address) && self.in_records(address + output.len() - 1) {
+                output.fill(u8::from(self.intel));
+                return true;
+            }
+            if self.bloc.is_some()
+                && (BLOC_LINKS..BLOC_LINKS + self.slots * 4).contains(&address)
+                && address + output.len() <= BLOC_LINKS + self.slots * 4
+                && (address - BLOC_LINKS).is_multiple_of(4)
+                && output.len().is_multiple_of(4)
+            {
+                let first = (address - BLOC_LINKS) / 4;
+                for (index, entry) in output.chunks_exact_mut(4).enumerate() {
+                    entry.copy_from_slice(&(first as u32 + index as u32 + 1).to_le_bytes());
+                }
+                return true;
+            }
+            for (index, byte) in output.iter_mut().enumerate() {
+                *byte = self.byte(address + index);
+            }
+            true
+        }
+    }
+
+    fn world() -> World {
+        World {
+            slots: COUNTRIES + 1,
+            intel: false,
+            bloc: None,
+            air: None,
+            relocated: None,
+        }
+    }
+
+    #[test]
+    fn country_intel_sizing_uses_native_headers_without_a_registry_ceiling() {
+        const RECORD_COUNT: usize = 8;
+        struct LongerVectors(World);
+        impl Memory for LongerVectors {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                for (index, byte) in output.iter_mut().enumerate() {
+                    let at = address + index;
+                    *byte = if (INTEL_TABLES..INTEL_TABLES + self.0.slots * 0x20).contains(&at)
+                        && (0x18..0x20).contains(&((at - INTEL_TABLES) % 0x20))
+                    {
+                        (RECORD_COUNT as u32).to_le_bytes()[(at - INTEL_TABLES) % 4]
+                    } else if (INTEL_RECORDS
+                        ..INTEL_RECORDS + RECORD_COUNT * country_intel_row::STRIDE)
+                        .contains(&at)
+                    {
+                        1
+                    } else {
+                        self.0.byte(at)
+                    };
+                }
+                true
+            }
+        }
+        let memory = LongerVectors(World {
+            slots: 3,
+            intel: true,
+            ..world()
+        });
+        let native = observe_country_intel(&memory, BASE).unwrap().unwrap();
+        assert_eq!(native, 2 * RECORD_COUNT);
+        let mut capacity = collector_intel::intel::Capacities::default();
+        capacity.rows[15] = 0;
+        capacity.raise_for_country_intel(native);
+        let mut rows = vec![country_intel_row::Row::default(); capacity.rows[15]];
+        let mut scratch = vec![0; 2 * country_intel_row::STRIDE];
+        assert_eq!(
+            ccountry_intel::walk(&memory, BASE, STATE, &mut rows, &mut scratch),
+            Outcome::Rows { len: native }
+        );
+        assert_eq!(rows[native - 1].target_index, RECORD_COUNT as u32 - 1);
+    }
+
+    struct Notified {
+        revision: std::sync::atomic::AtomicU64,
+        countries: Vec<std::sync::atomic::AtomicU64>,
+        refused: std::sync::atomic::AtomicUsize,
+    }
+
+    const REFUSE_ALL: usize = usize::MAX;
+
+    impl collector_air_relations::relation_changes::Changes for Notified {
+        fn quiet(&self) -> Option<(u64, u64)> {
+            Some((1, self.revision.load(Ordering::Relaxed)))
+        }
+        fn sequence(&self, receiver: usize) -> Option<(u64, u64)> {
+            if receiver == DIPLOMACY {
+                return Some((1, 0));
+            }
+            let slot = receiver.checked_sub(OBJECTS)? / OBJECT;
+            let refused = self.refused.load(Ordering::Relaxed);
+            if refused == REFUSE_ALL || refused == slot + 1 {
+                return None;
+            }
+            let sequence = self.countries.get(slot)?.load(Ordering::Relaxed);
+            (receiver != 0).then_some((1, sequence))
+        }
+    }
+
+    impl Notified {
+        fn new(slots: usize) -> Self {
+            Self {
+                revision: Default::default(),
+                countries: (0..slots).map(|_| Default::default()).collect(),
+                refused: Default::default(),
+            }
+        }
+
+        fn touch(&self, slots: impl IntoIterator<Item = usize>) {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+            for slot in slots {
+                self.countries[slot].fetch_add(2, Ordering::Relaxed);
+            }
+        }
+    }
+
+    struct RelationsHour {
+        calls: usize,
+        wall: std::time::Duration,
+        copied: usize,
+        held: usize,
+        outcome: Outcome,
+        decode: std::time::Duration,
+    }
+
+    struct Counting<'a>(&'a World, std::sync::atomic::AtomicUsize);
+
+    impl Memory for Counting<'_> {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.copy(address, output)
+        }
+        fn copy_records(
+            &self,
+            sources: engine_native_memory::memory::RecordSources<'_>,
+            layout: &engine_native_memory::memory::RecordLayout<'_>,
+            destination: &mut [u8],
+        ) -> usize {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.copy_records(sources, layout, destination)
+        }
+        fn copy_scattered<const N: usize>(
+            &self,
+            addresses: [usize; N],
+            destinations: &mut [&mut [u8]; N],
+        ) -> usize {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            for (done, (address, destination)) in addresses
+                .into_iter()
+                .zip(destinations.iter_mut())
+                .enumerate()
+            {
+                if !destination.is_empty() && !self.0.copy(address, destination) {
+                    return done;
+                }
+            }
+            N
+        }
+    }
+
+    fn relations_hour(
+        world: &World,
+        changes: &Notified,
+        hour: &mut collector_air_relations::air_relations::hour::Hour,
+        at: i32,
+        threads: bool,
+    ) -> RelationsHour {
+        let memory = Counting(world, Default::default());
+        let started = std::time::Instant::now();
+        let wall = hour.run(&memory, BASE, STATE, changes, at, threads);
+        let decode = started.elapsed() - wall;
+        RelationsHour {
+            calls: memory.1.load(Ordering::Relaxed),
+            wall,
+            copied: hour.staged_countries(),
+            held: hour.held.rows(),
+            outcome: hour.emitted(),
+            decode,
+        }
+    }
+
+    #[test]
+    fn relations_are_copied_only_for_touched_countries_and_emitted_by_slice() {
+        use collector_air_relations::air_relations::hour::Hour;
+        let mut world = World {
+            slots: 49,
+            bloc: Some((24, 23)),
+            ..world()
+        };
+        let changes = Notified::new(49);
+        let mut hour = Hour::new(4096, 4096);
+        let first = relations_hour(&world, &changes, &mut hour, 0, true);
+        assert_eq!(first.copied, 48);
+        assert_eq!(first.outcome, Outcome::Rows { len: 48 * 47 });
+        let quiet = relations_hour(&world, &changes, &mut hour, 1, true);
+        assert!(quiet.calls <= 8 * 48, "{}", quiet.calls);
+        assert_eq!(quiet.copied, 0);
+        assert_eq!(quiet.outcome, Outcome::Rows { len: 2 * 47 });
+        changes.touch([3]);
+        let unchanged = relations_hour(&world, &changes, &mut hour, 2, true);
+        assert_eq!(unchanged.copied, 1);
+        assert_eq!(unchanged.outcome, Outcome::Rows { len: 2 * 47 });
+        world.bloc = Some((24, 22));
+        changes.touch([5]);
+        let changed = relations_hour(&world, &changes, &mut hour, 3, true);
+        assert_eq!(changed.copied, 1);
+        assert_eq!(changed.outcome, Outcome::Rows { len: 2 * 47 + 46 });
+        world.relocated = Some(7);
+        changes.touch([3]);
+        let replaced = relations_hour(&world, &changes, &mut hour, 4, true);
+        assert_eq!(replaced.copied, 2);
+        world.bloc = Some((24, 23));
+        let mut small = Hour::new(4096, 64);
+        let grown = relations_hour(&world, &Notified::new(49), &mut small, 0, false);
+        assert_eq!(grown.outcome, Outcome::Rows { len: 48 * 47 });
+    }
+
+    #[test]
+    fn a_refused_receiver_is_copied_every_hour() {
+        use collector_air_relations::air_relations::hour::Hour;
+        let world = World {
+            slots: 49,
+            bloc: Some((24, 23)),
+            ..world()
+        };
+        let changes = Notified::new(49);
+        changes.refused.store(3 + 1, Ordering::Relaxed);
+        let mut hour = Hour::new(4096, 4096);
+        assert_eq!(
+            relations_hour(&world, &changes, &mut hour, 0, true).copied,
+            48
+        );
+        for at in 1..3 {
+            assert_eq!(
+                relations_hour(&world, &changes, &mut hour, at, true).copied,
+                1
+            );
+        }
+        changes.touch([5]);
+        assert_eq!(
+            relations_hour(&world, &changes, &mut hour, 3, true).copied,
+            2
+        );
+    }
+
+    #[test]
+    fn a_forced_full_hour_re_emits_an_unpublished_hours_changes_exactly() {
+        use collector_air_relations::air_relations::hour::Hour;
+        let mut world = World {
+            slots: 49,
+            bloc: Some((24, 23)),
+            ..world()
+        };
+        let changes = Notified::new(49);
+        let mut hour = Hour::new(4096, 4096);
+        relations_hour(&world, &changes, &mut hour, 0, true);
+        world.bloc = Some((24, 22));
+        changes.touch(1..=48);
+        let withheld = relations_hour(&world, &changes, &mut hour, 1, true);
+        assert_eq!(withheld.outcome, Outcome::Rows { len: 48 * 46 });
+        let between = relations_hour(&world, &changes, &mut hour, 2, true);
+        assert_eq!(between.outcome, Outcome::Rows { len: 2 * 46 });
+        hour.force_full = true;
+        let recovered = relations_hour(&world, &changes, &mut hour, 3, true);
+        assert_eq!(recovered.copied, 0);
+        assert_eq!(recovered.outcome, Outcome::Rows { len: 48 * 46 });
+        let mut fresh = Hour::new(4096, 4096);
+        relations_hour(&world, &Notified::new(49), &mut fresh, 0, true);
+        assert_eq!(hour.emitted_rows(), fresh.emitted_rows());
+    }
+
+    #[test]
+    fn a_relation_vector_longer_than_the_country_links_fails_the_hour() {
+        use collector_air_relations::air_relations::hour::Hour;
+        let world = World {
+            slots: 49,
+            bloc: Some((0, 50)),
+            ..world()
+        };
+        let mut hour = Hour::new(4096, 4096);
+        let result = relations_hour(&world, &Notified::new(49), &mut hour, 0, false);
+        assert_eq!(
+            result.outcome,
+            Outcome::Unavailable {
+                reason: "air participant vector longer than the country links"
+            }
+        );
+    }
+
+    fn touch(
+        watches: &collector_air_histories::history_changes::Watches,
+        site: usize,
+        receivers: impl IntoIterator<Item = usize>,
+        calls: u64,
+    ) {
+        for receiver in receivers {
+            for _ in 0..calls {
+                drop(watches.notify(receiver, site));
+            }
+        }
+    }
+
+    struct Blinded<'a> {
+        watches: &'a collector_air_histories::history_changes::Watches,
+        blind: std::collections::BTreeSet<usize>,
+    }
+
+    impl collector_air_histories::history_changes::Changes for Blinded<'_> {
+        fn quiet(&self) -> Option<(u64, u64)> {
+            self.watches.quiet()
+        }
+        fn sequence(&self, receiver: usize) -> Option<(u64, u64)> {
+            (!self.blind.contains(&receiver))
+                .then(|| self.watches.sequence(receiver))
+                .flatten()
+        }
+        fn site(&self, index: usize) -> Option<(u64, u64)> {
+            self.watches.site(index)
+        }
+    }
+
+    struct HistoriesHour {
+        calls: usize,
+        wall: std::time::Duration,
+        held: usize,
+        outcome: Outcome,
+        decode: std::time::Duration,
+    }
+
+    fn histories_hour(
+        world: &World,
+        regions: &[u64],
+        changes: &(impl collector_air_histories::history_changes::Changes + Sync),
+        hour: &mut collector_air_histories::air_histories::hour::Hour,
+        frame: &mut collector_air_histories::air_histories::Captured,
+        at: i32,
+        threads: bool,
+    ) -> HistoriesHour {
+        let mut cache = engine_allocation::shared(
+            Cache::try_with_capacity(Cache::cells_for_countries(world.slots, MIN_COUNTRY_CELLS))
+                .unwrap(),
+        )
+        .unwrap();
+        let snapshot = Cache::prepare_shared(&mut cache, world, BASE, STATE).unwrap();
+        let counting = Counting(world, Default::default());
+        let memory = snapshot.roster_view(&counting);
+        let (wall, decode, outcome) =
+            hour.run(frame, &memory, BASE, STATE, regions, changes, at, threads);
+        HistoriesHour {
+            calls: counting.1.load(Ordering::Relaxed),
+            wall,
+            held: hour.held_rows(),
+            outcome,
+            decode,
+        }
+    }
+
+    fn history(slot: usize, region: u32) -> usize {
+        HISTORIES + (slot * REGION_SLOTS + region as usize) * HISTORY
+    }
+
+    const HELD: usize = 12;
+
+    #[test]
+    fn an_unobserved_advance_rereads_only_that_history() {
+        use collector_air_histories::air_histories::hour::{self, Hour};
+        let world = |current| World {
+            slots: 3,
+            air: Some(AirWorld {
+                every: 1,
+                regions: vec![3],
+                ring: 30,
+                current,
+            }),
+            ..world()
+        };
+        let watches = collector_air_histories::history_changes::Watches::enabled(3, 1);
+        let mut changes = Blinded {
+            watches: &watches,
+            blind: Default::default(),
+        };
+        let (mut hour, mut frame) = (Hour::new(), hour::frame(&hour::capacities(3)));
+        histories_hour(&world(3), &[3], &changes, &mut hour, &mut frame, 0, false);
+        changes.blind.insert(history(1, 3));
+        touch(&watches, 1, [history(1, 3), history(2, 3)], 1);
+        let rows = histories_hour(&world(4), &[3], &changes, &mut hour, &mut frame, 1, true).held;
+        let counts = Hour::counts(&frame);
+        assert_eq!((counts.advanced, counts.refreshed, rows), (1, 1, 2 * HELD));
+        let mut fresh = Hour::new();
+        let unobserved = collector_air_histories::history_changes::Unobserved;
+        histories_hour(
+            &world(4),
+            &[3],
+            &unobserved,
+            &mut fresh,
+            &mut frame,
+            0,
+            false,
+        );
+        assert!(fresh.same(&hour));
+    }
+
+    #[test]
+    fn a_quiet_hour_rereads_every_unwatched_receiver() {
+        use collector_air_histories::air_histories::{
+            Counts,
+            hour::{self, Hour},
+        };
+        let world = World {
+            slots: 3,
+            air: Some(AirWorld {
+                every: 1,
+                regions: vec![3],
+                ring: 30,
+                current: 3,
+            }),
+            ..world()
+        };
+        let unobserved = collector_air_histories::history_changes::Unobserved;
+        let mut fresh = Hour::new();
+        histories_hour(
+            &world,
+            &[3],
+            &unobserved,
+            &mut fresh,
+            &mut hour::frame(&hour::capacities(3)),
+            0,
+            false,
+        );
+        for (blind, counts) in [
+            (
+                None,
+                Counts {
+                    reused: 2,
+                    quiet: true,
+                    ..Counts::default()
+                },
+            ),
+            (
+                Some(history(1, 3)),
+                Counts {
+                    reused: 2,
+                    refreshed: 1,
+                    ..Counts::default()
+                },
+            ),
+            (
+                Some(AIR_OBJECTS + AIR_OBJECT),
+                Counts {
+                    reused: 1,
+                    read: 1,
+                    ..Counts::default()
+                },
+            ),
+        ] {
+            let watches = collector_air_histories::history_changes::Watches::enabled(3, 1);
+            let changes = Blinded {
+                watches: &watches,
+                blind: blind.into_iter().collect(),
+            };
+            let (mut hour, mut frame) = (Hour::new(), hour::frame(&hour::capacities(3)));
+            histories_hour(&world, &[3], &changes, &mut hour, &mut frame, 0, false);
+            for at in 1..3 {
+                let quiet = histories_hour(&world, &[3], &changes, &mut hour, &mut frame, at, true);
+                assert_eq!(Hour::counts(&frame), counts, "{blind:x?} at {at}");
+                assert_eq!(quiet.held, 2 * HELD);
+                assert!(fresh.same(&hour));
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_part_withdraws_the_hour_and_the_next_copies_afresh() {
+        use collector_air_histories::air_histories::{
+            PARTS,
+            hour::{self, Hour},
+        };
+        let slots = 2 * PARTS + 1;
+        let world = |current| World {
+            slots,
+            air: Some(AirWorld {
+                every: 1,
+                regions: vec![3],
+                ring: 30,
+                current,
+            }),
+            ..world()
+        };
+        let histories: Vec<_> = (1..slots).map(|slot| history(slot, 3)).collect();
+        let capacity = hour::capacities(slots);
+        for part in 0..PARTS {
+            let watches = collector_air_histories::history_changes::Watches::enabled(slots, 1);
+            let memory = world(4);
+            let (mut hour, mut frame) = (Hour::new(), hour::frame(&capacity));
+            histories_hour(&world(3), &[3], &watches, &mut hour, &mut frame, 0, true);
+            touch(&watches, 1, histories.iter().copied(), 1);
+            let (mut failed, mut next) = (hour::frame(&capacity), hour::frame(&capacity));
+            hour.supply(&mut failed, &[3], &watches);
+            hour.stage(&mut failed, &memory, BASE, STATE, &watches, true);
+            hour.fail(&mut failed, part);
+            hour.settle(&failed);
+            hour.supply(&mut next, &[3], &watches);
+            hour.stage(&mut next, &memory, BASE, STATE, &watches, true);
+            hour.settle(&next);
+            assert_eq!(Hour::copied(&next), (slots - 1) as u64, "part {part}");
+            assert_eq!(
+                hour.decode(&mut failed, 1),
+                Outcome::Unavailable {
+                    reason: "naval-patrol history acquisition failed"
+                },
+                "part {part}"
+            );
+            assert_eq!(
+                hour.decode(&mut next, 2),
+                Outcome::Rows {
+                    len: (slots - 1) * 16
+                }
+            );
+            assert_eq!(
+                next.selection().read_owners().collect::<Vec<_>>(),
+                (1..slots as u32).collect::<Vec<_>>(),
+                "part {part}"
+            );
+            let mut fresh = Hour::new();
+            let unobserved = collector_air_histories::history_changes::Unobserved;
+            histories_hour(&memory, &[3], &unobserved, &mut fresh, &mut next, 0, false);
+            assert!(fresh.same(&hour), "part {part}");
+        }
+    }
+
+    #[test]
+    fn a_refused_part_fails_the_hour_and_the_next_copies_afresh() {
+        use collector_air_histories::air_histories::{
+            PARTS,
+            hour::{self, Hour},
+        };
+        let slots = 2 * PARTS + 1;
+        let world = World {
+            slots,
+            air: Some(AirWorld {
+                every: 1,
+                regions: vec![3],
+                ring: 30,
+                current: 3,
+            }),
+            ..world()
+        };
+        let capacity = hour::capacities(slots);
+        let watches = collector_air_histories::history_changes::Watches::enabled(slots, 1);
+        let (mut hour, mut frame) = (Hour::new(), hour::frame(&capacity));
+        histories_hour(&world, &[3], &watches, &mut hour, &mut frame, 0, true);
+        let mut refused = hour::frame(&capacity);
+        hour.supply(&mut refused, &[3], &watches);
+        hour.stage_refusing(&mut refused, &world, BASE, STATE, &watches, 1);
+        hour.settle(&refused);
+        assert_eq!(
+            hour.decode(&mut refused, 1),
+            Outcome::Unavailable {
+                reason: "naval-patrol history worker admission failed"
+            }
+        );
+        let next = histories_hour(&world, &[3], &watches, &mut hour, &mut frame, 2, true);
+        assert_eq!(Hour::copied(&frame), (slots - 1) as u64);
+        assert_eq!(
+            next.outcome,
+            Outcome::Rows {
+                len: (slots - 1) * 16
+            }
+        );
+        assert_eq!(
+            frame.selection().read_owners().collect::<Vec<_>>(),
+            (1..slots as u32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn growing_a_menu_sized_frame_reaches_the_registry_sizing() {
+        let menu = Sizing::for_slots(0);
+        let mut loaded = menu;
+        loaded.raise_for_slots(64 + 1);
+        let mut frame =
+            // SAFETY: The session or isolated fixture owns this frame's observer allocations and
+            // excludes teardown.
+            unsafe { sampling::Captured::with_capacities(&menu.core, &menu.map, &menu.extended) }.unwrap();
+        let (mut core, mut map, mut extended) = (loaded.core, loaded.map, loaded.extended);
+        frame.grow(&mut core);
+        // SAFETY: This path owns the frame capacity changes and excludes teardown.
+        unsafe { frame.map.grow(&mut map) };
+        // SAFETY: This path owns the frame capacity changes and excludes teardown.
+        unsafe { frame.extended.grow(&mut extended) };
+        assert_eq!(core, loaded.core);
+        assert!(map == loaded.map);
+        let built =
+            // SAFETY: The session or isolated fixture owns this frame's observer allocations and
+            // excludes teardown.
+            unsafe { sampling::Captured::with_capacities(&loaded.core, &loaded.map, &loaded.extended) }
+                .unwrap();
+        assert!(frame.countries.len() >= built.countries.len());
+        assert!(frame.links.len() >= built.links.len());
+        for ((name, grown), (_, expected)) in frame
+            .extended
+            .allocated_by_pack()
+            .unwrap()
+            .into_iter()
+            .zip(built.extended.allocated_by_pack().unwrap())
+        {
+            assert!(
+                grown >= expected,
+                "{name}: grew to {grown}, built {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_larger_country_cache_is_handed_to_the_hook_without_game_thread_allocation() {
+        use std::sync::atomic::Ordering;
+        let shared =
+        // SAFETY: The caller owns the session or isolated fixture state required by this
+        // constructor.
+        unsafe { sampling::Shared::new(BASE, 0, 1) };
+        let installed = shared.country_cache_cells.load(Ordering::Acquire);
+        let cells = Cache::cells_for_countries(COUNTRIES + 1, MIN_COUNTRY_CELLS);
+        assert!(cells > installed);
+        // SAFETY: This is the sizing pass for the active session's cache.
+        unsafe { shared.offer_country_cache(cells) };
+        let pool = shared.pool_bytes.load(Ordering::Relaxed);
+        // SAFETY: This is the sizing pass for the active session's cache.
+        unsafe { shared.offer_country_cache(cells) };
+        assert_eq!(shared.pool_bytes.load(Ordering::Relaxed), pool);
+        shared.install_offered_country_cache();
+        assert_eq!(shared.country_cache_cells.load(Ordering::Acquire), cells);
+        assert!(shared.country_cache_swap.lock().unwrap().retired.is_some());
+        // SAFETY: This is the sizing pass for the active session's cache.
+        unsafe { shared.offer_country_cache(0) };
+        assert!(shared.country_cache_swap.lock().unwrap().retired.is_none());
+    }
+
+    #[test]
+    fn sizing_only_rises() {
+        let small = Sizing::for_slots(0);
+        let mut large = Sizing::for_slots(COUNTRIES + 1);
+        assert!(large.core[0] > COUNTRIES && large.core[2] > COUNTRIES);
+        assert!(large.country_cells >= COUNTRIES * 6 + 2);
+        let before = large;
+        large.raise_for_slots(10);
+        assert!(large == before);
+        assert!(small.core[0] <= large.core[0]);
+        assert_eq!(small.country_cells, MIN_COUNTRY_CELLS);
+    }
+}

@@ -11,6 +11,9 @@ doctest = false
 test = false
 bench = false
 
+[features]
+test-support = []
+
 [dependencies]
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true

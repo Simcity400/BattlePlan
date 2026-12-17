@@ -351,3 +351,120 @@ impl Store {
         Ok(visited)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fact(kind: u64, root: u64, item: u64, values: [u64; 5]) -> event::Fact {
+        event::Fact {
+            kind,
+            root,
+            item,
+            values,
+        }
+    }
+    #[test]
+    fn combat_log_pruning_pointer_reuse_repeated_references_and_slot_reuse_preserve_lifetimes() {
+        let mut store = Store::default();
+        store
+            .apply(fact(event::GROUP, 100, 0, [7, 53 | 9 << 32, 0, 0, 0]))
+            .unwrap();
+        store
+            .apply(fact(event::MONTH, 100, 200, [5, 0, 60_000_001, 1, 0]))
+            .unwrap();
+        store
+            .apply(fact(event::MONTH, 100, 201, [5, 0, 60_000_721, 0, 0]))
+            .unwrap();
+        store
+            .apply(fact(
+                event::ENEMY_EQUIPMENT,
+                100,
+                201,
+                [0, 70 | 123 << 32, i64::MIN as u64, 0, 0],
+            ))
+            .unwrap();
+        store
+            .apply(fact(event::PREFIX_REMOVED, 100, 5, [1, 0, 0, 0, 0]))
+            .unwrap();
+        assert_eq!(store.groups[&100].months[5][0].0, 201);
+        for ordinal in 0..2 {
+            store
+                .apply(fact(event::REFERENCE, 100, ordinal, [4, 1, 0, 0, 0]))
+                .unwrap();
+        }
+        store
+            .apply(fact(
+                event::BATTLE,
+                90,
+                0,
+                [60_000_722, 8, 0x01000100, 0, 0],
+            ))
+            .unwrap();
+        store.apply(fact(event::SLOT, 90, 4, [0; 5])).unwrap();
+        store
+            .apply(fact(event::COUNT, 4, 0, [2, 0, 0, 0, 0]))
+            .unwrap();
+        store.battles.get_mut(&4).unwrap().ref_count = 2;
+        store.changed_counts.clear();
+        store.validate().unwrap();
+        store.apply(fact(event::COUNT, 4, 0, [0; 5])).unwrap();
+        store
+            .apply(fact(event::PREFIX_REMOVED, 100, 8, [2, 0, 0, 0, 0]))
+            .unwrap();
+        store
+            .apply(fact(event::BATTLE, 91, 0, [60_001_000, 99, 0, 0, 0]))
+            .unwrap();
+        store.apply(fact(event::SLOT, 91, 4, [0; 5])).unwrap();
+        assert_eq!(store.battles[&4].province, 99);
+        store.changed_counts.clear();
+        store
+            .apply(fact(event::GROUP_REMOVED, 100, 0, [0; 5]))
+            .unwrap();
+        store
+            .apply(fact(event::GROUP, 100, 0, [7, 53 | 10 << 32, 0, 0, 0]))
+            .unwrap();
+        assert!(store.groups[&100].months.iter().all(Vec::is_empty));
+        store.validate().unwrap();
+    }
+    #[test]
+    fn combat_log_occupied_slot_replacement_and_missing_publication_are_refused() {
+        let mut store = Store::default();
+        store.apply(fact(event::BATTLE, 1, 0, [0; 5])).unwrap();
+        assert!(store.validate().is_err());
+        store.apply(fact(event::SLOT, 1, 4, [0; 5])).unwrap();
+        store
+            .apply(fact(event::COUNT, 4, 0, [1, 0, 0, 0, 0]))
+            .unwrap();
+        store.battles.get_mut(&4).unwrap().ref_count = 1;
+        store.changed_counts.clear();
+        store.apply(fact(event::BATTLE, 2, 0, [0; 5])).unwrap();
+        assert!(store.apply(fact(event::SLOT, 2, 4, [0; 5])).is_err());
+        assert!(
+            store
+                .apply(fact(event::REFERENCE, 100, 0, [4, 0, 0, 0, 0]))
+                .is_err()
+        );
+    }
+    #[test]
+    fn combat_log_unchanged_month_headers_and_counters_do_not_request_new_snapshots() {
+        let mut store = Store::default();
+        store
+            .apply(fact(event::GROUP, 1, 0, [7, 53, 0, 0, 0]))
+            .unwrap();
+        let month = fact(event::MONTH, 1, 2, [0, 0, 60_000_001, 0, 0]);
+        assert!(store.apply(month).unwrap());
+        assert!(!store.apply(month).unwrap());
+        let manpower = fact(event::MANPOWER, 1, 3, [0, 60_000_001, 7, 0, 0]);
+        assert!(store.apply(manpower).unwrap());
+        assert!(!store.apply(manpower).unwrap());
+        assert!(
+            store
+                .apply(fact(event::PREFIX_REMOVED, 1, 0, [1, 0, 0, 0, 0]))
+                .unwrap()
+        );
+        assert!(
+            store.apply(month).unwrap(),
+            "reused month address is new membership after pruning"
+        );
+    }
+}

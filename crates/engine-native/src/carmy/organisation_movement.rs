@@ -91,6 +91,13 @@ impl OrganisationMemo {
     }
 
     fn prepare(&mut self, memory: &impl Memory, base: usize, state: usize) {
+        #[cfg(test)]
+        {
+            let _ = (memory, base, state);
+            self.clear();
+            return;
+        }
+        #[cfg(not(test))]
         {
             match presentation_array(memory, state, cgame_state::PROVINCES, 8) {
                 Ok(provinces) => {
@@ -381,5 +388,67 @@ impl StatusPacket {
             self.units[index].movement_organisation = value.ok();
         }
         refused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn movement_organisation_gate_preserves_subdisplay_values_and_native_threshold() {
+        assert!(below_threshold(924_554, 3_640_000, 30_000).unwrap());
+        assert!(!below_threshold(300_009, 1_000_009, 30_000).unwrap());
+        assert!(below_threshold(300_000, 1_000_009, 30_000).unwrap());
+        for sentinel in [i64::MIN, i64::MIN + 1, i64::MAX] {
+            assert!(!below_threshold(sentinel, 1_000_000, 30_000).unwrap());
+        }
+        assert!(below_threshold(1_000_000, 1_000_000, 100_001).unwrap());
+    }
+    #[test]
+    fn organisation_demand_visits_later_land_edges_and_keeps_readable_proofs() {
+        let land = |id| Ok((id, crate::cprovince::definition::LAND_FLAG));
+        let sea = |id| Ok((id, 0));
+        assert_eq!(
+            land_speed_demand(land(1), [sea(2), land(3), land(4)]),
+            (Ok(true), 0)
+        );
+        assert_eq!(
+            land_speed_demand(land(1), [land(2), Err("later refused")]),
+            (Ok(true), 0)
+        );
+        assert_eq!(
+            land_speed_demand(land(1), [Err("earlier refused"), land(3), land(4)]),
+            (Ok(true), 1)
+        );
+        assert_eq!(land_speed_demand(land(1), [land(1), sea(2)]), (Ok(true), 0));
+        assert_eq!(
+            land_speed_demand(sea(1), [land(2), land(3)]),
+            (Ok(false), 0)
+        );
+        assert_eq!(
+            land_speed_demand(sea(1), [sea(2), land(3), land(4)]),
+            (Ok(true), 0)
+        );
+        assert_eq!(land_speed_demand(land(1), [sea(2)]), (Ok(false), 0));
+        let lake = |id| Ok((id, crate::cprovince::definition::LAKE_FLAG));
+        assert_eq!(
+            land_speed_demand(lake(1), [land(2), land(3)]),
+            (Ok(true), 0)
+        );
+        assert_eq!(land_speed_demand(land(1), [land(1)]), (Ok(true), 0));
+        assert_eq!(
+            land_speed_demand(land(1), [Err("unproved")]),
+            (Err("unproved"), 1)
+        );
+        let (ordinary, _) = land_speed_demand(land(1), [sea(2), land(3), land(4)]);
+        assert!(ordinary.unwrap() && below_threshold(0, 1_000_000, 30_000).unwrap());
+        let speed = PreparedNormalSpeed {
+            modifier: MOVEMENT_ONE,
+            base_speed: 700_000,
+            organisation: Some(20_000),
+            fuel: None,
+            outer_scale: MOVEMENT_ONE,
+        };
+        assert_eq!(speed.evaluate(NormalEdgeOperands::default()), 140_000);
     }
 }

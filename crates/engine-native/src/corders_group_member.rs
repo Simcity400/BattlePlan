@@ -162,6 +162,12 @@ impl MembershipPacket {
         })
     }
 
+    #[cfg(test)]
+    pub fn new(queries: usize, groups: usize, roots: usize, chunks: usize) -> Self {
+        Self::try_with_capacity(queries, groups, roots, chunks)
+            .expect("membership packet test capacity")
+    }
+
     pub fn capacity(&self) -> MembershipCapacity {
         MembershipCapacity {
             queries: self.prepared.queries.max(self.required.queries),
@@ -791,3 +797,106 @@ fn pointer(memory: &impl Memory, at: usize, offset: usize) -> Result<usize, &'st
         .map(|word| word as usize)
         .ok_or("orders membership pointer unreadable")
 }
+
+#[cfg(test)]
+fn contains_from(
+    memory: &impl engine_native_memory::Memory,
+    members: Array,
+    member: usize,
+    mut first: u32,
+) -> Result<bool, &'static str> {
+    let mut bytes = [0; 64 * 8];
+    while first < members.count {
+        let count = (members.count - first).min(64) as usize;
+        let address = members
+            .element(first, 8)
+            .ok_or("assigned members overflow")?;
+        if !engine_native_memory::read_slice(memory, address, &mut bytes[..count * 8]) {
+            return Err("assigned members unreadable");
+        }
+        if bytes[..count * 8]
+            .chunks_exact(8)
+            .any(|word| u64::from_le_bytes(word.try_into().unwrap()) == member as u64)
+        {
+            return Ok(true);
+        }
+        first += count as u32;
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+fn has_order(memory: &impl Memory, base: usize, member: usize) -> Result<bool, &'static str> {
+    use crate::{corder_instance as order, corders_group as group};
+    use engine_native_memory::{cpdx_array::Array, read};
+    let pointer = |at: usize, offset: usize| {
+        at.checked_add(offset)
+            .and_then(|p| read::<u64>(memory, p))
+            .map(|p| p as usize)
+            .ok_or("orders membership pointer unreadable")
+    };
+    let own = pointer(member, GROUP)?;
+    if own == 0 {
+        return Ok(false);
+    }
+    let authenticate = |at| -> Result<(), &'static str> {
+        let vptr = read::<u64>(memory, at).ok_or("orders group identity unreadable")?;
+        if ![group::VTABLE_RVA, engine_native_parts::carmy_group::VTABLE_RVA]
+            .iter()
+            .any(|&key| engine_sites::at(base, key).map(|p| p as u64) == Some(vptr))
+            || pointer(at, group::HANDLE)? as u32 != group::REFERENCE_TYPE
+        {
+            return Err("orders membership group identity mismatch");
+        }
+        Ok(())
+    };
+    authenticate(own)?;
+    let vtable = engine_sites::at(base, order::VTABLE_RVA)
+        .ok_or("membership order identity mismatch")? as u64;
+    let parent = pointer(own, group::PARENT)?;
+    for (stage, at) in [own, parent].into_iter().enumerate() {
+        if at == 0 {
+            continue;
+        }
+        if stage != 0 {
+            authenticate(at)?;
+        }
+        for offset in [group::PRIMARY_ORDER_DATA, group::SECONDARY_ORDER_DATA] {
+            let roots_address = at
+                .checked_add(offset)
+                .ok_or("membership order roots overflow")?;
+            let roots = read(memory, roots_address)
+                .and_then(|header| Array::from_header(header, 8))
+                .ok_or("membership order roots invalid")?;
+            let mut found = false;
+            for index in 0..roots.count {
+                let p = pointer(
+                    roots.element(index, 8).ok_or("membership root overflow")?,
+                    0,
+                )?;
+                if p == 0
+                    || read::<u64>(memory, p) != Some(vtable)
+                    || pointer(p, order::OWNER)? != at
+                {
+                    return Err("membership order identity mismatch");
+                }
+                let members_address = p
+                    .checked_add(order::ASSIGNED_MEMBER_DATA)
+                    .ok_or("assigned members overflow")?;
+                let header =
+                    read::<[u8; 16]>(memory, members_address).ok_or("assigned members invalid")?;
+                let members = Array::from_header(header, 8).ok_or("assigned members invalid")?;
+                found = contains_from(memory, members, member, 0)?;
+                if found {
+                    break;
+                }
+            }
+            if found {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+#[cfg(test)]
+mod tests;

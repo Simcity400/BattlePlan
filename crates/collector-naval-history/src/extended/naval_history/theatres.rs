@@ -2,6 +2,8 @@ use super::*;
 use collector_air::extended::roster_replay::RosterReplay;
 use engine_allocation::{reserve, reserve_exact, resize_default};
 
+#[cfg(test)]
+mod oob_entry_tests;
 mod order_group_source;
 pub use order_group_source::OrderGroupSource;
 
@@ -87,6 +89,22 @@ impl NavalJob {
         Self::default()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn fixture() -> Self {
+        let mut job = Self {
+            log: RawLog::new(1 << 17, 4 << 20),
+            wing_sources: Vec::with_capacity(4096),
+            oob_theatres: Vec::with_capacity(2048),
+            oob_theatre_positions: Vec::with_capacity(2048),
+            roster: engine_native::ccountry::RosterSnapshot::try_with_capacity(1024)
+                .map_err(collector_memory::terminal::io)
+                .unwrap_or_default(),
+            roots: Vec::with_capacity(2048),
+            ..Default::default()
+        };
+        job.update_capacity_charge();
+        job
+    }
 
     pub fn clear(&mut self) {
         self.log.clear();
@@ -840,6 +858,9 @@ fn copy_oob_root_spans(
     let mut starts = [None; OOB_ROOT_SPANS.len()];
     let mut next = 0;
     let addresses = OOB_ROOT_SPANS.map(|(offset, _)| pointer.checked_add(offset));
+    #[cfg(test)]
+    let gather = !naval_test_kit::OOB_PER_FIELD.get();
+    #[cfg(not(test))]
     let gather = true;
     if gather
         && addresses.iter().all(Option::is_some)
@@ -867,6 +888,10 @@ fn copy_oob_root(
     base: usize,
     pointer: usize,
 ) -> bool {
+    #[cfg(test)]
+    if oob_entry_tests::SERIAL.get() {
+        return oob_entry_tests::copy_oob_root_serial(job, memory, base, pointer);
+    }
     let log = &mut job.log;
     let own = copy_oob_root_spans(log, memory, pointer);
     copy_theatre_name(log, memory, pointer.checked_add(corders_group::NAME), 0);

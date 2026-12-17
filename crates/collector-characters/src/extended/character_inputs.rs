@@ -340,6 +340,13 @@ impl Captured {
     pub fn outcomes(&self) -> [Outcome; N] {
         [self.traits.outcome, self.operatives.outcome]
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tables(&self) -> [TableView; N] {
+        self.table_inputs(None).map(|input| match input {
+            TableInput::Sampled(view) => view,
+            _ => unreachable!("no projection supplied"),
+        })
+    }
     pub fn table_inputs(
         &self,
         projection: Option<&mut collector_projection::projection::Projection<'_>>,
@@ -459,6 +466,57 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn allocation_failure_exercise() {
+    let _home = collector_intel::daily_intel::Home::try_new(2, 16);
+    if collector_memory::terminal::failed() {
+        return;
+    }
+    let _roles = super::characters::census::RoleCensus::new(2);
+    if collector_memory::terminal::failed() {
+        return;
+    }
+    let mut captured = Captured::with_capacities(&Capacities {
+        traits: 1,
+        values: 2,
+        operatives: 1,
+        definitions: 2,
+        bytes: 32,
+    });
+    if collector_memory::terminal::failed() {
+        return;
+    }
+    captured.values.first[..2].copy_from_slice(&[
+        native::Trait {
+            token: 11,
+            ordinal: Some(21),
+        },
+        native::Trait {
+            token: 12,
+            ordinal: None,
+        },
+    ]);
+    captured.values.len = 2;
+    captured.traits.rows[0] = native::TraitRow {
+        character: 1,
+        role: Role::CountryLeader(0),
+        start: 0,
+        len: 2,
+    };
+    captured.traits.outcome = Outcome::Rows { len: 1 };
+    captured.definitions.first[..2].copy_from_slice(&[31, 32]);
+    captured.definitions.len = 2;
+    captured.operatives.rows[0] = native::OperativeRow {
+        character: 1,
+        reference: 1,
+        leader: None,
+        start: 0,
+        len: 2,
+        ..Default::default()
+    };
+    captured.operatives.outcome = Outcome::Rows { len: 1 };
+    let _ = captured.tables();
+}
 
 pub(super) fn operands(
     name: engine_native::cname_group_member::Inputs,
@@ -486,4 +544,299 @@ fn spans_end<R>(rows: &[R], span: impl Fn(&R) -> (usize, usize)) -> usize {
         })
         .max()
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[path = "character_inputs_scale_tests.rs"]
+mod scale_tests;
+
+#[cfg(test)]
+#[path = "character_inputs/role_store_tests.rs"]
+mod role_store_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_characters::character_inputs::Leader;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn programmatic_override_survives_projection_when_native_shows_it() {
+        let naming = operands(
+            engine_native::cname_group_member::Inputs {
+                kind: 2,
+                programmatic: 1,
+                custom: (0, 6),
+                group: (6, 5),
+                ..Default::default()
+            },
+            b"legacyGROUP",
+        );
+        assert_eq!(naming.custom, b"legacy");
+        assert_eq!(naming.group, b"GROUP");
+    }
+
+    fn captured() -> Captured {
+        let mut captured = Captured::with_capacities(&Capacities {
+            traits: 3,
+            values: 4,
+            operatives: 2,
+            definitions: 2,
+            bytes: 32,
+        });
+        captured.values.first[..3].copy_from_slice(&[
+            native::Trait {
+                token: 101,
+                ordinal: Some(1),
+            },
+            native::Trait {
+                token: 102,
+                ordinal: Some(2),
+            },
+            native::Trait {
+                token: 201,
+                ordinal: None,
+            },
+        ]);
+        captured.values.len = 3;
+        captured.traits.rows[0] = native::TraitRow {
+            character: 11,
+            role: Role::CountryLeader(-2),
+            start: 0,
+            len: 2,
+        };
+        captured.traits.rows[1] = native::TraitRow {
+            character: 11,
+            role: Role::Scientist,
+            start: 2,
+            len: 1,
+        };
+        captured.traits.outcome = Outcome::Rows { len: 2 };
+        captured.definitions.first[0] = 3;
+        captured.definitions.len = 1;
+        captured.operatives.rows[0] = native::OperativeRow {
+            character: 13,
+            reference: 7,
+            leader: None,
+            start: 0,
+            len: 0,
+            ..Default::default()
+        };
+        captured.operatives.rows[1] = native::OperativeRow {
+            character: 12,
+            reference: 5,
+            leader: Some(Leader {
+                category: 3,
+                owner: 9,
+                skill_level: None,
+            }),
+            start: 0,
+            len: 1,
+            name: Some((0, 5)),
+            codename: Some(engine_native::cname_group_member::Inputs {
+                kind: 2,
+                order: -1,
+                ordered: 1,
+                group: (5, 5),
+                custom: (10, 4),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        captured.bytes.first[..14].copy_from_slice(b"AliasGROUPUser");
+        captured.bytes.len = 14;
+        captured.operatives.outcome = Outcome::Rows { len: 2 };
+        captured
+    }
+
+    #[test]
+    fn rows_keep_their_role_keys_values_and_resolution() {
+        let [
+            TableView::Complete(TableRows::CharacterRoleTraits(traits)),
+            TableView::Complete(TableRows::CharacterOperatives(operatives)),
+        ] = captured().tables()
+        else {
+            panic!("complete character inputs");
+        };
+        assert_eq!(
+            traits,
+            [
+                CharacterRoleTraitRow {
+                    character: 11,
+                    kind: CharacterRoleTraitRow::COUNTRY_LEADER,
+                    role: -2_i32 as u32,
+                    tokens: vec![101, 102],
+                    definitions: vec![1, 2],
+                },
+                CharacterRoleTraitRow {
+                    character: 11,
+                    kind: CharacterRoleTraitRow::SCIENTIST,
+                    role: 0,
+                    tokens: vec![201],
+                    definitions: Vec::new(),
+                },
+            ]
+        );
+        assert_eq!(
+            operatives,
+            [
+                CharacterOperativeRow {
+                    character: 12,
+                    reference: 5,
+                    resolved: true,
+                    category: 3,
+                    owner: 9,
+                    skill_level: None,
+                    trait_definitions: vec![3],
+                    codename: Recorded::Value(Some(replay_data::rows::NameOperands {
+                        kind: 2,
+                        order: -1,
+                        ordered: 1,
+                        group: b"GROUP".to_vec(),
+                        custom: b"User".to_vec(),
+                        ..Default::default()
+                    })),
+                    name: Recorded::Value(Some(b"Alias".to_vec())),
+                },
+                CharacterOperativeRow {
+                    character: 13,
+                    reference: 7,
+                    ..Default::default()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn escaped_spans_and_failures_publish_nothing() {
+        let mut captured = captured();
+        captured.traits.rows[1].len = 2;
+        assert!(matches!(
+            captured.tables()[0],
+            TableView::Unavailable { .. }
+        ));
+        let mut capacity = Capacities::default();
+        captured.values.required = 1 << 20;
+        captured.fail_capture(5, false, "job failed");
+        assert!(
+            captured
+                .tables()
+                .iter()
+                .all(|table| matches!(table, TableView::Unavailable { .. }))
+        );
+        captured.grow(&mut capacity);
+        assert!(capacity.values >= 1 << 20);
+    }
+
+    #[test]
+    fn traits_projection_reuses_all_fields_and_preserves_frame_results() {
+        use collector_projection::projection::{Projection, ProjectionScratch};
+        use replay_frame::frame::{FrameEncoder, FrameInput, Metrics};
+        let mut captured = captured();
+        let mut encoder = FrameEncoder::new();
+        let mut complete = FrameEncoder::new();
+        let scratch = ProjectionScratch::default();
+        for hour in 0..7 {
+            match hour {
+                2 => captured.values.first[0].ordinal = Some(9),
+                3 => captured.values.first[0].token = 303,
+                4 => captured.traits.rows.swap(0, 1),
+                5 => {
+                    captured.traits.outcome = Outcome::Truncated {
+                        len: 1,
+                        unread_rows: 1,
+                    }
+                }
+                6 => captured.traits.outcome = Outcome::Rows { len: 2 },
+                _ => {}
+            }
+            let force = hour == 4;
+            let frame = |values: [TableInput; N]| {
+                let mut tables = std::array::from_fn(|_| unavailable("fixture table").into());
+                for (table, input) in TABLES.into_iter().zip(values) {
+                    tables[table.index()] = input;
+                }
+                FrameInput {
+                    branch: 1,
+                    hour,
+                    tables,
+                    metrics: Metrics::default(),
+                }
+            };
+            let expected = complete
+                .encode_input(frame(captured.tables().map(Into::into)), force)
+                .unwrap();
+            let mut projection = Projection::new(&encoder, 1, hour, force, &scratch);
+            let inputs = if hour == 1 {
+                let traits = captured.traits_input(Some(&mut projection));
+                assert!(matches!(traits, TableInput::ComparedEqual(_)));
+                [traits, captured.operatives_table().into()]
+            } else {
+                captured.table_inputs(Some(&mut projection))
+            };
+            assert_eq!(
+                encoder.encode_input(frame(inputs), force).unwrap(),
+                expected,
+                "hour {hour}"
+            );
+        }
+    }
+
+    #[test]
+    fn held_traits_republish_on_quiet_hours_and_stay_sparse_on_changes() {
+        use collector_projection::projection::{Projection, ProjectionScratch};
+        use replay_frame::frame::{BaselineRetention, FrameEncoder, FrameInput, Metrics};
+        let mut captured = captured();
+        captured.held = Some((10, captured.held_traits()));
+        let mut encoder = FrameEncoder::new();
+        let scratch = ProjectionScratch::default();
+        let commit = |encoder: &mut FrameEncoder, hour: i32, input: TableInput| {
+            let mut tables = std::array::from_fn(|_| unavailable("fixture table").into());
+            tables[TableId::CharacterRoleTraits.index()] = input;
+            let frame = FrameInput {
+                branch: 1,
+                hour,
+                tables,
+                metrics: Metrics::default(),
+            };
+            let prepared = encoder
+                .prepare_contained_keeping(
+                    frame,
+                    false,
+                    &mut std::array::from_fn(|_| None),
+                    |_| false,
+                    |_, error| Err(error),
+                )
+                .unwrap();
+            encoder
+                .commit_retiring_mode(prepared, |table| {
+                    if table == TableId::CharacterRoleTraits {
+                        BaselineRetention::Meta
+                    } else {
+                        BaselineRetention::Drop
+                    }
+                })
+                .unwrap();
+        };
+        let mut p0 = Projection::new(&encoder, 1, 0, false, &scratch);
+        let first = captured.traits_input(Some(&mut p0));
+        assert!(matches!(first, TableInput::SharedComplete(_)));
+        commit(&mut encoder, 0, first);
+
+        let mut p1 = Projection::new(&encoder, 1, 1, false, &scratch);
+        let quiet = captured.traits_input(Some(&mut p1));
+        assert!(matches!(quiet, TableInput::ComparedEqual(_)));
+        assert_eq!(scratch.republish_counts(TableId::CharacterRoleTraits)[0], 1);
+        commit(&mut encoder, 1, quiet);
+
+        captured.values.first[0].token = 999;
+        captured.held = Some((11, captured.held_traits()));
+        let mut p2 = Projection::new(&encoder, 1, 2, false, &scratch);
+        let updated = captured.traits_input(Some(&mut p2));
+        let TableInput::SliceUpdate { update, .. } = &updated else {
+            panic!("traits_input must emit a sparse SliceUpdate after a quiet held hour");
+        };
+        assert_eq!(update.rows.len(), 1);
+        commit(&mut encoder, 2, updated);
+    }
 }

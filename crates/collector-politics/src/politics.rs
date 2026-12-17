@@ -143,6 +143,14 @@ fn unavailable(reason: &str) -> TableView {
 fn input(rows: TableRows) -> TableInput {
     TableInput::Sampled(TableView::Complete(rows))
 }
+#[cfg(test)]
+fn rows(input: &TableInput) -> Option<&TableRows> {
+    match input {
+        TableInput::Sampled(TableView::Complete(rows)) => Some(rows),
+        TableInput::SharedComplete(rows) => Some(rows),
+        _ => None,
+    }
+}
 #[derive(Default)]
 struct DailyEvents {
     instance: u32,
@@ -263,6 +271,24 @@ impl Ledger {
         }
         self.scratch = Some(scratch);
         Ok(())
+    }
+    #[cfg(test)]
+    fn assemble(
+        &mut self,
+        branch: BranchId,
+        hour: i32,
+        captured: &Captured,
+        tables: &mut [TableInput],
+    ) {
+        if self
+            .assemble_checked(branch, hour, captured, tables)
+            .is_err()
+        {
+            for table in TABLES {
+                tables[table.index()] =
+                    TableInput::Sampled(unavailable("politics assembly allocation failed"));
+            }
+        }
     }
     fn assemble_checked(
         &mut self,
@@ -858,3 +884,1013 @@ fn key_bytes<'a>(event: &Event, bytes: &'a [u8], index: usize) -> &'a [u8] {
         .get(key.address..key.address.saturating_add(key.len))
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_events::politics_sites as native;
+    fn captured(
+        epoch: u64,
+        first: u64,
+        events: &[Event],
+        balances: &[BalanceSnapshot],
+    ) -> Captured {
+        let mut capture = Captured::worker(&Capacities {
+            countries: balances.len(),
+            entries: events.len(),
+            bytes: 0,
+        })
+        .unwrap();
+        capture.events.copy_from_slice(events);
+        capture.balances.copy_from_slice(balances);
+        capture.census = Outcome::Rows {
+            len: balances.len(),
+        };
+        capture.drained = Some(Ok(Drained {
+            epoch,
+            first,
+            cursor: first + events.len() as u64,
+            copied: events.len(),
+            bytes: 0,
+            pending: events.len(),
+            keys_required: 0,
+        }));
+        capture
+    }
+    fn tables() -> Vec<TableInput> {
+        (0..replay_data::rows::TABLE_COUNT)
+            .map(|_| TableInput::Sampled(unavailable("fixture")))
+            .collect()
+    }
+    fn balance(country: u32) -> BalanceSnapshot {
+        BalanceSnapshot {
+            country,
+            instance: 1,
+            pp: Some(100),
+            cp: 200,
+            party: None,
+        }
+    }
+
+    #[test]
+    pub fn compact_handoff_rows_are_byte_identical_to_original_event_stream() {
+        let mut native_bytes = vec![0u8; 64];
+        native_bytes[..8].copy_from_slice(b"mod_item");
+        native_bytes[16..24].copy_from_slice(&8u64.to_le_bytes());
+        native_bytes[24..32].copy_from_slice(&15u64.to_le_bytes());
+        let literal = native::Literal {
+            address: 0x1000,
+            len: 8,
+        };
+        let mut stream = vec![
+            Event {
+                kind: Kind::Cost,
+                cost: 3,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Daily,
+                gross: 10,
+                cost: 3,
+                net: 7,
+                ..Default::default()
+            },
+            Event {
+                before: 100,
+                after: 107,
+                requested: Some(7),
+                cause: PowerCause::DailyGain,
+                ..Default::default()
+            },
+            Event {
+                currency: PowerCurrency::Command,
+                before: 200,
+                after: 200,
+                requested: Some(20),
+                cause: PowerCause::DailyGain,
+                site: PowerSite::AddCommandPower,
+                ..Default::default()
+            },
+            Event {
+                before: 107,
+                after: 72,
+                requested: Some(-35),
+                cause: PowerCause::Decision,
+                identity: hooks::Identity {
+                    keys: [literal, literal, literal],
+
+                    object_kind: PowerObjectKind::Leader,
+
+                    origin_kind: PowerOriginKind::Decision,
+
+                    ..hooks::Identity::from_optional(
+                        [Some(0), Some(0), Some(5002), None, None, Some(0)],
+                        Some(u64::MAX),
+                    )
+                },
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Government,
+                government_cause: GovernmentCause::SetPoliticsEffect,
+                parties: [Some(0), Some(7)],
+                actor_country: Some(0),
+                identity: hooks::Identity {
+                    keys: [literal, literal, literal],
+                    origin_kind: PowerOriginKind::Decision,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ];
+        for (n, e) in stream.iter_mut().enumerate() {
+            e.country = 5001;
+            e.instance = 1;
+            e.epoch = 1;
+            e.sequence = n as u64 + 1;
+        }
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &native_bytes,
+        };
+        let (_, compact_events, compact_keys) = hooks::stage_fixture(&stream, &memory);
+        let mut original_keys = Vec::new();
+        for event in &mut stream {
+            for key in &mut event.identity.keys {
+                let start = original_keys.len();
+                original_keys.resize(start + key.len, 0);
+                if key.len != 0 {
+                    key.copy(&memory, &mut original_keys[start..]).unwrap();
+                }
+                key.address = start;
+            }
+        }
+        native_bytes.fill(0);
+        let now = BalanceSnapshot {
+            pp: Some(72),
+            party: Some(7),
+            ..balance(5001)
+        };
+        let mut original = captured(1, 0, &stream, &[now]);
+        original.bytes = original_keys;
+        let mut compact = captured(1, 0, &compact_events, &[now]);
+        compact.bytes = compact_keys;
+        let mut a = Ledger::default();
+        let mut b = Ledger::default();
+        let mut left = tables();
+        let mut right = tables();
+        let before = BalanceSnapshot {
+            party: Some(0),
+            ..balance(5001)
+        };
+        a.assemble(1, -1, &captured(1, 0, &[], &[before]), &mut left);
+        b.assemble(1, -1, &captured(1, 0, &[], &[before]), &mut right);
+        a.assemble(1, 0, &original, &mut left);
+        b.assemble(1, 0, &compact, &mut right);
+        assert_eq!(left, right);
+        let wire = |tables: Vec<TableInput>| {
+            let source = replay_frame::frame::FrameInput {
+                branch: 1,
+                hour: 0,
+                tables: tables.try_into().unwrap(),
+                metrics: Default::default(),
+            };
+            let frame = replay_frame::frame::FrameEncoder::new()
+                .encode_input(source, true)
+                .unwrap();
+            let mut bytes = Vec::new();
+            frame.encode(&mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(wire(left), wire(right));
+    }
+
+    #[test]
+    fn conservation_clears_only_the_country_currency_and_never_balances_with_a_row() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(
+            1,
+            10,
+            &captured(1, 0, &[], &[balance(5001), balance(5002)]),
+            &mut tables,
+        );
+        let event = Event {
+            country: 5001,
+            instance: 1,
+            epoch: 1,
+            sequence: 1,
+            hour: 10,
+            before: 100,
+            after: 75,
+            requested: Some(-25),
+            cause: PowerCause::Decision,
+            ..Default::default()
+        };
+        let now = [
+            BalanceSnapshot {
+                pp: Some(75),
+                ..balance(5001)
+            },
+            BalanceSnapshot {
+                cp: 150,
+                ..balance(5002)
+            },
+        ];
+        ledger.assemble(1, 11, &captured(1, 0, &[event], &now), &mut tables);
+        let Some(TableRows::PoliticsCaptureCoverage(coverage)) =
+            rows(&tables[TableId::PoliticsCaptureCoverage.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(
+            coverage[0].streams,
+            PoliticsCaptureCoverageRow::PP
+                | PoliticsCaptureCoverageRow::CP
+                | PoliticsCaptureCoverageRow::GOVERNMENT
+        );
+        assert_eq!(
+            coverage[1].streams,
+            PoliticsCaptureCoverageRow::PP | PoliticsCaptureCoverageRow::GOVERNMENT
+        );
+        let Some(TableRows::CountryPowerChanges(events)) =
+            rows(&tables[TableId::CountryPowerChanges.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].cause, PowerCause::Decision);
+        ledger.assemble(1, 12, &captured(1, 1, &[], &now), &mut tables);
+        let Some(TableRows::PoliticsCaptureCoverage(coverage)) =
+            rows(&tables[TableId::PoliticsCaptureCoverage.index()])
+        else {
+            panic!()
+        };
+        assert!(
+            coverage
+                .iter()
+                .all(|row| row.streams & PoliticsCaptureCoverageRow::CP != 0)
+        );
+    }
+    #[test]
+    fn native_country_reset_has_no_synthetic_cap_correction() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        let before = BalanceSnapshot {
+            cp: 40,
+            ..balance(5001)
+        };
+        ledger.assemble(1, 10, &captured(1, 0, &[], &[before]), &mut tables);
+        let event = Event {
+            country: 5001,
+            instance: 1,
+            epoch: 1,
+            sequence: 1,
+            hour: 10,
+            currency: PowerCurrency::Command,
+            operation: PowerOperation::Reset,
+            before: 40,
+            after: 10,
+            requested: Some(-40),
+            cause: PowerCause::ResetSetup,
+            site: PowerSite::ResetCountry,
+            ..Default::default()
+        };
+        ledger.assemble(
+            1,
+            11,
+            &captured(1, 0, &[event], &[BalanceSnapshot { cp: 10, ..before }]),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerChanges(events)) =
+            rows(&tables[TableId::CountryPowerChanges.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].balance_after() - events[0].balance_before_raw,
+            -30
+        );
+        assert_eq!(events[0].operation, PowerOperation::Reset);
+    }
+
+    #[test]
+    fn clamps_are_explicit_accounting_entries_and_identity_reuse_begins_a_new_baseline() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(1, 10, &captured(1, 0, &[], &[balance(5001)]), &mut tables);
+        let event = Event {
+            country: 5001,
+            instance: 1,
+            epoch: 1,
+            sequence: 1,
+            hour: 10,
+            currency: PowerCurrency::Command,
+            before: 200,
+            after: 200,
+            requested: Some(25),
+            cause: PowerCause::DailyGain,
+            site: PowerSite::AddCommandPower,
+            ..Default::default()
+        };
+        ledger.assemble(
+            1,
+            11,
+            &captured(1, 0, &[event], &[balance(5001)]),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerChanges(events)) =
+            rows(&tables[TableId::CountryPowerChanges.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].cause, PowerCause::CapCorrection);
+        assert_eq!(events[1].requested_delta_raw, Some(-25));
+        assert_eq!(
+            events
+                .iter()
+                .map(CountryPowerChangeRow::realized_delta_raw)
+                .sum::<i128>(),
+            0
+        );
+        ledger.assemble(
+            1,
+            12,
+            &captured(
+                1,
+                1,
+                &[],
+                &[BalanceSnapshot {
+                    instance: 2,
+                    ..balance(5002)
+                }],
+            ),
+            &mut tables,
+        );
+        let Some(TableRows::PoliticsCaptureCoverage(coverage)) =
+            rows(&tables[TableId::PoliticsCaptureCoverage.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(coverage[0].streams, 0);
+    }
+    #[test]
+    fn negative_set_target_retains_a_separate_floor_correction() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(1, 10, &captured(1, 0, &[], &[balance(5001)]), &mut tables);
+        let event = Event {
+            country: 5001,
+            instance: 1,
+            epoch: 1,
+            sequence: 1,
+            hour: 10,
+            before: 100,
+            after: 0,
+            requested: Some(-125),
+            operation: PowerOperation::Set,
+            cause: PowerCause::ScriptEffect,
+            site: PowerSite::SetPoliticalPower,
+            ..Default::default()
+        };
+        ledger.assemble(
+            1,
+            11,
+            &captured(
+                1,
+                0,
+                &[event],
+                &[BalanceSnapshot {
+                    pp: Some(0),
+                    ..balance(5001)
+                }],
+            ),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerChanges(events)) =
+            rows(&tables[TableId::CountryPowerChanges.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].operation, PowerOperation::Set);
+        assert_eq!(events[1].operation, PowerOperation::Clamp);
+        assert_eq!(events[1].requested_delta_raw, Some(25));
+        assert_eq!(
+            events
+                .iter()
+                .map(CountryPowerChangeRow::realized_delta_raw)
+                .sum::<i128>(),
+            -100
+        );
+    }
+    #[test]
+    fn politics_tfix2_interleaved_countries_publish_rows_in_ascending_key_order() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        let first = [balance(5001), balance(5002)];
+        ledger.assemble(1, 0, &captured(1, 0, &[], &first), &mut tables);
+        let power = |country, sequence, before, after| Event {
+            country,
+            instance: 1,
+            epoch: 1,
+            sequence,
+            hour: 1,
+            before,
+            after,
+            requested: Some(after - before),
+            cause: PowerCause::Decision,
+            ..Default::default()
+        };
+        let government = |country, sequence| Event {
+            kind: Kind::Government,
+            country,
+            instance: 1,
+            epoch: 1,
+            sequence,
+            hour: 1,
+            government_cause: GovernmentCause::SetPoliticsEffect,
+            parties: [None, None],
+            ..Default::default()
+        };
+        let events = [
+            power(5002, 1, 100, 90),
+            power(5001, 2, 100, 80),
+            government(5002, 3),
+            power(5002, 4, 90, 85),
+            government(5001, 5),
+        ];
+        let now = [
+            BalanceSnapshot {
+                pp: Some(80),
+                ..balance(5001)
+            },
+            BalanceSnapshot {
+                pp: Some(85),
+                ..balance(5002)
+            },
+        ];
+        ledger.assemble(1, 1, &captured(1, 0, &events, &now), &mut tables);
+        let Some(TableRows::CountryPowerChanges(changes)) =
+            rows(&tables[TableId::CountryPowerChanges.index()])
+        else {
+            panic!()
+        };
+        let keys: Vec<_> = changes.iter().map(|r| (r.country, r.sequence)).collect();
+        assert_eq!(
+            keys,
+            [
+                (5001, event_sequence(2)),
+                (5002, event_sequence(1)),
+                (5002, event_sequence(4))
+            ]
+        );
+        let Some(TableRows::GovernmentChanges(governments)) =
+            rows(&tables[TableId::GovernmentChanges.index()])
+        else {
+            panic!()
+        };
+        let keys: Vec<_> = governments
+            .iter()
+            .map(|r| (r.country, r.sequence))
+            .collect();
+        assert_eq!(keys, [(5001, event_sequence(5)), (5002, event_sequence(3))]);
+    }
+    #[test]
+    fn daily_components_certify_the_native_reduction_and_cp_is_independently_available() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        let first = [
+            balance(5001),
+            BalanceSnapshot {
+                pp: None,
+                ..balance(5002)
+            },
+        ];
+        ledger.assemble(1, -1, &captured(1, 0, &[], &first), &mut tables);
+        let events = [
+            Event {
+                kind: Kind::Cost,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 1,
+                hour: 0,
+                cost: 3,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Daily,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 2,
+                hour: 0,
+                gross: 10,
+                cost: 3,
+                net: 7,
+                ..Default::default()
+            },
+            Event {
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 3,
+                hour: 0,
+                before: 100,
+                after: 107,
+                requested: Some(7),
+                cause: PowerCause::DailyGain,
+                ..Default::default()
+            },
+            Event {
+                country: 5002,
+                instance: 1,
+                epoch: 1,
+                sequence: 4,
+                hour: 0,
+                currency: PowerCurrency::Command,
+                before: 200,
+                after: 201,
+                requested: Some(1),
+                cause: PowerCause::DailyGain,
+                ..Default::default()
+            },
+        ];
+        let now = [
+            BalanceSnapshot {
+                pp: Some(107),
+                ..balance(5001)
+            },
+            BalanceSnapshot {
+                pp: None,
+                cp: 201,
+                ..balance(5002)
+            },
+        ];
+        ledger.assemble(1, 0, &captured(1, 0, &events, &now), &mut tables);
+        let Some(TableRows::CountryPowerDaily(daily)) =
+            rows(&tables[TableId::CountryPowerDaily.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(daily.len(), 2);
+        assert_eq!((daily[0].country, daily[0].instance), (5001, 1));
+        assert_eq!((daily[1].country, daily[1].instance), (5002, 1));
+        assert_eq!(daily[0].pp_net_gain_raw, Some(7));
+        assert_eq!(daily[1].pp_net_gain_raw, None);
+        assert_eq!(daily[1].cp_gain_raw, Some(1));
+    }
+    #[test]
+    fn daily_batches_keep_components_through_recipient_changes_and_reset_on_the_next_day() {
+        let mut ledger = Ledger::default();
+        for (index, event) in [
+            Event {
+                kind: Kind::Cost,
+                cost: 3,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Daily,
+                gross: 10,
+                cost: 3,
+                net: 7,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Power,
+                currency: PowerCurrency::Political,
+                requested: Some(7),
+                before: 100,
+                after: 107,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Power,
+                currency: PowerCurrency::Command,
+                requested: Some(2),
+                before: 200,
+                after: 202,
+                ..Default::default()
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = Event {
+                country: 5001,
+                instance: index as u32 + 1,
+                hour: 0,
+                sequence: index as u64 + 1,
+                ..event
+            };
+            assert!(ledger.stage_daily(&event, &[]).unwrap());
+        }
+        ledger.publish_daily(5001, 1).unwrap();
+        let daily = &ledger.daily[&5001];
+        assert_eq!((daily.day_hour, daily.instance), (0, 1));
+        assert_eq!(daily.pp_net_gain_raw, Some(7));
+        assert_eq!(daily.pp_realized_delta_raw, Some(7));
+        assert_eq!(daily.cp_gain_raw, Some(2));
+        assert_eq!(daily.cp_realized_delta_raw, Some(2));
+        assert_eq!(ledger.costs[&5001].len(), 1);
+        assert_eq!(ledger.costs[&5001][0].instance, 1);
+        assert!(!ledger.invalid_daily.contains(&5001));
+        assert!(
+            ledger
+                .stage_daily(
+                    &Event {
+                        kind: Kind::Power,
+                        country: 5001,
+                        instance: 7,
+                        hour: 24,
+                        sequence: 5,
+                        currency: PowerCurrency::Command,
+                        requested: Some(9),
+                        before: 202,
+                        after: 211,
+                        ..Default::default()
+                    },
+                    &[],
+                )
+                .unwrap()
+        );
+        ledger.publish_daily(5001, 1).unwrap();
+        let daily = &ledger.daily[&5001];
+        assert_eq!((daily.day_hour, daily.instance), (24, 7));
+        assert_eq!(daily.pp_net_gain_raw, None);
+        assert_eq!(daily.pp_sequence, None);
+        assert_eq!(daily.cp_gain_raw, Some(9));
+        assert_eq!(daily.cp_realized_delta_raw, Some(9));
+        assert!(!ledger.costs.contains_key(&5001));
+        assert!(!ledger.invalid_daily.contains(&5001));
+    }
+    #[test]
+    fn replacement_log_restarts_sequences_without_dropping_new_epoch_events() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(1, 10, &captured(1, 100, &[], &[balance(5001)]), &mut tables);
+        let event = Event {
+            country: 5001,
+            instance: 1,
+            epoch: 2,
+            sequence: 1,
+            hour: 10,
+            before: 100,
+            after: 75,
+            requested: Some(-25),
+            cause: PowerCause::Decision,
+            ..Default::default()
+        };
+        ledger.assemble(
+            1,
+            11,
+            &captured(
+                2,
+                0,
+                &[event],
+                &[BalanceSnapshot {
+                    pp: Some(75),
+                    ..balance(5001)
+                }],
+            ),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerChanges(events)) =
+            rows(&tables[TableId::CountryPowerChanges.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].epoch, 2);
+        let Some(TableRows::PoliticsCaptureCoverage(coverage)) =
+            rows(&tables[TableId::PoliticsCaptureCoverage.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(coverage[0].streams, 0);
+    }
+    #[test]
+    fn failed_handoff_publishes_every_hook_stream_unavailable() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        let mut capture = captured(1, 0, &[], &[balance(5001)]);
+        capture.drained = Some(Err("politics capture disabled"));
+        ledger.assemble(1, 0, &capture, &mut tables);
+        for id in [
+            TableId::CountryPowerChanges,
+            TableId::GovernmentChanges,
+            TableId::CountryPowerDaily,
+            TableId::CountryPowerDailyCosts,
+        ] {
+            assert!(matches!(
+                &tables[id.index()],
+                TableInput::Sampled(TableView::Unavailable { reason })
+                    if reason == "politics capture disabled"
+            ));
+        }
+    }
+    #[test]
+    fn deferred_cost_keys_and_rates_survive_short_handoffs() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(1, -1, &captured(1, 0, &[], &[balance(5001)]), &mut tables);
+        let cost = Event {
+            kind: Kind::Cost,
+            country: 5001,
+            instance: 1,
+            epoch: 1,
+            sequence: 1,
+            hour: 0,
+            cost: 3,
+            identity: hooks::Identity {
+                keys: [
+                    native::Literal { address: 0, len: 7 },
+                    native::Literal::default(),
+                    native::Literal::default(),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut first = captured(
+            1,
+            0,
+            &[cost],
+            &[BalanceSnapshot {
+                pp: Some(107),
+                ..balance(5001)
+            }],
+        );
+        first.bytes = b"mod_key".to_vec();
+        first.drained.as_mut().unwrap().as_mut().unwrap().cursor = 3;
+        first.drained.as_mut().unwrap().as_mut().unwrap().pending = 3;
+        ledger.assemble(1, 0, &first, &mut tables);
+        first.bytes.fill(0);
+        let tail = [
+            Event {
+                kind: Kind::Daily,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 2,
+                hour: 0,
+                gross: 10,
+                cost: 3,
+                net: 7,
+                ..Default::default()
+            },
+            Event {
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 3,
+                hour: 0,
+                before: 100,
+                after: 107,
+                requested: Some(7),
+                cause: PowerCause::DailyGain,
+                ..Default::default()
+            },
+        ];
+        ledger.assemble(
+            1,
+            1,
+            &captured(
+                1,
+                1,
+                &tail,
+                &[BalanceSnapshot {
+                    pp: Some(107),
+                    ..balance(5001)
+                }],
+            ),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerDaily(daily)) =
+            rows(&tables[TableId::CountryPowerDaily.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(daily[0].pp_net_gain_raw, Some(7));
+        let Some(TableRows::CountryPowerDailyCosts(costs)) =
+            rows(&tables[TableId::CountryPowerDailyCosts.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(costs[0].identity.item_key, b"mod_key");
+        let Some(TableRows::PoliticsCaptureCoverage(coverage)) =
+            rows(&tables[TableId::PoliticsCaptureCoverage.index()])
+        else {
+            panic!()
+        };
+        assert_ne!(coverage[0].streams & PoliticsCaptureCoverageRow::PP, 0);
+    }
+    #[test]
+    fn mutable_surrender_targets_do_not_hide_power_or_government_writer_coverage() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(1, 10, &captured(1, 0, &[], &[balance(5001)]), &mut tables);
+        let event = Event {
+            country: 5001,
+            instance: 1,
+            epoch: 1,
+            sequence: 1,
+            hour: 10,
+            currency: PowerCurrency::Command,
+            before: 200,
+            after: 207,
+            ..Default::default()
+        };
+        let mut now = balance(5001);
+        now.instance = 2;
+        now.cp = 207;
+        ledger.assemble(1, 11, &captured(1, 0, &[event], &[now]), &mut tables);
+        let Some(TableRows::PoliticsCaptureCoverage(coverage)) =
+            rows(&tables[TableId::PoliticsCaptureCoverage.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(coverage[0].instance, 2);
+        assert_eq!(coverage[0].since_hour, 10);
+        assert_eq!(
+            coverage[0].streams
+                & (PoliticsCaptureCoverageRow::PP
+                    | PoliticsCaptureCoverageRow::CP
+                    | PoliticsCaptureCoverageRow::GOVERNMENT),
+            PoliticsCaptureCoverageRow::PP
+                | PoliticsCaptureCoverageRow::CP
+                | PoliticsCaptureCoverageRow::GOVERNMENT
+        );
+    }
+    #[test]
+    fn cached_costs_merges_updates_and_prunes_stale_pending_daily() {
+        let mut ledger = Ledger::default();
+        let mut tables = tables();
+        ledger.assemble(
+            1,
+            0,
+            &captured(1, 0, &[], &[balance(5001), balance(5002)]),
+            &mut tables,
+        );
+        let first_day = [
+            Event {
+                kind: Kind::Cost,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 1,
+                hour: 0,
+                cost: 5,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Daily,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 2,
+                hour: 0,
+                gross: 10,
+                cost: 5,
+                net: 5,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Power,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 3,
+                hour: 0,
+                currency: PowerCurrency::Political,
+                cause: PowerCause::DailyGain,
+                before: 100,
+                after: 105,
+                requested: Some(5),
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Cost,
+                country: 5002,
+                instance: 1,
+                epoch: 1,
+                sequence: 4,
+                hour: 0,
+                cost: 9,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Daily,
+                country: 5002,
+                instance: 1,
+                epoch: 1,
+                sequence: 5,
+                hour: 0,
+                gross: 12,
+                cost: 9,
+                net: 3,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Power,
+                country: 5002,
+                instance: 1,
+                epoch: 1,
+                sequence: 6,
+                hour: 0,
+                currency: PowerCurrency::Political,
+                cause: PowerCause::DailyGain,
+                before: 200,
+                after: 203,
+                requested: Some(3),
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Cost,
+                country: 5099,
+                instance: 1,
+                epoch: 1,
+                sequence: 7,
+                hour: 0,
+                cost: 1,
+                ..Default::default()
+            },
+        ];
+        ledger.assemble(
+            1,
+            1,
+            &captured(
+                1,
+                0,
+                &first_day,
+                &[balance(5001), balance(5002), balance(5099)],
+            ),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerDailyCosts(costs)) =
+            rows(&tables[TableId::CountryPowerDailyCosts.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(costs.len(), 2);
+        assert_eq!(costs[0].country, 5001);
+        assert_eq!(costs[1].country, 5002);
+        assert!(ledger.costs.is_empty());
+        assert!(ledger.pending_daily.contains_key(&5099));
+
+        let second_day = [
+            Event {
+                kind: Kind::Daily,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 8,
+                hour: 24,
+                gross: 10,
+                cost: 0,
+                net: 10,
+                ..Default::default()
+            },
+            Event {
+                kind: Kind::Power,
+                country: 5001,
+                instance: 1,
+                epoch: 1,
+                sequence: 9,
+                hour: 24,
+                currency: PowerCurrency::Political,
+                cause: PowerCause::DailyGain,
+                before: 105,
+                after: 115,
+                requested: Some(10),
+                ..Default::default()
+            },
+        ];
+        ledger.assemble(
+            1,
+            24,
+            &captured(
+                1,
+                0,
+                &second_day,
+                &[balance(5001), balance(5002), balance(5099)],
+            ),
+            &mut tables,
+        );
+        let Some(TableRows::CountryPowerDailyCosts(costs)) =
+            rows(&tables[TableId::CountryPowerDailyCosts.index()])
+        else {
+            panic!()
+        };
+        assert_eq!(costs.len(), 1);
+        assert_eq!(costs[0].country, 5002);
+        assert!(!ledger.pending_daily.contains_key(&5099));
+    }
+}
+
+#[cfg(test)]
+#[path = "politics_encoding_tests.rs"]
+mod encoding_tests;

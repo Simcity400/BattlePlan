@@ -710,3 +710,302 @@ impl Drop for Hooks {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Store::new();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn propaganda_owners_carry_without_native_reads_and_only_one_observed_append_changes() {
+        use engine_native::ccountry::synthetic::World;
+        const COUNTRIES: usize = 5;
+        let mut world = World::new(0, 0, 0x200);
+        let pointers = world.alloc((COUNTRIES + 1) * 8);
+        let roots = world.alloc((COUNTRIES + 1) * cstrategic_operative::SIZE);
+        let ring_data = world.alloc(2 * native::EFFORT_STRIDE);
+        let mut roster = Vec::new();
+        for slot in 0..=COUNTRIES {
+            let object = roots + slot * cstrategic_operative::SIZE;
+            world.u64(pointers + slot * 8, object as u64);
+            world.u64(object, cstrategic_operative::VTABLE_RVA.0 as u64);
+            world.u32(object + cstrategic_operative::OWNER, slot as u32);
+            world.u64(object + native::HISTORY, ring_data as u64);
+            world.u32(object + native::HISTORY + 8, 2);
+            if slot != 0 {
+                roster.push(strategic_operatives::Row {
+                    native_pointer: object,
+                    slot: slot as u32,
+                    country: slot as u32,
+                    ..strategic_operatives::Row::default()
+                });
+            }
+        }
+        let objects = Some(Array {
+            data: pointers,
+            count: COUNTRIES as u32 + 1,
+        });
+        let mut store = Store::new();
+        let mut output = Vec::new();
+        assert_eq!(
+            store
+                .capture(
+                    &world.memory(),
+                    0,
+                    objects,
+                    &roster,
+                    true,
+                    false,
+                    true,
+                    &mut output
+                )
+                .unwrap(),
+            Some(COUNTRIES + 1)
+        );
+        assert_eq!(output[0].slot, 0);
+        struct NoRead;
+        impl Memory for NoRead {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                panic!("carried propaganda attempted a native read")
+            }
+        }
+        assert_eq!(
+            store
+                .capture(
+                    &NoRead,
+                    0,
+                    objects,
+                    &roster,
+                    false,
+                    false,
+                    true,
+                    &mut output
+                )
+                .unwrap(),
+            None
+        );
+        world.u32(roots + native::HISTORY + 16, 1);
+        world.u64(ring_data, (-7_i64) as u64);
+        world.u64(ring_data + 8, 13);
+        store
+            .lanes
+            .last()
+            .unwrap()
+            .reserve()
+            .unwrap()
+            .publish(Append {
+                object: roots,
+                ..Append::default()
+            });
+        struct OnlyChanged<'a> {
+            memory: engine_native_memory::memory::SliceMemory<'a>,
+            header: usize,
+            effort: usize,
+        }
+        impl Memory for OnlyChanged<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                assert!(
+                    (address == self.header && output.len() == 20)
+                        || (address == self.effort && output.len() == 16),
+                    "propaganda read an unmarked owner, unsaved channel or redundant weekly cache"
+                );
+                self.memory.copy(address, output)
+            }
+        }
+        let changed_memory = OnlyChanged {
+            memory: world.memory(),
+            header: roots + native::HISTORY,
+            effort: ring_data,
+        };
+        assert_eq!(
+            store
+                .capture(
+                    &changed_memory,
+                    0,
+                    objects,
+                    &roster,
+                    false,
+                    false,
+                    true,
+                    &mut output
+                )
+                .unwrap(),
+            Some(COUNTRIES + 2)
+        );
+        assert_eq!(
+            output.iter().filter(|row| row.sequence != u64::MAX).count(),
+            1
+        );
+        assert_eq!(output[0].stability, -7);
+        assert_eq!(output[0].war_support, 13);
+        assert_eq!(
+            store
+                .capture(
+                    &NoRead,
+                    0,
+                    objects,
+                    &roster,
+                    false,
+                    false,
+                    true,
+                    &mut output
+                )
+                .unwrap(),
+            None
+        );
+        world.u32(roots + native::HISTORY + 16, 0);
+        for expected in [Some(COUNTRIES + 1), None] {
+            let lane = store.lanes.last().unwrap();
+            let burst = if expected.is_some() {
+                4 * lane.len() as u64 + 3
+            } else {
+                1
+            };
+            for order in 1..=burst {
+                lane.reserve().unwrap().publish(Append {
+                    order,
+                    object: roots,
+                    reset: true,
+                });
+            }
+            assert_eq!(
+                lane.published(|append| append.order)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(order, _)| order)
+                    .collect::<Vec<_>>(),
+                (1..=burst).collect::<Vec<_>>()
+            );
+            assert_eq!(lane.rejected(), 0);
+            assert_eq!(
+                store
+                    .capture(
+                        &NoRead,
+                        0,
+                        objects,
+                        &roster,
+                        false,
+                        false,
+                        true,
+                        &mut output
+                    )
+                    .unwrap(),
+                expected
+            );
+        }
+        let lane = store.lanes.last().unwrap();
+        assert!(ptr::eq(CURRENT.load(Ordering::SeqCst), &raw const **lane));
+        for order in 0..lane.len() as u64 {
+            lane.reserve().unwrap().publish(Append {
+                order,
+                object: roots,
+                reset: true,
+            });
+        }
+        let refused = FAILURES[ALLOCATION].load(Ordering::SeqCst);
+        crate::test_support::with_allocations_denied(|| publish(roots, true));
+        assert_eq!(
+            serde_json::to_value(status()).unwrap()["reasons"]["propaganda append allocation failed"],
+            refused + 1
+        );
+        assert_eq!(
+            store.capture(&NoRead, 0, objects, &roster, false, false, true, &mut output),
+            Err("propaganda append allocation failed")
+        );
+        CURRENT.store(ptr::null_mut(), Ordering::SeqCst);
+    }
+
+    fn append(stability: i64, war_support: i64) -> DailyAppend {
+        DailyAppend {
+            length: 2,
+            capacity: 3,
+            effort: Effort {
+                stability,
+                war_support,
+            },
+        }
+    }
+
+    #[test]
+    fn propaganda_daily_append_keeps_earlier_keys_and_derives_weekly_cache() {
+        let mut owner = Owner {
+            capacity: 3,
+            country: 7,
+            next: 2,
+            history: vec![
+                Row {
+                    country: 7,
+                    sequence: 0,
+                    stability: 11,
+                    war_support: -13,
+                    ..Row::default()
+                },
+                Row {
+                    country: 7,
+                    sequence: 1,
+                    stability: 17,
+                    war_support: 19,
+                    ..Row::default()
+                },
+            ],
+            drift: Effort {
+                stability: 999,
+                war_support: -999,
+            },
+            ..Owner::default()
+        };
+        assert!(owner.append(append(23, 29)).unwrap());
+        assert!(owner.derived);
+        assert_eq!(owner.drift, Effort::default());
+        assert_eq!(
+            owner
+                .history
+                .iter()
+                .map(|row| row.sequence)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let sum = owner.history.iter().fold(Effort::default(), |sum, row| {
+            sum.wrapping_add(Effort {
+                stability: row.stability,
+                war_support: row.war_support,
+            })
+        });
+        assert_eq!(
+            sum,
+            Effort {
+                stability: 40,
+                war_support: 48
+            }
+        );
+    }
+
+    #[test]
+    fn propaganda_repeated_full_history_is_change_only_and_allocates_nothing() {
+        let mut owner = Owner {
+            capacity: 3,
+            country: 7,
+            next: 2,
+            derived: true,
+            history: vec![
+                Row {
+                    country: 7,
+                    sequence: 0,
+                    ..Row::default()
+                },
+                Row {
+                    country: 7,
+                    sequence: 1,
+                    ..Row::default()
+                },
+            ],
+            ..Owner::default()
+        };
+        let pointer = owner.history.as_ptr();
+        assert!(!owner.append(append(0, 0)).unwrap());
+        assert_eq!(owner.next, 2);
+        assert_eq!(owner.history.as_ptr(), pointer);
+        let mut missed = append(1, 2);
+        missed.length = 1;
+        assert!(owner.append(missed).is_err());
+    }
+}

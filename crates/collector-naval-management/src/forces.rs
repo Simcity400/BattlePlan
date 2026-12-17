@@ -177,6 +177,11 @@ impl<M: Memory> Drop for Session<'_, M> {
     }
 }
 impl<'a, M: Memory> Session<'a, M> {
+    #[cfg(test)]
+    pub(crate) fn begin(memory: &'a M, base: usize, state: usize) -> Self {
+        Self::begin_inner(memory, base, state, None)
+    }
+
     /// # Safety
     /// Only the admitted naval capture (or an isolated fixture owning the global naval-force store)
     /// may open a session against the authenticated image, and must settle or drop any returned
@@ -845,5 +850,592 @@ impl Store {
         publish!(6, children, NavalRepairChildren);
         self.changed.fill(false);
         self.snapshots.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, collections::BTreeMap};
+    #[derive(Default)]
+    struct MemoryFixture {
+        bytes: BTreeMap<usize, u8>,
+        reads: Cell<usize>,
+    }
+    impl Memory for MemoryFixture {
+        fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            for (index, byte) in out.iter_mut().enumerate() {
+                let Some(value) = self.bytes.get(&(at + index)) else {
+                    return false;
+                };
+                *byte = *value;
+            }
+            true
+        }
+    }
+    impl MemoryFixture {
+        fn put(&mut self, at: usize, bytes: &[u8]) {
+            for (offset, value) in bytes.iter().enumerate() {
+                self.bytes.insert(at + offset, *value);
+            }
+        }
+        fn fleet(&mut self, pointer: usize, handle: u64, automation: u8) {
+            self.put(
+                pointer,
+                &(engine_native::cfleet::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            self.put(
+                pointer + engine_native::cfleet::HANDLE,
+                &handle.to_le_bytes(),
+            );
+            self.put(pointer + native::AUTOMATED_HOMEBASE, &[automation]);
+        }
+        fn task(&mut self, pointer: usize, handle: u64, rejoin: u64) {
+            self.put(
+                pointer,
+                &(engine_native::ctask_force::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            self.put(
+                pointer + engine_native::cunit::HANDLE,
+                &handle.to_le_bytes(),
+            );
+            self.put(pointer + native::REPAIR_MODE, &1_i32.to_le_bytes());
+            self.put(pointer + native::REPAIR_SPLIT, &[1]);
+            self.put(pointer + native::AUTO_REINFORCEMENT, &[0]);
+            for offset in [
+                engine_native::ctask_force::REPAIR_TARGET,
+                native::REFIT_VARIANT,
+                native::REFIT_AFTER_REPAIR,
+            ] {
+                self.put(pointer + offset, &0_u64.to_le_bytes());
+            }
+            self.put(pointer + native::MERGE_AFTER_REPAIR, &rejoin.to_le_bytes());
+            self.put(
+                pointer + native::COMPOSITION_TOKEN,
+                &engine_sites::FixedToken::Unselected.id().to_le_bytes(),
+            );
+            self.put(pointer + native::REPAIR_CHILDREN, &[0; 16]);
+            for offset in [native::REQUIREMENTS, native::FULFILLMENT] {
+                self.put(
+                    pointer + offset,
+                    &(native::ENTRIES_VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                self.put(pointer + offset + native::COMPOSITION_ENTRIES, &[0; 16]);
+            }
+        }
+        fn ship(&mut self, pointer: usize, handle: u64, line: u64) {
+            self.put(
+                pointer,
+                &(engine_native::cship::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            self.put(
+                pointer + engine_native::cship::HANDLE,
+                &handle.to_le_bytes(),
+            );
+            self.put(pointer + native::SHIP_REFIT_LINE, &line.to_le_bytes());
+        }
+        fn refit(&mut self, pointer: usize, handle: u64) {
+            use engine_native_parts::{
+                creference_registry as registry,
+                reference_bucket as bucket,
+            };
+            const TABLE: usize = 0x40000;
+            const BUCKETS: usize = 0x41000;
+            self.put(
+                registry::LOW_ROOTS_RVA.0 + handle as u32 as usize * 8,
+                &(TABLE as u64).to_le_bytes(),
+            );
+            self.put(TABLE + registry::ENTRIES, &(BUCKETS as u64).to_le_bytes());
+            self.put(TABLE + registry::COUNT, &1_u32.to_le_bytes());
+            self.put(TABLE + registry::MASK, &7_u32.to_le_bytes());
+            self.put(TABLE + registry::OVERFLOW_DISTANCE, &[5]);
+            self.put(BUCKETS, &[0; 14 * bucket::STRIDE]);
+            self.put(BUCKETS + 13 * bucket::STRIDE + bucket::DISTANCE, &[255]);
+            let hash = handle
+                .rotate_left(32)
+                .wrapping_mul(registry::HASH_MULTIPLIER);
+            let index = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
+            let cell = BUCKETS + index * bucket::STRIDE;
+            self.put(cell + bucket::DISTANCE, &[1]);
+            self.put(cell + bucket::TYPE, &handle.to_le_bytes());
+            self.put(cell + bucket::OBJECT, &(pointer as u64).to_le_bytes());
+            self.put(
+                pointer,
+                &(engine_native_parts::cship_refit_production_line::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            self.put(
+                pointer + engine_native_parts::cproduction_line::REFERENCE_TYPE,
+                &handle.to_le_bytes(),
+            );
+            self.put(
+                pointer + engine_native_parts::cproduction_line::PRODUCED,
+                &123_i64.to_le_bytes(),
+            );
+        }
+    }
+    fn complete() -> engine_native::cfleet::Capture {
+        let rows = engine_native_memory::walk::Outcome::Rows { len: 0 };
+        engine_native::cfleet::Capture {
+            fleets: rows,
+            task_forces: rows,
+            ships: rows,
+        }
+    }
+    #[test]
+    fn naval_management_transferred_repair_detachment_carries_raw_rejoin_after_destination_retires()
+    {
+        let _guard = changes::fixture::SERIAL.lock().unwrap();
+        changes::fixture::prepare();
+        const DESTINATION: usize = 0x10000;
+        const DETACHMENT: usize = 0x20000;
+        const CHILDREN: usize = 0x30000;
+        let destination =
+            u64::from(engine_native::ctask_force::DEFAULT_HANDLE_TYPE) | (7_u64 << 32);
+        let detachment = u64::from(engine_native::ctask_force::DEFAULT_HANDLE_TYPE) | (8_u64 << 32);
+        let mut memory = MemoryFixture::default();
+        memory.task(DESTINATION, destination, 0);
+        memory.task(DETACHMENT, detachment, destination);
+        memory.put(
+            DETACHMENT + engine_native::ctask_force::FLEET,
+            &1_u64.to_le_bytes(),
+        );
+        memory.put(
+            DETACHMENT + engine_native::ctask_force::REPAIR_PARENT,
+            &destination.to_le_bytes(),
+        );
+        memory.put(
+            DESTINATION + native::REPAIR_CHILDREN,
+            &(CHILDREN as u64).to_le_bytes(),
+        );
+        memory.put(
+            DESTINATION + native::REPAIR_CHILDREN + 8,
+            &1_u32.to_le_bytes(),
+        );
+        memory.put(
+            DESTINATION + native::REPAIR_CHILDREN + 12,
+            &1_u32.to_le_bytes(),
+        );
+        memory.put(CHILDREN, &detachment.to_le_bytes());
+        let mut initial = Session::begin(&memory, 0, 0);
+        for (pointer, handle) in [(DESTINATION, destination), (DETACHMENT, detachment)] {
+            initial.visit(engine_native::cfleet::CensusVisit::TaskForce { pointer, handle });
+        }
+        let initial = initial.finish(complete());
+        let initial_tasks = initial.tables[2].as_ref().unwrap();
+
+        memory.put(
+            DETACHMENT + engine_native::ctask_force::FLEET,
+            &2_u64.to_le_bytes(),
+        );
+        memory.put(
+            DETACHMENT + engine_native::ctask_force::REPAIR_PARENT,
+            &0_u64.to_le_bytes(),
+        );
+        memory.put(
+            DESTINATION + native::REPAIR_CHILDREN + 12,
+            &0_u32.to_le_bytes(),
+        );
+        changes::fixture::mark(DESTINATION + native::REPAIR_CHILDREN, false, false);
+        let transferred = Session::begin(&memory, 0, 0).finish(complete());
+        assert!(Arc::ptr_eq(
+            initial_tasks,
+            transferred.tables[2].as_ref().unwrap()
+        ));
+        assert_eq!(transferred.tables[6].as_ref().unwrap().len(), 0);
+
+        memory
+            .bytes
+            .retain(|address, _| *address < DESTINATION || *address >= DETACHMENT);
+        memory.reads.set(0);
+        changes::fixture::mark(DESTINATION, false, true);
+        let mut surviving = Session::begin(&memory, 0, 0);
+        surviving.visit(engine_native::cfleet::CensusVisit::TaskForce {
+            pointer: DETACHMENT,
+            handle: detachment,
+        });
+        let surviving = surviving.finish(complete());
+        let TableRows::NavalRepairTaskForces(rows) = surviving.tables[2].as_ref().unwrap().as_ref()
+        else {
+            panic!("task settings snapshot");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].task_force, detachment);
+        assert_eq!(rows[0].merge_after_repair, destination);
+        assert_eq!(rows[0].repair_mode, 1);
+        assert_eq!(
+            memory.reads.get(),
+            0,
+            "destination retirement must not reread its surviving source"
+        );
+        let quiet = Session::begin(&memory, 0, 0).finish(complete());
+        assert!(Arc::ptr_eq(
+            surviving.tables[2].as_ref().unwrap(),
+            quiet.tables[2].as_ref().unwrap()
+        ));
+        assert_eq!(memory.reads.get(), 0);
+    }
+
+    #[test]
+    fn naval_management_cancelled_or_pruned_refit_retires_progress_without_rewriting_raw_links() {
+        let _guard = changes::fixture::SERIAL.lock().unwrap();
+        const LINE: usize = 0x30000;
+        let line =
+            u64::from(engine_native_parts::cship_refit_production_line::REFERENCE_TYPE) | (7_u64 << 32);
+        let root = engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + line as u32 as usize * 8;
+        for cancel_clears_ship in [true, false] {
+            changes::fixture::prepare();
+            let mut memory = MemoryFixture::default();
+            memory.put(
+                engine_native_parts::creference_registry::INVALID_REFERENCE_RVA.0,
+                &0_u64.to_le_bytes(),
+            );
+            memory.refit(LINE, line);
+            for (pointer, id) in [(0x10000, 1), (0x20000, 2)] {
+                memory.ship(pointer, id, line);
+            }
+            let mut initial = Session::begin(&memory, 0, 0);
+            for (pointer, id) in [(0x10000, 1), (0x20000, 2)] {
+                initial.ship(
+                    pointer,
+                    &engine_native::cship::Row {
+                        id,
+                        ..Default::default()
+                    },
+                );
+            }
+            let initial = initial.finish(complete());
+            assert_eq!(initial.tables[4].as_ref().unwrap().len(), 2);
+            assert_eq!(initial.tables[5].as_ref().unwrap().len(), 1);
+
+            if cancel_clears_ship {
+                memory.put(0x10000 + native::SHIP_REFIT_LINE, &0_u64.to_le_bytes());
+            }
+            memory.put(root, &0_u64.to_le_bytes());
+            memory
+                .bytes
+                .retain(|address, _| *address < LINE || *address >= LINE + 0x1000);
+            memory.reads.set(0);
+            changes::fixture::mark(LINE, false, true);
+            let retired = Session::begin(&memory, 0, 0);
+            assert_eq!(retired.store.line_receivers[&line], (0, 2));
+            let retired = retired.finish(complete());
+            assert!(Arc::ptr_eq(
+                initial.tables[4].as_ref().unwrap(),
+                retired.tables[4].as_ref().unwrap()
+            ));
+            assert_eq!(retired.tables[5].as_ref().unwrap().len(), 0);
+            assert_eq!(memory.reads.get(), 0);
+            let quiet = Session::begin(&memory, 0, 0).finish(complete());
+            assert!(Arc::ptr_eq(
+                retired.tables[4].as_ref().unwrap(),
+                quiet.tables[4].as_ref().unwrap()
+            ));
+            assert_eq!(memory.reads.get(), 0);
+
+            memory.ship(0x50000, 3, line);
+            let mut admitted = Session::begin(&memory, 0, 0);
+            admitted.ship(
+                0x50000,
+                &engine_native::cship::Row {
+                    id: 3,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(admitted.store.line_receivers[&line], (0, 3));
+            let admitted = admitted.finish(complete());
+            assert_eq!(admitted.tables[4].as_ref().unwrap().len(), 3);
+            assert_eq!(admitted.tables[5].as_ref().unwrap().len(), 0);
+            for pointer in [0x10000, 0x20000, 0x50000] {
+                changes::fixture::mark(pointer, false, true);
+            }
+            let last = Session::begin(&memory, 0, 0);
+            assert!(!last.store.line_receivers.contains_key(&line));
+            assert_eq!(last.finish(complete()).tables[4].as_ref().unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn naval_management_raw_refit_link_survives_progress_lookup_refusal() {
+        let _guard = changes::fixture::SERIAL.lock().unwrap();
+        changes::fixture::prepare();
+        let mut memory = MemoryFixture::default();
+        memory.put(
+            engine_native_parts::creference_registry::INVALID_REFERENCE_RVA.0,
+            &0_u64.to_le_bytes(),
+        );
+        let line =
+            u64::from(engine_native_parts::cship_refit_production_line::REFERENCE_TYPE) | (7_u64 << 32);
+        memory.ship(0x10000, 1, line);
+        let mut session = Session::begin(&memory, 0, 0);
+        session.ship(
+            0x10000,
+            &engine_native::cship::Row {
+                id: 1,
+                ..Default::default()
+            },
+        );
+        let captured = session.finish(complete());
+        let TableRows::NavalRefitShips(rows) = captured.tables[4].as_ref().unwrap().as_ref() else {
+            panic!("raw refit link snapshot");
+        };
+        assert_eq!(rows, &[NavalRefitShipRow { ship: 1, line }]);
+        assert!(captured.tables[5].is_err());
+    }
+
+    #[test]
+    fn naval_management_shared_refit_survives_one_ship_and_retires_with_the_last() {
+        let _guard = changes::fixture::SERIAL.lock().unwrap();
+        changes::fixture::prepare();
+        let memory = MemoryFixture::default();
+        let mut session = Session::begin(&memory, 0, 0);
+        for (pointer, ship) in [(0x10000, 1), (0x20000, 2)] {
+            assert!(session.retain(pointer, Entry::Ship(ship)));
+            session
+                .store
+                .ships
+                .insert(ship, NavalRefitShipRow { ship, line: 7 });
+        }
+        assert!(session.retain(0x30000, Entry::Line(7)));
+        assert!(session.retain(0x40000, Entry::Fleet(9)));
+        session.store.line_receivers.insert(7, (0x30000, 2));
+        session.store.lines.insert(
+            7,
+            NavalRefitProgressRow {
+                line: 7,
+                progress_raw: 123,
+            },
+        );
+        session.finish(complete());
+
+        changes::fixture::mark(0x10000, false, true);
+        let first = Session::begin(&memory, 0, 0);
+        assert!(first.store.lines.contains_key(&7));
+        assert_eq!(
+            first.finish(complete()).tables[4].as_ref().unwrap().len(),
+            1
+        );
+        changes::fixture::mark(0x20000, false, true);
+        let last = Session::begin(&memory, 0, 0);
+        assert_eq!(last.store.entries.get(&0x40000), Some(&Entry::Fleet(9)));
+        assert!(!last.store.entries.contains_key(&0x30000));
+        let last = last.finish(complete());
+        assert_eq!(last.tables[4].as_ref().unwrap().len(), 0);
+        assert_eq!(last.tables[5].as_ref().unwrap().len(), 0);
+        assert_eq!(memory.reads.get(), 0);
+    }
+    #[test]
+    fn naval_management_quiet_census_reads_nothing_dirty_reads_one_and_retire_precedes_read() {
+        let _guard = changes::fixture::SERIAL.lock().unwrap();
+        changes::fixture::prepare();
+        let mut memory = MemoryFixture::default();
+        for index in 0..5_000 {
+            memory.fleet(0x10000 + index * 0x200, index as u64 + 1, 1);
+        }
+        let mut first = Session::begin(&memory, 0, 0);
+        for index in 0..5_000 {
+            first.visit(engine_native::cfleet::CensusVisit::Fleet {
+                pointer: 0x10000 + index * 0x200,
+                handle: index as u64 + 1,
+            });
+        }
+        let first = first.finish(complete());
+        assert_eq!(first.tables[1].as_ref().unwrap().len(), 5_000);
+        memory.reads.set(0);
+        let mut quiet = Session::begin(&memory, 0, 0);
+        for index in 0..5_000 {
+            let country = engine_native_memory::country_identity::Country {
+                pointer: 0x2000000 + index * 0x10000,
+                id: index as u32 + 1,
+                canonical_slot: index as u32,
+            };
+            quiet.store.entries.insert(
+                country.pointer,
+                Entry::Country {
+                    country,
+                    production: 0,
+                    navy: 0,
+                },
+            );
+            quiet.visit(engine_native::cfleet::CensusVisit::Country(country));
+            quiet.visit(engine_native::cfleet::CensusVisit::Fleet {
+                pointer: 0x10000 + index * 0x200,
+                handle: index as u64 + 1,
+            });
+        }
+        let quiet = quiet.finish(complete());
+        assert_eq!(memory.reads.get(), 0);
+        assert!(Arc::ptr_eq(
+            first.tables[1].as_ref().unwrap(),
+            quiet.tables[1].as_ref().unwrap()
+        ));
+        let allocation_free = collector_test_support::with_allocations_denied(|| {
+            let mut held = Session::begin(&memory, 0, 0);
+            for index in 0..5_000 {
+                held.visit(engine_native::cfleet::CensusVisit::Country(engine_native_memory::country_identity::Country {
+                    pointer: 0x2000000 + index * 0x10000,
+                    id: index as u32 + 1,
+                    canonical_slot: index as u32,
+                }));
+                held.visit(engine_native::cfleet::CensusVisit::Fleet {
+                    pointer: 0x10000 + index * 0x200,
+                    handle: index as u64 + 1,
+                });
+            }
+            held.finish(complete())
+        });
+        assert_eq!(memory.reads.get(), 0);
+        assert_eq!(
+            collector_test_support::ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert!(Arc::ptr_eq(
+            quiet.tables[1].as_ref().unwrap(),
+            allocation_free.tables[1].as_ref().unwrap()
+        ));
+        memory.fleet(0x10000, 1, 0);
+        changes::fixture::mark(0x10000, false, false);
+        let changed = Session::begin(&memory, 0, 0).finish(complete());
+        assert_eq!(memory.reads.get(), 3);
+        assert!(!Arc::ptr_eq(
+            quiet.tables[1].as_ref().unwrap(),
+            changed.tables[1].as_ref().unwrap()
+        ));
+        memory.bytes.retain(|address, _| *address >= 0x10200);
+        memory.reads.set(0);
+        changes::fixture::mark(0x10000, false, false);
+        changes::fixture::mark(0x10000, false, true);
+        let retired = Session::begin(&memory, 0, 0).finish(complete());
+        assert_eq!(memory.reads.get(), 0);
+        assert_eq!(retired.tables[1].as_ref().unwrap().len(), 4_999);
+        memory.fleet(0x10000, 90_000, 7);
+        let mut reused = Session::begin(&memory, 0, 0);
+        reused.visit(engine_native::cfleet::CensusVisit::Fleet {
+            pointer: 0x10000,
+            handle: 90_000,
+        });
+        let reused = reused.finish(complete());
+        assert_eq!(reused.tables[1].as_ref().unwrap().len(), 5_000);
+        memory.bytes.remove(&(0x10000 + native::AUTOMATED_HOMEBASE));
+        changes::fixture::mark(0x10000, false, false);
+        let failed = Session::begin(&memory, 0, 0).finish(complete());
+        assert!(failed.tables[1].is_err());
+        assert!(failed.tables[2].is_ok());
+        memory.reads.set(0);
+        let _ = Session::begin(&memory, 0, 0).finish(complete());
+        assert_eq!(memory.reads.get(), 0);
+        // SAFETY: Unit test exclusively owns naval-management watch tables.
+        unsafe { changes::boundary(true) };
+        memory.fleet(0x10000, 90_000, 9);
+        let mut reset = Session::begin(&memory, 0, 0);
+        reset.visit(engine_native::cfleet::CensusVisit::Fleet {
+            pointer: 0x10000,
+            handle: 90_000,
+        });
+        assert_eq!(
+            reset.finish(complete()).tables[1].as_ref().unwrap().len(),
+            1
+        );
+        const BASE: usize = 0x9000;
+        memory.put(
+            BASE,
+            &(engine_native_parts::cnaval_base_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        memory.put(
+            BASE + engine_native_parts::cnaval_base_layout::PROVINCE_ID,
+            &17_u32.to_le_bytes(),
+        );
+        memory.put(BASE + native::BASE_REPAIR_PRIORITY, &1_i32.to_le_bytes());
+        memory.put(BASE + native::BASE_REPAIR_DOCKYARDS, &0_i32.to_le_bytes());
+        memory.put(BASE + native::BASE_REPAIR_QUEUE, &[0; 16]);
+        // SAFETY: test holds `changes::fixture::SERIAL` as the sole naval-base census caller.
+        let mut bases = unsafe { crate::bases::Session::begin(&memory, 0) };
+        bases.visit(
+            BASE,
+            &engine_native_naval::cnaval_base::Row {
+                province: 17,
+                ..Default::default()
+            },
+        );
+        let initial = bases.finish(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        memory.reads.set(0);
+        // SAFETY: test holds `changes::fixture::SERIAL` as the sole naval-base census caller.
+        let mut bases = unsafe { crate::bases::Session::begin(&memory, 0) };
+        bases.visit(
+            BASE,
+            &engine_native_naval::cnaval_base::Row {
+                province: 17,
+                ..Default::default()
+            },
+        );
+        let quiet = bases.finish(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        assert_eq!(memory.reads.get(), 0);
+        assert!(Arc::ptr_eq(
+            initial.tables[0].as_ref().unwrap(),
+            quiet.tables[0].as_ref().unwrap()
+        ));
+        memory.put(BASE + native::BASE_REPAIR_DOCKYARDS, &3_i32.to_le_bytes());
+        changes::fixture::mark(BASE, true, false);
+        // SAFETY: test holds `changes::fixture::SERIAL` as the sole naval-base census caller.
+        let changed = unsafe { crate::bases::Session::begin(&memory, 0) }
+            .finish(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        assert!(memory.reads.get() > 0);
+        assert!(!Arc::ptr_eq(
+            quiet.tables[0].as_ref().unwrap(),
+            changed.tables[0].as_ref().unwrap()
+        ));
+        memory.reads.set(0);
+        changes::fixture::mark(BASE, true, false);
+        changes::fixture::mark(BASE, true, true);
+        // SAFETY: test holds `changes::fixture::SERIAL` as the sole naval-base census caller.
+        let gone = unsafe { crate::bases::Session::begin(&memory, 0) }
+            .finish(engine_native_memory::walk::Outcome::Rows { len: 0 });
+        assert_eq!(memory.reads.get(), 0);
+        assert_eq!(gone.tables[0].as_ref().unwrap().len(), 0);
+        memory.fleet(0x10000, 90_000, 11);
+        changes::fixture::mark(0x10000, false, false);
+        // SAFETY: test holds `changes::fixture::SERIAL` and settles all returned loans before returning.
+        let mut first_owned = unsafe { Session::begin_owned(&memory, 0, 0, || false) };
+        first_owned.visit(engine_native::cfleet::CensusVisit::Fleet {
+            pointer: 0x10000,
+            handle: 90_000,
+        });
+        let (_, loan_a) = first_owned.finish_owned(complete());
+        let loan_a = loan_a.expect("changed forces loan");
+        // SAFETY: overlapping capture must not block while `loan_a` is still awaiting decode.
+        let mut second_owned = unsafe { Session::begin_owned(&memory, 0, 0, || false) };
+        second_owned.visit(engine_native::cfleet::CensusVisit::Fleet {
+            pointer: 0x10000,
+            handle: 90_000,
+        });
+        let (_, loan_b) = second_owned.finish_owned(complete());
+        let loan_b = loan_b.expect("fresh forces loan");
+        assert_eq!(loan_a.decode().tables[1].as_ref().unwrap().len(), 1);
+        assert_eq!(loan_b.decode().tables[1].as_ref().unwrap().len(), 1);
+        memory.put(BASE + native::BASE_REPAIR_DOCKYARDS, &4_i32.to_le_bytes());
+        // SAFETY: test holds `changes::fixture::SERIAL` as the sole naval-base census caller.
+        let mut base_a = unsafe { crate::bases::Session::begin_owned(&memory, 0, || false) };
+        base_a.visit(
+            BASE,
+            &engine_native_naval::cnaval_base::Row {
+                province: 17,
+                ..Default::default()
+            },
+        );
+        let (_, base_loan_a) = base_a.finish_owned(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        let base_loan_a = base_loan_a.expect("changed base loan");
+        // SAFETY: overlapping base capture must not block while `base_loan_a` is still awaiting decode.
+        let mut base_b = unsafe { crate::bases::Session::begin_owned(&memory, 0, || false) };
+        base_b.visit(
+            BASE,
+            &engine_native_naval::cnaval_base::Row {
+                province: 17,
+                ..Default::default()
+            },
+        );
+        let (_, base_loan_b) = base_b.finish_owned(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        let base_loan_b = base_loan_b.expect("fresh base loan");
+        assert_eq!(base_loan_a.decode().tables[0].as_ref().unwrap().len(), 1);
+        assert_eq!(base_loan_b.decode().tables[0].as_ref().unwrap().len(), 1);
     }
 }

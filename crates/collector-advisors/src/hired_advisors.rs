@@ -178,6 +178,21 @@ impl Captured {
         self.available_bytes.grow(&mut capacity.available_bytes);
     }
     /// # Safety
+    /// Caller holds hourly capture admission for the active session (or isolated fixture control).
+    #[cfg(any(test, feature = "test-support"))]
+    pub unsafe fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> [u64; N] {
+        // SAFETY: Caller upholds the hourly capture admission contract.
+        unsafe { self.capture_carried(memory, base, game_state, hour, force_full, None, None) }
+    }
+
+    /// # Safety
     /// Caller holds hourly capture admission for the active session (or isolated fixture control)
     /// so global `advisor_pool_changes` demand updates belong to this capture pass.
     #[expect(
@@ -574,3 +589,247 @@ mod appointed;
 mod records;
 pub use advisor_store::AdvisorStore;
 use advisor_store::{PoolReuse, TokenReuse};
+#[cfg(test)]
+#[path = "hired_advisors/advisor_store_tests.rs"]
+mod advisor_store_tests;
+
+#[cfg(test)]
+#[path = "hired_advisors/projection_tests.rs"]
+mod projection_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn conversion_keeps_order_and_exact_bytes_and_refuses_escaped_spans() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            rows: 2,
+            bytes: 16,
+            active: 0,
+            tokens: 0,
+            token_bytes: 0,
+            retired: 0,
+            available: 0,
+            available_bytes: 0,
+        });
+        captured.bytes.first[..12].copy_from_slice(b"idea\0slotabc");
+        captured.bytes.len = 12;
+        captured.rows.rows[0] = native::Row {
+            country: 7,
+            ordinal: 0,
+            character: 1482,
+            idea_start: 0,
+            idea_len: 5,
+            slot_start: 5,
+            slot_len: 4,
+        };
+        captured.rows.rows[1] = native::Row {
+            country: 7,
+            ordinal: 1,
+            character: 1451,
+            idea_start: 9,
+            idea_len: 3,
+            slot_start: 12,
+            slot_len: 0,
+        };
+        captured.rows.outcome = Outcome::Rows { len: 2 };
+        let [
+            TableView::Complete(TableRows::HiredAdvisors(rows)),
+            _,
+            _,
+            _,
+            _,
+        ] = captured.tables()
+        else {
+            panic!("complete hired advisors");
+        };
+        assert_eq!(rows[0].idea, b"idea\0");
+        assert_eq!(rows[0].slot, b"slot");
+        assert_eq!((rows[1].ordinal, rows[1].character), (1, 1451));
+        assert!(rows[1].slot.is_empty());
+        captured.rows.rows[1].slot_len = 1;
+        assert!(matches!(
+            captured.tables()[0],
+            TableView::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn active_characters_walk_every_hour_and_keep_null_records() {
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let mut captured = Captured::with_capacities(&Capacities {
+            active: 2,
+            retired: 1,
+            ..Default::default()
+        });
+        for hour in 0..24 {
+            // SAFETY: Unit test runs against an isolated in-memory fixture.
+            unsafe { captured.capture(&memory, 0, 0x1000, hour, false) };
+            for index in [1, 3] {
+                assert!(matches!(
+                    captured.outcomes()[index],
+                    Outcome::Unavailable { reason } if reason != SKIPPED_REASON
+                ));
+            }
+        }
+        captured.reset();
+        captured.active.rows[0] = native::ActiveRow {
+            country: 7,
+            ordinal: 0,
+            character: None,
+        };
+        captured.active.rows[1] = native::ActiveRow {
+            country: 7,
+            ordinal: 1,
+            character: Some(1482),
+        };
+        captured.active.outcome = Outcome::Rows { len: 2 };
+        captured.retired.rows[0] = native::ActiveRow {
+            country: 9,
+            ordinal: 0,
+            character: Some(1451),
+        };
+        captured.retired.outcome = Outcome::Rows { len: 1 };
+        let [
+            _,
+            TableView::Complete(TableRows::CountryCharacters(rows)),
+            _,
+            TableView::Complete(TableRows::CountryRetiredCharacters(retired)),
+            _,
+        ] = captured.tables()
+        else {
+            panic!("complete country characters");
+        };
+        assert_eq!(
+            retired,
+            [CountryCharacterRow {
+                country: 9,
+                ordinal: 0,
+                character: Some(1451)
+            }]
+        );
+        assert_eq!(
+            rows,
+            [
+                CountryCharacterRow {
+                    country: 7,
+                    ordinal: 0,
+                    character: None
+                },
+                CountryCharacterRow {
+                    country: 7,
+                    ordinal: 1,
+                    character: Some(1482)
+                },
+            ]
+        );
+        captured.fail_capture(5, false, "job failed");
+        assert_eq!(
+            captured.outcomes(),
+            [
+                Outcome::Unavailable {
+                    reason: "job failed"
+                },
+                Outcome::Unavailable {
+                    reason: "job failed"
+                },
+                Outcome::Unavailable {
+                    reason: "job failed"
+                },
+                Outcome::Unavailable {
+                    reason: "job failed"
+                },
+                Outcome::Unavailable {
+                    reason: "job failed"
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn advisor_tokens_publish_sorted_and_refuse_bad_spans_or_repeats() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            tokens: 3,
+            token_bytes: 15,
+            ..Default::default()
+        });
+        captured.token_bytes.first[..15].copy_from_slice(b"b_ideaa_idea\0zz");
+        captured.token_bytes.len = 15;
+        for (index, (start, len)) in [(0, 6), (6, 6), (12, 3)].into_iter().enumerate() {
+            captured.tokens.rows[index] = advisor_tokens::Row { start, len };
+        }
+        captured.tokens.outcome = Outcome::Rows { len: 3 };
+        let [
+            _,
+            _,
+            TableView::Complete(TableRows::AdvisorTokens(rows)),
+            _,
+            _,
+        ] = captured.tables()
+        else {
+            panic!("complete advisor tokens");
+        };
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.ordinal, row.token.as_slice()))
+                .collect::<Vec<_>>(),
+            [(0, b"\0zz".as_slice()), (1, b"a_idea"), (2, b"b_idea")]
+        );
+        captured.tokens.rows[2] = advisor_tokens::Row { start: 0, len: 6 };
+        assert!(matches!(
+            captured.tables()[2],
+            TableView::Unavailable { .. }
+        ));
+        captured.tokens.rows[2] = advisor_tokens::Row { start: 12, len: 4 };
+        assert!(matches!(
+            captured.tables()[2],
+            TableView::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn available_advisors_are_lean_rows() {
+        const COUNTRIES: usize = 5;
+        let mut capacity = Capacities::default();
+        capacity.raise_for_available_advisors(COUNTRIES, COUNTRIES * 4);
+        assert!(capacity.available >= COUNTRIES);
+        assert!(capacity.available_bytes >= COUNTRIES * 4);
+        let mut captured = Captured::with_capacities(&capacity);
+        for index in 0..COUNTRIES {
+            captured.available.rows[index] = native::Row {
+                country: index as u32 + 1,
+                character: index as u32 + 10_000,
+                idea_start: index * 4,
+                idea_len: 4,
+                slot_start: usize::MAX,
+                slot_len: 1,
+                ..Default::default()
+            };
+            captured.available_bytes.first[index * 4..index * 4 + 4].copy_from_slice(b"idea");
+        }
+        captured.available.outcome = Outcome::Rows { len: COUNTRIES };
+        captured.available_bytes.len = COUNTRIES * 4;
+        let TableView::Complete(TableRows::AvailableAdvisors(rows)) = captured.available_table()
+        else {
+            panic!("complete available advisors");
+        };
+        assert_eq!(rows.len(), COUNTRIES);
+        assert_eq!(rows[COUNTRIES - 1].character, 10_000 + COUNTRIES as u32 - 1);
+        assert_eq!(rows[COUNTRIES - 1].idea, b"idea");
+        captured.available.rows[COUNTRIES - 1].idea_len = usize::MAX;
+        assert!(matches!(
+            captured.available_table(),
+            TableView::Unavailable { .. }
+        ));
+        captured.available.outcome = Outcome::Rows { len: 0 };
+        assert!(matches!(
+            captured.available_table(),
+            TableView::Complete(TableRows::AvailableAdvisors(rows)) if rows.is_empty()
+        ));
+    }
+}

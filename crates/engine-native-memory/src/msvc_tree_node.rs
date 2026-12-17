@@ -97,6 +97,9 @@ pub fn walk_set<E>(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests;
+
 pub struct Cursor {
     head: usize,
     next: usize,

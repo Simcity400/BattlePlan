@@ -355,3 +355,304 @@ fn project(entries: &[Entry]) -> Result<Vec<NuclearStrikeRow>, &'static str> {
     }
     Ok(rows)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_events::{nuclear_strike_sites::RAILWAY_GUN_CLASS, nuclear_strike_sites::Strike};
+
+    fn identity(id: u32) -> CountryIdentity {
+        CountryIdentity {
+            reference: id,
+            id,
+            instance: id + 7,
+        }
+    }
+
+    fn entry(id: u64, item: Item) -> Entry {
+        Entry { id, item }
+    }
+    fn strike(id: u64) -> Entry {
+        entry(
+            id,
+            Item::Strike {
+                hour: 60_827_795,
+                strike: Strike {
+                    launcher: identity(4_999),
+                    nuke_type: 1,
+                    province: 13_000,
+                    state: 1_204,
+                    owner: identity(1_500),
+                    controller: 77,
+                },
+            },
+        )
+    }
+    fn unit(handle: u64, strength: i64) -> Unit {
+        Unit {
+            handle,
+            class: 0,
+            owner: 3,
+            strength,
+            organisation: Some(strength / 2),
+            manpower: strength / 10,
+        }
+    }
+
+    fn before(id: u64, call: u32, unit: Unit) -> Entry {
+        entry(
+            id,
+            Item::Unit {
+                phase: Phase::Before,
+                call,
+                unit,
+            },
+        )
+    }
+    fn after(id: u64, call: u32, unit: Unit) -> Entry {
+        entry(
+            id,
+            Item::Unit {
+                phase: Phase::After,
+                call,
+                unit,
+            },
+        )
+    }
+    fn refusals(row: &NuclearStrikeRow) -> Vec<(&[u8], u32)> {
+        row.refusals
+            .iter()
+            .map(|refusal| (refusal.reason.as_slice(), refusal.count))
+            .collect()
+    }
+    fn paired(row: &NuclearStrikeRow) -> Vec<(u64, i64, i64)> {
+        row.units
+            .iter()
+            .map(|unit| (unit.handle, unit.strength_before, unit.strength_after))
+            .collect()
+    }
+
+    #[test]
+    fn strikes_keep_their_target_and_outcome_and_pair_each_unit_call() {
+        let gun = Unit {
+            class: RAILWAY_GUN_CLASS,
+            organisation: None,
+            ..unit(9, 100_000)
+        };
+        let entries = [
+            strike(4),
+            entry(
+                5,
+                Item::WarSupport {
+                    country: 1_500,
+                    before: 50_000,
+                    after: 0,
+                },
+            ),
+            before(6, 0, unit(1, 900_000)),
+            before(7, 0, gun),
+            after(8, 0, unit(1, 300_000)),
+            after(9, 0, Unit { strength: 0, ..gun }),
+            before(10, 1, unit(1, 300_000)),
+            after(11, 1, unit(1, 100_000)),
+            entry(
+                12,
+                Item::Building {
+                    state: 1_204,
+                    province: None,
+                    controller: 77,
+                    building_type: 0xf004,
+                    amount_raw: 20_000_000,
+                },
+            ),
+            entry(
+                13,
+                Item::Crew {
+                    country: 1_500,
+                    before: 400,
+                    after: 0,
+                },
+            ),
+            strike(14),
+        ];
+        let rows = project(&entries).unwrap();
+        assert_eq!(rows.len(), 2);
+        let first = &rows[0];
+        assert_eq!(
+            (
+                first.id,
+                first.launcher.instance,
+                first.nuke_type,
+                first.state,
+                first.owner.id,
+                first.controller
+            ),
+            (4, 5_006, 1, 1_204, 1_500, 77)
+        );
+        assert_eq!(first.war_support[0].after_raw, 0);
+        assert_eq!(first.units.len(), 3);
+        assert_eq!(
+            (
+                first.units[0].strength_before,
+                first.units[0].strength_after
+            ),
+            (900_000, 300_000)
+        );
+        assert_eq!(first.units[1].organisation_before, None);
+        assert_eq!(first.units[1].strength_after, 0);
+        assert_eq!(first.units[2].strength_after, 100_000);
+        assert_eq!(first.buildings[0].amount_raw, 20_000_000);
+        assert_eq!(
+            (
+                first.wings[0].manpower_before,
+                first.wings[0].manpower_after
+            ),
+            (400, 0)
+        );
+        assert!(first.refusals.is_empty());
+        assert_eq!(rows[1].id, 14);
+        assert!(rows[1].units.is_empty() && rows[1].refusals.is_empty());
+    }
+
+    #[test]
+    fn a_call_whose_after_walk_failed_leaves_the_next_calls_units_paired() {
+        let entries = [
+            strike(1),
+            before(2, 0, unit(10, 900_000)),
+            entry(
+                3,
+                Item::Refused {
+                    part: NuclearStrikePart::Units,
+                    reason: "nuclear strike occupants unreadable",
+                },
+            ),
+            before(4, 1, unit(20, 800_000)),
+            after(5, 1, unit(20, 200_000)),
+        ];
+        let row = &project(&entries).unwrap()[0];
+        assert_eq!(paired(row), [(20, 800_000, 200_000)]);
+        assert_eq!(
+            refusals(row),
+            [
+                (&b"nuclear strike occupants unreadable"[..], 1),
+                (UNPAIRED, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn units_pair_by_handle_within_their_call_whichever_read_failed() {
+        let entries = [
+            strike(1),
+            before(2, 0, unit(1, 900)),
+            before(3, 0, unit(2, 800)),
+            before(4, 0, unit(3, 700)),
+            after(5, 0, unit(1, 90)),
+            after(6, 0, unit(3, 70)),
+            before(7, 1, unit(5, 500)),
+            before(8, 1, unit(6, 400)),
+            after(9, 1, unit(4, 6)),
+            after(10, 1, unit(5, 50)),
+            after(11, 1, unit(6, 40)),
+            before(12, 2, unit(7, 300)),
+            after(
+                13,
+                2,
+                Unit {
+                    class: RAILWAY_GUN_CLASS,
+                    ..unit(7, 30)
+                },
+            ),
+        ];
+        let row = &project(&entries).unwrap()[0];
+        assert_eq!(
+            paired(row),
+            [(1, 900, 90), (3, 700, 70), (5, 500, 50), (6, 400, 40)]
+        );
+        assert_eq!(refusals(row), [(UNPAIRED, 1), (DIFFERS, 1)]);
+    }
+
+    #[test]
+    fn equipment_sums_per_country_pool_and_variant_keeping_gains() {
+        let loss = |country, wing, variant, amount_raw| Item::Equipment {
+            wing,
+            country,
+            variant,
+            amount_raw,
+        };
+        let entries = [
+            strike(1),
+            entry(2, loss(3, false, 7, 200_000)),
+            entry(3, loss(3, true, 7, 50_000)),
+            entry(4, loss(3, false, 7, 100_000)),
+            entry(5, loss(2, false, 8, -5)),
+            entry(6, loss(3, false, 9, 10)),
+            entry(7, loss(3, false, 9, -10)),
+        ];
+        let rows = project(&entries).unwrap();
+        let summed: Vec<_> = rows[0]
+            .equipment
+            .iter()
+            .map(|loss| (loss.country, loss.wing, loss.variant, loss.amount_raw))
+            .collect();
+        assert_eq!(
+            summed,
+            [
+                (2, false, 8, -5),
+                (3, false, 7, 300_000),
+                (3, true, 7, 50_000)
+            ]
+        );
+    }
+
+    #[test]
+    fn refusals_are_counted_by_part_and_reason_and_unpaired_units_refuse() {
+        let entries = [
+            strike(1),
+            entry(
+                2,
+                Item::Refused {
+                    part: NuclearStrikePart::Units,
+                    reason: "nuclear strike unit class unsupported",
+                },
+            ),
+            entry(
+                3,
+                Item::Refused {
+                    part: NuclearStrikePart::Units,
+                    reason: "nuclear strike unit class unsupported",
+                },
+            ),
+            before(4, 0, unit(1, 5)),
+            before(5, 0, unit(2, 5)),
+            before(6, 0, unit(3, 5)),
+            after(7, 0, unit(2, 5)),
+        ];
+        let row = &project(&entries).unwrap()[0];
+        assert_eq!(paired(row), [(2, 5, 5)]);
+        assert!(!row.complete(NuclearStrikePart::Units));
+        assert!(row.complete(NuclearStrikePart::Buildings));
+        assert_eq!(
+            refusals(row),
+            [
+                (&b"nuclear strike unit class unsupported"[..], 2),
+                (UNPAIRED, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_outcome_without_its_strike_refuses_the_table() {
+        let entries = [entry(
+            1,
+            Item::WarSupport {
+                country: 1,
+                before: 0,
+                after: 0,
+            },
+        )];
+        assert!(project(&entries).is_err());
+        assert!(project(&[strike(2), strike(1)]).is_err());
+        assert!(project(&[]).unwrap().is_empty());
+    }
+}

@@ -160,3 +160,33 @@ impl Captured {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "division_land/projection_tests.rs"]
+mod projection_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn land_failed_publication_retains_row_and_contributor_growth_demand() {
+        let mut captured = Captured::new(8);
+        captured.rows.outcome = Outcome::Truncated {
+            len: 2,
+            unread_rows: 19,
+        };
+        captured.required = 42;
+        captured.used = 4;
+        captured.fail("accepted land acquisition panicked");
+        assert_eq!(
+            captured.outcome(),
+            Outcome::Unavailable {
+                reason: "accepted land acquisition panicked",
+            }
+        );
+        captured.reserve(8);
+        assert!(captured.rows.rows.len() >= 21);
+        assert!(captured.contributors.len() >= 42);
+        assert_eq!(captured.used, 0);
+    }
+}

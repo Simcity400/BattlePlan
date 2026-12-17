@@ -398,3 +398,154 @@ fn walk_buffer(
     walk.outcome = result.unwrap_or_else(|reason| Outcome::Unavailable { reason });
     walk
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const STATE: usize = 0x100;
+    const SYSTEM: usize = 0x800;
+    const POINTERS: usize = 0x1000;
+    const TARGET: usize = 0x1100;
+    const BUILDING_AT: usize = 0x1400;
+    const PROVINCE_AT: usize = 0x1600;
+    const STATUS_AT: usize = 0x1800;
+    const BITS: usize = 0x1c00;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+    fn header(bytes: &mut [u8], at: usize, data: usize, count: u32) {
+        put(bytes, at, &(data as u64).to_le_bytes());
+        put(bytes, at + 8, &count.to_le_bytes());
+        put(bytes, at + 12, &count.to_le_bytes());
+    }
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x2000];
+        put(
+            &mut bytes,
+            STATE + cgame_state::RAID_SYSTEM,
+            &(SYSTEM as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            SYSTEM,
+            &(craid_system::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        header(&mut bytes, SYSTEM + TARGETS, POINTERS, 2);
+        for ordinal in 0..2 {
+            let target = TARGET + ordinal * 0x80;
+            put(
+                &mut bytes,
+                POINTERS + ordinal * 8,
+                &(target as u64).to_le_bytes(),
+            );
+        }
+        put(
+            &mut bytes,
+            TARGET + SCOPE + craid_target::PROVINCE_ARM,
+            &(PROVINCE_AT as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            PROVINCE_AT,
+            &(cprovince::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            PROVINCE_AT + cprovince::ID,
+            &6521_u32.to_le_bytes(),
+        );
+        let named = TARGET + 0x80;
+        put(&mut bytes, named + VALID, &[1]);
+        put(
+            &mut bytes,
+            named + SCOPE + craid_target::BUILDING,
+            &(BUILDING_AT as u64).to_le_bytes(),
+        );
+        header(&mut bytes, named + DETECTED, BITS, 2);
+        put(&mut bytes, BITS, &[0x80, 1]);
+        put(
+            &mut bytes,
+            BUILDING_AT,
+            &(cbuilding::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            BUILDING_AT + cbuilding::TYPE_ID,
+            &0x2fb6_u32.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            BUILDING_AT + cbuilding::BUILDING_STATUS,
+            &(STATUS_AT as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATUS_AT,
+            &(cbuilding_status::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATUS_AT + cbuilding_status::FLAGS,
+            &1_u32.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATUS_AT + cbuilding_status::ID,
+            &9421_u32.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATUS_AT + cbuilding_status::COUNTRY,
+            &7_u32.to_le_bytes(),
+        );
+        bytes
+    }
+    fn run(bytes: &[u8], rows: &mut Vec<Row>, detected: &mut Vec<u8>) -> Walk {
+        walk(&SliceMemory { base: 0, bytes }, 0, STATE, rows, detected)
+    }
+
+    #[test]
+    fn every_target_keeps_its_ordinal_scope_valid_byte_and_bits() {
+        let mut rows = vec![Row::default(); 2];
+        let mut detected = vec![0; 2];
+        let result = run(&fixture(), &mut rows, &mut detected);
+        assert_eq!(result.outcome, Outcome::Rows { len: 2 });
+        assert_eq!((rows[0].valid, rows[0].scope.province), (0, 6521));
+        assert_eq!(rows[0].detected_len, 0);
+        assert_eq!(rows[1].ordinal, 1);
+        assert_eq!(rows[1].valid, 1);
+        assert_eq!(rows[1].scope.building_type, 0x2fb6);
+        assert_eq!(rows[1].scope.building_location, 9421);
+        assert_eq!(rows[1].scope.building_flags, 1);
+        assert_eq!(rows[1].scope.building_country, 7);
+        assert_eq!(rows[1].scope.leader_country, None);
+        assert_eq!((rows[1].detected_start, rows[1].detected_len), (0, 2));
+        assert_eq!(detected, [0x80, 1]);
+    }
+
+    #[test]
+    fn row_and_byte_shortfalls_grow_to_the_demand() {
+        let result = run(&fixture(), &mut vec![Row::default(); 1], &mut vec![0; 1]);
+        assert_eq!(result.outcome, Outcome::Rows { len: 2 });
+        assert_eq!((result.required_rows, result.required_detected), (2, 2));
+    }
+
+    #[test]
+    fn a_foreign_arm_or_short_bits_fail_the_table() {
+        let mut bytes = fixture();
+        put(&mut bytes, STATUS_AT, &3_u64.to_le_bytes());
+        let result = run(&bytes, &mut vec![Row::default(); 2], &mut vec![0; 2]);
+        assert!(matches!(result.outcome, Outcome::Unavailable { .. }));
+        let mut bytes = fixture();
+        put(&mut bytes, PROVINCE_AT, &3_u64.to_le_bytes());
+        let result = run(&bytes, &mut vec![Row::default(); 2], &mut vec![0; 2]);
+        assert!(matches!(result.outcome, Outcome::Unavailable { .. }));
+        let bytes = fixture();
+        let result = run(&bytes[..BITS + 1], &mut vec![Row::default(); 2], &mut vec![0; 2]);
+        assert!(matches!(result.outcome, Outcome::Unavailable { .. }));
+    }
+
+}

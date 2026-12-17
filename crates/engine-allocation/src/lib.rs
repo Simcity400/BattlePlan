@@ -554,3 +554,264 @@ pub fn boxed_slice<T>(mut values: Vec<T>) -> io::Result<Box<[T]>> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn growths_count_real_growth_but_not_reserves_that_fit() {
+        let mut values = Vec::<u64>::new();
+        let before = growths();
+        reserve(&mut values, 1).unwrap();
+        assert_eq!(growths() - before, 1);
+        values.push(7);
+        let spare = values.capacity() - values.len();
+        reserve(&mut values, spare).unwrap();
+        reserve_exact(&mut values, spare).unwrap();
+        reserve_push_batch(&mut values, spare).unwrap();
+        assert_eq!(growths() - before, 1);
+        reserve_exact(&mut values, spare + 1).unwrap();
+        assert_eq!(growths() - before, 2);
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: super::test_support::DeniedAllocator = super::test_support::DeniedAllocator;
+
+    use super::test_support::with_allocations_denied;
+
+    #[test]
+    #[ignore = "run alone: allocation hooks are process-global"]
+    fn advisory_owned_constructor_denial_does_not_require_terminal_state() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        static STOP: AtomicBool = AtomicBool::new(false);
+        static FAILURES: AtomicUsize = AtomicUsize::new(0);
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        fn before() -> bool {
+            ATTEMPTS.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        fn failed() {
+            FAILURES.fetch_add(1, Ordering::SeqCst);
+            STOP.store(true, Ordering::SeqCst);
+        }
+        fn stopped() -> bool {
+            STOP.load(Ordering::SeqCst)
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_hooks(None, None);
+                set_stop_hook(None);
+            }
+        }
+        let _reset = Reset;
+        STOP.store(false, Ordering::SeqCst);
+        FAILURES.store(0, Ordering::SeqCst);
+        ATTEMPTS.store(0, Ordering::SeqCst);
+        set_hooks(Some(before), Some(failed));
+        set_stop_hook(Some(stopped));
+        advisory(|| {
+            struct Tracked;
+            impl Drop for Tracked {
+                fn drop(&mut self) {
+                    DROPS.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            static DROPS: AtomicUsize = AtomicUsize::new(0);
+            let denied = with_allocations_denied(|| boxed((Tracked, 1_u64)));
+            assert!(denied.is_err());
+            assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+            let values =
+                with_allocations_denied(|| advisory(|| owned_vec(default_vec::<u64>(5_001))));
+            assert!(values.is_empty());
+            assert!(!capture_stopped());
+            assert_eq!(FAILURES.load(Ordering::SeqCst), 0);
+            assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 0);
+            assert_eq!(boxed(53_u64).unwrap().as_ref(), &53);
+        });
+        let values = owned_vec(default_vec::<u64>(5_001));
+        assert!(values.is_empty());
+        assert!(capture_stopped());
+        assert!(FAILURES.load(Ordering::SeqCst) > 0);
+        assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn real_allocator_denial_preserves_retained_storage_and_advisory_owned_fallback() {
+        let mut retained = vec::<u64>(2).unwrap();
+        retained.push(53);
+        let capacity = retained.capacity();
+        let denied = with_allocations_denied(|| {
+            advisory(|| {
+                assert!(reserve(&mut retained, 5_001).is_err());
+                assert!(boxed(53_u64).is_err());
+                owned_vec(default_vec::<u64>(5_001))
+            })
+        });
+        assert!(denied.is_empty());
+        assert_eq!(retained, [53]);
+        assert_eq!(retained.capacity(), capacity);
+    }
+
+    #[test]
+    fn contained_work_reports_its_own_refusals_not_advisory_or_another_threads() {
+        let mut values = vec::<u64>(1).unwrap();
+        let (result, refused) = contained(|| reserve(&mut values, usize::MAX));
+        assert!(result.is_err() && refused);
+        assert!(!contained(|| reserve(&mut values, 1)).1);
+        let ((), refused) = contained(|| {
+            assert!(advisory(|| reserve(&mut values, usize::MAX)).is_err());
+        });
+        assert!(!refused);
+        let (empty, refused) = contained(|| owned_vec(vec::<u64>(usize::MAX)));
+        assert!(empty.is_empty() && refused);
+        assert!(contained(|| contained(|| reserve(&mut values, usize::MAX)).1).1);
+        let ((), refused) = contained(|| {
+            std::thread::spawn(|| {
+                assert!(!contained_active(), "containment does not cross threads");
+                assert!(reserve(&mut vec::<u64>(1).unwrap(), usize::MAX).is_err());
+            })
+            .join()
+            .unwrap();
+        });
+        assert!(!refused);
+    }
+
+    #[test]
+    fn checked_push_batches_preserve_the_sequential_capacity_trace() {
+        fn compare<T: Copy>(value: T) {
+            for initial in [0, 1, 3, 8, 19] {
+                let mut previous = Vec::<T>::with_capacity(initial);
+                let mut checked = vec::<T>(initial).unwrap();
+                for count in [1, 5, 0, 17, 3, 64] {
+                    reserve_push_batch(&mut checked, count).unwrap();
+                    for _ in 0..count {
+                        previous.push(value);
+                        checked.push(value);
+                    }
+                    assert_eq!(checked.capacity(), previous.capacity());
+                    assert_eq!(checked.len(), previous.len());
+                }
+            }
+        }
+        compare(0_u8);
+        compare(0_u64);
+        compare([0_u8; 1025]);
+        compare(());
+    }
+
+    #[test]
+    fn checked_growth_reports_capacity_overflow_without_allocating_error() {
+        let mut bytes = Vec::<u8>::new();
+        assert_eq!(
+            reserve(&mut bytes, usize::MAX).unwrap_err().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn checked_collection_uses_bounds_and_handles_unknown_lengths() {
+        let copied = map_slice(&[3_u64, 5, 7], |value| value * 2).unwrap();
+        assert_eq!(copied, [6, 10, 14]);
+        let filtered = collect_vec((0..8).filter(|value| value % 2 == 0)).unwrap();
+        assert_eq!(filtered, [0, 2, 4, 6]);
+        let mut next = 0;
+        let unknown = std::iter::from_fn(|| {
+            next += 1;
+            (next <= 9).then_some(next)
+        });
+        assert_eq!(collect_vec(unknown).unwrap(), (1..=9).collect::<Vec<_>>());
+        struct Oversized;
+        impl Iterator for Oversized {
+            type Item = u64;
+            fn next(&mut self) -> Option<u64> {
+                panic!("must fail before iteration")
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (usize::MAX, Some(usize::MAX))
+            }
+        }
+        assert_eq!(
+            collect_vec(Oversized).unwrap_err().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+    }
+
+    #[test]
+    #[ignore = "run alone: allocation hooks are process-global"]
+    fn advisory_failure_preserves_hooks_nesting_unwind_and_other_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static FAILURES: AtomicUsize = AtomicUsize::new(0);
+        fn failed() {
+            FAILURES.fetch_add(1, Ordering::SeqCst);
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_hooks(None, None);
+            }
+        }
+        let _reset = Reset;
+        FAILURES.store(0, Ordering::SeqCst);
+        set_hooks(None, Some(failed));
+        let mut retained = vec::<u8>(8).unwrap();
+        retained.extend_from_slice(b"kept");
+        let capacity = retained.capacity();
+        advisory(|| {
+            advisory(|| assert!(reserve(&mut retained, usize::MAX).is_err()));
+            assert!(reserve(&mut retained, usize::MAX).is_err());
+            assert_eq!(FAILURES.load(Ordering::SeqCst), 0);
+            std::thread::spawn(|| {
+                assert!(vec::<u8>(usize::MAX).is_err());
+            })
+            .join()
+            .unwrap();
+            assert_eq!(FAILURES.load(Ordering::SeqCst), 1);
+        });
+        assert_eq!(retained, b"kept");
+        assert_eq!(retained.capacity(), capacity);
+        assert!(std::panic::catch_unwind(|| advisory(|| panic!("synthetic unwind"))).is_err());
+        assert!(vec::<u8>(usize::MAX).is_err());
+        assert_eq!(FAILURES.load(Ordering::SeqCst), 2);
+        assert_eq!(vec::<u8>(16).unwrap().capacity(), 16);
+    }
+
+    #[test]
+    fn finishing_work_grows_after_capture_stopped() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const ALONE: &str = "ENGINE_ALLOCATION_FINISHING_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::finishing_work_grows_after_capture_stopped", "--nocapture"])
+                .env(ALONE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{status}");
+            return;
+        }
+        static STOP: AtomicBool = AtomicBool::new(false);
+        fn stopped() -> bool {
+            STOP.load(Ordering::SeqCst)
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_stop_hook(None);
+            }
+        }
+        let _reset = Reset;
+        set_stop_hook(Some(stopped));
+        STOP.store(true, Ordering::SeqCst);
+        assert!(vec::<u8>(16).is_err());
+        let finished = finishing(|| finishing(|| vec::<u8>(16)).and_then(|_| vec::<u8>(32)));
+        assert_eq!(finished.unwrap().capacity(), 32);
+        assert!(vec::<u8>(16).is_err());
+        STOP.store(false, Ordering::SeqCst);
+        assert!(vec::<u8>(16).is_ok());
+    }
+}

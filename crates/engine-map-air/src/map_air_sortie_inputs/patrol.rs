@@ -212,3 +212,262 @@ fn probe(memory: &impl Memory, data: usize, count: usize, key: u32) -> Option<i6
     }
     engine_native_memory::read(memory, candidate.checked_add(8)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    fn raw(memory: &impl Memory, accumulator: usize, key: u32) -> Option<i64> {
+        let (data, count) = header(memory, accumulator)?;
+        probe(memory, data, count, key)
+    }
+
+    #[test]
+    fn spotting_factors_keep_dynamic_extent_and_cache_each_original_kind_result() {
+        struct Factors {
+            header_reads: std::cell::Cell<usize>,
+            words: std::cell::RefCell<Vec<usize>>,
+            header_fault: bool,
+        }
+        impl Memory for Factors {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                if at == SPOTTING_FACTORS_RVA.0 {
+                    self.header_reads.set(self.header_reads.get() + 1);
+                    if self.header_fault {
+                        return false;
+                    }
+                    let mut bytes = [0; 16];
+                    bytes[..8].copy_from_slice(&4096_u64.to_le_bytes());
+                    bytes[8..12].copy_from_slice(&45_u32.to_le_bytes());
+                    bytes[12..].copy_from_slice(&45_u32.to_le_bytes());
+                    out.copy_from_slice(&bytes);
+                    return true;
+                }
+                let index = (at - 4096) / 8;
+                self.words.borrow_mut().push(index);
+                if index == 2 {
+                    return false;
+                }
+                out.copy_from_slice(&(if index == 0 { 0_i64 } else { -1_i64 }).to_le_bytes());
+                true
+            }
+        }
+        let memory = Factors {
+            header_reads: Default::default(),
+            words: Default::default(),
+            header_fault: false,
+        };
+        let mut cache = SpottingFactors::default();
+        for _ in 0..2 {
+            assert_eq!(cache.admits(&memory, 0, 1), Ok(false));
+            assert!(cache.admits(&memory, 0, 4).is_err());
+            assert_eq!(cache.admits(&memory, 0, 8), Ok(true));
+            assert_eq!(cache.admits(&memory, 0, 1 << 30), Ok(true));
+        }
+        assert_eq!(memory.header_reads.get(), 1);
+        assert_eq!(*memory.words.borrow(), [0, 2, 3, 30]);
+        let memory = Factors {
+            header_reads: Default::default(),
+            words: Default::default(),
+            header_fault: true,
+        };
+        let mut cache = SpottingFactors::default();
+        assert!(cache.admits(&memory, 0, 1).is_err());
+        assert!(cache.admits(&memory, 0, 8).is_err());
+        assert_eq!(memory.header_reads.get(), 1);
+        assert!(memory.words.borrow().is_empty());
+    }
+
+    #[test]
+    fn held_night_samples_original_order_and_preserves_marker_fault() {
+        const GAME: usize = 512;
+        const MANAGER: usize = 2048;
+        const REGION: usize = 4096;
+        const LIST: usize = 8192;
+        const FIRST: usize = 12288;
+        const SECOND: usize = 12800;
+        const CLOCKS: usize = 16384;
+        let mut bytes = vec![0_u8; 28672];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        put(MANAGER + cweather_manager::SUSPEND_FLAGS, &[1, 0]);
+        put(
+            MANAGER + cweather_manager::PROVINCE_CLOCKS,
+            &(CLOCKS as u64).to_le_bytes(),
+        );
+        put(
+            MANAGER + cweather_manager::PROVINCE_CLOCKS + 8,
+            &3_u32.to_le_bytes(),
+        );
+        put(
+            MANAGER + cweather_manager::PROVINCE_CLOCKS + 12,
+            &3_u32.to_le_bytes(),
+        );
+        put(
+            GAME + cgame_state::CURRENT_HOUR,
+            &43_800_001_i32.to_le_bytes(),
+        );
+        put(
+            REGION,
+            &(engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(REGION + engine_native_parts::cstrategic_region::ID, &7_u32.to_le_bytes());
+        put(
+            REGION + engine_native_parts::cstrategic_region::PROVINCES,
+            &(LIST as u64).to_le_bytes(),
+        );
+        put(
+            REGION + engine_native_parts::cstrategic_region::PROVINCES + 8,
+            &2_u32.to_le_bytes(),
+        );
+        put(
+            REGION + engine_native_parts::cstrategic_region::PROVINCES_COUNT,
+            &2_u32.to_le_bytes(),
+        );
+        put(LIST, &(FIRST as u64).to_le_bytes());
+        put(LIST + 8, &(SECOND as u64).to_le_bytes());
+        for (pointer, id) in [(FIRST, 1_u32), (SECOND, 2)] {
+            put(
+                pointer,
+                &(engine_native::cprovince::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(pointer + engine_native::cprovince::ID, &id.to_le_bytes());
+        }
+        let first = CLOCKS + engine_native::cweather_manager::province_weather::CLOCK_STRIDE + NIGHT_APPLIED;
+        let second =
+            CLOCKS + 2 * engine_native::cweather_manager::province_weather::CLOCK_STRIDE + NIGHT_APPLIED;
+        put(first, &(-100_000_i64).to_le_bytes());
+        put(second, &50_001_i64.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let held = HeldNight::read(&memory, GAME, Ok(MANAGER))
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.applied(&memory, 0, REGION, Some(7)), Ok(50_001));
+        struct Fault<'a> {
+            bytes: &'a [u8],
+            at: usize,
+        }
+        impl Memory for Fault<'_> {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                if at <= self.at && self.at < at + out.len() {
+                    return false;
+                }
+                SliceMemory {
+                    base: 0,
+                    bytes: self.bytes,
+                }
+                .copy(at, out)
+            }
+        }
+        let fault = Fault {
+            bytes: &bytes,
+            at: second,
+        };
+        assert!(
+            held.applied(&fault, 0, REGION, Some(7))
+                .unwrap_err()
+                .contains("application marker unreadable")
+        );
+        assert!(held.applied(&memory, 0, REGION, Some(9)).is_err());
+    }
+
+    #[test]
+    fn raw_combat_probes_keep_signed_values_and_known_absence() {
+        const ACCUMULATOR: usize = 16;
+        let mut bytes = vec![0_u8; 160];
+        bytes[ACCUMULATOR..ACCUMULATOR + 8].copy_from_slice(&64_u64.to_le_bytes());
+        bytes[ACCUMULATOR + modifier_accumulator::COUNT
+            ..ACCUMULATOR + modifier_accumulator::COUNT + 4]
+            .copy_from_slice(&3_i32.to_le_bytes());
+        for (index, (key, value)) in [
+            (5_u32, 17_i64),
+            (COMBAT_ATTACK, -7),
+            (COMBAT_DEFENCE, i64::MIN),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 64 + index * 16;
+            bytes[at..at + 4].copy_from_slice(&key.to_le_bytes());
+            bytes[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+        }
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(raw(&memory, ACCUMULATOR, COMBAT_ATTACK), Some(-7));
+        assert_eq!(raw(&memory, ACCUMULATOR, COMBAT_DEFENCE), Some(i64::MIN));
+        assert_eq!(raw(&memory, ACCUMULATOR, 6), Some(0));
+        assert_eq!(raw(&memory, ACCUMULATOR, 0xffff), Some(0));
+    }
+
+    #[test]
+    fn disruption_gates_skip_combat_reads_and_faults_remain_independent() {
+        struct Traced<'a> {
+            bytes: &'a [u8],
+            denied: Option<usize>,
+            reads: std::cell::RefCell<Vec<usize>>,
+        }
+        impl Memory for Traced<'_> {
+            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
+                self.reads.borrow_mut().push(at);
+                if self
+                    .denied
+                    .is_some_and(|denied| at <= denied && denied < at + output.len())
+                {
+                    return false;
+                }
+                SliceMemory {
+                    base: 0,
+                    bytes: self.bytes,
+                }
+                .copy(at, output)
+            }
+        }
+        const WING: usize = 512;
+        const MISSION: usize = WING + cair_wing::MISSION;
+        const RECORD: usize = 4096;
+        let mut bytes = vec![0_u8; 8192];
+        bytes[RECORD + ATTACK_STAT * 8..RECORD + ATTACK_STAT * 8 + 8]
+            .copy_from_slice(&17_i64.to_le_bytes());
+        bytes[RECORD + DEFENCE_STAT * 8..RECORD + DEFENCE_STAT * 8 + 8]
+            .copy_from_slice(&23_i64.to_le_bytes());
+        bytes[WING + DEFAULT_SPEED..WING + DEFAULT_SPEED + 8]
+            .copy_from_slice(&29_i64.to_le_bytes());
+        for (mask, count, disruption) in
+            [(8, 7, 0), (1, 7, 9), (0x400, 7, 9), (8, -7, 9), (8, 7, 9)]
+        {
+            bytes[MISSION + DISRUPTION..MISSION + DISRUPTION + 8]
+                .copy_from_slice(&i64::from(disruption).to_le_bytes());
+            let memory = Traced {
+                bytes: &bytes,
+                denied: None,
+                reads: Default::default(),
+            };
+            let inputs = read(&memory, WING, MISSION, Some(RECORD), mask, count);
+            if mask == 1 {
+                assert!(memory.reads.borrow().is_empty());
+            }
+            let combat = disruption != 0 && mask == 8 && count > 0;
+            assert_eq!(inputs.attack, combat.then_some(17));
+            assert_eq!(inputs.defence, combat.then_some(23));
+            assert_eq!(inputs.speed, combat.then_some(29));
+            assert_eq!(inputs.attack_modifier, combat.then_some(0));
+            assert_eq!(inputs.defence_modifier, combat.then_some(0));
+        }
+        let memory = Traced {
+            bytes: &bytes,
+            denied: Some(RECORD + ATTACK_STAT * 8),
+            reads: Default::default(),
+        };
+        let inputs = read(&memory, WING, MISSION, Some(RECORD), 8, 7);
+        assert_eq!(inputs.attack, None);
+        assert_eq!(inputs.defence, Some(23));
+        assert_eq!(inputs.speed, Some(29));
+        assert_eq!(inputs.disruption, Some(9));
+        assert_eq!(inputs.attack_modifier, Some(0));
+    }
+}

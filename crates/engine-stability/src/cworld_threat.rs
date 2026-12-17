@@ -216,3 +216,221 @@ impl Reader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::{memory::SliceMemory, msvc_string};
+
+    const BASE: usize = 0x1000;
+    const MANAGER: usize = 0x2000;
+    const SOURCE_ARRAY: usize = 0x3000;
+    const AGGREGATES: usize = 0x3100;
+    const FIRST: usize = 0x4000;
+    const SECOND: usize = 0x4100;
+
+    fn put(bytes: &mut [u8], address: usize, value: &[u8]) {
+        bytes[address - BASE..address - BASE + value.len()].copy_from_slice(value);
+    }
+
+    fn array(bytes: &mut [u8], header: usize, data: usize, count: u32) {
+        put(bytes, header, &(data as u64).to_le_bytes());
+        put(bytes, header + 8, &count.to_le_bytes());
+        put(bytes, header + 12, &count.to_le_bytes());
+    }
+
+    fn source(bytes: &mut [u8], at: usize, current: i64, reason: &[u8]) {
+        put(
+            bytes,
+            at,
+            &(cthreat_source::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(bytes, at + cthreat_source::COUNTRY, &7_u32.to_le_bytes());
+        put(bytes, at + cthreat_source::CURRENT, &current.to_le_bytes());
+        put(bytes, at + cthreat_source::FINAL, &current.to_le_bytes());
+        put(bytes, at + cthreat_source::REASON, reason);
+        put(
+            bytes,
+            at + cthreat_source::REASON + msvc_string::LENGTH,
+            &(reason.len() as u64 - 1).to_le_bytes(),
+        );
+        put(
+            bytes,
+            at + cthreat_source::REASON + msvc_string::CAPACITY,
+            &15_u64.to_le_bytes(),
+        );
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x4000];
+        put(
+            &mut bytes,
+            BASE + cgame_state::WORLD_THREAT,
+            &(MANAGER as u64).to_le_bytes(),
+        );
+        put(&mut bytes, MANAGER, &(VTABLE_RVA.0 as u64).to_le_bytes());
+        put(&mut bytes, MANAGER + TOTAL, &(-125_682_i64).to_le_bytes());
+        array(&mut bytes, MANAGER + SOURCES, SOURCE_ARRAY, 2);
+        array(&mut bytes, MANAGER + COUNTRY_AGGREGATES, AGGREGATES, 3);
+        put(&mut bytes, SOURCE_ARRAY, &(FIRST as u64).to_le_bytes());
+        put(&mut bytes, SOURCE_ARRAY + 8, &(SECOND as u64).to_le_bytes());
+        put(&mut bytes, AGGREGATES, &0_i64.to_le_bytes());
+        put(&mut bytes, AGGREGATES + 8, &i64::MIN.to_le_bytes());
+        put(&mut bytes, AGGREGATES + 16, &i64::MAX.to_le_bytes());
+        source(&mut bytes, FIRST, -125_682, b"Peace\0");
+        source(&mut bytes, SECOND, i64::MAX, b"\0");
+        bytes
+    }
+
+    #[test]
+    fn manager_total_ordered_sources_and_dense_aggregates_keep_native_words() {
+        let bytes = fixture();
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let reader = Reader::new(&memory, 0, BASE).unwrap();
+        let mut manager = [ManagerRow::default(); 1];
+        assert_eq!(reader.manager(&mut manager), Outcome::Rows { len: 1 });
+        assert_eq!(
+            manager[0],
+            ManagerRow {
+                total_raw: -125_682,
+                source_count: 2,
+                country_aggregate_count: 3,
+            }
+        );
+        assert_eq!(
+            reader.manager(&mut []),
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 1
+            }
+        );
+        let mut sources = vec![SourceRow::default(); 4];
+        let mut reasons = vec![0; 32];
+        let result = reader.sources(&memory, 0, &mut sources, &mut reasons);
+        assert_eq!(
+            result,
+            SourceOutcome {
+                outcome: Outcome::Rows { len: 2 },
+                bytes_len: 5,
+                required_bytes: 5,
+            }
+        );
+        assert_eq!(
+            (
+                sources[0].ordinal,
+                sources[0].current_raw,
+                sources[0].country
+            ),
+            (0, -125_682, 7)
+        );
+        assert_eq!(&reasons[..5], b"Peace");
+        assert_eq!(
+            (
+                sources[1].ordinal,
+                sources[1].reason_len,
+                sources[1].final_raw
+            ),
+            (1, 0, i64::MAX)
+        );
+        let mut aggregates = [AggregateRow::default(); 4];
+        assert_eq!(
+            reader.aggregates(&memory, &mut aggregates),
+            Outcome::Rows { len: 3 }
+        );
+        assert_eq!(
+            &aggregates[..3],
+            &[
+                AggregateRow {
+                    country_slot: 0,
+                    total_raw: 0
+                },
+                AggregateRow {
+                    country_slot: 1,
+                    total_raw: i64::MIN
+                },
+                AggregateRow {
+                    country_slot: 2,
+                    total_raw: i64::MAX
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn short_storage_grows_and_null_slots_are_reported_not_hidden() {
+        let bytes = fixture();
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let reader = Reader::new(&memory, 0, BASE).unwrap();
+        let mut sources = vec![SourceRow::default(); 1];
+        assert_eq!(
+            reader
+                .sources(&memory, 0, &mut sources, &mut Vec::new())
+                .outcome,
+            Outcome::Rows { len: 2 }
+        );
+        assert_eq!(
+            reader.aggregates(&memory, &mut [AggregateRow::default(); 1]),
+            Outcome::Truncated {
+                len: 1,
+                unread_rows: 2
+            }
+        );
+
+        let mut broken = bytes.clone();
+        put(&mut broken, SOURCE_ARRAY + 8, &0_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &broken,
+        };
+        let reader = Reader::new(&memory, 0, BASE).unwrap();
+        assert_eq!(
+            reader
+                .sources(&memory, 0, &mut vec![SourceRow::default(); 4], &mut vec![0; 32])
+                .outcome,
+            Outcome::Unavailable {
+                reason: "threat source pointer unreadable or null"
+            }
+        );
+    }
+
+    #[test]
+    fn broken_roots_and_headers_never_become_an_empty_manager() {
+        for (address, value) in [
+            (BASE + cgame_state::WORLD_THREAT, 0_u64),
+            (MANAGER, 0),
+            (MANAGER + SOURCES, 0),
+        ] {
+            let mut bytes = fixture();
+            put(&mut bytes, address, &value.to_le_bytes());
+            if address == MANAGER + SOURCES {
+                put(&mut bytes, MANAGER + SOURCES + 12, &2_u32.to_le_bytes());
+            }
+            let outcome = Reader::new(
+                &SliceMemory {
+                    base: BASE,
+                    bytes: &bytes,
+                },
+                0,
+                BASE,
+            );
+            assert!(outcome.is_err(), "{address:#x}");
+        }
+        assert!(
+            Reader::new(
+                &SliceMemory {
+                    base: BASE,
+                    bytes: &fixture()[..MANAGER - BASE + 0x20]
+                },
+                0,
+                BASE,
+            )
+            .is_err()
+        );
+    }
+}

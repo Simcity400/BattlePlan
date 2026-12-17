@@ -70,6 +70,12 @@ collector_primitives::capacity_max!(Capacities {
 });
 
 impl Capacities {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test_buildings(rows: usize) -> Self {
+        let mut capacity = Self::default();
+        capacity.rows[..2].fill(rows);
+        capacity
+    }
 
     pub fn presize(
         &mut self,
@@ -124,6 +130,17 @@ impl Buildings {
         self.state_buildings.allocated_bytes() + self.province_buildings.allocated_bytes()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> u64 {
+        self.capture_carried(memory, base, game_state, hour, force_full, None)
+    }
 
     pub fn capture_carried_parallel(
         &mut self,
@@ -921,6 +938,8 @@ pub use owned::{
     ConstructionRestCopyContext, ConstructionRestCopyReport, ConstructionRestJob,
     ConstructionRestPart, copy_construction_rest_parallel, copy_construction_rest_refresh,
 };
+#[cfg(test)]
+use owned::{M_C_OCC, copy_construction_string};
 
 fn single<R>(rows: &mut CaptureRows<R>, mut walk: impl FnMut(&mut Vec<R>) -> Outcome) -> u64 {
     let begin = qpc();
@@ -1097,3 +1116,14 @@ fn law_table(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod construction_rest_test_kit;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod buildings_tests;
+
+#[cfg(test)]
+mod collaboration_tests;

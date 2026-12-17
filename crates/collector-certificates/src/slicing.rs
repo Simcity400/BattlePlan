@@ -541,7 +541,25 @@ impl SliceSelection {
         fingerprints.secondary.values.clear();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(hour: i32, force_full: bool, early: &[u32]) -> Self {
+        let mut selection = Self::new();
+        selection.reset(hour, force_full);
+        for &owner in early {
+            assert!(selection.early.insert(owner));
+            selection.early_count += 1;
+        }
+        selection
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_census(mut self, seen: &[u32]) -> Self {
+        for &owner in seen {
+            assert!(self.seen.insert(owner));
+        }
+        self.census = true;
+        self
+    }
 }
 
 #[derive(Default)]
@@ -804,4 +822,488 @@ pub fn select_changed(
     }
     store.held.epoch = if overflow { None } else { epoch };
     store.held.context = Some(context);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificate_scans_mark_owners_whose_certificate_changed() {
+        let mut store = SliceFingerprints::new();
+        let hour = |store: &mut SliceFingerprints, prints: [u64; 3]| {
+            let mut selection = SliceSelection::new();
+            selection.reset(0, true);
+            for (owner, print) in (1..).zip(prints) {
+                selection.scan_marking(store, owner, Some(print));
+            }
+            selection.finish_census(store);
+            selection.marked.as_slice().to_vec()
+        };
+        assert_eq!(hour(&mut store, [1, 1, 1]), [1, 2, 3]);
+        assert_eq!(hour(&mut store, [1, 2, 1]), [2]);
+        assert!(hour(&mut store, [1, 2, 1]).is_empty());
+    }
+
+    #[test]
+    fn failed_owner_bookkeeping_never_certifies_a_partial_census_or_forgets_healthy_owners() {
+        let mut original = SliceSelection::new();
+        let mut fingerprints = SliceFingerprints::new();
+        original.scan(&mut fingerprints, 7, Some(1));
+        let mut failed = SliceSelection::new();
+        failed.reset(1, false);
+        crate::test_support::with_allocations_denied(|| {
+            failed.scan(&mut fingerprints, u32::MAX, Some(2));
+            failed.finish_census(&mut fingerprints);
+        });
+        assert!(failed.force_full && !failed.census);
+        assert!(failed.live(7));
+        assert_eq!(failed.out_of_range, 1);
+        assert!(fingerprints.values.contains_key(&7));
+        assert!(!fingerprints.values.contains_key(&u32::MAX));
+    }
+
+    fn scan(
+        selection: &mut SliceSelection,
+        store: &mut SliceFingerprints,
+        owners: &[(u32, Option<u64>)],
+    ) {
+        for &(owner, value) in owners {
+            selection.scan(store, owner, value);
+        }
+        store.finish_scan();
+    }
+
+    #[test]
+    fn new_changed_and_failing_owners_are_read_early_and_unchanged_ones_are_not() {
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        selection.reset(5, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(1)), (3, Some(3)), (29, Some(29))],
+        );
+        assert_eq!((selection.scanned, selection.early_count), (3, 2));
+        assert!(selection.contains(1) && selection.contains(3) && selection.contains(29));
+        selection.reset(29, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(100)), (3, Some(3)), (29, Some(290))],
+        );
+        assert_eq!(selection.early_count, 1);
+        assert!(selection.contains(1) && selection.contains(29) && !selection.contains(3));
+        for (hour, value, read) in [(6, None, true), (7, None, true), (8, Some(3), true)] {
+            selection.reset(hour, false);
+            scan(&mut selection, &mut store, &[(3, value)]);
+            assert_eq!(selection.contains(3), read, "hour {hour}");
+        }
+        selection.reset(9, false);
+        scan(&mut selection, &mut store, &[(4_000, Some(1))]);
+        assert!(selection.contains(4_000));
+        store.forget();
+        selection.reset(10, false);
+        scan(&mut selection, &mut store, &[(1, Some(100)), (3, Some(3))]);
+        assert_eq!(selection.early_count, 2);
+        selection.reset(11, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(70_000, Some(1)), (70_000, Some(2))],
+        );
+        assert_eq!((selection.early_count, selection.out_of_range), (1, 0));
+        assert!(selection.contains(70_000) && !selection.contains(70_001));
+        let mut full = SliceSelection::new();
+        full.reset(10, true);
+        assert!(full.contains(12_345));
+    }
+
+    #[test]
+    fn an_incomplete_pass_reads_every_owner_and_forgets_nobody() {
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        selection.reset(0, true);
+        scan(&mut selection, &mut store, &[(1, Some(1)), (2, Some(2))]);
+        selection.finish_pass(&mut store, true);
+        selection.reset(3, false);
+        scan(&mut selection, &mut store, &[(1, Some(1))]);
+        selection.finish_pass(&mut store, false);
+        assert!(selection.force_full && selection.contains(2) && selection.contains(1));
+        assert!(selection.live(2));
+        selection.reset(4, false);
+        scan(&mut selection, &mut store, &[(1, Some(1)), (2, Some(2))]);
+        selection.finish_pass(&mut store, true);
+        assert!(!selection.force_full && !selection.contains(2) && !selection.contains(1));
+    }
+
+    #[test]
+    fn only_a_complete_census_marks_unseen_owners_gone() {
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        selection.reset(3, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(1)), (70_000, Some(1))],
+        );
+        assert!(selection.live(1) && selection.live(2));
+        selection.finish_census(&mut store);
+        assert!(selection.live(1) && !selection.live(2));
+        assert!(selection.live(70_000) && !selection.live(80_000));
+        selection.reset(4, false);
+        assert!(selection.live(2));
+    }
+
+    #[test]
+    fn an_owner_missing_from_a_complete_census_is_new_when_it_returns() {
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        let census = |selection: &mut SliceSelection,
+                      store: &mut SliceFingerprints,
+                      hour,
+                      owners: &[(u32, Option<u64>)]| {
+            selection.reset(hour, false);
+            scan(selection, store, owners);
+            selection.finish_census(store);
+        };
+        census(&mut selection, &mut store, 0, &[(1, Some(1)), (2, Some(2))]);
+        census(&mut selection, &mut store, 3, &[(1, Some(1)), (2, Some(2))]);
+        assert_eq!(selection.early_count, 0);
+        census(&mut selection, &mut store, 4, &[(1, Some(1))]);
+        census(&mut selection, &mut store, 5, &[(1, Some(1)), (2, Some(2))]);
+        assert!(selection.contains(2) && !selection.contains(1));
+        selection.reset(6, false);
+        scan(&mut selection, &mut store, &[(1, Some(1))]);
+        selection.reset(7, false);
+        scan(&mut selection, &mut store, &[(1, Some(1)), (2, Some(2))]);
+        assert!(!selection.contains(2));
+    }
+
+    #[test]
+    fn unpublished_reads_are_read_again_at_the_next_hour() {
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        let owners = [(1, Some(1)), (2, Some(2)), (25, Some(25)), (40, Some(40))];
+        selection.reset(0, true);
+        scan(&mut selection, &mut store, &owners);
+        selection.reset(1, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(1)), (2, Some(2)), (25, Some(25)), (40, Some(41))],
+        );
+        assert_eq!(selection.early_count, 1);
+        selection.invalidate(&mut store);
+        selection.reset(2, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(1)), (2, Some(2)), (25, Some(25)), (40, Some(41))],
+        );
+        assert_eq!(selection.early_count, 3);
+        assert!(selection.contains(1) && selection.contains(25) && selection.contains(40));
+        selection.reset(3, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(1)), (2, Some(2)), (25, Some(25)), (40, Some(41))],
+        );
+        assert_eq!(selection.early_count, 0);
+        selection.reset(4, true);
+        scan(&mut selection, &mut store, &owners);
+        selection.invalidate(&mut store);
+        selection.reset(5, false);
+        scan(
+            &mut selection,
+            &mut store,
+            &[(1, Some(1)), (2, Some(2)), (25, Some(25)), (40, Some(40))],
+        );
+        assert_eq!(selection.early_count, 4);
+    }
+
+    #[test]
+    fn families_cover_exactly_the_sliced_tables_once() {
+        for table in TableId::ALL {
+            let families = FAMILIES
+                .iter()
+                .filter(|family| family.tables.contains(&table))
+                .count();
+            assert_eq!(
+                families,
+                usize::from(replay_data::cadence::is_sliced(table)),
+                "{table:?}"
+            );
+            assert_eq!(
+                family_of(table).is_some(),
+                replay_data::cadence::is_sliced(table)
+            );
+        }
+    }
+
+    #[test]
+    fn marked_owners_join_the_read_and_an_uncertified_take_reads_everyone() {
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        let census = |selection: &mut SliceSelection, store: &mut SliceFingerprints| {
+            for owner in [1, 2, 3, 30] {
+                selection.scan(store, owner, Some(0));
+            }
+            store.finish_scan();
+            selection.finish_census(store);
+        };
+        selection.reset(0, false);
+        census(&mut selection, &mut store);
+        selection.certify(&mut store, Some(7));
+        assert!(selection.force_full);
+        selection.reset(2, false);
+        census(&mut selection, &mut store);
+        selection.mark(3);
+        selection.mark(3);
+        selection.mark(2);
+        selection.certify(&mut store, Some(7));
+        assert!(!selection.force_full);
+        assert!(selection.contains(2) && selection.contains(3));
+        assert!(!selection.contains(1) && !selection.contains(30));
+        assert_eq!((selection.marked_count, selection.marked_early()), (2, 1));
+        assert_eq!(selection.read_owners().collect::<Vec<_>>(), [2, 3]);
+        for epoch in [None, Some(8)] {
+            selection.reset(4, false);
+            census(&mut selection, &mut store);
+            selection.certify(&mut store, epoch);
+            assert!(selection.force_full && selection.contains(1), "{epoch:?}");
+        }
+        selection.reset(5, false);
+        census(&mut selection, &mut store);
+        selection.certify(&mut store, Some(8));
+        assert!(!selection.force_full);
+        store.forget();
+        selection.reset(7, false);
+        census(&mut selection, &mut store);
+        selection.certify(&mut store, Some(8));
+        assert!(selection.force_full);
+    }
+
+    #[test]
+    fn select_adds_an_owner_once_outside_its_slice() {
+        let mut selection = SliceSelection::new();
+        selection.reset(5, false);
+        assert!(selection.select(29));
+        assert_eq!(selection.early_count, 0);
+        assert!(selection.select(30));
+        assert!(selection.select(30));
+        assert!(selection.select(6));
+        assert_eq!(selection.early_count, 2);
+        assert!(selection.contains(6) && selection.contains(30) && selection.contains(29));
+        assert!(!selection.contains(7));
+        assert!(selection.select(u32::MAX));
+        assert_eq!(selection.out_of_range, 0);
+    }
+
+    fn changed_hour(
+        store: &mut SliceFingerprints,
+        changed: &mut Changed,
+        hour: i32,
+        owners: &[u32],
+        marks: &[usize],
+        epoch: Option<u64>,
+        context: u64,
+    ) -> SliceSelection {
+        let mut selection = SliceSelection::new();
+        selection.reset(hour, false);
+        for &owner in owners {
+            selection.scan(store, owner, Some(0));
+        }
+        store.finish_scan();
+        selection.finish_pass(store, true);
+        select_changed(
+            &mut selection,
+            store,
+            changed,
+            |visit| {
+                for &mark in marks {
+                    visit(mark);
+                }
+                epoch
+            },
+            context,
+        );
+        selection
+    }
+
+    #[test]
+    fn marked_owners_join_the_hour_and_an_uncertified_take_reads_everyone() {
+        let owners = [1, 2, 3, 29];
+        let mut store = SliceFingerprints::new();
+        let mut changed = Changed::default();
+        let first = changed_hour(&mut store, &mut changed, 5, &owners, &[], Some(7), 1);
+        assert!(first.force_full && !changed.certified);
+        let next = changed_hour(&mut store, &mut changed, 5, &owners, &[2], Some(7), 1);
+        assert!(changed.certified && !next.force_full);
+        assert_eq!(changed.marked(), 1);
+        assert!(next.contains(2) && next.contains(29) && !next.contains(1) && !next.contains(3));
+        let quiet = changed_hour(&mut store, &mut changed, 6, &owners, &[], Some(7), 1);
+        assert!(!quiet.force_full && (1..=3).all(|owner| !quiet.contains(owner)));
+        let mut daily = SliceSelection::new();
+        daily.reset_daily(24, false);
+        select_changed(
+            &mut daily,
+            &mut store,
+            &mut changed,
+            |visit| {
+                visit(2);
+                Some(7)
+            },
+            1,
+        );
+        for owner in owners {
+            daily.scan_lazily(&mut store, owner, || false);
+        }
+        assert_eq!(daily.read_owners().collect::<Vec<_>>(), [2]);
+        for (epoch, context) in [(Some(8), 1), (None, 1), (Some(7), 2)] {
+            let mut store = SliceFingerprints::new();
+            changed_hour(&mut store, &mut changed, 5, &owners, &[], Some(7), 1);
+            let hour = changed_hour(&mut store, &mut changed, 6, &owners, &[], epoch, context);
+            assert!(hour.force_full && !changed.certified, "{epoch:?} {context}");
+        }
+        store.forget();
+        let forgotten = changed_hour(&mut store, &mut changed, 6, &owners, &[], Some(7), 1);
+        assert!(forgotten.force_full);
+    }
+
+    #[test]
+    fn an_unpublished_hour_reads_every_owner_next() {
+        let owners = [1, 2, 3];
+        let mut store = SliceFingerprints::new();
+        let mut changed = Changed::default();
+        changed_hour(&mut store, &mut changed, 5, &owners, &[], Some(7), 1);
+        let marked = changed_hour(&mut store, &mut changed, 6, &owners, &[2], Some(7), 1);
+        assert!(changed.certified && marked.contains(2));
+        marked.invalidate(&mut store);
+        let next = changed_hour(&mut store, &mut changed, 7, &owners, &[], Some(7), 1);
+        assert!(next.force_full && !changed.certified);
+        let settled = changed_hour(&mut store, &mut changed, 8, &owners, &[], Some(7), 1);
+        assert!(!settled.force_full && changed.certified);
+    }
+
+    #[test]
+    fn a_daily_family_reads_everyone_at_the_boundary_and_only_selections_between() {
+        let mut selection = SliceSelection::new();
+        for hour in [0, 24, -24] {
+            selection.reset_daily(hour, false);
+            assert!(!selection.force_full && selection.contains(5), "{hour}");
+        }
+        selection.reset_daily(5, true);
+        assert!(selection.contains(7));
+        let mut store = SliceFingerprints::new();
+        selection.reset_daily(0, false);
+        selection.scan(&mut store, 5, Some(0));
+        selection.scan(&mut store, 29, Some(0));
+        store.finish_scan();
+        selection.reset_daily(5, false);
+        selection.scan(&mut store, 5, Some(0));
+        selection.scan(&mut store, 29, Some(0));
+        store.finish_scan();
+        assert!(!selection.contains(5) && !selection.contains(29));
+        assert!(selection.select(29));
+        assert!(selection.contains(29) && !selection.contains(5));
+        selection.mark(7);
+        assert_eq!(selection.marked_early(), 1);
+        selection.invalidate(&mut store);
+        let mut next = SliceSelection::new();
+        next.reset_daily(6, false);
+        next.scan(&mut store, 5, Some(0));
+        next.scan(&mut store, 29, Some(0));
+        assert!(next.contains(29) && !next.contains(5));
+        next.reset(5, false);
+        assert!(next.contains(5));
+    }
+
+    #[test]
+    fn settled_owners_are_read_only_for_a_change() {
+        let owners: Vec<u32> = (1..=446).collect();
+        let drifts = |owner: u32| owner.is_multiple_of(7);
+        let drifting = owners.iter().filter(|&&owner| drifts(owner)).count();
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        let hour_reads = |selection: &mut SliceSelection, store: &mut SliceFingerprints| {
+            for &owner in &owners {
+                let drift = drifts(owner);
+                selection.scan_drifting(store, owner, Some(u64::from(drift)), drift);
+            }
+            store.finish_scan();
+            selection.finish_census(store);
+            owners
+                .iter()
+                .filter(|&&owner| selection.contains(owner))
+                .count()
+        };
+        selection.reset(0, false);
+        assert_eq!(hour_reads(&mut selection, &mut store), owners.len());
+        let mut day = 0;
+        for hour in 1..=24 {
+            selection.reset(hour, false);
+            day += hour_reads(&mut selection, &mut store);
+            assert!(
+                owners
+                    .iter()
+                    .all(|&owner| drifts(owner) || !selection.contains(owner))
+            );
+        }
+        assert_eq!(day, drifting);
+        let mut daily = SliceSelection::new();
+        daily.reset_daily(48, false);
+        assert_eq!(hour_reads(&mut daily, &mut store), drifting);
+        daily.reset_daily(49, false);
+        assert_eq!(hour_reads(&mut daily, &mut store), 0);
+        daily.reset_daily(50, false);
+        daily.scan_drifting(&mut store, 1, Some(1), true);
+        assert!(daily.contains(1));
+        daily.reset_daily(51, false);
+        daily.scan_drifting(&mut store, 2, Some(0), false);
+        assert!(!daily.contains(2));
+        daily.mark(2);
+        assert!(daily.contains(2));
+        daily.reset_daily(52, true);
+        daily.scan_drifting(&mut store, 3, Some(0), false);
+        assert!(daily.contains(3));
+    }
+
+    #[test]
+    fn drift_is_read_only_when_it_decides_a_read() {
+        let owners: Vec<u32> = (1..=446).collect();
+        let mut store = SliceFingerprints::new();
+        let mut selection = SliceSelection::new();
+        let checks = std::cell::Cell::new(0);
+        let hour = |selection: &mut SliceSelection, store: &mut SliceFingerprints| {
+            for &owner in &owners {
+                selection.scan_lazily(store, owner, || {
+                    checks.set(checks.get() + 1);
+                    owner.is_multiple_of(7)
+                });
+            }
+            store.finish_scan();
+            selection.finish_census(store);
+        };
+        selection.reset(0, false);
+        hour(&mut selection, &mut store);
+        assert_eq!(checks.replace(0), owners.len());
+        for at in 1..=24 {
+            selection.reset(at, false);
+            hour(&mut selection, &mut store);
+        }
+        assert_eq!(checks.replace(0), owners.len());
+        let mut daily = SliceSelection::new();
+        daily.reset_daily(25, false);
+        hour(&mut daily, &mut store);
+        assert_eq!(checks.replace(0), 0);
+        daily.reset_daily(48, false);
+        hour(&mut daily, &mut store);
+        assert_eq!(checks.replace(0), owners.len());
+        store.invalidate(5);
+        daily.reset_daily(49, false);
+        hour(&mut daily, &mut store);
+        assert_eq!(checks.replace(0), 1);
+        assert!(daily.contains(5));
+    }
 }

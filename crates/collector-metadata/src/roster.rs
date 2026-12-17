@@ -108,7 +108,19 @@ pub struct Roster {
     pub ticks: i64,
 }
 
+#[cfg(test)]
+impl Default for Roster {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Roster {
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self::with_counts(cdlc_manager::Counts::default())
+    }
+
     pub fn with_counts(counts: cdlc_manager::Counts) -> Self {
         Self {
             pass: Pass::new(counts),
@@ -985,4 +997,827 @@ impl Serialize for Entries<'_> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn allocation_failure_fixture() -> impl FnOnce() -> io::Result<()> {
+    fixtures::allocation_failure_fixture()
+}
 
+#[cfg(any(test, feature = "test-support"))]
+mod fixtures {
+    use super::*;
+    use replay_data::{identity::COVERAGE_POLICY_VERSION, identity::Dlc};
+    use std::collections::BTreeSet;
+
+    pub(super) fn identity(ids: &[&str]) -> Identity {
+        Identity {
+            game_version: "test".into(),
+            exe_hash: [0; 32],
+            exe_size: 1,
+            vanilla_hash: [0; 32],
+            dlc: ids
+                .iter()
+                .map(|id| Dlc {
+                    id: (*id).into(),
+                    hash: [0; 32],
+                    declared_checksum: None,
+                })
+                .collect(),
+            mods: Vec::new(),
+            coverage_policy: COVERAGE_POLICY_VERSION,
+            language: "english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: Verification::Unchecked,
+        }
+    }
+
+    pub(super) fn text(bytes: &[u8]) -> Owned {
+        Owned {
+            bytes: bytes.to_vec(),
+            len: bytes.len(),
+        }
+    }
+
+    pub(super) fn captured(descriptors: &[&[u8]]) -> Roster {
+        let mut roster = Roster::with_counts(cdlc_manager::Counts {
+            dlcs: descriptors.len(),
+            ..Default::default()
+        });
+        roster.sampled = true;
+        roster.hour = Some(100);
+        let ids: BTreeSet<_> = descriptors.iter().filter_map(|d| dlc_id(d).ok()).collect();
+        let paths: Vec<_> = ids
+            .iter()
+            .rev()
+            .map(|id| format!("F:/game/dlc/{id}"))
+            .chain(std::iter::once("F:/game".to_owned()))
+            .collect();
+        {
+            let pass = &mut roster.pass;
+            pass.mount_outcome = Outcome::Rows { len: paths.len() };
+            pass.mounts = paths.iter().map(|path| text(path.as_bytes())).collect();
+            pass.observation = cdlc_manager::Observation {
+                dlc_filter_strings: Outcome::Rows { len: 0 },
+                requested_mods: Outcome::Rows { len: 0 },
+                dlcs: Outcome::Rows {
+                    len: descriptors.len(),
+                },
+                mods: Outcome::Rows { len: 0 },
+            };
+            for (row, descriptor) in pass.dlcs.iter_mut().zip(descriptors) {
+                row.descriptor = text(descriptor);
+                row.reported_active = true;
+            }
+        }
+        roster
+    }
+
+    pub(super) fn allocation_failure_fixture() -> impl FnOnce() -> io::Result<()> {
+        let roster = captured(&[b"dlc/dlc_b/b.dlc", b"dlc/dlc_a/a.dlc"]);
+        let mut verified = identity(&["dlc_a", "dlc_b"]);
+        let mut refused = identity(&["dlc_a", "dlc_b"]);
+        let expected = vec![
+            "F:/game/dlc/dlc_b".into(),
+            "F:/game/dlc/dlc_a".into(),
+            "F:/game".into(),
+        ];
+        let layers = vec![
+            Some(MountLayer::Dlc("dlc_b".into())),
+            Some(MountLayer::Dlc("dlc_a".into())),
+            None,
+        ];
+        let notes = vec![OrderNote {
+            text: "unresolved root coverage".into(),
+            whole: true,
+            ..OrderNote::default()
+        }];
+        move || {
+            roster.verify(&mut verified, &expected, &layers, &[], &[])?;
+            match roster.verify(&mut refused, &expected, &layers, &[], &notes) {
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(()),
+                Err(error) => Err(error),
+                Ok(()) => Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::*;
+    use super::*;
+    use replay_data::identity::Mod;
+
+    fn dlc_layers(identity: &Identity) -> (Vec<String>, Vec<Option<MountLayer>>) {
+        identity
+            .dlc
+            .iter()
+            .rev()
+            .map(|layer| (format!("F:/game/dlc/{}", layer.id), Some(MountLayer::Dlc(layer.id.clone()))))
+            .chain(std::iter::once(("F:/game".to_owned(), None)))
+            .unzip()
+    }
+
+    fn whole(text: &str) -> Vec<OrderNote> {
+        vec![OrderNote { text: text.into(), whole: true, ..OrderNote::default() }]
+    }
+
+    fn partial(identity: &Identity) -> (&str, &Loaded) {
+        let Verification::Partial { reason, loaded, .. } = &identity.verification else {
+            panic!("expected a partial verification, got {:?}", identity.verification)
+        };
+        (reason, loaded)
+    }
+
+    fn check(roster: &Roster, identity: &mut Identity, note: Option<&str>) -> Result<(), String> {
+        let (expected, layers) = dlc_layers(identity);
+        let notes = note.map(whole).unwrap_or_default();
+        roster
+            .verify(identity, &expected, &layers, &[], &notes)
+            .map_err(|error| {
+                if let Verification::Unverified { reason, .. } = &identity.verification {
+                    reason.clone()
+                } else {
+                    error.to_string()
+                }
+            })
+    }
+
+    #[test]
+    fn membership_and_proven_order_are_both_required() {
+        let roster = captured(&[b"dlc/dlc_b/b.dlc", b"dlc/dlc_a/a.dlc"]);
+        let mut value = identity(&["dlc_a", "dlc_b"]);
+        check(&roster, &mut value, None).unwrap();
+        value.validate().unwrap();
+        assert!(matches!(value.verification, Verification::Verified { .. }));
+        assert!(check(&roster, &mut value, Some("unresolved root coverage")).is_err());
+        value.validate().unwrap();
+        let Verification::Unverified { memory, .. } = &value.verification else {
+            panic!()
+        };
+        assert_eq!(memory.dlc, ["dlc_b", "dlc_a"]);
+        value.dlc.reverse();
+        check(&roster, &mut value, None).unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("DLC dlc_b was mounted in another order than its descriptors give, so the recording follows the game's order"), "{reason}");
+        assert_eq!(loaded.order.dlc, ["dlc_a", "dlc_b"], "the game's own mount order, lowest priority first");
+        assert_eq!((&loaded.unproven, &loaded.absent), (&IdentityRoster::default(), &IdentityRoster::default()), "the mounts settle the order, so nothing is withheld");
+    }
+
+    fn excluded(roster: &mut Roster, filters: &[&[u8]]) {
+        let pass = &mut roster.pass;
+        pass.dlc_filter_strings = filters.iter().map(|filter| text(filter)).collect();
+        pass.observation.dlc_filter_strings = Outcome::Rows { len: filters.len() };
+    }
+
+    fn mounted(roster: &mut Roster, ids: &[&str]) {
+        let paths: Vec<_> = ids
+            .iter()
+            .rev()
+            .map(|id| format!("F:/game/dlc/{id}"))
+            .chain(std::iter::once("F:/game".to_owned()))
+            .collect();
+        roster.pass.mount_outcome = Outcome::Rows { len: paths.len() };
+        roster.pass.mounts = paths.iter().map(|path| text(path.as_bytes())).collect();
+    }
+
+    #[test]
+    fn a_launcher_disabled_dlc_the_map_reports_active_is_not_run_and_verifies() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_b/b.dlc", b"dlc/dlc_c/c.dlc"]);
+        excluded(&mut roster, &[b"dlc/dlc_b/b.dlc", b"DLC_A", b"DLC_C"]);
+        mounted(&mut roster, &["dlc_a", "dlc_c"]);
+        let mut value = identity(&["dlc_a", "dlc_c"]);
+        check(&roster, &mut value, None).unwrap();
+        value.validate().unwrap();
+        let Verification::Verified { memory, .. } = &value.verification else {
+            panic!("a reduced DLC set the game honoured must verify")
+        };
+        assert_eq!(memory.dlc, ["dlc_a", "dlc_c"]);
+        let diagnostics =
+            serde_json::to_value(roster.diagnostics(&[], &value.verification)).unwrap();
+        assert_eq!(
+            diagnostics["sample"]["dlc_filter_strings"][0],
+            "dlc/dlc_b/b.dlc"
+        );
+    }
+
+    #[test]
+    fn a_membership_refusal_names_each_differing_dlc_and_its_side() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_b/b.dlc"]);
+        roster.pass.dlcs[1].reported_active = false;
+        mounted(&mut roster, &["dlc_a"]);
+        let mut value = identity(&["dlc_a", "dlc_b"]);
+        check(&roster, &mut value, None).unwrap();
+        let (reason, loaded) = partial(&value);
+        assert!(
+            reason.contains(
+                "launcher and in-memory DLC membership differ (launcher only: dlc_b; game only: none)"
+            ),
+            "{reason}"
+        );
+        assert!(reason.contains("DLC dlc_b was not loaded by the game, so the recording leaves its files out as the game did"), "{reason}");
+        assert_eq!(loaded.absent.dlc, ["dlc_b"], "the game provably did not use its files");
+        assert!(loaded.unproven.dlc.is_empty(), "values without it are the game's own, so nothing is withheld");
+        value.validate().unwrap();
+
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_c/c.dlc"]);
+        excluded(&mut roster, &[b"dlc/dlc_b/b.dlc"]);
+        let mut value = identity(&["dlc_a"]);
+        let reason = check(&roster, &mut value, None).unwrap_err();
+        assert!(
+            reason.contains(
+                "launcher and in-memory DLC membership differ (launcher only: none; game only: dlc_c)"
+            ),
+            "{reason}"
+        );
+        value.validate().unwrap();
+
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_b/b.dlc"]);
+        excluded(&mut roster, &[b"dlc/dlc_b/b.dlc", b"DLC_A"]);
+        mounted(&mut roster, &["dlc_a", "dlc_b"]);
+        let mut value = identity(&["dlc_a", "dlc_b"]);
+        check(&roster, &mut value, None).unwrap();
+        let (reason, loaded) = partial(&value);
+        assert!(
+            reason.contains(
+                "launcher and in-memory DLC membership differ (launcher only: dlc_b; game only: none)"
+            ),
+            "{reason}"
+        );
+        assert_eq!(*loaded, Loaded::default(), "the game mounted its files, so they count and nothing is withheld");
+        value.validate().unwrap();
+    }
+
+    #[test]
+    fn partial_observations_cannot_verify() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc"]);
+        roster.pass.observation.dlcs = Outcome::Truncated {
+            len: 1,
+            unread_rows: 7,
+        };
+        let mut value = identity(&["dlc_a"]);
+        let reason = check(&roster, &mut value, None).unwrap_err();
+        assert!(reason.contains("7 rows unread"));
+        value.validate().unwrap();
+    }
+
+    #[test]
+    fn inactive_descriptor_cannot_hide_a_swapped_active_descriptor() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_a/b.dlc"]);
+        roster.pass.dlcs[0].reported_active = false;
+        let mut value = identity(&["dlc_a"]);
+        assert!(
+            check(&roster, &mut value, None)
+                .unwrap_err()
+                .contains("duplicate in-memory DLC ID")
+        );
+        value.validate().unwrap();
+    }
+
+    #[test]
+    fn ambiguous_descriptors_never_become_machine_paths_or_guessed_ids() {
+        for bytes in [
+            b"C:/game/dlc/dlc_a/a.dlc".as_slice(),
+            b"dlc/../a.dlc",
+            b"dlc/dlc_a/\xff.dlc",
+        ] {
+            let roster = captured(&[bytes]);
+            let mut value = identity(&[]);
+            assert!(check(&roster, &mut value, None).is_err());
+            value.validate().unwrap();
+            let Verification::Unverified { memory, reason, .. } = value.verification else {
+                panic!()
+            };
+            assert!(memory.dlc.is_empty());
+            assert!(!reason.contains("C:/game"));
+        }
+        assert_eq!(dlc_id(b"dlc\\dlc_a\\a.dlc").unwrap(), "dlc_a");
+        assert_eq!(mod_id(b"mod/ugc_123.mod").unwrap(), "ugc_123.mod");
+    }
+
+    #[test]
+    fn unexpected_mods_and_failed_reads_remain_explicitly_unverified() {
+        let mut roster = captured(&[]);
+        roster.pass.observation.mods = Outcome::Rows { len: 1 };
+        roster.pass.mods.resize_with(1, Default::default);
+        roster.pass.mods[0].descriptor = text(b"mod/ugc_123.mod");
+        roster.pass.mods[0].reported_active = true;
+        let mut value = identity(&[]);
+        assert!(
+            check(&roster, &mut value, None)
+                .unwrap_err()
+                .contains("membership differ")
+        );
+        value.validate().unwrap();
+        roster.pass.observation.requested_mods = Outcome::Unavailable {
+            reason: "bad pointer",
+        };
+        assert!(
+            check(&roster, &mut value, None)
+                .unwrap_err()
+                .contains("bad pointer")
+        );
+        assert!(
+            check(&Roster::new(), &mut value, None)
+                .unwrap_err()
+                .contains("not sampled")
+        );
+    }
+
+    #[test]
+    fn every_dlc_the_game_mounted_above_a_mod_stays_unproven() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc", b"dlc/dlc_b/b.dlc"]);
+        let observed = ["F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "C:/mods/base", "F:/game"];
+        roster.pass.mount_outcome = Outcome::Rows { len: observed.len() };
+        roster.pass.mounts = observed.iter().map(|path| text(path.as_bytes())).collect();
+        roster.pass.mods.resize_with(1, Default::default);
+        roster.pass.observation.mods = Outcome::Rows { len: 1 };
+        roster.pass.mods[0].descriptor = text(b"mod/base.mod");
+        roster.pass.mods[0].reported_active = true;
+        let mut value = identity(&["dlc_a", "dlc_b"]);
+        value.mods = vec![Mod { id: "base.mod".into(), display_name: "base.mod".into(), declared_version: String::new(), hash: [0; 32] }];
+        let expected = ["C:/mods/base", "F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "F:/game"].map(str::to_owned);
+        let layers = [
+            Some(MountLayer::Mod("base.mod".into())),
+            Some(MountLayer::Dlc("dlc_b".into())),
+            Some(MountLayer::Dlc("dlc_a".into())),
+            None,
+        ];
+        roster.verify(&mut value, &expected, &layers, &["base.mod".to_owned()], &[]).unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert_eq!(loaded.unproven.dlc, ["dlc_a", "dlc_b"], "each DLC above the mod crosses it: {reason}");
+        assert_eq!(loaded.unproven.mods, ["base.mod"]);
+    }
+
+    #[test]
+    fn mods_verify_by_their_resolved_descriptor_files_and_mount_order() {
+        let mut roster = captured(&[b"dlc/dlc_a/a.dlc"]);
+        let mounts = [
+            "C:/mods/top",
+            "C:/mods/base",
+            "F:/game/dlc/dlc_a",
+            "F:/game",
+        ];
+        roster.pass.mount_outcome = Outcome::Rows { len: mounts.len() };
+        roster.pass.mounts = mounts.iter().map(|path| text(path.as_bytes())).collect();
+        roster.pass.mods.resize_with(2, Default::default);
+        roster.pass.observation.mods = Outcome::Rows { len: 2 };
+        for (row, descriptor) in roster
+            .pass
+            .mods
+            .iter_mut()
+            .zip([b"mod/ugc_42.mod".as_slice(), b"mod/base.mod"])
+        {
+            row.descriptor = text(descriptor);
+            row.reported_active = true;
+        }
+        let mut value = identity(&["dlc_a"]);
+        value.mods = ["base.mod", "42"]
+            .map(|id| Mod {
+                id: id.into(),
+                display_name: id.into(),
+                declared_version: String::new(),
+                hash: [0; 32],
+            })
+            .into();
+        let expected = mounts.map(str::to_owned);
+        let layers = [
+            Some(MountLayer::Mod("42".into())),
+            Some(MountLayer::Mod("base.mod".into())),
+            Some(MountLayer::Dlc("dlc_a".into())),
+            None,
+        ];
+        let files = ["base.mod".to_owned(), "ugc_42.mod".to_owned()];
+        roster.verify(&mut value, &expected, &layers, &files, &[]).unwrap();
+        value.validate().unwrap();
+        let Verification::Verified { memory, .. } = &value.verification else {
+            panic!("a proven modded stack must verify")
+        };
+        assert_eq!(memory.mods, ["base.mod", "42"]);
+
+        let other = ["base.mod".to_owned(), "ugc_43.mod".to_owned()];
+        let swapped = [
+            "C:/mods/base",
+            "C:/mods/top",
+            "F:/game/dlc/dlc_a",
+            "F:/game",
+        ]
+        .map(str::to_owned);
+        for (files, mounts, reason) in [
+            (&other[..], &expected, "membership differ"),
+            (
+                &[][..],
+                &expected,
+                "0 mod descriptor files supplied for 2 recorded mods",
+            ),
+        ] {
+            roster.verify(&mut value, mounts, &layers, files, &[]).unwrap_err();
+            let Verification::Unverified { reason: error, .. } = &value.verification else {
+                panic!()
+            };
+            assert!(error.contains(reason), "{error}");
+            assert!(!error.contains("C:/mods"), "{error}");
+            value.validate().unwrap();
+        }
+        roster
+            .verify(&mut value, &swapped, &layers, &files, &[])
+            .unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("mod 42 was mounted in another order than its descriptors give"), "{reason}");
+        assert!(!reason.contains("C:/mods"), "{reason}");
+        assert_eq!(loaded.order.mods, ["42", "base.mod"], "the recording follows the game's order");
+        assert_eq!(loaded.unproven, IdentityRoster::default());
+        let diagnostics =
+            serde_json::to_value(roster.diagnostics(&swapped, &value.verification)).unwrap();
+        let difference = &diagnostics["mount_difference"];
+        assert_eq!(difference["mount"], 1);
+        assert_eq!(difference["observed"], "C:/mods/top");
+        assert_eq!(difference["expected"], "C:/mods/base");
+        let differs = difference["differs"].as_str().unwrap();
+        assert!(differs.starts_with("differs as written and "), "{differs}");
+        assert_eq!(
+            serde_json::to_value(roster.diagnostics(&expected, &value.verification)).unwrap()["mount_difference"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn one_unproven_mod_withholds_only_itself_and_an_unknown_mount_still_refuses_the_stack() {
+        let mounts = ["C:/mods/top", "C:/mods/middle", "C:/mods/base", "F:/game"];
+        let layers = ["top", "middle", "base"]
+            .map(|id| Some(MountLayer::Mod(id.into())))
+            .into_iter()
+            .chain([None])
+            .collect::<Vec<_>>();
+        let files = ["base.mod", "middle.mod", "top.mod"].map(str::to_owned);
+        let modded = |observed: &[&str]| {
+            let mut roster = captured(&[]);
+            roster.pass.mount_outcome = Outcome::Rows { len: observed.len() };
+            roster.pass.mounts = observed.iter().map(|path| text(path.as_bytes())).collect();
+            roster.pass.mods.resize_with(3, Default::default);
+            roster.pass.observation.mods = Outcome::Rows { len: 3 };
+            for (row, descriptor) in roster.pass.mods.iter_mut().zip(&files) {
+                row.descriptor = text(format!("mod/{descriptor}").as_bytes());
+                row.reported_active = true;
+            }
+            let mut value = identity(&[]);
+            value.mods = ["base", "middle", "top"]
+                .map(|id| Mod { id: id.into(), display_name: id.into(), declared_version: String::new(), hash: [0; 32] })
+                .into();
+            (roster, value)
+        };
+        let expected = mounts.map(str::to_owned);
+
+        let (roster, mut value) = modded(&["C:/mods/top", "C:/mods/base", "F:/game"]);
+        roster.verify(&mut value, &expected, &layers, &files, &[]).unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("mod middle was not loaded by the game"), "{reason}");
+        assert_eq!((loaded.absent.mods.as_slice(), loaded.unproven.mods.as_slice()), (&["middle".to_owned()][..], &[][..]));
+
+        let (roster, mut value) = modded(&mounts);
+        let note = OrderNote { text: "enabled mods share a display name".into(), mods: vec!["top".into()], ..OrderNote::default() };
+        roster.verify(&mut value, &expected, &layers, &files, &[note]).unwrap();
+        let (reason, loaded) = partial(&value);
+        assert!(reason.contains("share a display name"), "{reason}");
+        assert_eq!(*loaded, Loaded::default(), "the mounts show where the game put the mod, so a descriptor oddity withholds nothing");
+
+        let (roster, mut value) = modded(&["C:/mods/top", "D:/unnamed/middle.zip", "C:/mods/base", "F:/game"]);
+        let mut either = expected.clone();
+        either[1] = "D:/unnamed/middle\nD:/unnamed/middle.zip".into();
+        roster.verify(&mut value, &either, &layers, &files, &[]).unwrap();
+        assert!(matches!(value.verification, Verification::Verified { .. }), "{:?}", value.verification);
+
+        let (roster, mut value) = modded(&["C:/mods/base", "C:/mods/middle.zip", "C:/mods/top", "F:/game"]);
+        let mut overlapping = expected.clone();
+        overlapping[0] = "C:/mods/base\nC:/mods/middle.zip".into();
+        overlapping[1] = "C:/mods/top".into();
+        overlapping[2] = "C:/mods/base".into();
+        roster.verify(&mut value, &overlapping, &layers, &files, &[]).expect("a flexible mount gives way to one only it can explain");
+
+        let (roster, mut value) = modded(&["C:/mods/shared", "C:/mods/middle", "C:/mods/shared", "F:/game"]);
+        let twice = ["C:/mods/shared", "C:/mods/middle", "C:/mods/shared", "F:/game"].map(str::to_owned);
+        roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
+        assert!(matches!(value.verification, Verification::Verified { .. }), "one folder mounted twice keeps its order: {:?}", value.verification);
+
+        let (roster, mut value) = modded(&["C:/mods/middle", "C:/mods/shared", "F:/game"]);
+        roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
+        let (_, loaded) = partial(&value);
+        assert_eq!(loaded.absent.mods, ["top"], "a missing copy of a shared folder implicates no mod mounted in order");
+        assert!(loaded.unproven.mods.is_empty());
+
+        let (roster, mut value) = modded(&["C:/mods/middle", "C:/mods/shared", "C:/mods/shared", "F:/game"]);
+        roster.verify(&mut value, &twice, &layers, &files, &[]).unwrap();
+        value.validate().unwrap();
+        let (reason, loaded) = partial(&value);
+        assert_eq!(loaded.unproven.mods, ["base", "top"], "a reordered folder two mods share leaves which one the game placed where unknown");
+        assert!(reason.contains("mod base is withheld: the game mounted one folder that 2 layers share"), "{reason}");
+        assert!(loaded.absent.mods.is_empty());
+
+        let (roster, mut value) = modded(&["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"]);
+        let mut unknown = expected.clone();
+        unknown[1].clear();
+        roster.verify(&mut value, &unknown, &layers, &files, &[]).unwrap_err();
+        let Verification::Unverified { reason, .. } = &value.verification else { panic!() };
+        assert!(reason.contains("was not expected"), "a mount nothing names is never taken for a mod whose folder is unknown: {reason}");
+
+        let (roster, mut value) = modded(&["C:/mods/top", "C:/mods/extra", "C:/mods/middle", "C:/mods/base", "F:/game"]);
+        let reason = roster.verify(&mut value, &expected, &layers, &files, &[]).map(|()| String::new()).unwrap_or_else(|_| {
+            let Verification::Unverified { reason, .. } = &value.verification else { panic!() };
+            reason.clone()
+        });
+        assert!(reason.contains("mount 2, highest priority first, was not expected"), "{reason}");
+
+        let (roster, mut value) = modded(&["C:/mods/top", "C:/mods/middle", "F:/game", "C:/mods/base"]);
+        roster.verify(&mut value, &expected, &layers, &files, &[]).unwrap_err();
+        let Verification::Unverified { reason, .. } = &value.verification else { panic!() };
+        assert!(reason.contains("mount 4, highest priority first, was mounted out of its expected priority order"), "{reason}");
+    }
+
+    #[test]
+    fn extra_or_truncated_mounts_cannot_verify_or_leak_paths() {
+        let mut roster = captured(&[]);
+        roster
+            .pass
+            .mounts
+            .push(text(b"C:/private/user/interface-override"));
+        roster.pass.mount_outcome = Outcome::Rows { len: 2 };
+        let mut value = identity(&[]);
+        let reason = check(&roster, &mut value, None).unwrap_err();
+        assert!(
+            reason.contains(
+                "observed 2, expected 1): mount 2, highest priority first, was not expected"
+            ),
+            "{reason}"
+        );
+        assert!(!reason.contains("private"));
+        value.validate().unwrap();
+        let diagnostics =
+            serde_json::to_value(roster.diagnostics(&["F:/game".to_owned()], &value.verification))
+                .unwrap();
+        assert_eq!(
+            diagnostics["sample"]["mount_paths"][1],
+            "C:/private/user/interface-override"
+        );
+        let difference = &diagnostics["mount_difference"];
+        assert_eq!(difference["mount"], 2);
+        assert_eq!(difference["observed"], "C:/private/user/interface-override");
+        assert_eq!(difference["expected"], serde_json::Value::Null);
+        assert_eq!(difference["differs"], "was not expected");
+        assert_eq!(diagnostics["verification"]["state"], "unverified");
+        roster.pass.mount_outcome = Outcome::Truncated {
+            len: 2,
+            unread_rows: 3,
+        };
+        assert!(
+            check(&roster, &mut value, None)
+                .unwrap_err()
+                .contains("3 rows unread")
+        );
+        roster = captured(&[]);
+        roster.pass.mount_outcome = Outcome::Unavailable {
+            reason: "mount root unreadable",
+        };
+        assert!(
+            check(&roster, &mut value, None)
+                .unwrap_err()
+                .contains("mount root unreadable")
+        );
+    }
+
+    struct Live {
+        bytes: Vec<u8>,
+        heap: usize,
+    }
+    impl Live {
+        const MANAGER: usize = 0x100;
+        const ROOT: usize = 0x1000;
+        fn u64(&mut self, at: usize, value: usize) {
+            self.bytes[at..at + 8].copy_from_slice(&(value as u64).to_le_bytes());
+        }
+        fn c_string(&mut self, text: &[u8]) -> usize {
+            let at = self.heap;
+            self.bytes[at..at + text.len()].copy_from_slice(text);
+            self.heap += text.len() + 1;
+            at
+        }
+        fn string(&mut self, at: usize, text: &[u8]) {
+            let data = self.c_string(text);
+            self.u64(at, data);
+            self.u64(at + 16, text.len());
+            self.u64(at + 24, text.len().max(31));
+        }
+        fn node(&mut self, at: usize, left: usize, parent: usize, right: usize, nil: bool) {
+            use engine_native_memory::msvc_tree_node as tree;
+            self.u64(at + tree::LEFT, left);
+            self.u64(at + tree::PARENT, parent);
+            self.u64(at + tree::RIGHT, right);
+            self.bytes[at + tree::NIL] = u8::from(nil);
+        }
+        fn new(ids: &[String], filters: usize) -> Self {
+            use engine_dlc::{
+                dlc_content_entry as entry, dlc_content_map_node as content, msvc_map,
+            };
+            let mut live = Self {
+                bytes: vec![0; 0x100_0000],
+                heap: 0x80_0000,
+            };
+            let manager = Self::MANAGER;
+            let strings = 0x500000;
+            for (offset, count, data) in [
+                (cdlc_manager::DLC_FILTER_STRINGS, filters, strings),
+                (cdlc_manager::REQUESTED_MODS, 0, 0),
+            ] {
+                live.u64(manager + offset, data);
+                let count = (count as u64) << 32 | count as u64;
+                live.u64(manager + offset + 8, count as usize);
+            }
+            for index in 0..filters {
+                let text = format!("filter_{index:04}");
+                live.string(strings + index * 32, text.as_bytes());
+            }
+            let mods = 0x20000;
+            live.u64(manager + cdlc_manager::MODS + msvc_map::HEAD, mods);
+            live.node(mods, mods, mods, mods, true);
+            let head = 0x30000;
+            let node = |index: usize| 0x40000 + index * 0x300;
+            let last = node(ids.len() - 1);
+            live.u64(manager + cdlc_manager::DLCS + msvc_map::HEAD, head);
+            live.u64(manager + cdlc_manager::DLCS + msvc_map::COUNT, ids.len());
+            live.node(head, node(0), node(0), last, true);
+            for (index, id) in ids.iter().enumerate() {
+                let at = node(index);
+                let parent = if index == 0 { head } else { node(index - 1) };
+                let right = if at == last { head } else { node(index + 1) };
+                live.node(at, head, parent, right, false);
+                let value = at + content::VALUE;
+                live.string(value + entry::NAME, id.to_uppercase().as_bytes());
+                live.string(
+                    value + entry::DESCRIPTOR,
+                    format!("dlc/{id}/{id}.dlc").as_bytes(),
+                );
+                live.bytes[value + entry::DLC_REPORTED_ACTIVE] = 1;
+            }
+            let mounts: Vec<String> = ids
+                .iter()
+                .rev()
+                .map(|id| format!("F:/game/dlc/{id}"))
+                .chain(std::iter::once("F:/game".to_owned()))
+                .collect();
+            for (index, mount) in mounts.iter().enumerate() {
+                let path = live.c_string(mount.as_bytes());
+                live.u64(Self::ROOT + index * 8, path);
+            }
+            live
+        }
+    }
+    impl engine_native_memory::Memory for Live {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            let root = match address {
+                a if a == cdlc_manager::SINGLETON_RVA.0 => Self::MANAGER,
+                a if a == cdlc_manager::SEARCH_PATH_RVA.0 => Self::ROOT,
+                _ => {
+                    return engine_native_memory::memory::SliceMemory {
+                        base: 0,
+                        bytes: &self.bytes,
+                    }
+                    .copy(address, output);
+                }
+            };
+            output.copy_from_slice(&(root as u64).to_le_bytes());
+            true
+        }
+    }
+
+    #[test]
+    fn live_counts_and_lengths_prepare_the_complete_content_roster() {
+        let ids: Vec<String> = (0..150).map(|index| format!("dlc{index:03}")).collect();
+        let live = Live::new(&ids, 90);
+        let counts = cdlc_manager::observe_counts(&live, 0);
+        assert_eq!(
+            (counts.dlcs, counts.dlc_filter_strings, counts.mounts),
+            (150, 90, 151)
+        );
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+
+        let mut roster = Roster::with_counts(counts);
+        roster.prepare(&live, 0);
+        crate::test_support::with_allocations_denied(|| roster.sample(&live, 0, Some(100)));
+        assert_eq!(
+            roster.pass.outcomes(),
+            [
+                Outcome::Rows { len: 90 },
+                Outcome::Rows { len: 0 },
+                Outcome::Rows { len: 150 },
+                Outcome::Rows { len: 0 },
+                Outcome::Rows { len: 151 },
+            ]
+        );
+        assert_eq!(
+            roster.pass.dlc_filter_strings[89].as_bytes(),
+            b"filter_0089"
+        );
+        let mut value = identity(&refs);
+        check(&roster, &mut value, None).unwrap();
+        value.validate().unwrap();
+        let Verification::Verified { memory, .. } = &value.verification else {
+            panic!("a complete roster must verify")
+        };
+        assert_eq!(memory.dlc, ids);
+        let diagnostics =
+            serde_json::to_value(roster.diagnostics(&[], &value.verification)).unwrap();
+        assert_eq!(diagnostics["sample"]["dlcs"].as_array().unwrap().len(), 150);
+        assert!(diagnostics["sample"]["capacities"]["DLC map"].as_u64() >= Some(150));
+
+        let mut floor = Roster::new();
+        floor.sample(&live, 0, Some(100));
+        assert_eq!(
+            floor.pass.observation.dlcs,
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 150
+            }
+        );
+        let mut value = identity(&refs);
+        assert!(
+            check(&floor, &mut value, None)
+                .unwrap_err()
+                .contains("150 rows unread")
+        );
+        assert_eq!(
+            Roster::with_counts(cdlc_manager::Counts::default())
+                .pass
+                .capacities(),
+            [0; 5]
+        );
+    }
+    #[test]
+    fn roster_entries_and_long_native_text_are_sampled_without_allocating() {
+        use engine_dlc::{dlc_content_entry as entry, dlc_content_map_node as content, msvc_map};
+        const COUNT: usize = 41;
+        const TEXT: usize = 5_001;
+        let mut ids: Vec<String> = (0..COUNT).map(|index| format!("dlc{index:05}")).collect();
+        ids[COUNT - 1] = format!("dlc{}", "x".repeat(TEXT));
+        let mut live = Live::new(&ids, 90);
+        let mod_name = "n".repeat(TEXT);
+        let mod_descriptor = format!("mod/{}.mod", "m".repeat(TEXT));
+        let requested = format!("C:/content/{mod_descriptor}");
+        live.u64(Live::MANAGER + cdlc_manager::REQUESTED_MODS, 0x600000);
+        live.u64(
+            Live::MANAGER + cdlc_manager::REQUESTED_MODS + 8,
+            (1_usize << 32) | 1,
+        );
+        live.string(0x600000, requested.as_bytes());
+        let head = 0x20000;
+        let node = 0x21000;
+        live.u64(Live::MANAGER + cdlc_manager::MODS + msvc_map::COUNT, 1);
+        live.node(head, node, node, node, true);
+        live.node(node, head, head, head, false);
+        live.string(node + content::VALUE + entry::NAME, mod_name.as_bytes());
+        live.string(
+            node + content::VALUE + entry::DESCRIPTOR,
+            mod_descriptor.as_bytes(),
+        );
+        let counts = cdlc_manager::observe_counts(&live, 0);
+        assert_eq!(
+            (counts.dlcs, counts.mods, counts.mounts),
+            (COUNT, 1, COUNT + 1)
+        );
+        let mut roster = Roster::with_counts(counts);
+        roster.prepare(&live, 0);
+        let bytes = roster.allocated_bytes();
+        live.string(
+            node + content::VALUE + entry::NAME,
+            "z".repeat(TEXT).as_bytes(),
+        );
+        crate::test_support::with_allocations_denied(|| roster.sample(&live, 0, Some(100)));
+        assert_eq!(roster.pass.observation.dlcs, Outcome::Rows { len: COUNT });
+        assert_eq!(roster.pass.observation.mods, Outcome::Rows { len: 1 });
+        assert_eq!(roster.pass.mount_outcome, Outcome::Rows { len: COUNT + 1 });
+        assert_eq!(
+            roster.pass.dlcs[COUNT - 1].name.as_bytes(),
+            ids[COUNT - 1].to_uppercase().as_bytes()
+        );
+        assert_eq!(
+            roster.pass.dlcs[COUNT - 1].descriptor.as_bytes(),
+            format!("dlc/{0}/{0}.dlc", ids[COUNT - 1]).as_bytes()
+        );
+        assert_eq!(
+            roster.pass.mounts[0].as_bytes(),
+            format!("F:/game/dlc/{}", ids[COUNT - 1]).as_bytes()
+        );
+        assert_eq!(
+            roster.pass.mods[0].name.as_bytes(),
+            "z".repeat(TEXT).as_bytes()
+        );
+        assert_eq!(
+            roster.pass.mods[0].descriptor.as_bytes(),
+            mod_descriptor.as_bytes()
+        );
+        assert!(roster.pass.mods[0].reported_active);
+        assert_eq!(roster.allocated_bytes(), bytes);
+    }
+}

@@ -88,6 +88,20 @@ impl SpoolHistory {
             .is_ok_and(|mut mailbox| std::mem::take(&mut mailbox.refresh_failed))
     }
 
+    #[cfg(test)]
+    fn poll_with(
+        &self,
+        begin: impl FnMut(&str) -> io::Result<Option<(HistoryReply, Option<File>)>>,
+    ) {
+        self.poll_fenced_with(
+            None::<(
+                &collector_workers::frame_fence::Frames,
+                [&std::sync::atomic::AtomicU64; 0],
+            )>,
+            begin,
+        );
+    }
+
     fn poll_fenced_with<'a>(
         &self,
         frames: Option<(
@@ -557,5 +571,895 @@ impl HistoryRequests {
             archive(session, path)?;
         }
         Ok(!loan)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collector_spool::spooling::HistoryReply;
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    const CAMPAIGN: &str = "21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "hoi4-history-journal-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("history-requests")).unwrap();
+        root
+    }
+
+    fn request(root: &Path, token: &str, action: &str) -> PathBuf {
+        let path = root
+            .join("history-requests")
+            .join(format!("{token}.request"));
+        publish(&path, format!("{token} {action} {CAMPAIGN}").as_bytes()).unwrap();
+        path
+    }
+
+    fn archived(root: &Path, path: &Path, extension: &str) -> PathBuf {
+        root.join("history-completed")
+            .join(path.with_extension(extension).file_name().unwrap())
+    }
+
+    fn poll_processor(
+        requests: &mut HistoryRequests,
+        root: &Path,
+        output: &Path,
+        processor: &mut Processor,
+        now: Instant,
+    ) {
+        requests
+            .poll_with(
+                root,
+                processor,
+                || now,
+                |processor, text| {
+                    let (reply, lease) =
+                    // SAFETY: The spool supplies the same session's fence and slots for the
+                    // history request.
+                    unsafe { processor.try_history_request(text) }?.unwrap();
+                    drop(lease);
+                    Ok(reply)
+                },
+                |processor, campaign| {
+                    let path = match replay_files::recording_files::unsaved_recording(
+                        output,
+                        campaign.as_bytes(),
+                    )? {
+                        Some(path) => Some(path),
+                        None => replay_files::recording_files::recording_of(output, campaign.as_bytes())?,
+                    };
+                    let lease = path
+                        .map(|path| collector_spool::history::lease(&path))
+                        .transpose()?;
+                    drop(
+                        // SAFETY: The originating spool has cleared this request through its capture
+                        // and writer fence.
+                        unsafe { processor.exchange_history_lease(campaign, lease) },
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap_or_else(|error| assert!(error.to_string().contains("os error 32"), "{error}"));
+    }
+
+    struct Model {
+        lent: usize,
+        retaken: usize,
+        refuse_retake: bool,
+        elapsed: u64,
+        clock: Instant,
+    }
+    impl Default for Model {
+        fn default() -> Self {
+            Self {
+                lent: 0,
+                retaken: 0,
+                refuse_retake: false,
+                elapsed: 0,
+                clock: Instant::now(),
+            }
+        }
+    }
+
+    fn poll(requests: &mut HistoryRequests, root: &Path, model: &mut Model) -> io::Result<()> {
+        model.elapsed += 1;
+        let now = model.clock + Duration::from_secs(model.elapsed);
+        requests.poll_with(
+            root,
+            model,
+            || now,
+            |model, text| {
+                model.lent += 1;
+                Ok(HistoryReply::Ready(format!(
+                    "{} ok",
+                    text.split_whitespace().next().unwrap()
+                )))
+            },
+            |model, _| {
+                model.retaken += 1;
+                if model.refuse_retake {
+                    Err(io::Error::from_raw_os_error(32))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
+
+    #[test]
+    fn cancelled_unprocessed_lend_is_returned_without_lending() {
+        let root = root();
+        let path = request(&root, "0001", "lend");
+        publish(&path.with_extension("return"), b"0001").unwrap();
+        let mut requests = HistoryRequests::default();
+        let mut model = Model::default();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!((model.lent, model.retaken), (0, 0));
+        assert!(!path.exists());
+        assert!(archived(&root, &path, "request").exists());
+        assert_eq!(
+            fs::read_to_string(archived(&root, &path, "returned")).unwrap(),
+            "0001 ok"
+        );
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!((model.lent, model.retaken), (0, 0));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lost_lend_ack_and_failed_retake_cannot_be_overwritten_by_the_next_loan() {
+        let root = root();
+        let old = request(&root, "0001", "lend");
+        fs::create_dir(old.with_extension("ack.tmp")).unwrap();
+        let mut requests = HistoryRequests::default();
+        let mut model = Model::default();
+        assert!(poll(&mut requests, &root, &mut model).is_err());
+        assert_eq!(model.lent, 1);
+        fs::remove_dir(old.with_extension("ack.tmp")).unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!(model.lent, 1, "an ack retry must not lend twice");
+        publish(&old.with_extension("return"), b"0001").unwrap();
+        let new = request(&root, "0002", "lend");
+        model.refuse_retake = true;
+        for _ in 0..3 {
+            assert!(poll(&mut requests, &root, &mut model).is_err());
+            assert_eq!(model.lent, 1);
+            assert!(!archived(&root, &old, "returned").exists());
+            assert!(!new.with_extension("ack").exists());
+        }
+        assert!(
+            fs::read_to_string(old.with_extension("waiting"))
+                .unwrap()
+                .contains("os error 32")
+        );
+        model.refuse_retake = false;
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!(model.lent, 2);
+        assert!(archived(&root, &old, "returned").exists());
+        assert!(new.with_extension("ack").exists());
+        publish(&new.with_extension("return"), b"0002").unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!(model.retaken, 5);
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!(model.retaken, 5);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_out_of_order_loan_cannot_release_or_retake_another_owners_history() {
+        let root = root();
+        let active = request(&root, "0002", "lend");
+        let mut requests = HistoryRequests::default();
+        let mut model = Model::default();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!(model.lent, 1);
+        let late = request(&root, "0001", "lend");
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert!(!late.with_extension("ack").exists());
+        publish(&late.with_extension("return"), b"0001").unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!((model.lent, model.retaken), (1, 0));
+        assert!(archived(&root, &late, "returned").exists());
+        publish(&active.with_extension("return"), b"0002").unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!((model.lent, model.retaken), (1, 1));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_delayed_close_is_acknowledged_once_only_after_its_durable_receipt() {
+        let root = root();
+        let path = request(&root, "0001", "close");
+        let receipt = collector_spool::spool_writer::CloseReceipt::pending();
+        let mut requests = HistoryRequests::default();
+        let mut began = 0;
+        for finished in [false, false, true, true] {
+            if finished {
+                // SAFETY: This is the close result from its originating writer, or an isolated
+                // receipt owned by the fixture.
+                unsafe { receipt.complete(Ok(())) };
+            }
+            requests
+                .poll_with(
+                    &root,
+                    &mut began,
+                    Instant::now,
+                    |began, _| {
+                        *began += 1;
+                        Ok(HistoryReply::Closing {
+                            token: "0001".to_owned(),
+                            receipt: receipt.clone(),
+                        })
+                    },
+                    |_, _| panic!("close does not lend"),
+                )
+                .unwrap();
+            assert_eq!(archived(&root, &path, "ack").exists(), finished);
+        }
+        assert_eq!(began, 1);
+        assert!(!path.exists());
+        assert!(archived(&root, &path, "request").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn blocked_journal_worker_does_not_block_frame_recycling() {
+        use std::sync::mpsc;
+        let root = root();
+        let path = request(&root, "0001", "lend");
+        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
+        let spool = SpoolHistory(Arc::clone(&mailbox));
+        let remote = Remote {
+            mailbox: Arc::clone(&mailbox),
+            stop: Arc::new(AtomicBool::new(false)),
+            replay_directory: root.clone(),
+        };
+        let (blocked, entered) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let release = release;
+            let journal_root = &root;
+            let worker = scope.spawn(move || {
+                HistoryRequests::default()
+                    .poll_with(
+                        journal_root,
+                        &mut (),
+                        Instant::now,
+                        |_, text| {
+                            let reply = remote.begin(text)?;
+                            blocked.send(()).unwrap();
+                            let _ = resume.recv();
+                            Ok(reply)
+                        },
+                        |_, _| panic!("not returning"),
+                    )
+                    .unwrap();
+            });
+            let mut transitions = 0;
+            while entered.try_recv().is_err() {
+                spool.poll_with(|_| {
+                    transitions += 1;
+                    Ok(Some((HistoryReply::Ready("0001 ok".into()), None)))
+                });
+                std::thread::yield_now();
+            }
+            assert_eq!(transitions, 1);
+            assert!(!path.with_extension("ack").exists());
+            let shared =
+            // SAFETY: The caller owns the session or isolated fixture state required by this
+            // constructor.
+            unsafe { collector_capture::sampling::Shared::new(0, 0, 1) };
+            let held: Vec<_> = (0..collector_capture::sampling::BUFFERS)
+                .map(|_|
+                    // SAFETY: This consumer owns the queue removal for the named pool.
+                    unsafe {  shared.frames() .pop() }.unwrap())
+                .collect();
+            assert_eq!(
+                // SAFETY: This code uses the frame pool belonging to its own recording or fixture.
+                unsafe { shared.frames() }.len(),
+                0
+            );
+            for &index in &held {
+                spool.poll_with(|_| panic!("worker is blocked outside the handoff"));
+                // SAFETY: This is the last owner of the installed slot and all other uses have
+                // ended.
+                unsafe { shared.recycle_frame(index) };
+                let mut wait = u64::MAX;
+                assert_eq!(
+                    // SAFETY: This is the admitted hour or isolated fixture taking exclusive ownership
+                    // of an installed slot.
+                    unsafe { shared.take_frame(&mut wait) },
+                    Some(index)
+                );
+                assert_eq!(wait, 0);
+            }
+            for index in held {
+                // SAFETY: This is the last owner of the installed slot and all other uses have
+                // ended.
+                unsafe { shared.recycle_frame(index) };
+            }
+            assert_eq!(
+                // SAFETY: This code uses the frame pool belonging to its own recording or fixture.
+                unsafe { shared.frames() }.len(),
+                collector_capture::sampling::BUFFERS
+            );
+            release.send(()).unwrap();
+            worker.join().unwrap();
+        });
+        assert!(path.with_extension("ack").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn contended_or_full_handoffs_defer_without_waiting_or_overwriting() {
+        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
+        let spool = SpoolHistory(Arc::clone(&mailbox));
+        let guard = mailbox.lock().unwrap();
+        spool.poll_with(|_| panic!("contended handoff must be skipped"));
+        spool.restore_with(|_, _| panic!("contended handoff must be skipped"));
+        drop(guard);
+        mailbox.lock().unwrap().command = Some(Command::Begin("0001 close campaign".into()));
+        spool.poll_with(|_| Ok(None));
+        assert!(mailbox.lock().unwrap().command.is_none());
+        let response = mailbox.lock().unwrap().response.take().unwrap();
+        assert!(
+            matches!(response, Response::Began(Err(error)) if error.kind() == io::ErrorKind::WouldBlock)
+        );
+        mailbox.lock().unwrap().command = Some(Command::Begin("0001 close campaign".into()));
+        spool.poll_with(|_| Ok(Some((HistoryReply::Ready("0001 ok".into()), None))));
+        for _ in 0..4 {
+            spool.poll_with(|_| panic!("full reply slot must not be overwritten"));
+        }
+        assert!(
+            matches!(&mailbox.lock().unwrap().response, Some(Response::Began(Ok((HistoryReply::Ready(ack), None)))) if ack == "0001 ok")
+        );
+    }
+
+    #[test]
+    fn one_unreadable_token_does_not_block_another_campaign_and_is_backed_off() {
+        let root = root();
+        fs::create_dir(root.join("history-requests/0001.request")).unwrap();
+        let other = root.join("history-requests/0002.request");
+        publish(&other, b"0002 close 31b7cc84-3028-4f65-8e0d-adf2f37ca1a6").unwrap();
+        let mut requests = HistoryRequests::default();
+        let mut model = Model::default();
+        let now = Instant::now();
+        let mut begin = |model: &mut Model, text: &str| {
+            model.lent += 1;
+            Ok(HistoryReply::Ready(format!(
+                "{} ok",
+                text.split_whitespace().next().unwrap()
+            )))
+        };
+        assert!(
+            requests
+                .poll_with(&root, &mut model, || now, &mut begin, |_, _| unreachable!())
+                .is_err()
+        );
+        assert_eq!(model.lent, 1);
+        assert!(archived(&root, &other, "ack").exists());
+        assert!(
+            requests
+                .poll_with(&root, &mut model, || now, &mut begin, |_, _| unreachable!())
+                .is_ok()
+        );
+        assert!(
+            requests
+                .poll_with(
+                    &root,
+                    &mut model,
+                    || now + POLL,
+                    &mut begin,
+                    |_, _| unreachable!()
+                )
+                .is_err()
+        );
+        assert_eq!(model.lent, 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retake_retries_use_per_token_exponential_backoff() {
+        let root = root();
+        let path = request(&root, "0001", "lend");
+        let mut requests = HistoryRequests::default();
+        let mut attempts = 0;
+        let start = Instant::now();
+        requests
+            .poll_with(
+                &root,
+                &mut attempts,
+                || start,
+                |_, _| Ok(HistoryReply::Ready("0001 ok".into())),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        publish(&path.with_extension("return"), b"0001").unwrap();
+        for (millis, expected) in [(0, 1), (99, 1), (100, 2), (299, 2), (300, 3), (699, 3)] {
+            let _ = requests.poll_with(
+                &root,
+                &mut attempts,
+                || start + Duration::from_millis(millis),
+                |_, _| panic!("loan must not repeat"),
+                |attempts, _| {
+                    *attempts += 1;
+                    Err(io::Error::from_raw_os_error(32))
+                },
+            );
+            assert_eq!(attempts, expected);
+        }
+        requests
+            .poll_with(
+                &root,
+                &mut attempts,
+                || start + Duration::from_millis(700),
+                |_, _| unreachable!(),
+                |attempts, _| {
+                    *attempts += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(attempts, 4);
+        assert!(archived(&root, &path, "returned").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn completed_commands_leave_the_polled_directory_and_partial_archives_resume() {
+        let root = root();
+        let path = request(&root, "0001", "close");
+        fs::create_dir_all(archived(&root, &path, "request")).unwrap();
+        let mut requests = HistoryRequests::default();
+        let mut model = Model::default();
+        assert!(poll(&mut requests, &root, &mut model).is_err());
+        assert!(archived(&root, &path, "ack").exists());
+        fs::remove_dir(archived(&root, &path, "request")).unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!(
+            model.lent, 1,
+            "archival must not replay an acknowledged command"
+        );
+        for number in 2..=32 {
+            request(&root, &format!("{number:04}"), "close");
+            poll(&mut requests, &root, &mut model).unwrap();
+        }
+        assert_eq!(
+            fs::read_dir(root.join("history-requests")).unwrap().count(),
+            0
+        );
+        assert!(requests.states.is_empty());
+        for extension in ["request", "ack"] {
+            assert_eq!(
+                fs::read_dir(root.join("history-completed"))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| path.extension().is_some_and(|found| found == extension))
+                    .count(),
+                32
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn release_marker_retries_are_bounded_and_preserve_the_actual_error() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let error = retry_marker(
+            || {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(5))
+            },
+            |delay| delays.push(delay),
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 3);
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(
+            delays,
+            [Duration::from_millis(10), Duration::from_millis(20)]
+        );
+        let mut attempts = 0;
+        retry_marker(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(io::Error::from_raw_os_error(5))
+                } else {
+                    Ok(())
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn shutdown_cancels_a_fenced_close_before_releasing_history() {
+        let root = root();
+        request(&root, "0001", "close");
+        let (mut worker, handoff) = HistoryWorker::start(root.clone(), root.clone(), None).unwrap();
+        while handoff.0.lock().unwrap().command.is_none() {
+            assert!(!worker.thread.as_ref().unwrap().is_finished());
+            std::thread::yield_now();
+        }
+        let frames = collector_workers::frame_fence::Frames::default();
+        let acquiring =
+        // SAFETY: The admitted capture or its fixture owns this frame's observer sequencing.
+        unsafe { frames.capture() };
+        handoff.poll_fenced_with(Some((&frames, std::iter::empty())), |_| {
+            panic!("capture has not drained")
+        });
+        assert!(handoff.0.lock().unwrap().fence.is_some());
+        worker.finish().unwrap();
+        assert!(root.join("history-requests/detached").exists());
+        assert!(handoff.0.lock().unwrap().command.is_none());
+        assert!(handoff.0.lock().unwrap().response.is_none());
+        drop(acquiring);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn detach_releases_a_pending_retake_even_when_its_marker_cannot_be_written() {
+        let root = root();
+        let recording = root.join("history");
+        fs::write(&recording, b"synthetic history").unwrap();
+        let lease = collector_spool::history::lease(&recording).unwrap();
+        let (mut worker, handoff) = HistoryWorker::start(root.clone(), root.clone(), None).unwrap();
+        handoff.0.lock().unwrap().command = Some(Command::Retake(CAMPAIGN.to_owned(), Some(lease)));
+        drop(handoff);
+        assert!(
+            fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(&recording)
+                .is_err()
+        );
+        fs::create_dir(temporary_path(&root.join("history-requests/detached"))).unwrap();
+        let error = worker.finish().unwrap_err();
+        assert!(error.to_string().contains("detached"));
+        assert!(!root.join("history-requests/detached").exists());
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(&recording)
+                .unwrap(),
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_worker_accepts_refresh_requests_and_reports_their_failures() {
+        use super::super::REFRESH_REQUESTS;
+        let root = root();
+        let requests = root.join(REFRESH_REQUESTS);
+        fs::write(&requests, "not a folder").unwrap();
+        static ACCEPTED: AtomicU32 = AtomicU32::new(0);
+        let (mut worker, handoff) = HistoryWorker::start(
+            root.clone(),
+            root.clone(),
+            Some(|| _ = ACCEPTED.fetch_add(1, Ordering::SeqCst)),
+        )
+        .unwrap();
+        let started = Instant::now();
+        while !handoff.take_refresh_failure() {
+            assert!(started.elapsed() < collector_test_support::TEST_HANG_GUARD);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(ACCEPTED.load(Ordering::SeqCst), 0);
+        fs::remove_file(&requests).unwrap();
+        fs::create_dir(&requests).unwrap();
+        let request = requests.join("token-9.request");
+        fs::write(requests.join("token-9.tmp"), "token-9").unwrap();
+        fs::rename(requests.join("token-9.tmp"), &request).unwrap();
+        let started = Instant::now();
+        while request.exists() {
+            assert!(started.elapsed() < collector_test_support::TEST_HANG_GUARD);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(ACCEPTED.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fs::read_to_string(requests.join("token-9.ack")).unwrap(),
+            "token-9"
+        );
+        worker.finish().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_late_return_publication_after_archival_is_retired_without_repeating_the_loan() {
+        let root = root();
+        let path = request(&root, "0001", "lend");
+        let mut requests = HistoryRequests::default();
+        let mut model = Model::default();
+        poll(&mut requests, &root, &mut model).unwrap();
+        publish(&path.with_extension("return"), b"0001").unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert!(archived(&root, &path, "returned").exists());
+        publish(&path.with_extension("return"), b"0001").unwrap();
+        poll(&mut requests, &root, &mut model).unwrap();
+        assert_eq!((model.lent, model.retaken), (1, 1));
+        assert_eq!(
+            fs::read_dir(root.join("history-requests")).unwrap().count(),
+            0
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn session(id: u64) -> replay_data::identity::SessionStart {
+        use replay_data::identity::{
+            CaptureMode, Identity, SampleBoundary, SessionStart, Verification,
+        };
+        SessionStart {
+            id,
+            process_id: 100,
+            process_start_time: id * 1000,
+            qpc_frequency: 10_000_000,
+            sample_boundary: SampleBoundary::EndOfHour,
+            capture_mode: CaptureMode::Full,
+            identity: Identity {
+                game_version: "fixture".into(),
+                exe_hash: [1; 32],
+                exe_size: 1,
+                vanilla_hash: [2; 32],
+                dlc: Vec::new(),
+                mods: Vec::new(),
+                coverage_policy: 1,
+                language: "english".into(),
+                recorder_version: "fixture".into(),
+                collector_hash: [3; 32],
+                verification: Verification::Unchecked,
+            },
+        }
+    }
+
+    #[test]
+    fn close_waits_for_both_queued_a_frames_when_b_is_loaded_and_paused() {
+        use collector_spool::history::PreparedCampaigns;
+        use collector_spool::spooling::campaign_frame;
+        let root = root();
+        let live = root.join("sessions/1");
+        let frames = collector_workers::frame_fence::Frames::default();
+        let owned = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
+        let spool = SpoolHistory(Arc::clone(&mailbox));
+        let mut processor =
+            // SAFETY: The caller owns the session or isolated fixture state required by this
+            // constructor.
+            unsafe { Processor::new(&live, PreparedCampaigns::default(), session(1)) }.unwrap();
+        for index in 0..2 {
+            let capture =
+            // SAFETY: The admitted capture or its fixture owns this frame's observer sequencing.
+            unsafe { frames.capture() };
+            // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+            // consuming it.
+            unsafe { capture.frame(&owned[index]) };
+        }
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { processor.frame(&campaign_frame(CAMPAIGN.as_bytes(), 1234, 10)) }.unwrap();
+        // SAFETY: The spool or refusing capture is the last owner of this frame slot.
+        unsafe { frames.recycle(&owned[0]) };
+        mailbox.lock().unwrap().command =
+            Some(Command::Begin(format!("0001 close {CAMPAIGN} 1234")));
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(mailbox.lock().unwrap().response.is_none());
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { processor.frame(&campaign_frame(CAMPAIGN.as_bytes(), 1234, 11)) }.unwrap();
+        // SAFETY: The spool or refusing capture is the last owner of this frame slot.
+        unsafe { frames.recycle(&owned[1]) };
+        spool.poll(&mut processor, &frames, &owned);
+        let Some(Response::Began(Ok((HistoryReply::Closing { receipt, .. }, None)))) =
+            mailbox.lock().unwrap().response.take()
+        else {
+            panic!("close must follow the last queued A frame")
+        };
+        while receipt.result().is_none() {
+            std::thread::yield_now();
+        }
+        assert_eq!(receipt.result(), Some(Ok(())));
+        mailbox.lock().unwrap().command = Some(Command::Begin(format!("0002 release {CAMPAIGN}")));
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(matches!(mailbox.lock().unwrap().response.take(),
+            Some(Response::Began(Ok((HistoryReply::Ready(ack), None)))) if ack == "0002 ok"));
+        let settings = root.join("settings.json");
+        let naming = recorder_replay::replay_io::Naming {
+            localisation: None,
+            settings: &settings,
+            report: None,
+        };
+        // SAFETY: This spool's frame and command processing have finished before its processor is
+        // closed.
+        unsafe { processor.detach() }.unwrap();
+        let ended = recorder_replay::replay_io::finalize_session_ahead(
+            &live,
+            &root.join("recordings"),
+            &|| Ok(()),
+            recorder_replay::replay_io::Live::default(),
+            naming,
+            &|_| recorder_replay::replay_io::Destination::Recording,
+        )
+        .unwrap();
+        assert!(ended.errors.is_empty(), "{:?}", ended.errors);
+        let replay = replay::campaign::recorded::Recorded::open_path(&ended.replays[0]).unwrap();
+        let hours: Vec<_> = replay.index.iter().flat_map(|span| span.first_hour..=span.last_hour).collect();
+        assert_eq!(hours, [10, 11]);
+        drop((replay, processor));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn release_waits_for_pending_frames_and_close_refuses_a_queued_reload() {
+        use collector_spool::history::PreparedCampaigns;
+        use collector_spool::spooling::campaign_frame;
+        let root = root();
+        let frames = collector_workers::frame_fence::Frames::default();
+        let owned = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
+        let spool = SpoolHistory(Arc::clone(&mailbox));
+        let mut processor =
+            // SAFETY: The caller owns the session or isolated fixture state required by this
+            // constructor.
+            unsafe { Processor::new(&root, PreparedCampaigns::default(), session(1)) }.unwrap();
+        let capture =
+        // SAFETY: The admitted capture or its fixture owns this frame's observer sequencing.
+        unsafe { frames.capture() };
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { capture.frame(&owned[0]) };
+        mailbox.lock().unwrap().command = Some(Command::Begin(format!("0001 release {CAMPAIGN}")));
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(mailbox.lock().unwrap().response.is_none());
+        drop(capture);
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(mailbox.lock().unwrap().response.is_none());
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { processor.frame(&campaign_frame(CAMPAIGN.as_bytes(), 1234, 10)) }.unwrap();
+        // SAFETY: The spool or refusing capture is the last owner of this frame slot.
+        unsafe { frames.recycle(&owned[0]) };
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(matches!(mailbox.lock().unwrap().response.take(),
+            Some(Response::Began(Ok((HistoryReply::Ready(ack), None)))) if ack == "0001 refused the campaign is recording"));
+        let capture =
+        // SAFETY: The admitted capture or its fixture owns this frame's observer sequencing.
+        unsafe { frames.capture() };
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { capture.frame(&owned[1]) };
+        drop(capture);
+        mailbox.lock().unwrap().command =
+            Some(Command::Begin(format!("0002 close {CAMPAIGN} 1234")));
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(mailbox.lock().unwrap().response.is_none());
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { processor.frame(&campaign_frame(CAMPAIGN.as_bytes(), 5678, 20)) }.unwrap();
+        // SAFETY: The spool or refusing capture is the last owner of this frame slot.
+        unsafe { frames.recycle(&owned[1]) };
+        let later_b =
+        // SAFETY: The admitted capture or its fixture owns this frame's observer sequencing.
+        unsafe { frames.capture() };
+        // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+        // consuming it.
+        unsafe { later_b.frame(&owned[2]) };
+        spool.poll(&mut processor, &frames, &owned);
+        assert!(matches!(mailbox.lock().unwrap().response.take(),
+            Some(Response::Began(Ok((HistoryReply::Ready(ack), None)))) if ack == "0002 refused the campaign was loaded again"));
+        drop(later_b);
+        drop(processor);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lease_return_retries_and_detach_preserve_exact_history() {
+        use collector_spool::history::PreparedCampaigns;
+        use collector_spool::spooling::campaign_frame;
+        use recorder_replay::replay_io;
+        let root = root();
+        let output = root.join("recordings");
+        let settings = root.join("settings.json");
+        let earlier = root.join("sessions/1");
+        let live = root.join("sessions/2");
+        let save = |folder: &Path| {
+            let naming = replay_io::Naming {
+                localisation: None,
+                settings: &settings,
+                report: None,
+            };
+            let ended = replay_io::finalize_session_ahead(
+                folder,
+                &output,
+                &|| Ok(()),
+                replay_io::Live::default(),
+                naming,
+                &|_| replay_io::Destination::Recording,
+            )
+            .unwrap();
+            assert!(ended.errors.is_empty(), "{:?}", ended.errors);
+            ended.replays[0].clone()
+        };
+        let mut processor =
+            // SAFETY: The caller owns the session or isolated fixture state required by this
+            // constructor.
+            unsafe { Processor::new(&earlier, PreparedCampaigns::default(), session(1)) }.unwrap();
+        for hour in 10..=11 {
+            // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+            // consuming it.
+            unsafe { processor.frame(&campaign_frame(CAMPAIGN.as_bytes(), 1234, hour)) }.unwrap();
+        }
+        // SAFETY: This spool's frame and command processing have finished before its processor is
+        // closed.
+        unsafe { processor.detach() }.unwrap();
+        drop(processor);
+        let recording = save(&earlier);
+        let history = PreparedCampaigns::load(&output, &session(2), |_| Ok(())).unwrap();
+        let mut processor =
+        // SAFETY: The caller owns the session or isolated fixture state required by this
+        // constructor.
+        unsafe { Processor::new(&live, history, session(2)) }.unwrap();
+        for hour in 20..=21 {
+            // SAFETY: This frame or slot belongs to the current admitted capture or the sole spool
+            // consuming it.
+            unsafe { processor.frame(&campaign_frame(CAMPAIGN.as_bytes(), 5678, hour)) }.unwrap();
+        }
+        fs::create_dir_all(live.join("history-requests")).unwrap();
+        let mut requests = HistoryRequests::default();
+        let mut now = Instant::now();
+        for token in ["0001", "0002"] {
+            let path = request(&live, token, "lend");
+            now += Duration::from_secs(1);
+            poll_processor(&mut requests, &live, &output, &mut processor, now);
+            let writer = fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(&recording)
+                .unwrap();
+            assert!(replay_files::recording_files::recording_of(&output, CAMPAIGN.as_bytes()).is_err());
+            publish(&path.with_extension("return"), token.as_bytes()).unwrap();
+            now += Duration::from_secs(1);
+            poll_processor(&mut requests, &live, &output, &mut processor, now);
+            assert!(!archived(&live, &path, "returned").exists());
+            assert!(!live.join("history-requests/detached").exists());
+            drop(writer);
+            if token == "0001" {
+                now += Duration::from_secs(1);
+                poll_processor(&mut requests, &live, &output, &mut processor, now);
+                assert!(archived(&live, &path, "returned").exists());
+                assert!(
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .share_mode(0)
+                        .open(&recording)
+                        .is_err()
+                );
+            }
+        }
+        // SAFETY: This spool's frame and command processing have finished before its processor is
+        // closed.
+        unsafe { processor.detach() }.unwrap();
+        drop(processor);
+        detached(&live).unwrap();
+        assert!(live.join("history-requests/detached").exists());
+        let recording = save(&live);
+        let replay = replay::campaign::recorded::Recorded::open_path(&recording).unwrap();
+        let hours: Vec<_> = replay.index.iter().flat_map(|span| span.first_hour..=span.last_hour).collect();
+        assert_eq!(hours, [10, 11, 20, 21]);
+        fs::remove_dir_all(root).unwrap();
     }
 }

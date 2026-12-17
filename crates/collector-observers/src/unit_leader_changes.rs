@@ -63,7 +63,17 @@ impl Watches {
         self.registry.notify(leader)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enable(&self, leaders: usize) {
+        self.registry.offer(leaders);
+        self.registry.boundary(false);
+        self.registry.set_enabled(true);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 }
 
 pub trait Changes: Sync {
@@ -307,3 +317,36 @@ callback!(trait_factor_set, 30);
 callback!(trait_factor_remove, 31);
 callback!(deployment_payment, DEPLOYMENT_PAYMENTS[0]);
 callback!(deployment_payment_refresh, DEPLOYMENT_PAYMENTS[1]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writers_move_their_leaders_certificates() {
+        let watches = Watches::new();
+        watches.enable(16);
+        let held = |leader| Changes::sequence(&watches, leader).unwrap();
+        let [first, second] = [0x1000, 0x2000].map(held);
+        drop(watches.notify(0x2000, 0));
+        assert_eq!(held(0x1000), first);
+        assert_ne!(held(0x2000), second);
+        let second = held(0x2000);
+        drop(watches.lifetime(0x1000, Lifetime::Destroy));
+        assert_ne!(held(0x1000), first);
+        assert_eq!(held(0x2000), second);
+        let first = held(0x1000);
+        drop(watches.notify(0, EXILE_REMOVAL));
+        assert_ne!(held(0x1000), first);
+        assert_ne!(held(0x2000), second);
+        assert_eq!(watches.calls.load(0), 1);
+        assert_eq!(watches.calls.load(EXILE_REMOVAL), 1);
+        assert_eq!(
+            watches.lifetimes[Lifetime::Destroy as usize].load(Ordering::Relaxed),
+            1
+        );
+        let running = watches.notify(0x1000, 1);
+        assert!(Changes::sequence(&watches, 0x1000).is_none());
+        drop(running);
+    }
+}

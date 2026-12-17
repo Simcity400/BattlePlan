@@ -11,6 +11,9 @@ doctest = false
 test = false
 bench = false
 
+[features]
+test-support = ["content-reader-layers/test-support", "content-reader-script/test-support"]
+
 [dependencies]
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true

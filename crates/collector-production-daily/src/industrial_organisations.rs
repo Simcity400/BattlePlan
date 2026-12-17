@@ -819,3 +819,197 @@ impl<M: Memory> native::Visitor for DetailsVisitor<'_, M> {
         self.details_failure = result.err();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn walks_only_on_the_production_lines_slot_or_a_full_hour() {
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        for hour in 0..24 {
+            captured.capture(&memory, 0, 0x1000, hour, false);
+            let walks = should_walk(TableId::ProductionLines, hour, false);
+            for outcome in captured.outcomes() {
+                let skipped = outcome
+                    == Outcome::Unavailable {
+                        reason: SKIPPED_REASON,
+                    };
+                assert_eq!(skipped, !walks, "{hour}");
+            }
+        }
+        captured.capture(&memory, 0, 0x1000, 0, true);
+        assert!(
+            captured
+                .outcomes()
+                .iter()
+                .all(|outcome| !matches!(outcome, Outcome::Unavailable { reason } if *reason == SKIPPED_REASON))
+        );
+    }
+
+    #[test]
+    fn conversion_keeps_native_references_bytes_and_signed_units() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            organisations: 1,
+            history: 1,
+            bytes: 4,
+        });
+        captured.bytes.first[..3].copy_from_slice(&[0xff, 0, b'k']);
+        captured.bytes.len = 3;
+        captured.organisations.rows[0] = native::Row {
+            reference: u64::MAX,
+            country: u32::MAX,
+            ordinal: 7,
+            owner: 0x8000_0000,
+            token: u32::MAX - 1,
+            name: engine_native::cequipment_variant::TextSpan { start: 0, len: 3 },
+            icon: engine_native::cequipment_variant::TextSpan { start: 3, len: 0 },
+        };
+        captured.organisations.outcome = Outcome::Rows { len: 1 };
+        captured.history.rows[0] = native::HistoryRow {
+            organisation: u64::MAX,
+            variant: (5 << 32) | 70,
+            units: i32::MIN,
+            design_hour: Some(i32::MIN),
+        };
+        captured.history.outcome = Outcome::Rows { len: 1 };
+        let [organisations, history, _details, _policies] = captured.tables();
+        let TableView::Complete(TableRows::IndustrialOrganisations(organisations)) = organisations
+        else {
+            panic!("{organisations:?}")
+        };
+        assert_eq!(
+            organisations[0],
+            IndustrialOrganisationRow {
+                organisation: u64::MAX,
+                country: u32::MAX,
+                ordinal: 7,
+                owner: 0x8000_0000,
+                token: u32::MAX - 1,
+                name: vec![0xff, 0, b'k'],
+                icon: Vec::new(),
+            }
+        );
+        let TableView::Complete(TableRows::IndustrialOrganisationHistory(history)) = history else {
+            panic!("{history:?}")
+        };
+        assert_eq!(history[0].units, i32::MIN);
+        assert_eq!(history[0].design_hour, Some(i32::MIN).into());
+        captured.organisations.rows[0].icon.start = 4;
+        assert!(matches!(
+            captured.tables()[0],
+            TableView::Unavailable { .. }
+        ));
+        assert!(matches!(captured.tables()[1], TableView::Complete(_)));
+        captured.history.outcome = Outcome::Truncated {
+            len: 1,
+            unread_rows: 3,
+        };
+        let mut capacity = Capacities {
+            organisations: 1,
+            history: 1,
+            bytes: 4,
+        };
+        captured.grow(&mut capacity);
+        assert!(capacity.history >= 4);
+    }
+}
+
+#[cfg(test)]
+mod mutable_projection_tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+    #[test]
+    fn mutable_state_projection_keeps_queue_repetitions_task_slots_and_literal_variable_bytes() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            organisations: 1,
+            ..Default::default()
+        });
+        let row = &mut captured.details.rows[0];
+        row.organisation = (17_u64 << 32) | 79;
+        row.country = 5;
+        row.state.funds_raw = i64::MIN;
+        row.state.points = 9;
+        row.state.cooldown_hour = Some(-17);
+        row.queued = vec![9, 3, 9];
+        row.tasks = vec![native::details::Task::default(); 2];
+        row.variables.entries = vec![native::details::Variable {
+            name: vec![0xff, 0, 7],
+            value_raw: i64::MAX,
+        }];
+        captured.details.outcome = Outcome::Rows { len: 1 };
+        let [_, _, details, _] = captured.tables();
+        let TableView::Complete(TableRows::IndustrialOrganisationDetails(rows)) = details else {
+            panic!("details unavailable")
+        };
+        assert_eq!(rows[0].state.funds_raw, i64::MIN);
+        assert_eq!(rows[0].state.points, 9);
+        assert_eq!(rows[0].state.cooldown_hour, Some(-17));
+        assert_eq!(rows[0].queued, [9, 3, 9]);
+        assert_eq!(rows[0].tasks.len(), 2);
+        assert_eq!(rows[0].variables.entries[0].name, [0xff, 0, 7]);
+        assert_eq!(rows[0].variables.entries[0].value_raw, i64::MAX);
+    }
+}
+
+#[cfg(test)]
+mod country_scale_tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+    #[test]
+    fn mutable_organisation_tables_preserve_distinct_country_links() {
+        const COUNTRIES: usize = 6;
+        let mut captured = Captured::with_capacities(&Capacities {
+            organisations: COUNTRIES,
+            ..Default::default()
+        });
+        for (index, row) in captured.details.rows.iter_mut().enumerate() {
+            row.country = index as u32 + 1;
+            row.organisation = (u64::from(row.country) << 32) | 79;
+            row.state.points = -(index as i32);
+            captured
+                .policies
+                .rows
+                .push(native::details::CountryPolicies {
+                    country: row.country,
+                    policies: vec![native::details::Policy {
+                        token: 91,
+                        country: row.country | 0x8000_0000,
+                        name: vec![0xff, 0],
+                        cached_score_raw: -(index as i64),
+                        ..Default::default()
+                    }],
+                    cost_modifier_raw: (index % 2 == 1).then_some(-(index as i64)),
+                });
+        }
+        captured.details.outcome = Outcome::Rows { len: COUNTRIES };
+        captured.policies.outcome = Outcome::Rows { len: COUNTRIES };
+        let [_, _, details, policies] = captured.tables();
+        let TableView::Complete(TableRows::IndustrialOrganisationDetails(details)) = details else {
+            panic!("details unavailable")
+        };
+        let TableView::Complete(TableRows::IndustrialOrganisationPolicies(policies)) = policies
+        else {
+            panic!("policies unavailable")
+        };
+        assert_eq!(details.len(), COUNTRIES);
+        assert_eq!(policies.len(), COUNTRIES);
+        assert_eq!(details[COUNTRIES - 1].country, COUNTRIES as u32);
+        assert_eq!(details[COUNTRIES - 1].state.points, 1 - COUNTRIES as i32);
+        assert_eq!(
+            policies[COUNTRIES - 1].policies[0].country,
+            0x8000_0000 | COUNTRIES as u32
+        );
+        assert_eq!(policies[COUNTRIES - 1].policies[0].name, [0xff, 0]);
+        assert_eq!(
+            policies[COUNTRIES - 1].cost_modifier_raw,
+            Some(1 - COUNTRIES as i64).into()
+        );
+        assert_eq!(policies[COUNTRIES - 2].cost_modifier_raw, None.into());
+    }
+}

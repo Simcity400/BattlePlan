@@ -233,3 +233,72 @@ impl AwayFromGame {
         self.applied.is_some()
     }
 }
+
+#[cfg(test)]
+#[test]
+fn a_thread_keeps_off_the_whole_physical_core_of_the_game_processor() {
+    let cores = Cores::from_sets(&[(0, 0, 256), (1, 0, 257), (2, 1, 258), (3, 1, 259)]).unwrap();
+    assert_eq!(cores.physical_cores, 2);
+    assert_eq!(away_sets(Some(&cores), Some(0)), Some(&[258, 259][..]));
+    assert_eq!(away_sets(Some(&cores), Some(1)), Some(&[258, 259][..]));
+    assert_eq!(away_sets(Some(&cores), Some(3)), Some(&[256, 257][..]));
+    assert_eq!(away_sets(Some(&cores), Some(4)), None);
+    assert_eq!(away_sets(Some(&cores), None), None);
+    assert_eq!(away_sets(None, Some(0)), None);
+    let single = Cores::from_sets(&[(0, 0, 256), (1, 0, 257)]).unwrap();
+    assert_eq!(single.physical_cores, 1);
+    assert_eq!(away_sets(Some(&single), Some(1)), None);
+    assert!(Cores::from_sets(&[]).is_none());
+    let six = Cores::from_sets(&[
+        (0, 0, 256),
+        (1, 0, 257),
+        (2, 1, 258),
+        (3, 1, 259),
+        (4, 2, 260),
+        (5, 2, 261),
+        (6, 3, 262),
+        (7, 3, 263),
+        (8, 4, 264),
+        (9, 4, 265),
+        (10, 5, 266),
+        (11, 5, 267),
+    ])
+    .unwrap();
+    assert_eq!(six.physical_cores, 6);
+    assert_eq!(
+        background_sets(Some(&six), Some(0)),
+        Some(&[266, 267][..])
+    );
+    assert_eq!(
+        background_sets(Some(&six), Some(10)),
+        Some(&[264, 265][..])
+    );
+    assert_eq!(
+        background_sets(Some(&cores), Some(0)),
+        Some(&[258, 259][..])
+    );
+    let eight = Cores::from_sets(&[
+        (0, 0, 256),
+        (1, 0, 257),
+        (2, 1, 258),
+        (3, 1, 259),
+        (4, 2, 260),
+        (5, 2, 261),
+        (6, 3, 262),
+        (7, 3, 263),
+        (8, 4, 264),
+        (9, 4, 265),
+        (10, 5, 266),
+        (11, 5, 267),
+        (12, 6, 268),
+        (13, 6, 269),
+        (14, 7, 270),
+        (15, 7, 271),
+    ])
+    .unwrap();
+    assert_eq!(eight.physical_cores, 8);
+    assert_eq!(
+        background_sets(Some(&eight), Some(0)),
+        Some(&[268, 269, 270, 271][..])
+    );
+}

@@ -144,3 +144,35 @@ pub const REMOVAL_PASS_ACTIVE: usize = 0x1c1;
 pub const EXPLICIT_TARGETS: usize = 0x21;
 
 pub const ADMISSION_OVERRIDE_RVA: Rva = Rva(0x033ddaa2);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selected_records_retain_signed_words_definition_gate_and_target_flags() {
+        let mut bytes = vec![0; 0xc00];
+        let pointer = 0x1000;
+        let definition = 0x1100;
+        bytes[..8].copy_from_slice(&(targeted::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[0x10..0x18].copy_from_slice(&(definition as u64).to_le_bytes());
+        bytes[0x20..0x24].copy_from_slice(&17_u32.to_le_bytes());
+        bytes[0x24..0x28].copy_from_slice(&(-19_i32).to_le_bytes());
+        bytes[0x28..0x2c].copy_from_slice(&3_i32.to_le_bytes());
+        bytes[0x2c] = 1;
+        bytes[0x2d] = 1;
+        bytes[0x30..0x34].copy_from_slice(&i32::MIN.to_le_bytes());
+        bytes[0x100..0x108].copy_from_slice(&(cdecision::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[0x100 + PERMANENT] = 1;
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: pointer,
+            bytes: &bytes,
+        };
+        let value = record(&memory, 0, pointer, 5).unwrap();
+        assert_eq!((value.days, value.lifecycle, value.flags), (i32::MIN, 3, 7));
+        assert_eq!(
+            (value.country_target, value.numeric_target),
+            (Some(17), Some(-19))
+        );
+        assert!(record(&memory, 0, pointer, 3).is_err());
+    }
+}

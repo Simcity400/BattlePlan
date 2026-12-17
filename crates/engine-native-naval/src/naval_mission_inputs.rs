@@ -77,6 +77,8 @@ pub const HUBS: usize = 0x170;
 
 pub const STAT_RAIDING: usize = 0x1f8;
 
+#[cfg(any(test, feature = "test-support"))]
+pub const FLEET_LEADER: usize = cfleet::LEADER;
 
 
 pub const MISSION_OWNER: usize = 0x10;
@@ -261,6 +263,38 @@ const TASK_FIELDS: [RecordField; 13] = {
 };
 const TASK_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&TASK_FIELDS, 144).expect("task force operand layout");
+
+#[cfg(test)]
+pub fn read_task_force(
+    memory: &impl Memory,
+    base: usize,
+    visit: cfleet::TaskForceVisit,
+    headquarters: &mut Vec<u64>,
+) -> Result<Operands, &'static str> {
+    read_task_force_observed(memory, base, visit, headquarters, &mut None)
+}
+
+#[cfg(test)]
+pub fn read_task_force_observed(
+    memory: &impl Memory,
+    base: usize,
+    visit: cfleet::TaskForceVisit,
+    headquarters: &mut Vec<u64>,
+    original_header: &mut Option<Result<[u8; 16], &'static str>>,
+) -> Result<Operands, &'static str> {
+    read_task_force_transport_observed(
+        memory,
+        base,
+        visit,
+        headquarters,
+        original_header,
+        &mut None,
+    )
+}
+#[cfg(test)]
+pub(crate) fn read_task_force_transport_observed(memory: &impl Memory, base: usize, visit: cfleet::TaskForceVisit, headquarters: &mut Vec<u64>, original_header: &mut Option<Result<[u8; 16], &'static str>>, original_owner: &mut Option<Result<u32, &'static str>>) -> Result<Operands, &'static str> {
+    read_task_force_transport_observed_buffer(memory, base, visit, engine_native_memory::walk::Buffer::Growing(headquarters), original_header, original_owner)
+}
 
 
 pub fn read_task_force_transport_observed_buffer(
@@ -956,3 +990,6 @@ pub fn region_weather<M: Memory>(
         out,
     )
 }
+
+#[cfg(test)]
+mod tests;

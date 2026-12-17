@@ -268,3 +268,65 @@ pub(in super::super) fn read_marked(
     }
     Ok(reads)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_order_worker_parts_restore_watch_order_and_identity() {
+        let watches: Vec<Watch> = (0..MIN_BURST)
+            .map(|index| Watch {
+                pointer: (index + 1) * 0x1000,
+                id: (index as u64) + 100,
+                flags: [0; 3],
+                dirty: true,
+            })
+            .collect();
+        let witnesses: Vec<Option<Witness>> =
+            std::iter::repeat_with(|| None).take(watches.len()).collect();
+        let mut run = |mut parts: Vec<Part>| {
+            assert!(parts.len() >= 2);
+            for part in &mut parts {
+                for (_, _, read) in &mut part.marked {
+                    *read = Read::Refused;
+                }
+            }
+            parts.reverse();
+            Ok(parts)
+        };
+        let mut speculation = super::super::Speculation {
+            lanes: 2,
+            run: &mut run,
+        };
+        let reads = read_marked(Some(&mut speculation), 0, 1, &watches, witnesses, &[]).unwrap();
+        assert_eq!(reads.len(), watches.len());
+        for (watch, (pointer, id, read)) in watches.iter().zip(reads) {
+            assert_eq!((pointer, id), (watch.pointer, watch.id));
+            assert!(matches!(read, Read::Refused));
+        }
+
+        let mut drop_one = |mut parts: Vec<Part>| {
+            parts.pop();
+            Ok(parts)
+        };
+        let mut short_speculation = super::super::Speculation {
+            lanes: 2,
+            run: &mut drop_one,
+        };
+        let fallback = read_marked(
+            Some(&mut short_speculation),
+            0,
+            1,
+            &watches,
+            std::iter::repeat_with(|| None).take(watches.len()).collect(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fallback.len(), watches.len());
+        for (watch, (pointer, id, read)) in watches.iter().zip(fallback) {
+            assert_eq!((pointer, id), (watch.pointer, watch.id));
+            assert!(matches!(read, Read::Refused));
+        }
+    }
+}

@@ -955,7 +955,7 @@ reason: Per-side air superiority is not available at this hour
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: choose countries = Zedland
   button: Expand Air Superiority
   button: Configure Air Superiority
@@ -964,7 +964,7 @@ body: picture
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: choose countries = Zedland
   button: Expand Air Superiority
   button: Configure Air Superiority
@@ -974,7 +974,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: choose countries = Zedland
   button: Air Superiority view: Timeline
   button: Air Superiority: time, Live
@@ -986,7 +986,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: choose countries = Zedland
   button: Air Superiority view: Timeline
   button: Air Superiority: time, Live
@@ -998,7 +998,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: choose countries = Zedland
   button: Air Superiority view: Timeline
   button: Air Superiority: time, Live
@@ -1010,7 +1010,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: choose countries = Zedland
   button: Air Superiority view: Timeline
   button: Air Superiority: time, Live
@@ -1021,7 +1021,7 @@ body: picture
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: time, Live
   button: Expand Air Superiority
   button: Configure Air Superiority
@@ -1030,7 +1030,7 @@ body: picture
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority: time, Live
   button: Expand Air Superiority
   button: Configure Air Superiority
@@ -1040,7 +1040,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority view: Timeline By Side
   button: Air Superiority: time, Live
   button: Expand Air Superiority
@@ -1051,7 +1051,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority view: Timeline By Side
   button: Air Superiority: time, Live
   button: Expand Air Superiority
@@ -1062,7 +1062,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority view: Timeline By Side
   button: Air Superiority: time, Live
   button: Restore Air Superiority
@@ -1073,7 +1073,7 @@ title: Air Superiority
 body: picture
   region: Air Superiority
   image: Air Superiority
-  button: Air Superiority: measure, 0 Regions = 0 Regions
+  button: Air Superiority: measure, Regions = Regions
   button: Air Superiority view: Timeline By Side
   button: Air Superiority: time, Live
   button: Restore Air Superiority
@@ -3205,7 +3205,7 @@ body: picture
 title: Convoy Health
 body: picture
   region: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Expand Convoy Health
   button: Configure Convoy Health
@@ -3214,7 +3214,7 @@ body: picture
 title: Convoy Health
 body: picture
   region: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Expand Convoy Health
   button: Configure Convoy Health
@@ -3224,7 +3224,7 @@ title: Convoy Health
 body: picture
   region: Convoy Health
   image: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Convoy Health: time, Live
   button: Expand Convoy Health
@@ -3235,7 +3235,7 @@ title: Convoy Health
 body: picture
   region: Convoy Health
   image: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Convoy Health: time, Live
   button: Expand Convoy Health
@@ -3246,7 +3246,7 @@ title: Convoy Health
 body: picture
   region: Convoy Health
   image: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Convoy Health: time, Live
   button: Restore Convoy Health
@@ -3257,7 +3257,7 @@ title: Convoy Health
 body: picture
   region: Convoy Health
   image: Convoy Health
-  button: Convoy Health: measure, 0 Regions = 0 Regions
+  button: Convoy Health: measure, Sea Regions = Sea Regions
   button: Convoy Health: choose countries = Zedland
   button: Convoy Health: time, Live
   button: Restore Convoy Health
@@ -9760,7 +9760,7 @@ reason: Naval supremacy is not available at this hour
 title: Naval Supremacy
 body: picture
   region: Naval Supremacy
-  button: Naval Supremacy: measure, 0 Regions = 0 Regions
+  button: Naval Supremacy: measure, Sea Regions = Sea Regions
   button: Expand Naval Supremacy
   button: Configure Naval Supremacy
   status: No Data At This Date
@@ -9768,7 +9768,7 @@ body: picture
 title: Naval Supremacy
 body: picture
   region: Naval Supremacy
-  button: Naval Supremacy: measure, 0 Regions = 0 Regions
+  button: Naval Supremacy: measure, Sea Regions = Sea Regions
   button: Expand Naval Supremacy
   button: Configure Naval Supremacy
   status: No Data At This Date
@@ -9777,7 +9777,7 @@ title: Naval Supremacy
 body: picture
   region: Naval Supremacy
   image: Naval Supremacy
-  button: Naval Supremacy: measure, 0 Regions = 0 Regions
+  button: Naval Supremacy: measure, Sea Regions = Sea Regions
   button: Naval Supremacy: choose countries = Zedland
   button: Naval Supremacy view: Timeline
   button: Naval Supremacy: time, Live
@@ -9789,7 +9789,7 @@ title: Naval Supremacy
 body: picture
   region: Naval Supremacy
   image: Naval Supremacy
-  button: Naval Supremacy: measure, 0 Regions = 0 Regions
+  button: Naval Supremacy: measure, Sea Regions = Sea Regions
   button: Naval Supremacy: choose countries = Zedland
   button: Naval Supremacy view: Timeline
   button: Naval Supremacy: time, Live
@@ -9801,7 +9801,7 @@ title: Naval Supremacy
 body: picture
   region: Naval Supremacy
   image: Naval Supremacy
-  button: Naval Supremacy: measure, 0 Regions = 0 Regions
+  button: Naval Supremacy: measure, Sea Regions = Sea Regions
   button: Naval Supremacy: choose countries = Zedland
   button: Naval Supremacy view: Timeline
   button: Naval Supremacy: time, Live
@@ -9813,7 +9813,7 @@ title: Naval Supremacy
 body: picture
   region: Naval Supremacy
   image: Naval Supremacy
-  button: Naval Supremacy: measure, 0 Regions = 0 Regions
+  button: Naval Supremacy: measure, Sea Regions = Sea Regions
   button: Naval Supremacy: choose countries = Zedland
   button: Naval Supremacy view: Timeline
   button: Naval Supremacy: time, Live
@@ -14394,7 +14394,7 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
   status: No Data At This Date
@@ -14402,7 +14402,7 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
   status: No Data At This Date
@@ -14411,7 +14411,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
@@ -14423,7 +14423,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
@@ -14435,7 +14435,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
@@ -14447,7 +14447,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Conditions
   button: Weather By Region: time, Live
@@ -14458,7 +14458,7 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
   status: No Data At This Date
@@ -14466,7 +14466,7 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
   status: No Data At This Date
@@ -14475,7 +14475,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
@@ -14487,7 +14487,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
@@ -14499,7 +14499,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
@@ -14511,7 +14511,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Modifiers
   button: Weather By Region: time, Live
@@ -14522,7 +14522,7 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
   status: No Data At This Date
@@ -14530,7 +14530,7 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Expand Weather By Region
   button: Configure Weather By Region
   status: No Data At This Date
@@ -14539,7 +14539,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
@@ -14551,7 +14551,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
@@ -14563,7 +14563,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live
@@ -14575,7 +14575,7 @@ title: Weather By Region
 body: picture
   region: Weather By Region
   image: Weather By Region
-  button: Weather By Region: measure, 0 Regions = 0 Regions
+  button: Weather By Region: measure, Regions = Regions
   button: Weather By Region: choose countries = Zedland
   button: Weather By Region view: Temperature
   button: Weather By Region: time, Live

@@ -66,3 +66,56 @@ pub fn capture(memory: &impl Memory, base: usize) -> [Result<i64, &'static str>;
         .ok_or("movement define unreadable")
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Source {
+        refuse: usize,
+        calls: RefCell<Vec<(usize, usize)>>,
+    }
+    impl Memory for Source {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            self.calls.borrow_mut().push((address, output.len()));
+            let Some(index) = DEFINES.iter().position(|define| define.rva.0 == address) else {
+                return false;
+            };
+            if index == self.refuse {
+                return false;
+            }
+            let value = -(index as i64) * 1_000 - 1;
+            if DEFINES[index].narrow {
+                output.copy_from_slice(&(value as i32).to_le_bytes());
+            } else {
+                output.copy_from_slice(&value.to_le_bytes());
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn each_define_is_read_once_at_its_width_and_refused_alone() {
+        for refuse in 0..=DEFINES.len() {
+            let source = Source {
+                refuse,
+                calls: RefCell::new(Vec::new()),
+            };
+            let values = capture(&source, 0);
+            let calls = source.calls.borrow();
+            assert_eq!(calls.len(), DEFINES.len());
+            for (index, (define, value)) in DEFINES.iter().zip(values).enumerate() {
+                assert_eq!(
+                    calls[index],
+                    (define.rva.0, if define.narrow { 4 } else { 8 })
+                );
+                if index == refuse {
+                    assert!(value.is_err());
+                } else {
+                    assert_eq!(value, Ok(-(index as i64) * 1_000 - 1));
+                }
+            }
+        }
+    }
+}

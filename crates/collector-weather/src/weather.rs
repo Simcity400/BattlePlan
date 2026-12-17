@@ -179,6 +179,66 @@ impl Captured {
         [0; N]
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(&mut self, memory: &impl Memory, base: usize, game_state: usize) -> [u64; N] {
+        self.reset();
+        if self.raw_mode {
+            return [0; N];
+        }
+        let mut ticks = [0; N];
+        let begin = qpc();
+        let reader = read_accounting::with_table(TableId::WeatherRegions, || {
+            cweather_manager::Reader::new(memory, base, game_state)
+        });
+        ticks[0] = elapsed(begin);
+        let reader = match reader {
+            Ok(reader) => reader,
+            Err(reason) => {
+                self.fail(reason);
+                return ticks;
+            }
+        };
+        macro_rules! primary {
+            ($index:literal, $field:ident) => {{
+                let _reads = read_accounting::table(TABLES[$index]);
+                let begin = qpc();
+                self.$field.outcome = crate::table_capture::bounded(
+                    reader.$field(&mut self.$field.rows),
+                    self.$field.rows.len(),
+                );
+                ticks[$index] = ticks[$index].saturating_add(elapsed(begin));
+            }};
+        }
+        primary!(0, regions);
+        primary!(1, provinces);
+        {
+            let _reads = read_accounting::table(TABLES[1]);
+            let begin = qpc();
+            self.clocks_updated = reader.suspend_flags() == Ok([0, 0]);
+            self.daylight_direction = (!self.clocks_updated)
+                .then(|| reader.daylight_direction().ok())
+                .flatten();
+            self.daylight_feather = (!self.clocks_updated)
+                .then(|| reader.daylight_feather().ok())
+                .flatten();
+            self.display.capture(memory, reader.display_grid());
+            ticks[1] = ticks[1].saturating_add(elapsed(begin));
+        }
+        let words = reader
+            .temperature_words()
+            .ok()
+            .map(|(cursor, window, seed)| temperature::Words {
+                cursor,
+                window,
+                seed,
+                gates: reader.suspend_flags().ok(),
+            });
+        if let Err(reason) = self.track_temperature(0, words, &mut temperature::Tracker::default())
+        {
+            self.fail(reason);
+        }
+        ticks
+    }
 
     pub fn display_failure(&self) -> Option<&'static str> {
         (!self.provinces.outcome.is_empty())
@@ -1698,3 +1758,6 @@ impl Captured {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;

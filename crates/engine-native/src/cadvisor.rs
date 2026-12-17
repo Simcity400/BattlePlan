@@ -644,3 +644,206 @@ pub fn append_tooltips(
     }
     captured
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn tooltip_keys_are_exact_strings_in_occupied_slot_order_and_size_from_native_lengths() {
+        let mut bytes = vec![0; 0x300];
+        let table = TOOLTIP_KEYS + 8;
+        bytes[table..table + 8].copy_from_slice(&0x40_u64.to_le_bytes());
+        bytes[table + 8..table + 12].copy_from_slice(&2_u32.to_le_bytes());
+        bytes[table + 12..table + 16].copy_from_slice(&3_u32.to_le_bytes());
+        let first = [b'k', 0, 0xff];
+        let last = [b'x'; 17];
+        bytes[0x44] = 1;
+        bytes[0x48..0x4b].copy_from_slice(&first);
+        bytes[0x58..0x60].copy_from_slice(&3_u64.to_le_bytes());
+        bytes[0x60..0x68].copy_from_slice(&15_u64.to_le_bytes());
+        bytes[0x70..0x90].fill(0xff);
+        let slot = 0x40 + 3 * 0x28;
+        bytes[slot + 4] = 1;
+        bytes[slot + 8..slot + 16].copy_from_slice(&0x180_u64.to_le_bytes());
+        bytes[slot + 24..slot + 32].copy_from_slice(&17_u64.to_le_bytes());
+        bytes[slot + 32..slot + 40].copy_from_slice(&17_u64.to_le_bytes());
+        bytes[0x180..0x191].copy_from_slice(&last);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut output = vec![0; 36];
+        let read = copy_tooltip_keys_buffer(&memory, 0, engine_native_memory::walk::Buffer::Growing(&mut output)).unwrap();
+        assert_eq!(
+            read,
+            TooltipRead {
+                len: 36,
+                required: 36,
+                recorded: true
+            }
+        );
+        assert_eq!(&output[..8], &3_u64.to_le_bytes());
+        assert_eq!(&output[8..11], &first);
+        assert_eq!(&output[11..19], &17_u64.to_le_bytes());
+        assert_eq!(&output[19..], &last);
+        let read = count_tooltip_keys(&memory, 0).unwrap();
+        assert_eq!(
+            read,
+            TooltipRead {
+                len: 0,
+                required: 36,
+                recorded: false
+            }
+        );
+        bytes[table + 8..table + 12].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(
+            copy_tooltip_keys_buffer(&SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                }, 0, engine_native_memory::walk::Buffer::Growing(&mut output)),
+            Err("advisor tooltip slot count differs from header")
+        );
+    }
+
+    #[test]
+    fn modifier_demand_sums_live_headers_and_propagates_faults() {
+        use crate::{ccharacter::{self, manager as ccharacter_manager}, cgame_state};
+        const STATE: usize = 0x100;
+        const MANAGER: usize = 0x1000;
+        const ROSTER: usize = 0x2000;
+        const OBJECTS: usize = 0x1_0000;
+        const STRIDE: usize = 0x800;
+        const COUNT: usize = 9;
+        let mut bytes = vec![0; OBJECTS + COUNT * STRIDE];
+        let word = |bytes: &mut [u8], address: usize, value: u64| {
+            bytes[address..address + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        let integer = |bytes: &mut [u8], address: usize, value: u32| {
+            bytes[address..address + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        word(
+            &mut bytes,
+            STATE + cgame_state::CHARACTER_MANAGER,
+            MANAGER as u64,
+        );
+        word(&mut bytes, MANAGER, ccharacter_manager::VTABLE_RVA.0 as u64);
+        let header = MANAGER + ccharacter_manager::HISTORICAL_CHARACTERS;
+        word(&mut bytes, header, ROSTER as u64);
+        integer(&mut bytes, header + 8, COUNT as u32);
+        integer(&mut bytes, header + 12, COUNT as u32);
+        for index in 0..COUNT {
+            let character = OBJECTS + index * STRIDE;
+            let head = character + 0x300;
+            let node = character + 0x340;
+            let role = character + 0x400;
+            word(&mut bytes, ROSTER + index * 8, character as u64);
+            word(&mut bytes, character, ccharacter::VTABLE_RVA.0 as u64);
+            integer(
+                &mut bytes,
+                character + ccharacter::TYPE,
+                ccharacter::REFERENCE_TYPE,
+            );
+            integer(&mut bytes, character + ccharacter::ID, index as u32 + 1);
+            integer(
+                &mut bytes,
+                character + ccharacter::COUNTRY,
+                index as u32 + 1,
+            );
+            word(
+                &mut bytes,
+                character + ccharacter::ADVISOR_MAP_HEAD,
+                head as u64,
+            );
+            word(&mut bytes, character + ccharacter::ADVISOR_MAP_SIZE, 1);
+            for offset in [0, 8, 16] {
+                word(&mut bytes, head + offset, node as u64);
+                word(&mut bytes, node + offset, head as u64);
+            }
+            bytes[head + engine_native_memory::msvc_tree_node::NIL] = 1;
+            word(
+                &mut bytes,
+                node + engine_native_parts::character_advisor_node::ADVISOR,
+                role as u64,
+            );
+            word(&mut bytes, role, VTABLE_RVA.0 as u64);
+            word(&mut bytes, role + CHARACTER, character as u64);
+            let header = role + MODIFIER_ENTRIES;
+            word(&mut bytes, header, (role + 0x200) as u64);
+            integer(&mut bytes, header + 8, 2);
+            integer(&mut bytes, header + 12, 2);
+        }
+        assert_eq!(
+            modifier_demand(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes,
+                },
+                0,
+                STATE,
+            ),
+            Ok(ModifierDemand {
+                rows: COUNT,
+                bytes: COUNT * 32,
+                tooltip_bytes: 0,
+            })
+        );
+        integer(&mut bytes, OBJECTS + 0x400 + MODIFIER_ENTRIES + 12, 3);
+        assert_eq!(
+            modifier_demand(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes,
+                },
+                0,
+                STATE,
+            ),
+            Err("advisor modifier cache header invalid")
+        );
+    }
+
+    #[test]
+    fn modifier_cache_keeps_ordered_keys_and_signed_values() {
+        const POINTER: usize = 0x100;
+        const DATA: usize = 0x400;
+        const COUNT: usize = 9;
+        let mut bytes = vec![0; DATA + COUNT * engine_native_parts::modifier_entry::STRIDE];
+        let header = POINTER + MODIFIER_ENTRIES;
+        bytes[header..header + 8].copy_from_slice(&(DATA as u64).to_le_bytes());
+        bytes[header + 8..header + 12].copy_from_slice(&(COUNT as u32).to_le_bytes());
+        bytes[header + 12..header + 16].copy_from_slice(&(COUNT as u32).to_le_bytes());
+        for index in 0..COUNT {
+            let start = DATA + index * engine_native_parts::modifier_entry::STRIDE;
+            bytes[start..start + 4].copy_from_slice(&(index as u32 % 7).to_le_bytes());
+            bytes[start + 8..start + 16].copy_from_slice(&(-(index as i64)).to_le_bytes());
+        }
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let array = modifier_entries(&memory, POINTER).unwrap();
+        let mut output = vec![0; COUNT * engine_native_parts::modifier_entry::STRIDE];
+        assert_eq!(
+            copy_modifier_entries(&memory, array, &mut output),
+            Ok(output.len())
+        );
+        assert_eq!(output, bytes[DATA..]);
+        let short = output.len() - 1;
+        assert_eq!(
+            copy_modifier_entries(&memory, array, &mut output[..short]),
+            Err("advisor modifier cache exceeds byte capacity")
+        );
+        assert_eq!(
+            copy_modifier_entries(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes[..bytes.len() - 1],
+                },
+                array,
+                &mut output,
+            ),
+            Err("advisor modifier cache entries unreadable")
+        );
+    }
+}

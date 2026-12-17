@@ -266,6 +266,17 @@ impl Captured {
         self.design_grant_stats.grow(&mut designs.grant_stats);
         self.design_module_needs.grow(&mut designs.module_needs);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> [u64; N] {
+        self.capture_carried(memory, base, game_state, hour, force_full, CaptureMode::Full, None)
+    }
 
     #[expect(
         clippy::too_many_arguments,
@@ -1007,3 +1018,298 @@ fn convert_design_row(
 }
 
 pub use local_store::LocalStore;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn requirements_survive_conversion_and_escapes_are_refused() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            local_rows: 1,
+            requirements: 2,
+            rosters: 1,
+            ..Capacities::default()
+        });
+        captured.local.rows[0] = cdeployment_status::LocalSubunitRow {
+            country: 3,
+            token: 5,
+            requirements: engine_native::creferenced_division_template::Span { start: 0, len: 2 },
+        };
+        captured.local.outcome = Outcome::Rows { len: 1 };
+        captured.requirements.first[1] = cdeployment_status::LocalRequirement {
+            archetype_token: 9,
+            amount_raw: -1,
+        };
+        captured.requirements.len = 2;
+        let TableView::Complete(TableRows::CountryLocalSubunits(rows)) = captured.local_table()
+        else {
+            panic!("complete local subunits");
+        };
+        assert_eq!((rows[0].country, rows[0].token), (3, 5));
+        assert_eq!(
+            rows[0].requirements[1],
+            LocalSubunitRequirement {
+                archetype_token: 9,
+                amount_raw: -1
+            }
+        );
+        captured.local.rows[0].requirements.len = 3;
+        assert!(matches!(
+            captured.local_table(),
+            TableView::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn countries_use_live_roster_and_unit_bonus_demand_and_same_hour_growth() {
+        use engine_native::{ccountry, cequipment_variant, cgame_state};
+        use engine_native_parts::csub_unit_definition;
+        use engine_native_memory::msvc_string;
+        const COUNTRIES: usize = 5;
+        const STATE: usize = 0x1000;
+        const FIRST: usize = 0x20000;
+        const STRIDE: usize = 0x1800;
+        const DATABASE: usize = 0x11000;
+        let variant = FIRST + COUNTRIES * STRIDE;
+        let pointers = variant + 0x100;
+        let entries = pointers + 64 * 8;
+        let definition = entries + 3 * unit_bonuses::STRIDE;
+        let exact = definition + 0x400;
+        let mut bytes = vec![0; exact + 8];
+        let word = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        let array = |bytes: &mut [u8], at: usize, data: usize, count: usize| {
+            word(bytes, at, data as u64);
+            bytes[at + 8..at + 12].copy_from_slice(&(count as u32).to_le_bytes());
+            bytes[at + 12..at + 16].copy_from_slice(&(count as u32).to_le_bytes());
+        };
+        array(
+            &mut bytes,
+            STATE + cgame_state::COUNTRIES,
+            0x2000,
+            COUNTRIES + 1,
+        );
+        array(
+            &mut bytes,
+            STATE + cgame_state::COUNTRY_LINKS,
+            0xc000,
+            COUNTRIES + 1,
+        );
+        array(
+            &mut bytes,
+            DATABASE + csub_unit_definition::DATABASE_VECTOR,
+            pointers,
+            1,
+        );
+        word(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        word(
+            &mut bytes,
+            variant + cequipment_variant::TYPE,
+            0x8000_0001_0000_0046,
+        );
+        for index in 0..64 {
+            word(&mut bytes, pointers + index * 8, variant as u64);
+        }
+        for entry in (0..3).map(|index| entries + index * unit_bonuses::STRIDE) {
+            word(&mut bytes, entry, unit_bonuses::VTABLE_RVA.0 as u64);
+            word(
+                &mut bytes,
+                entry + unit_bonuses::PAYLOAD,
+                unit_bonuses::PAYLOAD_VTABLE_RVA.0 as u64,
+            );
+            word(
+                &mut bytes,
+                entry + unit_bonuses::LABEL + msvc_string::CAPACITY,
+                msvc_string::INLINE_CAPACITY,
+            );
+        }
+        array(
+            &mut bytes,
+            entries + unit_bonuses::PAYLOAD + unit_bonuses::EXACT_TARGETS,
+            exact,
+            1,
+        );
+        word(&mut bytes, exact, definition as u64);
+        word(
+            &mut bytes,
+            definition,
+            csub_unit_definition::VTABLE_RVA.0 as u64,
+        );
+        word(&mut bytes, definition + csub_unit_definition::TOKEN, 41);
+        word(&mut bytes, definition + unit_bonuses::STATS, 25_000);
+        for index in 0..COUNTRIES {
+            let id = index + 1;
+            let country = FIRST + index * STRIDE;
+            let production = country + 0x1000;
+            let deployment = country + 0x1400;
+            word(&mut bytes, 0x2000 + id * 8, country as u64);
+            bytes[0xc000 + id * 4..0xc004 + id * 4].copy_from_slice(&(id as u32).to_le_bytes());
+            word(&mut bytes, country, ccountry::VTABLE_RVA.0 as u64);
+            bytes[country + ccountry::ID..country + ccountry::ID + 4]
+                .copy_from_slice(&(id as u32).to_le_bytes());
+            word(
+                &mut bytes,
+                country + ccountry::PRODUCTION_STATUS,
+                production as u64,
+            );
+            word(
+                &mut bytes,
+                production,
+                cproduction_status::VTABLE_RVA.0 as u64,
+            );
+            word(
+                &mut bytes,
+                production + cproduction_status::COUNTRY,
+                country as u64,
+            );
+            for (offset, count) in [
+                (cproduction_status::AVAILABLE_EQUIPMENT, 13),
+                (cproduction_status::FOREIGN_EQUIPMENT, 9),
+                (cproduction_status::BEST_VARIANT_CANDIDATES, 31),
+            ] {
+                array(&mut bytes, production + offset, pointers, count);
+            }
+            word(
+                &mut bytes,
+                country + ccountry::DEPLOYMENT_MANAGER,
+                deployment as u64,
+            );
+            word(
+                &mut bytes,
+                deployment,
+                cdeployment_status::VTABLE_RVA.0 as u64,
+            );
+            word(
+                &mut bytes,
+                deployment + cdeployment_status::OWNER,
+                country as u64,
+            );
+            array(
+                &mut bytes,
+                deployment + cdeployment_status::UNIT_BONUSES,
+                entries,
+                3,
+            );
+        }
+        struct Fixture<'a>(&'a [u8]);
+        impl Memory for Fixture<'_> {
+            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
+                if at == csub_unit_definition::DATABASE_RVA.0 && output.len() == 8 {
+                    output.copy_from_slice(&(DATABASE as u64).to_le_bytes());
+                    return true;
+                }
+                engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: self.0,
+                }
+                .copy(at, output)
+            }
+        }
+        let memory = Fixture(&bytes);
+        let mut capacity = Capacities::default();
+        capacity.presize(&memory, 0, STATE).unwrap();
+        assert!(capacity.rosters >= COUNTRIES * 53);
+        assert_eq!(
+            capacity.bonuses,
+            unit_bonuses::Counts {
+                rows: COUNTRIES * 3,
+                targets: COUNTRIES,
+                grants: 0,
+                stats: COUNTRIES,
+                label_bytes: 0,
+            }
+        );
+        let mut captured = Captured::with_capacities(&capacity);
+        captured.capture(&memory, 0, STATE, 0, true);
+        assert_eq!(
+            captured.rosters.outcome,
+            Outcome::Rows {
+                len: COUNTRIES * 53
+            }
+        );
+        assert_eq!(
+            captured.rosters.rows[COUNTRIES * 53 - 1].country,
+            COUNTRIES as u32
+        );
+        assert_eq!(
+            captured.bonuses.outcome,
+            Outcome::Rows { len: COUNTRIES * 3 }
+        );
+        let TableView::Complete(TableRows::CountryUnitBonuses(rows)) = captured.bonus_table()
+        else {
+            panic!("complete unit bonuses");
+        };
+        assert_eq!(
+            (
+                rows[COUNTRIES * 3 - 1].country,
+                rows[COUNTRIES * 3 - 1].ordinal
+            ),
+            (COUNTRIES as u32, 2)
+        );
+        assert_eq!(
+            rows[0].targets[0].stats,
+            [UnitBonusStat {
+                selector: 0,
+                value_raw: 25_000
+            }]
+        );
+        let stats = captured.bonus_stats.len;
+        captured.bonus_stats.len = stats - 1;
+        assert!(matches!(
+            captured.bonus_table(),
+            TableView::Unavailable { .. }
+        ));
+        captured.bonus_stats.len = stats;
+        array(
+            &mut bytes,
+            FIRST + 0x1000 + cproduction_status::BEST_VARIANT_CANDIDATES,
+            pointers,
+            64,
+        );
+        let memory = Fixture(&bytes);
+        captured.capture(&memory, 0, STATE, 24, true);
+        assert_eq!(
+            captured.rosters.outcome,
+            Outcome::Rows {
+                len: COUNTRIES * 53 + 33
+            }
+        );
+        assert_eq!(captured.rosters.rows[13 + 9 + 63].ordinal, 63);
+    }
+
+    #[test]
+    fn quiet_hours_republish_the_held_module_rows_and_a_forgotten_memo_rebuilds_them() {
+        use engine_native::cgame_state;
+        const STATE: usize = 0x1000;
+        let mut bytes = vec![0; 0x3000];
+        for (offset, data) in [(cgame_state::COUNTRIES, 0x2000_u64), (cgame_state::COUNTRY_LINKS, 0x2800)] {
+            bytes[STATE + offset..STATE + offset + 8].copy_from_slice(&data.to_le_bytes());
+            bytes[STATE + offset + 8..STATE + offset + 12].copy_from_slice(&2_u32.to_le_bytes());
+            bytes[STATE + offset + 12..STATE + offset + 16].copy_from_slice(&2_u32.to_le_bytes());
+        }
+        let memory = engine_native_memory::memory::SliceMemory { base: 0, bytes: &bytes };
+        let mut held = local_store::EquipmentModules::default();
+        let (first, len) = publish_modules(&memory, 0, STATE, &mut held).unwrap();
+        assert_eq!(len, 0);
+        let (quiet, _) = publish_modules(&memory, 0, STATE, &mut held).unwrap();
+        assert!(Arc::ptr_eq(&first, &quiet), "an unchanged hour shares the held rows");
+        held.forget();
+        let (rebuilt, _) = publish_modules(&memory, 0, STATE, &mut held).unwrap();
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        let mut captured = Captured::vacant();
+        captured.modules = Some(rebuilt);
+        captured.modules_outcome = Outcome::Rows { len: 0 };
+        assert!(matches!(
+            captured.table_inputs(None)[4],
+            TableInput::SharedComplete(_)
+        ));
+        captured.fail_capture(5, true, "worker stopped");
+        assert!(matches!(
+            &captured.table_inputs(None)[4],
+            TableInput::Sampled(TableView::Unavailable { reason }) if reason == "worker stopped"
+        ));
+    }
+}

@@ -39,8 +39,24 @@ impl Watches {
         self.registry.notify(party)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(receivers: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(receivers);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 }
 
 pub trait Changes: Sync {

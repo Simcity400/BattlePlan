@@ -130,6 +130,46 @@ impl Orders {
         self.roots_walked = true;
         self.ticks = elapsed(begin);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn walk(&mut self, memory: &impl Memory, base: usize) {
+        let mut reads = read_accounting::table(TableId::ArmyOrders);
+        self.rows.outcome = NOT_WALKED;
+        let begin = qpc();
+        let walk = if std::mem::take(&mut self.roots_walked) {
+            corder_instance::walk_listing_successors_of(
+                memory,
+                base,
+                &mut self.rows.rows,
+                &mut self.geometry,
+                &self.groups,
+                self.root_outcome,
+                &mut self.visits,
+                &mut self.successors,
+            )
+        } else {
+            self.ticks = 0;
+            corder_instance::walk_listing_successors(
+                memory,
+                base,
+                &mut self.rows.rows,
+                &mut self.geometry,
+                &mut self.groups,
+                &mut self.visits,
+                &mut self.successors,
+            )
+        };
+        self.rows.outcome = walk.outcome;
+        self.root_outcome = walk.root_outcome;
+        self.geometry_len = walk.geometry_len;
+        self.geometry_required = walk.required_geometry;
+        self.groups_required = walk.required_groups;
+        self.visits_required = walk.minimum_visits.max(walk.visited.saturating_mul(2));
+        self.ticks += elapsed(begin);
+        let (plan_reads, plan_ticks) = self.successors.plan_gathers();
+        self.ticks = self.ticks.saturating_sub(plan_ticks);
+        reads.select(TableId::ArmyOrderPlans);
+        memory.add_deferred_reads(plan_reads);
+    }
     pub fn fail(&mut self, reason: &'static str) {
         let outcome = Outcome::Unavailable { reason };
         self.rows.outcome = outcome;

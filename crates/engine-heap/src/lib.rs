@@ -3,6 +3,9 @@ mod pages;
 #[cfg(windows)]
 mod windows_heap;
 
+#[cfg(all(test, windows))]
+mod tests;
+
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::ffi::{c_int, c_long, c_void};

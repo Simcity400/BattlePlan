@@ -13,6 +13,7 @@ bench = false
 
 [features]
 journal = ["replay-frame/capture"]
+test-support = ["journal", "replay-frame/test-support", "replay-recording/test-support"]
 
 [dependencies]
 crc32fast = "1"

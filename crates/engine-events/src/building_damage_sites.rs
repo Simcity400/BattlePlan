@@ -607,3 +607,6 @@ pub fn applied_damage(
         .checked_sub(after)
         .ok_or("building damage health delta overflow")
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
+    engine_allocation::test_support::DeniedAllocator;
+
 #[cfg(feature = "acquisition_profile")]
 pub mod acquisition_profile;
 pub mod batch_fallback;
@@ -14,6 +19,8 @@ pub mod msvc_string;
 pub mod msvc_tree_node;
 pub mod prefetch;
 pub mod raw_country_observations;
+#[cfg(any(test, feature = "test-support"))]
+pub mod read_census;
 pub mod read_counts;
 pub mod read_plan;
 pub mod recent;

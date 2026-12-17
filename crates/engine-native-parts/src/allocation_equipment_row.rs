@@ -65,3 +65,57 @@ pub fn walk(memory: &impl Memory, module_base: usize, array: Array, output: &mut
         Outcome::Truncated { len, unread_rows }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn allocations_preserve_duplicates_and_signed_extrema_and_authenticate_archetypes() {
+        let mut bytes = vec![0_u8; 0x600];
+        bytes[0x100..0x108].copy_from_slice(&(cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes());
+        let id = 0x100 + cequipment_type::ARCHETYPE_ID;
+        bytes[id..id + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        for (ordinal, amount) in [i64::MIN, 0, i64::MAX].into_iter().enumerate() {
+            let offset = ordinal * STRIDE;
+            bytes[offset..offset + 8].copy_from_slice(&0x1100_u64.to_le_bytes());
+            bytes[offset + AMOUNT..offset + STRIDE].copy_from_slice(&amount.to_le_bytes());
+        }
+        let memory = SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        let mut rows = [Row::default(); 3];
+        let array = Array {
+            data: 0x1000,
+            count: 3,
+        };
+        assert_eq!(walk(&memory, 0, array, &mut rows), Outcome::Rows { len: 3 });
+        for (ordinal, amount) in [i64::MIN, 0, i64::MAX].into_iter().enumerate() {
+            assert_eq!(
+                rows[ordinal],
+                Row {
+                    source_ordinal: ordinal as u32,
+                    archetype_id: -1,
+                    amount_raw: amount,
+                    archetype_pointer: 0x1100
+                }
+            );
+        }
+        assert_eq!(
+            walk(&memory, 0, array, &mut rows[..1]),
+            Outcome::Truncated {
+                len: 1,
+                unread_rows: 2
+            }
+        );
+        assert_eq!(
+            walk(&memory, 1, array, &mut rows),
+            Outcome::Unavailable {
+                reason: "equipment archetype vtable mismatch"
+            }
+        );
+        assert!(read(&memory, 0, 0x15f0, 0).is_err());
+    }
+}

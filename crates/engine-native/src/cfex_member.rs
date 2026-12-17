@@ -203,3 +203,9 @@ pub const GROUP: usize = 0xe8;
 pub const ATTRIBUTION_NAME: usize = 0xa8;
 pub const DAMAGE_ENTRIES: usize = 0x108;
 pub const BATTLE_SLOT: usize = 0x120;
+
+#[cfg(test)]
+mod serial_reference;
+
+#[cfg(test)]
+mod entry_run_tests;

@@ -456,3 +456,6 @@ pub(crate) fn category_token(memory: &impl Memory, category: usize) -> Result<u3
         .filter(|token| *token != 0)
         .ok_or("sub-unit category token unreadable or null")
 }
+
+#[cfg(test)]
+mod tests;

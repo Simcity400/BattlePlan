@@ -371,3 +371,28 @@ unsafe extern "system" fn character_repair(character: usize) -> usize {
 }
 role_callback!(country_leader_ideology, roles::COUNTRY_LEADER_IDEOLOGY,
     (effect: usize, scope: usize), None);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_registry_never_certifies_colliding_or_unregistered_maps() {
+        let slots = [const { Slot::new() }; 4];
+        for address in [8, 16, 24, 32] {
+            assert!(watch(&slots, address, false).is_none());
+            watch(&slots, address, true)
+                .unwrap()
+                .store(address as u64, Ordering::SeqCst);
+        }
+        assert!(watch(&slots, 40, true).is_none());
+        assert!(watch(&slots, 0, true).is_none());
+        for address in [8, 16, 24, 32] {
+            assert_eq!(
+                watch(&slots, address, false)
+                    .unwrap()
+                    .load(Ordering::SeqCst),
+                address as u64
+            );
+        }
+    }
+}

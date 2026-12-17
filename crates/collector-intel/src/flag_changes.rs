@@ -20,6 +20,8 @@ pub struct Watches {
     registry: WatchRegistry,
     structure: WatchRegistry,
     calls: crate::hook_timing::CallCounters<SITES>,
+    #[cfg(any(test, feature = "test-support"))]
+    roster: WatchRegistry,
 }
 
 impl Default for Watches {
@@ -34,6 +36,8 @@ impl Watches {
             registry: WatchRegistry::marking(),
             structure: WatchRegistry::new(),
             calls: crate::hook_timing::CallCounters::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            roster: WatchRegistry::new(),
         }
     }
 
@@ -47,8 +51,28 @@ impl Watches {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(managers: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(managers);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches.structure.set_enabled(true);
+        watches.roster.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+        self.structure.boundary(invalidate);
+        self.roster.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn roster_write(&self) {
+        drop(self.roster.notify(0));
+    }
 }
 
 pub trait Changes: Sync {
@@ -69,6 +93,11 @@ impl Changes for Watches {
         self.structure.quiet()?;
         self.registry.take(visit)
     }
+    #[cfg(any(test, feature = "test-support"))]
+    fn roster(&self) -> Option<(u64, u64)> {
+        self.roster.quiet()
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
     fn roster(&self) -> Option<(u64, u64)> {
         crate::roster_changes::roster()
     }
@@ -101,6 +130,29 @@ pub struct Notifications<'a>(
 
 pub fn active() -> usize {
     WATCHES.registry.active() + WATCHES.structure.active()
+}
+
+#[cfg(test)]
+pub(crate) fn capacity() -> usize {
+    WATCHES.registry.capacity()
+}
+
+#[cfg(test)]
+pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
+    static TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    unsafe {
+        WATCHES.registry.release();
+        WATCHES.structure.release();
+    }
+    WATCHES.registry.set_enabled(false);
+    WATCHES.structure.set_enabled(false);
+    SCOPES.store(0, Ordering::Relaxed);
+    EMBEDDED_SCOPES.store(0, Ordering::Relaxed);
+    for read in &READS {
+        read.store(0, Ordering::Relaxed);
+    }
+    guard
 }
 
 pub fn boundary(invalidate: bool) {

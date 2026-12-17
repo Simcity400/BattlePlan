@@ -763,3 +763,361 @@ impl Hooks {
         self.hooks.iter().flat_map(Hook::executable_ranges)
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(
+        history: usize,
+        values: usize,
+        balance_raw: i64,
+        available_raw: i64,
+    ) -> native::BalanceWrite {
+        native::BalanceWrite {
+            history,
+            values,
+            archetype: 0,
+            balance_raw,
+            available_raw,
+        }
+    }
+    fn certify(cell: &Cell, value: native::BalanceWrite, generation: u64) {
+        let mut write = cell.enter(false);
+        write.publish(value, generation, 0);
+        assert!(write.published);
+    }
+    fn row(
+        country: u32,
+        history: usize,
+        values: usize,
+        archetype: u32,
+        balance_raw: i64,
+    ) -> native::Row {
+        native::Row {
+            country,
+            archetype,
+            balance_raw,
+            balance_history: history,
+            balance_values: values,
+            ..Default::default()
+        }
+    }
+    fn native_write(
+        storages: [Option<&Storage>; 2],
+        history: usize,
+        values: usize,
+        archetype: u32,
+        written: native::BalanceWrite,
+    ) {
+        let mut bindings = bind(storages, Ok((history, values)), archetype, || true);
+        finish(&mut bindings, written);
+    }
+    fn finish(bindings: &mut [Option<Binding<'_>>; 2], written: native::BalanceWrite) {
+        for binding in bindings.iter_mut().flatten() {
+            match binding {
+                Binding::Cell(binding) => binding.finish(Some(SIGNAL), &mut || Ok(written)),
+                Binding::Unidentified(write) => write.complete = true,
+            }
+        }
+    }
+    const SIGNAL: i64 = 123;
+    const A: usize = 0x100;
+    const B: usize = 0x200;
+    fn two_countries() -> Storage {
+        Storage::new(
+            &[
+                native::BalanceOwner {
+                    country: 1,
+                    history: A,
+                    fields: 2,
+                },
+                native::BalanceOwner {
+                    country: 2,
+                    history: B,
+                    fields: 1,
+                },
+            ],
+            SIGNAL,
+        )
+        .unwrap()
+    }
+    fn certified_rows(storage: &Storage) -> [native::Row; 3] {
+        native_write(
+            [Some(storage), None],
+            A,
+            0xa000,
+            0,
+            value(A, 0xa000, -1, 10),
+        );
+        native_write(
+            [Some(storage), None],
+            A,
+            0xa000,
+            1,
+            value(A, 0xa000, -2, 20),
+        );
+        native_write(
+            [Some(storage), None],
+            B,
+            0xb000,
+            0,
+            value(B, 0xb000, -3, 30),
+        );
+        let rows = [
+            row(1, A, 0xa000, 0, -1),
+            row(1, A, 0xa000, 1, -2),
+            row(2, B, 0xb000, 0, -3),
+        ];
+        assert_eq!(available(storage, rows), [Some(10), Some(20), Some(30)]);
+        rows
+    }
+    fn available(storage: &Storage, mut rows: [native::Row; 3]) -> [Option<i64>; 3] {
+        storage.fill(&mut rows);
+        rows.map(|row| row.available_raw)
+    }
+
+    #[test]
+    fn same_balance_in_another_record_cannot_reuse_available() {
+        let cell = Cell::default();
+        let mut row = row(0, 1, 100, 0, -10);
+        assert_eq!(cell.read(&row, 0, 0), None);
+        certify(&cell, value(1, 100, -10, 30), 0);
+        assert_eq!(cell.read(&row, 0, 0), Some(30));
+        row.balance_values = 200;
+        assert_eq!(cell.read(&row, 0, 0), None);
+        row.balance_values = 100;
+        row.balance_raw = -11;
+        assert_eq!(cell.read(&row, 0, 0), None);
+        certify(&cell, value(1, 100, -11, 5), 0);
+        assert_eq!(cell.read(&row, 0, 0), Some(5));
+        let write = cell.enter(false);
+        assert_eq!(cell.read(&row, 0, 0), None);
+        drop(write);
+        assert_eq!(cell.read(&row, 0, 0), None);
+    }
+
+    #[test]
+    fn overlapping_writers_of_one_cell_certify_neither_and_history_epochs_do_not_revive_zero() {
+        let cell = Cell::default();
+        let row = row(0, 1, 100, 0, 0);
+        let mut first = cell.enter(false);
+        let second = cell.enter(false);
+        assert_eq!(cell.read(&row, 0, 0), None);
+        first.publish(value(1, 100, 0, 17), 0, 0);
+        assert!(!first.published);
+        drop(second);
+        assert_eq!(cell.read(&row, 0, 0), None);
+        drop(first);
+        assert_eq!(cell.read(&row, 0, 0), None);
+        certify(&cell, value(1, 100, 0, 17), 0);
+        assert_eq!(cell.read(&row, 0, 0), Some(17));
+        assert_eq!(cell.read(&row, STAMP_EPOCH, 0), None);
+        assert_eq!(cell.read(&row, 30 * STAMP_EPOCH, 0), None);
+        assert_eq!(cell.read(&row, 1, 0), None);
+        certify(&cell, value(1, 100, 0, 0), 30 * STAMP_EPOCH);
+        assert_eq!(cell.read(&row, 30 * STAMP_EPOCH, 0), Some(0));
+        drop(cell.enter(false));
+        assert_eq!(cell.read(&row, 30 * STAMP_EPOCH, 0), None);
+    }
+
+    #[test]
+    fn one_refused_cell_leaves_every_other_country_and_archetype_certified() {
+        let storage = two_countries();
+        let rows = certified_rows(&storage);
+        let mut first = bind([Some(&storage), None], Ok((A, 0xa000)), 0, || true);
+        let mut second = bind([Some(&storage), None], Ok((A, 0xa000)), 0, || true);
+        finish(&mut first, value(A, 0xa000, -1, 11));
+        finish(&mut second, value(A, 0xa000, -1, 12));
+        drop((first, second));
+        assert_eq!(available(&storage, rows), [None, Some(20), Some(30)]);
+        let mut unreadable = bind([Some(&storage), None], Ok((B, 0xb000)), 0, || true);
+        for binding in unreadable.iter_mut().flatten() {
+            if let Binding::Cell(binding) = binding {
+                binding.finish(Some(SIGNAL), &mut || {
+                    Err("logistics available operand unreadable")
+                });
+            }
+        }
+        drop(unreadable);
+        assert_eq!(available(&storage, rows), [None, Some(20), None]);
+        native_write(
+            [Some(&storage), None],
+            A,
+            0xa000,
+            0,
+            value(A, 0xa000, -1, 13),
+        );
+        assert_eq!(available(&storage, rows), [Some(13), Some(20), None]);
+    }
+
+    #[test]
+    fn history_change_withdraws_only_its_own_country_cells() {
+        let storage = two_countries();
+        let rows = certified_rows(&storage);
+        let owner = storage.owner(A).unwrap();
+        let change = owner.generation.enter();
+        assert!(!change.overlapped);
+        let mut changing = bind([Some(&storage), None], Ok((A, 0xa000)), 1, || true);
+        native_write(
+            [Some(&storage), None],
+            B,
+            0xb000,
+            0,
+            value(B, 0xb000, -3, 31),
+        );
+        assert_eq!(available(&storage, rows), [None, None, Some(31)]);
+        drop(change);
+        finish(&mut changing, value(A, 0xa000, -2, 21));
+        drop(changing);
+        assert_eq!(available(&storage, rows), [None, None, Some(31)]);
+        native_write(
+            [Some(&storage), None],
+            A,
+            0xa000,
+            1,
+            value(A, 0xa000, -2, 22),
+        );
+        assert_eq!(available(&storage, rows), [None, Some(22), Some(31)]);
+    }
+
+    #[test]
+    fn unidentified_store_withdraws_every_cell_and_a_native_no_op_withdraws_none() {
+        let storage = two_countries();
+        let rows = certified_rows(&storage);
+        let skipped = bind(
+            [Some(&storage), None],
+            Err("logistics balance write index outside record"),
+            7,
+            || false,
+        );
+        assert!(skipped.iter().all(Option::is_none));
+        assert_eq!(available(&storage, rows), [Some(10), Some(20), Some(30)]);
+        let mut unknown = bind(
+            [Some(&storage), None],
+            Err("logistics balance write record unreadable"),
+            0,
+            || true,
+        );
+        let mut overlapped = bind([Some(&storage), None], Ok((B, 0xb000)), 0, || true);
+        finish(&mut unknown, value(0, 0, 0, 0));
+        drop(unknown);
+        finish(&mut overlapped, value(B, 0xb000, -3, 32));
+        drop(overlapped);
+        assert_eq!(available(&storage, rows), [None, None, None]);
+        native_write(
+            [Some(&storage), None],
+            B,
+            0xb000,
+            0,
+            value(B, 0xb000, -3, 33),
+        );
+        assert_eq!(available(&storage, rows), [None, None, Some(33)]);
+    }
+
+    #[test]
+    fn native_store_predicate_follows_the_signed_record_count() {
+        let mut bytes = [0_u8; 0x20];
+        bytes[0x1c..0x20].copy_from_slice(&3_i32.to_le_bytes());
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        assert_eq!(native::balance_write_stores(&memory, 0x1010, 2), Some(true));
+        assert_eq!(
+            native::balance_write_stores(&memory, 0x1010, 3),
+            Some(false)
+        );
+        assert_eq!(
+            native::balance_write_stores(&memory, 0x1010, u32::MAX),
+            Some(true)
+        );
+        assert_eq!(native::balance_write_stores(&memory, 0x2000, 0), None);
+    }
+
+    #[test]
+    fn write_during_staging_publication_binds_both_storages_without_global_refusal() {
+        let old = two_countries();
+        let new = two_countries();
+        let old_rows = certified_rows(&old);
+        let mut early = bind([Some(&old), Some(&new)], Ok((A, 0xa000)), 0, || true);
+        let mut late = bind([Some(&new), None], Ok((A, 0xa000)), 0, || true);
+        finish(&mut late, value(A, 0xa000, -1, 40));
+        drop(late);
+        finish(&mut early, value(A, 0xa000, -1, 41));
+        drop(early);
+        let mut rows = [row(1, A, 0xa000, 0, -1), row(2, B, 0xb000, 0, -3)];
+        new.fill(&mut rows);
+        assert_eq!(rows.map(|row| row.available_raw), [None, None]);
+        assert_eq!(available(&old, old_rows), [Some(41), Some(20), Some(30)]);
+        native_write([Some(&new), None], B, 0xb000, 0, value(B, 0xb000, -3, 42));
+        new.fill(&mut rows);
+        assert_eq!(rows.map(|row| row.available_raw), [None, Some(42)]);
+    }
+
+    #[test]
+    fn bound_storages_are_the_published_and_publishing_ones() {
+        static EXCLUSIVE: Mutex<()> = Mutex::new(());
+        let _guard = EXCLUSIVE.lock().unwrap();
+        let mut old = two_countries();
+        let mut new = two_countries();
+        LOG.store(&raw mut old, Ordering::SeqCst);
+        PENDING.store(&raw mut new, Ordering::SeqCst);
+        let [current, pending] = bound();
+        assert!(current.is_some_and(|storage| ptr::eq(storage, &raw const old)));
+        assert!(pending.is_some_and(|storage| ptr::eq(storage, &raw const new)));
+        PENDING.store(&raw mut old, Ordering::SeqCst);
+        assert!(bound()[1].is_none());
+        let mut across = bind([Some(&new), None], Ok((B, 0xb000)), 0, || true);
+        for binding in across.iter_mut().flatten() {
+            if let Binding::Cell(binding) = binding {
+                binding.finish(Some(SIGNAL + 1), &mut || Ok(value(B, 0xb000, -3, 9)));
+            }
+        }
+        drop(across);
+        let mut rows = [row(2, B, 0xb000, 0, -3)];
+        new.fill(&mut rows);
+        assert_eq!(rows[0].available_raw, None);
+        LOG.store(ptr::null_mut(), Ordering::SeqCst);
+        PENDING.store(ptr::null_mut(), Ordering::SeqCst);
+    }
+
+    #[test]
+    fn quiescent_detach_drops_storage_and_reattach_has_no_observation() {
+        let identities = [native::BalanceOwner {
+            country: 9,
+            history: 100,
+            fields: 1,
+        }];
+        let storage = Storage::new(&identities, 123).unwrap();
+        certify(&storage.cells[0], value(100, 200, 0, 17), 0);
+        let mut retained = Retained {
+            owners: vec![vec![storage]],
+            scratch: identities.to_vec(),
+            scratch_charge: None,
+        };
+        retained.clear();
+        assert_eq!(retained.owners.capacity(), 0);
+        assert_eq!(retained.scratch.capacity(), 0);
+        let fresh = Storage::new(&identities, 123).unwrap();
+        assert_eq!(fresh.cells[0].read(&row(9, 100, 200, 0, 0), 0, 0), None);
+    }
+
+    #[test]
+    fn balance_storage_finds_each_owner_field_cell() {
+        let identities: Vec<_> = (0..5)
+            .map(|slot| native::BalanceOwner {
+                country: slot * 7 + 1,
+                history: slot as usize * 0x100 + 1,
+                fields: 37,
+            })
+            .collect();
+        let storage = Storage::new(&identities, 123).unwrap();
+        assert_eq!(storage.cells.len(), 5 * 37);
+        let (owner, _) = storage.cell(4 * 0x100 + 1, 36).unwrap();
+        assert_eq!(owner.identity.country, 4 * 7 + 1);
+        assert!(storage.cell(owner.identity.history, 37).is_none());
+        assert!(Storage::new(&[], 123).unwrap().cells.is_empty());
+    }
+}

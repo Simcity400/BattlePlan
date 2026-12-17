@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
+    engine_allocation::test_support::DeniedAllocator;
+
 pub mod acclimatization_category;
 pub mod acclimatization_data;
 pub mod acclimatization_entry;

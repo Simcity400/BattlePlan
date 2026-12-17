@@ -980,3 +980,424 @@ fn walk_carrying(
         operatives: operative_len,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_parts::{
+        creference_registry as registry,
+        modifier_definition as definition,
+        reference_bucket as bucket,
+    };
+    use std::collections::BTreeMap;
+
+    const GAME: usize = 0x1000;
+    const MANAGER: usize = 0x2000;
+    const DEFENSE: u32 = modifier_keys::INTELLIGENCE_AGENCY_DEFENSE;
+    const CRYPTO: u32 = modifier_keys::CRYPTO_STRENGTH;
+    const HANDLE: u64 = (91u64 << 32) | 7;
+    struct Fixture {
+        regions: BTreeMap<usize, Vec<u8>>,
+        country: usize,
+        strategic: usize,
+        operative: usize,
+        mission: usize,
+    }
+    impl Memory for Fixture {
+        fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+            let Some((&base, bytes)) = self.regions.range(..=at).next_back() else {
+                return false;
+            };
+            let Some(source) = at
+                .checked_sub(base)
+                .and_then(|offset| bytes.get(offset..offset.checked_add(out.len())?))
+            else {
+                return false;
+            };
+            out.copy_from_slice(source);
+            true
+        }
+    }
+    impl Fixture {
+        fn block(&mut self, at: usize, len: usize) {
+            assert!(self.regions.insert(at, vec![0; len]).is_none());
+        }
+        fn put(&mut self, at: usize, bytes: &[u8]) {
+            let (&base, target) = self.regions.range_mut(..=at).next_back().unwrap();
+            target[at - base..at - base + bytes.len()].copy_from_slice(bytes);
+        }
+        fn u32(&mut self, at: usize, value: u32) {
+            self.put(at, &value.to_le_bytes());
+        }
+        fn u64(&mut self, at: usize, value: u64) {
+            self.put(at, &value.to_le_bytes());
+        }
+        fn array(&mut self, at: usize, data: usize, count: usize) {
+            self.u64(at, data as u64);
+            self.u32(at + 8, count as u32);
+            self.u32(at + 12, count as u32);
+        }
+        fn accumulator(&mut self, at: usize, entries: &[(u32, i64)]) {
+            let data = at + 0x20;
+            self.array(at, data, entries.len());
+            for (i, &(key, value)) in entries.iter().enumerate() {
+                self.u32(data + i * 16, key);
+                self.u64(data + i * 16 + 8, value as u64);
+            }
+        }
+        fn new(count: usize) -> Self {
+            let slots = count + 1;
+            let roster = 0x3000;
+            let links = roster + slots * 8;
+            let strategic_roster = links + (slots + 1) * 4;
+            let objects = strategic_roster + slots * 8;
+            let end = objects + count * 0x1400;
+            let mut f = Self {
+                regions: BTreeMap::new(),
+                country: objects,
+                strategic: objects + 0x1000,
+                operative: end + 0x2000,
+                mission: end + 0x4000,
+            };
+            f.block(GAME, end + 0x5000 - GAME);
+            f.array(GAME + cgame_state::COUNTRIES, roster, slots);
+            f.array(GAME + cgame_state::COUNTRY_LINKS, links, slots + 1);
+            f.u64(
+                GAME + cgame_state::STRATEGIC_OPERATIVE_MANAGER,
+                MANAGER as u64,
+            );
+            f.array(MANAGER + manager::OPERATIVES_DATA, strategic_roster, slots);
+            for slot in 1..slots {
+                let country = objects + (slot - 1) * 0x1400;
+                let strategic = country + 0x1000;
+                f.u64(roster + slot * 8, country as u64);
+                f.u32(links + slot * 4, slot as u32);
+                f.u64(country, ccountry::VTABLE_RVA.0 as u64);
+                f.u32(country + ccountry::ID, slot as u32);
+                f.u64(strategic_roster + slot * 8, strategic as u64);
+                f.u64(strategic, strategic::VTABLE_RVA.0 as u64);
+                f.u32(strategic + strategic::OWNER, slot as u32);
+                f.array(strategic + MISSIONS, 0, 0);
+            }
+            f.u32(links + slots * 4, 1);
+            let agency = f.country + 0x1100;
+            let crypto = f.country + 0x1280;
+            f.u64(f.country + ccountry::INTELLIGENCE_AGENCY, agency as u64);
+            f.u64(agency, agency::VTABLE_RVA.0 as u64);
+            f.u64(agency + agency::OWNER_COUNTRY, f.country as u64);
+            f.u64(agency + agency::CRYPTOLOGY, crypto as u64);
+            f.u64(crypto, ccryptology::VTABLE_RVA.0 as u64);
+            f.u64(crypto + ccryptology::OWNER_COUNTRY, f.country as u64);
+            f.accumulator(
+                f.country + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR,
+                &[(DEFENSE, -125000), (CRYPTO, 249999)],
+            );
+            f.block(definition::TABLE_RVA.0, 8);
+            f.u64(definition::TABLE_RVA.0, 0x0800_0000);
+            f.block(0x0800_0000, (CRYPTO as usize + 1) * definition::STRIDE);
+            f.block(registry::LOW_ROOTS_RVA.0 + 7 * 8, 8);
+            f.u64(registry::LOW_ROOTS_RVA.0 + 7 * 8, (end + 0x100) as u64);
+            f.u64(end + 0x100 + registry::ENTRIES, (end + 0x200) as u64);
+            f.u32(end + 0x100 + registry::COUNT, 1);
+            f.u32(end + 0x100 + registry::MASK, 7);
+            f.put(end + 0x100 + registry::OVERFLOW_DISTANCE, &[5]);
+            f.put(end + 0x200 + 13 * bucket::STRIDE + bucket::DISTANCE, &[255]);
+            let hash = HANDLE
+                .rotate_left(32)
+                .wrapping_mul(registry::HASH_MULTIPLIER);
+            let index = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
+            let cell = end + 0x200 + index * bucket::STRIDE;
+            f.put(cell + bucket::DISTANCE, &[1]);
+            f.u64(cell + 8, HANDLE);
+            f.u64(cell + 16, f.operative as u64);
+            f.u64(f.operative, engine_native_parts::coperative_leader_layout::VTABLE_RVA.0 as u64);
+            f.u64(f.operative + operative::IDENTITY, HANDLE);
+            f.u32(
+                f.operative + operative::ACTION + action::VARIANT,
+                action::COUNTER_INTELLIGENCE,
+            );
+            f.u64(
+                f.operative + operative::ACTION + action::IMPLEMENTATION,
+                f.mission as u64,
+            );
+            f.u64(f.mission, MISSION_VTABLE_RVA.0 as u64);
+            f.u32(
+                f.mission + engine_native_intelligence::operative_action_implementation::TARGET_COUNTRY,
+                slots as u32,
+            );
+            f.accumulator(
+                f.operative + OPERATIVE_MODIFIER + crate::cmodifier::ACCUMULATOR,
+                &[(DEFENSE, 45678)],
+            );
+            f.array(f.operative + operative::NATIONALITIES, end + 0x4800, 1);
+            f.u32(end + 0x4800, slots as u32);
+            f.block(STATIC_DATABASE_RVA.0, 8);
+            f.u64(STATIC_DATABASE_RVA.0, (end + 0x600) as u64);
+            f.u64(end + 0x600 + NATIONALITY_MODIFIER, (end + 0x800) as u64);
+            f.u64(end + 0x800, engine_native_parts::cstatic_modifier::VTABLE_RVA.0 as u64);
+            f.accumulator(
+                end + 0x800 + crate::cmodifier::ACCUMULATOR,
+                &[(DEFENSE, -33333)],
+            );
+            f.array(f.strategic + MISSIONS, end + 0x1000, 3);
+            f.u64(end + 0x1000, HANDLE);
+            f.u64(end + 0x1008, 0);
+            f.u64(end + 0x1010, HANDLE);
+            f
+        }
+        fn run(&self, rows: &mut Vec<Row>, operatives: &mut Vec<Operative>) -> Walk {
+            walk(self, 0, GAME, rows, operatives, &mut NoCarry)
+        }
+    }
+
+    #[test]
+    fn exact_operands_aliases_and_duplicates() {
+        let f = Fixture::new(3);
+        let mut rows = vec![Row::default(); 3];
+        let mut operatives = vec![Operative::default(); 2];
+        assert_eq!(required_operatives(&f, 0, GAME), Ok(3));
+        assert_eq!(
+            f.run(&mut rows, &mut operatives).outcome,
+            Outcome::Rows { len: 3 }
+        );
+        assert_eq!(
+            rows[0],
+            Row {
+                country: 1,
+                strategic_present: true,
+                country_defense: -125000,
+                crypto_strength: Some(249999),
+                operatives_start: 0,
+                operatives_len: 2
+            }
+        );
+        assert_eq!(
+            operatives[..2],
+            [Operative {
+                handle: HANDLE,
+                defense: 45678,
+                context: -33333
+            }; 2]
+        );
+        assert_eq!(rows[2].country, 3);
+    }
+
+    #[test]
+    fn both_country_keys_share_one_accumulator_copy() {
+        struct Counted<'a>(&'a Fixture, std::cell::Cell<usize>, usize);
+        impl Memory for Counted<'_> {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                if at == self.2 {
+                    self.1.set(self.1.get() + 1);
+                }
+                self.0.copy(at, out)
+            }
+        }
+        let mut f = Fixture::new(1);
+        let entries = f.country + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR + 0x20;
+        let counted = Counted(&f, std::cell::Cell::new(0), entries);
+        let mut rows = vec![Row::default()];
+        let walk = walk(&counted, 0, GAME, &mut rows, &mut vec![Operative::default(); 2], &mut NoCarry);
+        assert_eq!(walk.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(
+            (rows[0].country_defense, rows[0].crypto_strength),
+            (-125000, Some(249999))
+        );
+        assert_eq!(counted.1.get(), 1);
+        f.accumulator(
+            f.country + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR,
+            &[(CRYPTO, 249999), (DEFENSE, -125000)],
+        );
+        assert_eq!(
+            f.run(&mut rows, &mut vec![Operative::default(); 2]).outcome,
+            Outcome::Rows { len: 1 }
+        );
+        assert_eq!(
+            (rows[0].country_defense, rows[0].crypto_strength),
+            (0, Some(0))
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "run takes a list of unreadable byte ranges, and each case here needs one"
+    )]
+    fn country_keys_need_only_the_getters_own_reads() {
+        struct Holes<'a>(&'a Fixture, Vec<std::ops::Range<usize>>);
+        impl Memory for Holes<'_> {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                let end = at.saturating_add(out.len());
+                !self.1.iter().any(|hole| at < hole.end && hole.start < end) && self.0.copy(at, out)
+            }
+        }
+        let mut f = Fixture::new(1);
+        let header = f.country + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+        let data = header + 0x20;
+        f.accumulator(
+            header,
+            &[(DEFENSE, -125000), (CRYPTO, 249999), (CRYPTO + 1, 5)],
+        );
+        let run = |f: &Fixture, holes: Vec<std::ops::Range<usize>>| {
+            let mut rows = vec![Row::default()];
+            let mut operatives = vec![Operative::default(); 2];
+            let outcome = walk(&Holes(f, holes), 0, GAME, &mut rows, &mut operatives, &mut NoCarry).outcome;
+            (outcome, rows[0].country_defense, rows[0].crypto_strength)
+        };
+        let rows = (Outcome::Rows { len: 1 }, -125000, Some(249999));
+        assert_eq!(run(&f, vec![header + 8..header + 12]), rows);
+        assert_eq!(run(&f, vec![data + 2 * 16..data + 3 * 16]), rows);
+        assert_eq!(
+            run(&f, vec![data + 8..data + 16]).0,
+            Outcome::Unavailable {
+                reason: "strategic action modifier value unreadable"
+            }
+        );
+        f.u32(
+            0x0800_0000 + DEFENSE as usize * definition::STRIDE + definition::FEATURE_SELECTOR,
+            1,
+        );
+        f.block(definition::ELIGIBILITY_CALLBACK_RVA.0, 8);
+        assert_eq!(
+            run(&f, vec![data + 8..data + 16]),
+            (Outcome::Rows { len: 1 }, 0, Some(249999))
+        );
+    }
+
+    #[test]
+    fn a_held_country_skips_only_its_entries_copy() {
+        struct Counted<'a> {
+            fixture: &'a Fixture,
+            watched: [usize; 2],
+            reads: std::cell::RefCell<Vec<usize>>,
+        }
+        impl Memory for Counted<'_> {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                if self.watched.contains(&at) {
+                    self.reads.borrow_mut().push(at);
+                }
+                self.fixture.copy(at, out)
+            }
+        }
+        #[derive(Default)]
+        struct Holding {
+            held: Option<([u8; 16], [RawAnswer; 2])>,
+            asked: Vec<u32>,
+            read: Vec<([u8; 16], [RawAnswer; 2])>,
+        }
+        impl Carry for Holding {
+            fn held(
+                &mut self,
+                country: &engine_native_memory::country_identity::Country,
+                header: &[u8; 16],
+            ) -> Option<[RawAnswer; 2]> {
+                self.asked.push(country.id);
+                self.held
+                    .filter(|(held, _)| held == header)
+                    .map(|(_, answers)| answers)
+            }
+            fn read(&mut self, _: &engine_native_memory::country_identity::Country, header: &[u8; 16], answers: [RawAnswer; 2]) {
+                self.read.push((*header, answers));
+            }
+        }
+        let f = Fixture::new(1);
+        let header = f.country + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+        let entries = header + 0x20;
+        let counted = Counted {
+            fixture: &f,
+            watched: [header, entries],
+            reads: Default::default(),
+        };
+        let mut carry = Holding::default();
+        let (mut rows, mut operatives) = (Vec::new(), Vec::new());
+        let mut hour = |carry: &mut Holding| {
+            counted.reads.borrow_mut().clear();
+            let walk = walk(&counted, 0, GAME, &mut rows, &mut operatives, carry);
+            assert_eq!(walk.outcome, Outcome::Rows { len: 1 });
+            (
+                rows[0].crypto_strength,
+                rows[0].country_defense,
+                counted.reads.borrow().clone(),
+            )
+        };
+        assert_eq!(
+            hour(&mut carry),
+            (Some(249999), -125000, vec![header, entries])
+        );
+        assert_eq!(carry.asked, [1], "asked once per country");
+        assert_eq!(carry.read.len(), 1);
+        let (seen, answers) = carry.read[0];
+        assert_eq!(answers, [Some(249999), Some(-125000)]);
+        carry.held = Some((seen, [Some(7), None]));
+        assert_eq!(hour(&mut carry), (Some(7), 0, vec![header]));
+        assert_eq!(carry.read.len(), 1, "nothing read, nothing handed back");
+        carry.held = Some(([0; 16], [Some(7), None]));
+        assert_eq!(
+            hour(&mut carry),
+            (Some(249999), -125000, vec![header, entries])
+        );
+        assert_eq!(carry.read.len(), 2);
+    }
+
+    #[test]
+    fn mission_filter_does_not_read_an_inapplicable_implementation() {
+        let mut f = Fixture::new(1);
+        let mut rows = vec![Row::default()];
+        f.u32(
+            f.operative + operative::ACTION + action::VARIANT,
+            action::BUILD_NETWORK,
+        );
+        f.u64(
+            f.operative + operative::ACTION + action::IMPLEMENTATION,
+            u64::MAX,
+        );
+        assert_eq!(f.run(&mut rows, &mut Vec::new()).outcome, Outcome::Rows { len: 1 });
+        assert_eq!(rows[0].operatives_len, 0);
+        f.u64(GAME + cgame_state::STRATEGIC_OPERATIVE_MANAGER, 0);
+        assert_eq!(f.run(&mut rows, &mut Vec::new()).outcome, Outcome::Rows { len: 1 });
+        assert!(!rows[0].strategic_present);
+        assert_eq!(rows[0].country_defense, 0);
+        assert_eq!(rows[0].crypto_strength, Some(249999));
+    }
+
+    #[test]
+    fn identity_owner_and_short_read_failures_never_become_zero() {
+        let mut f = Fixture::new(1);
+        let mut rows = vec![Row::default()];
+        let mut ops = vec![Operative::default(); 2];
+        f.u64(f.operative + operative::IDENTITY, HANDLE + 1);
+        assert_eq!(
+            f.run(&mut rows, &mut ops).outcome,
+            Outcome::Unavailable {
+                reason: "raid counteroperative identity mismatch"
+            }
+        );
+        f.u64(f.operative + operative::IDENTITY, HANDLE);
+        f.u64(f.mission, 0);
+        assert_eq!(
+            f.run(&mut rows, &mut ops).outcome,
+            Outcome::Unavailable {
+                reason: "raid intel object vtable mismatch"
+            }
+        );
+        f.u64(f.mission, MISSION_VTABLE_RVA.0 as u64);
+        f.u64(f.country + 0x1280 + ccryptology::OWNER_COUNTRY, 0);
+        assert_eq!(
+            f.run(&mut rows, &mut ops).outcome,
+            Outcome::Unavailable {
+                reason: "raid cryptology owner mismatch"
+            }
+        );
+        f.u64(
+            f.country + 0x1280 + ccryptology::OWNER_COUNTRY,
+            f.country as u64,
+        );
+        f.regions.remove(&STATIC_DATABASE_RVA.0);
+        assert_eq!(
+            f.run(&mut rows, &mut ops).outcome,
+            Outcome::Unavailable {
+                reason: "raid intel field unreadable"
+            }
+        );
+    }
+}

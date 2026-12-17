@@ -563,3 +563,189 @@ pub(crate) const UNCERTIFIED_RETIREMENT: &str =
     "native delayed-event retirement has no owner certificate";
 pub(crate) const CERTIFIED_RETIREMENT_MISSING: &str =
     "native delayed-event retirement is missing from its certified owner queue";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delayed_colliding_certificates_survive_wrapped_retirement_and_storage_pressure() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(4).unwrap();
+        index.reset(7);
+        let pointers: Vec<_> = (1_usize..)
+            .map(|n| n * 16)
+            .filter(|pointer| {
+                collector_primitives::table_hash::slot(*pointer as u64, index.slots.len())
+                    == index.slots.len() - 1
+            })
+            .take(5)
+            .collect();
+        let owner = CountryIdentity {
+            reference: 1,
+            id: 1,
+            instance: 9,
+        };
+        crate::test_support::with_allocations_denied(|| {
+            for (n, pointer) in pointers[..4].iter().copied().enumerate() {
+                assert_eq!(index.insert(pointer, owner.id).unwrap(), n as u32 + 1);
+            }
+            assert_eq!(
+                index.insert(pointers[4], owner.id),
+                Err("delayed-event pointer index needs prepared storage")
+            );
+            assert_eq!(index.demand, 5);
+            assert_eq!(index.remove(pointers[1]).unwrap().id, 2);
+            assert_eq!(index.remove(pointers[0]).unwrap().id, 1);
+            assert_eq!(index.insert(pointers[2], owner.id).unwrap(), 3);
+            assert_eq!(index.insert(pointers[3], owner.id).unwrap(), 4);
+            assert_eq!(index.insert(pointers[4], owner.id).unwrap(), 5);
+            for (n, pointer) in pointers[2..].iter().copied().enumerate() {
+                assert_eq!(index.remove(pointer).unwrap().id, n as u32 + 3);
+                assert!(index.search(pointer).0.is_none());
+            }
+            assert_eq!(index.live, 0);
+        });
+    }
+    #[test]
+    fn delayed_pointer_certificates_need_no_callback_allocation() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(20).unwrap();
+        index.reset(7);
+        let owner = CountryIdentity {
+            reference: 1,
+            id: 1,
+            instance: 4,
+        };
+        crate::test_support::with_allocations_denied(|| {
+            for n in 0..20 {
+                assert_eq!(
+                    index.insert(0x10000 + n * 0xc8, owner.id).unwrap(),
+                    n as u32 + 1
+                );
+            }
+            for n in 0..20 {
+                assert_eq!(
+                    index.insert(0x10000 + n * 0xc8, owner.id).unwrap(),
+                    n as u32 + 1
+                );
+            }
+            for n in 0..20 {
+                assert_eq!(index.remove(0x10000 + n * 0xc8).unwrap().id, n as u32 + 1);
+            }
+            assert_eq!(index.live, 0);
+            assert_eq!(index.insert(0x10000, owner.id).unwrap(), 21);
+        });
+        let mut spare = Index::default();
+        spare.prepare(40).unwrap();
+        crate::test_support::with_allocations_denied(|| index.install(&mut spare));
+        assert_eq!(index.remove(0x10000).unwrap().id, 21);
+        index.reset(8);
+        assert_eq!(index.insert(0x10000, owner.id).unwrap(), 1);
+    }
+    #[test]
+    fn delayed_labels_outlive_a_same_world_loss_and_restart_only_for_a_new_world() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let owner = CountryIdentity {
+            reference: 3,
+            id: 3,
+            instance: 0,
+        };
+        let mut index = Index::default();
+        index.prepare(4).unwrap();
+        index.reset(1);
+        let mut spare = Index::default();
+        spare.prepare(8).unwrap();
+        let certified = Country {
+            pointer: 0x10,
+            id: 1,
+            ready: true,
+            refused: false,
+        };
+        let attempted = Country {
+            pointer: 0x20,
+            id: 2,
+            ready: false,
+            refused: true,
+        };
+        crate::test_support::with_allocations_denied(|| {
+            assert_eq!(index.insert(0x1000, owner.id).unwrap(), 1);
+            index.countries[..2].copy_from_slice(&[certified, attempted]);
+            index.invalidate();
+            index.install(&mut spare);
+            index.reset(1);
+            assert_eq!(index.live, 0);
+            assert!(index.search(0x1000).0.is_none());
+            assert!(index.countries.iter().all(|country| country.pointer == 0));
+            assert_eq!(index.insert(0x1000, owner.id).unwrap(), 2);
+            assert_eq!(index.insert(0x2000, owner.id).unwrap(), 3);
+            index.reset(1);
+            assert_eq!(index.insert(0x1000, owner.id).unwrap(), 2);
+            index.countries[..2].copy_from_slice(&[certified, attempted]);
+            index.revoke_retained();
+            index.reset(1);
+            assert_eq!(index.countries[0].pointer, 0);
+            assert_eq!(index.countries[1].pointer, attempted.pointer);
+            assert!(!index.countries[1].ready && index.countries[1].refused);
+            assert_eq!(index.insert(0x2000, owner.id).unwrap(), 4);
+            index.reset(2);
+            assert_eq!(index.live, 0);
+            assert!(index.countries.iter().all(|country| country.pointer == 0));
+            assert_eq!(index.insert(0x2000, owner.id).unwrap(), 1);
+        });
+    }
+    #[test]
+    fn delayed_label_exhaustion_stays_checked_across_a_same_world_loss() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let owner = CountryIdentity {
+            reference: 1,
+            id: 1,
+            instance: 4,
+        };
+        let mut index = Index::default();
+        index.prepare(4).unwrap();
+        index.reset(7);
+        index.next = u64::from(u32::MAX);
+        crate::test_support::with_allocations_denied(|| {
+            assert_eq!(index.insert(0x1000, owner.id).unwrap(), u32::MAX);
+            let exhausted = Err("delayed-event compact identity exhausted");
+            assert_eq!(index.insert(0x2000, owner.id), exhausted);
+            index.invalidate();
+            index.reset(7);
+            assert_eq!(index.insert(0x2000, owner.id), exhausted);
+            index.reset(8);
+            assert_eq!(index.insert(0x2000, owner.id).unwrap(), 1);
+        });
+    }
+    #[test]
+    fn surrender_target_changes_keep_timer_labels_but_country_reuse_does_not() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut index = Index::default();
+        index.prepare(1500).unwrap();
+        index.reset(1);
+        let owner = CountryIdentity {
+            reference: 24,
+            id: 24,
+            instance: 0,
+        };
+        let label = index.insert(100, owner.id).unwrap();
+        let changed = CountryIdentity {
+            reference: 500,
+            instance: 1,
+            ..owner
+        };
+        assert_eq!(index.insert(100, changed.id).unwrap(), label);
+        let reused = CountryIdentity {
+            reference: 1501,
+            id: 1501,
+            ..changed
+        };
+        assert_eq!(
+            index.insert(100, reused.id),
+            Err("delayed-event native owner certificate differs")
+        );
+        index.remove(100).unwrap();
+        assert_ne!(index.insert(100, reused.id).unwrap(), label);
+    }
+}

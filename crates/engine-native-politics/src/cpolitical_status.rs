@@ -1159,3 +1159,9 @@ fn literal_error(reason: &'static str) -> &'static str {
         _ => "politics string terminator unreadable or invalid",
     }
 }
+
+#[cfg(test)]
+mod pair_tests;
+
+#[cfg(test)]
+mod tests;

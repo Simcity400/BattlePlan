@@ -186,3 +186,6 @@ fn read_unit_combat_references_with(
     }
     capture.result()
 }
+
+#[cfg(test)]
+mod tests;

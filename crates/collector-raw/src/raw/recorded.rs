@@ -390,6 +390,12 @@ impl<'a> Recorded<'a> {
         true
     }
 
+    #[cfg(test)]
+    pub(super) fn index(&self) -> std::cell::Ref<'_, RecordedIndex> {
+        assert!(self.ensure_prepared());
+        self.index.borrow()
+    }
+
     pub fn unique_observation(&self, address: usize, len: usize) -> Option<(&Span, Option<&Span>)> {
         if !self.ensure_prepared() {
             return None;

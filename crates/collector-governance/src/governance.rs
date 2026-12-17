@@ -20,6 +20,8 @@ use engine_research::{
     ctechnology_template,
 };
 use engine_stability::cdynamic_modifier_container;
+#[cfg(any(test, feature = "test-support"))]
+use replay_data::rows::TableRows;
 use replay_data::{rows, rows::RowCodec, rows::TableId, rows::TableSchema, rows::tables};
 use replay_frame::{frame::TableInput, frame::TableView};
 use std::{mem::size_of, sync::OnceLock};
@@ -131,6 +133,14 @@ collector_primitives::capacity_max!(Capacities {
 });
 
 impl Capacities {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test_research(rows: usize) -> Self {
+        let mut capacity = Self::default();
+        for index in RESEARCH {
+            capacity.rows[index] = rows;
+        }
+        capacity
+    }
 
     pub fn presize(
         &mut self,
@@ -1521,6 +1531,29 @@ impl Captured {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> [u64; N] {
+        self.capture_sliced(
+            memory,
+            base,
+            game_state,
+            hour,
+            force_full,
+            Slices {
+                technologies: &mut SliceFingerprints::new(),
+                focus: &mut SliceFingerprints::new(),
+                changes: &crate::country_input_changes::Observer,
+            },
+            None,
+        )
+    }
 
     #[expect(
         clippy::too_many_arguments,
@@ -1948,6 +1981,34 @@ macro_rules! politics_tables {
     };
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the independently borrowed table buffers, selection slices and politics walk in one ordered acquisition."
+)]
+#[cfg(test)]
+fn acquire(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    capture_hour: i32,
+    b: Buffers<'_>,
+    enabled: &[bool; N],
+    slices: Slices<'_>,
+    politics: Option<PoliticsWalk<'_>>,
+) -> Observation {
+    acquire_partitioned(
+        memory,
+        base,
+        game_state,
+        capture_hour,
+        b,
+        enabled,
+        slices,
+        politics,
+        None,
+    )
+}
+
 fn acquire_partitioned(
     memory: &impl Memory,
     base: usize,
@@ -2203,7 +2264,7 @@ fn acquire_partitioned(
         (None, false)
     };
     let election_cache_observed = hour.as_ref().map_or(
-        false,
+        cfg!(any(test, feature = "test-support")),
         politics_hour::Hour::election_cache_certified,
     );
     let (mut leader_reuse, mut politics_reuse) = match hour.as_mut() {
@@ -4353,3 +4414,83 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn allocation_failure_fixture() -> impl FnOnce() -> bool {
+    let mut captured = Captured::vacant();
+    captured.breakdowns = vec![rows::PowerBalanceModifierBreakdownRow {
+        record: 7,
+        sources: vec![b"first source".to_vec(), b"second source".to_vec()],
+        daily: vec![
+            rows::ModifierBreakdownNode {
+                children: 1,
+                value: 11,
+                name: b"daily root".to_vec(),
+            },
+            rows::ModifierBreakdownNode {
+                children: 0,
+                value: 12,
+                name: b"daily leaf".to_vec(),
+            },
+        ],
+        weekly: vec![rows::ModifierBreakdownNode {
+            children: 0,
+            value: 21,
+            name: b"weekly root".to_vec(),
+        }],
+    }];
+    captured.breakdown_outcome = Outcome::Rows { len: 1 };
+    move || {
+        let view = captured.breakdowns_table();
+        if crate::allocation::failed() {
+            return matches!(view, TableView::Unavailable { .. });
+        }
+        let TableView::Complete(TableRows::PowerBalanceModifierBreakdowns(converted)) = view else {
+            return false;
+        };
+        let [row] = converted.as_slice() else {
+            return false;
+        };
+        row.record == 7
+            && row.sources.len() == 2
+            && row.sources[0] == b"first source"
+            && row.sources[1] == b"second source"
+            && row.daily.len() == 2
+            && row.daily[0].children == 1
+            && row.daily[0].value == 11
+            && row.daily[0].name == b"daily root"
+            && row.daily[1].children == 0
+            && row.daily[1].value == 12
+            && row.daily[1].name == b"daily leaf"
+            && row.weekly.len() == 1
+            && row.weekly[0].children == 0
+            && row.weekly[0].value == 21
+            && row.weekly[0].name == b"weekly root"
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod border_effects {
+    mod tests;
+}
+
+#[cfg(test)]
+#[path = "governance/leader_store_tests.rs"]
+mod leader_store_tests;
+#[cfg(test)]
+#[path = "governance_research_tests.rs"]
+mod research_tests;
+
+#[cfg(test)]
+#[path = "governance/party_store_tests.rs"]
+mod party_store_tests;
+
+#[cfg(test)]
+#[path = "governance/politics_hour_tests.rs"]
+mod politics_hour_tests;
+
+#[cfg(test)]
+#[path = "governance/batch_tests.rs"]
+mod batch_tests;

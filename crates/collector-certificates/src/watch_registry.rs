@@ -126,6 +126,11 @@ fn mark_slot(word: &AtomicU64, bit: u64) {
 }
 
 impl Table {
+    #[cfg(test)]
+    fn new(len: usize, marking: bool) -> Option<Box<Self>> {
+        Self::new_with(len, marking, true)
+    }
+
     fn new_with(len: usize, marking: bool, with_sequences: bool) -> Option<Box<Self>> {
         debug_assert!(len.is_power_of_two());
         let entries = if with_sequences {
@@ -249,6 +254,15 @@ impl Table {
     #[inline(always)]
     fn find_or_register(&self, address: usize) -> Lookup<'_> {
         self.find_impl::<true>(address)
+    }
+
+    #[cfg(test)]
+    fn find(&self, address: usize, register: bool) -> Lookup<'_> {
+        if register {
+            self.find_or_register(address)
+        } else {
+            self.find_read(address)
+        }
     }
 
     #[inline]
@@ -1296,7 +1310,22 @@ impl WatchRegistry {
         REFUSED_TOTAL.fetch_add(1, Relaxed);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn defer_retirement(&self) {
+        assert!(self.draining.load(SeqCst).is_null());
+        let previous = self.retired.swap(ptr::null_mut(), SeqCst);
+        assert!(!previous.is_null());
+        self.draining.store(previous, SeqCst);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(len: usize) -> Self {
+        let registry = Self::new();
+        registry.offer_slots(len);
+        registry.boundary(false);
+        registry.set_enabled(true);
+        registry
+    }
 
     fn offer_slots(&self, len: usize) -> bool {
         self.offer_slots_with(len, || {})
@@ -1533,4 +1562,987 @@ pub fn status<const N: usize>(named: [(&'static str, &WatchRegistry); N]) -> imp
         "note": "refusals since the collector loaded; peak_load is the highest registered/capacity of these registries at any status read; the longest probe is not tracked, as that would add work to registration",
         "registries": map(registries.into_iter()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_warm_lookup_matches_gate_then_registration() {
+        const COUNT: usize = 16;
+        let watches = WatchRegistry::new();
+        watches.offer(COUNT);
+        watches.boundary(false);
+        watches.set_enabled(true);
+        let held: Vec<_> = (1..=COUNT)
+            .map(|index| watches.sequence_at(index * 8, usize::MAX).unwrap())
+            .collect();
+        let old = |receiver, hint| {
+            let (_, slot) = watches.observed_sequence_at(receiver, hint)?;
+            watches.sequence_at(receiver, slot)
+        };
+        let counts = || (watches.registered(), watches.refused.load(Relaxed));
+        let before = counts();
+        collector_test_support::with_allocations_denied(|| {
+            for (index, &(_, slot)) in held.iter().enumerate() {
+                let receiver = (index + 1) * 8;
+                for hint in [slot, held[(index + 1) % COUNT].1, usize::MAX] {
+                    assert_eq!(
+                        watches.observed_sequence_at(receiver, hint),
+                        old(receiver, hint)
+                    );
+                }
+                assert_eq!(watches.observed_sequence_at(receiver + COUNT * 8, slot), None);
+            }
+        });
+        assert_eq!(counts(), before);
+        let running = watches.notify(8);
+        assert_eq!(
+            watches.observed_sequence_at(8, held[0].1),
+            old(8, held[0].1)
+        );
+        assert_eq!(old(8, held[0].1), None);
+        drop(running);
+        assert_ne!(old(8, held[0].1), Some(held[0]));
+        assert_eq!(
+            watches.observed_sequence_at(8, held[0].1),
+            old(8, held[0].1)
+        );
+        watches.boundary(true);
+        assert_eq!(watches.observed_sequence_at(8, held[0].1), None);
+        assert_eq!(old(8, held[0].1), None);
+        assert_eq!(watches.registered(), 0, "cleared slots remain cold");
+
+        let full = registry(4);
+        for receiver in 1..=4 {
+            full.sequence(receiver).unwrap();
+        }
+        assert_eq!(full.observed_sequence_at(5, usize::MAX), None);
+        assert_eq!(full.refused.load(Relaxed), 0, "the warm gate is passive");
+        assert_eq!(full.sequence(5), None, "ordered admission still refuses");
+        assert_eq!(full.refused.load(Relaxed), 1);
+        full.poison();
+        assert_eq!(full.observed_sequence_at(1, usize::MAX), None);
+    }
+
+    #[test]
+    fn hinted_passive_lookup_never_admits_cold_or_cleared_receivers() {
+        let registry = WatchRegistry::new();
+        registry.offer(2);
+        registry.boundary(false);
+        registry.set_enabled(true);
+        let held = registry.sequence_at(8, usize::MAX).unwrap();
+        assert_eq!(registry.observed_sequence_at(8, held.1), Some(held));
+        let admitted = registry.registered.load(Relaxed);
+        let refused = registry.refused.load(Relaxed);
+        for receiver in (16..=5000 * 8).step_by(8) {
+            assert_eq!(registry.observed_sequence_at(receiver, held.1), None);
+        }
+        assert_eq!(registry.registered.load(Relaxed), admitted);
+        assert_eq!(registry.refused.load(Relaxed), refused);
+        registry.boundary(true);
+        assert_eq!(registry.observed_sequence_at(8, held.1), None);
+        assert_eq!(registry.refused.load(Relaxed), refused);
+    }
+
+    #[test]
+    fn passive_sequences_preserve_registration_admission_and_counters() {
+        let registry = registry(64);
+        let first = registry.sequence(0x1000).unwrap();
+        let registered = registry.registered.load(Relaxed);
+        let refused = registry.refused.load(Relaxed);
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(registry.observed_sequence(0x1000), Some(first));
+            for receiver in 0..5_000 {
+                assert_eq!(registry.observed_sequence(0x2000 + receiver * 8), None);
+            }
+        });
+        assert_eq!(registry.registered.load(Relaxed), registered);
+        assert_eq!(registry.refused.load(Relaxed), refused);
+        assert!(registry.sequence(0x2000).is_some());
+        let running = registry.notify(0x1000);
+        assert!(registry.observed_sequence(0x1000).is_none());
+        drop(running);
+        assert_eq!(
+            registry.observed_sequence(0x1000),
+            registry.sequence(0x1000)
+        );
+        registry.set_enabled(false);
+        assert!(registry.observed_sequence(0x1000).is_none());
+    }
+
+    #[test]
+    fn notification_attributes_only_prepared_marking_slots_without_allocating() {
+        let watches = WatchRegistry::marking();
+        watches.offer(2);
+        watches.set_enabled(true);
+        watches.boundary(true);
+        watches.register(7).unwrap();
+        collector_test_support::with_allocations_denied(|| {
+            assert!(watches.notify(7).has_mark());
+            assert!(!watches.notify(8).has_mark());
+            assert!(!watches.notify(0).has_mark());
+        });
+        let mut marked = Vec::new();
+        assert!(watches.take(|key| marked.push(key)).is_some());
+        assert_eq!(marked, [7]);
+        unsafe { watches.release() };
+    }
+    #[test]
+    fn hook_dependency_stamp_excludes_other_writers_and_is_not_an_acquisition_certificate() {
+        let watches = registry(64);
+        let before = watches.sequence(0x1000).unwrap();
+        let running = watches.running();
+        assert!(watches.sequence(0x1000).is_none());
+        assert_eq!(running.dependency_stamp(0x1000), Some(before));
+        let writer = watches.notify(0x1000);
+        assert!(running.dependency_stamp(0x1000).is_none());
+        drop(writer);
+        assert_ne!(running.dependency_stamp(0x1000), Some(before));
+        let other = watches.running();
+        assert!(running.dependency_stamp(0x1000).is_none());
+        drop(other);
+        assert!(running.dependency_stamp(0x1000).is_some());
+        drop(running);
+        assert!(watches.sequence(0x1000).is_some());
+    }
+
+    fn registry(len: usize) -> WatchRegistry {
+        let registry = WatchRegistry::enabled(len);
+        assert_eq!(registry.capacity.load(Relaxed), len);
+        registry
+    }
+
+    #[test]
+    fn a_running_writer_blocks_certificates_without_revoking_them() {
+        let registry = registry(64);
+        let certificate = registry.sequence(0x1000).unwrap();
+        let quiet = registry.quiet().unwrap();
+        let running = registry.running();
+        assert!(registry.sequence(0x1000).is_none() && registry.quiet().is_none());
+        drop(running);
+        assert_eq!(registry.sequence(0x1000), Some(certificate));
+        assert_eq!(registry.quiet(), Some(quiet));
+        let running = registry.running();
+        drop(registry.notify(0x1000));
+        drop(running);
+        assert_ne!(registry.sequence(0x1000), Some(certificate));
+    }
+
+    #[test]
+    fn held_slot_certificates_keep_writer_and_running_semantics() {
+        let registry = registry(64);
+        let (held, slot) = registry.sequence_at(8, usize::MAX).unwrap();
+        let other = registry.sequence_at(16, usize::MAX).unwrap();
+        assert_eq!(
+            registry.table().unwrap().entries.address_at(slot).load(SeqCst),
+            8
+        );
+        assert_eq!(registry.sequence(8), Some(held));
+        for _ in 0..3 {
+            assert_eq!(registry.sequence_at(8, slot), Some((held, slot)));
+        }
+        assert_eq!(registry.registered(), 2);
+        let quiet = registry.quiet();
+        let running = registry.running();
+        assert!(registry.sequence_at(8, slot).is_none());
+        assert!(registry.quiet().is_none());
+        drop(running);
+        assert_eq!(registry.sequence_at(8, slot), Some((held, slot)));
+        assert_eq!(registry.quiet(), quiet);
+        let writer = registry.notify(8);
+        assert!(registry.sequence_at(8, slot).is_none());
+        assert!(registry.sequence_at(16, other.1).is_none());
+        drop(writer);
+        assert_eq!(
+            registry.sequence_at(8, slot),
+            Some(((held.0, held.1 + 1), slot))
+        );
+        assert_eq!(registry.sequence_at(16, other.1), Some(other));
+        assert_eq!(registry.registered(), 2);
+    }
+
+    #[test]
+    fn held_slot_hints_validate_the_receiver_and_bounds() {
+        let registry = registry(64);
+        let first = registry.sequence_at(8, usize::MAX).unwrap();
+        let second = registry.sequence_at(16, first.1).unwrap();
+        assert_ne!(first.1, second.1);
+        assert_eq!(registry.sequence_at(8, second.1), Some(first));
+        assert_eq!(registry.sequence_at(16, first.1), Some(second));
+        assert_eq!(registry.sequence_at(8, 64), Some(first));
+        assert_eq!(registry.sequence_at(8, usize::MAX), Some(first));
+        assert!(registry.sequence_at(0, first.1).is_none());
+        assert!(registry.sequence_at(0, usize::MAX).is_none());
+        assert_eq!(registry.registered(), 2);
+        assert_eq!(registry.refused.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn held_slot_hints_do_not_preserve_a_cleared_or_replaced_epoch() {
+        let registry = registry(64);
+        let (_, slot) = registry.sequence_at(8, usize::MAX).unwrap();
+        drop(registry.notify(8));
+        let held = registry.sequence_at(8, slot).unwrap();
+        registry.boundary(true);
+        let cleared = registry.sequence_at(8, slot).unwrap();
+        assert_ne!(cleared.0.0, held.0.0);
+        assert_eq!(cleared.0.1, 0);
+        assert_eq!(registry.sequence(8), Some(cleared.0));
+        registry.offer(1_000);
+        assert!(!registry.boundary(false).installed());
+        assert_eq!(registry.sequence_at(8, cleared.1), Some(cleared));
+        assert!(registry.boundary(true).installed());
+        registry.collect();
+        let installed = registry.sequence_at(8, cleared.1).unwrap();
+        assert_ne!(installed.0.0, cleared.0.0);
+        assert_eq!(registry.sequence(8), Some(installed.0));
+        drop(registry.notify(8));
+        assert_eq!(
+            registry.sequence_at(8, installed.1),
+            Some(((installed.0.0, installed.0.1 + 1), installed.1))
+        );
+        assert_eq!(registry.registered(), 1);
+    }
+
+    #[test]
+    fn held_slot_certificates_refuse_disabled_poisoned_or_untrusted_observation() {
+        let empty = WatchRegistry::new();
+        empty.set_enabled(true);
+        assert!(empty.sequence_at(8, usize::MAX).is_none());
+        let registry = registry(64);
+        let held = registry.sequence_at(8, usize::MAX).unwrap();
+        registry.set_enabled(false);
+        assert!(registry.sequence_at(8, held.1).is_none());
+        assert!(registry.quiet().is_none());
+        registry.set_enabled(true);
+        let enabled = registry.sequence_at(8, held.1).unwrap();
+        assert_ne!(enabled.0.0, held.0.0);
+        registry.state.0.store(UNTRUSTED, SeqCst);
+        assert!(registry.sequence_at(8, held.1).is_none());
+        registry.state.0.store(0, SeqCst);
+        registry.poison();
+        assert!(registry.sequence_at(8, held.1).is_none());
+        assert!(registry.quiet().is_none());
+        assert_eq!(registry.registered(), 1);
+    }
+
+    #[test]
+    fn held_slot_registration_keeps_full_table_refusal_counts() {
+        let registry = registry(4);
+        let mut slots = Vec::new();
+        for receiver in [8, 16, 24, 32] {
+            slots.push(registry.sequence_at(receiver, usize::MAX).unwrap());
+        }
+        assert_eq!(registry.registered(), 4);
+        assert!(registry.sequence_at(40, slots[0].1).is_none());
+        assert_eq!(registry.refused.load(Relaxed), 1);
+        assert!(registry.sequence(40).is_none());
+        assert_eq!(registry.refused.load(Relaxed), 2);
+        for (receiver, held) in [8, 16, 24, 32].into_iter().zip(slots) {
+            assert_eq!(registry.sequence_at(receiver, held.1), Some(held));
+        }
+        assert_eq!(registry.registered(), 4);
+    }
+
+    #[test]
+    fn watches_are_exact_and_a_full_table_refuses_and_counts() {
+        let registry = registry(4);
+        assert!(registry.sequence(0).is_none());
+        for address in [8, 16, 24, 32] {
+            assert_eq!(registry.sequence(address).map(|(_, s)| s), Some(0));
+        }
+        assert!(registry.sequence(40).is_none());
+        assert_eq!(registry.refused.load(Relaxed), 1);
+        drop(registry.notify(8));
+        assert_eq!(registry.sequence(8).map(|(_, s)| s), Some(1));
+        assert_eq!(registry.sequence(16).map(|(_, s)| s), Some(0));
+        let quiet = registry.quiet().unwrap();
+        drop(registry.notify(40));
+        assert_ne!(registry.quiet(), Some(quiet));
+        assert_eq!(registry.sequence(24).map(|(_, s)| s), Some(0));
+    }
+
+    #[test]
+    fn strided_receivers_at_5000_countries_all_register() {
+        const RECEIVERS: usize = 5_000 * 31;
+        for stride in [
+            0x48, 0xf8, 0x100, 0x1f0, 0x200, 0x370, 0x6e0, 0xdc0, 0xf80, 0x1310, 0x2000,
+        ] {
+            let registry = WatchRegistry::new();
+            registry.offer(RECEIVERS);
+            registry.boundary(false);
+            registry.set_enabled(true);
+            for index in 0..RECEIVERS {
+                assert!(
+                    registry.sequence(0x4_0000_0000 + index * stride).is_some(),
+                    "stride {stride:#x}, receiver {index}"
+                );
+            }
+            assert_eq!(registry.refused.load(Relaxed), 0, "stride {stride:#x}");
+            assert_eq!(registry.registered(), RECEIVERS);
+        }
+    }
+
+    #[test]
+    fn dense_country_ids_and_aligned_holders_at_5000_countries_register_without_allocating() {
+        const COUNTRIES: usize = 5_000;
+        let registry = WatchRegistry::new();
+        registry.offer(COUNTRIES * 2);
+        registry.boundary(false);
+        registry.set_enabled(true);
+        let refused = crate::test_support::with_allocations_denied(|| {
+            for country in 1..=COUNTRIES {
+                let holder = 0x21800 + (country - 1) * 0x2000;
+                for receiver in [country, holder] {
+                    if registry.sequence(receiver).is_none() {
+                        return Some(receiver);
+                    }
+                }
+            }
+            None
+        });
+        assert_eq!(refused, None);
+        assert_eq!(registry.refused.load(Relaxed), 0);
+        assert_eq!(registry.registered(), COUNTRIES * 2);
+    }
+
+    #[test]
+    fn a_clear_starts_an_epoch_so_no_certificate_survives_it() {
+        let registry = registry(64);
+        let certified = registry.sequence(8).unwrap();
+        assert_eq!(registry.boundary(true), Boundary::Cleared);
+        assert_eq!(registry.clears.load(Relaxed), 1);
+        assert_eq!(registry.registered.load(Relaxed), 0);
+        drop(registry.notify(8));
+        let fresh = registry.sequence(8).unwrap();
+        assert_eq!(fresh.1, 0);
+        assert_ne!(fresh, certified);
+    }
+
+    #[test]
+    fn a_running_notification_defers_the_clear_but_not_the_epoch() {
+        let registry = registry(64);
+        let certified = registry.sequence(8).unwrap();
+        let running = registry.notify(8);
+        assert_eq!(registry.boundary(true), Boundary::Deferred);
+        assert_eq!(registry.deferred.load(Relaxed), 1);
+        assert_eq!(registry.clears.load(Relaxed), 0);
+        assert!(registry.sequence(8).is_none());
+        assert!(registry.quiet().is_none());
+        drop(running);
+        assert_ne!(registry.sequence(8), Some(certified));
+        let fresh = registry.sequence(8).unwrap();
+        registry.boundary(false);
+        assert_eq!(registry.clears.load(Relaxed), 0);
+        assert_eq!(registry.sequence(8), Some(fresh));
+        registry.boundary(true);
+        assert_eq!(registry.clears.load(Relaxed), 1);
+        assert_eq!(registry.registered.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn dead_receivers_filling_half_the_table_clear_it_at_the_next_full_hour() {
+        let registry = registry(64);
+        for address in (1..=33).map(|n| n * 8) {
+            registry.sequence(address).unwrap();
+        }
+        let certified = registry.sequence(8).unwrap();
+        registry.boundary(false);
+        assert_eq!(registry.clears.load(Relaxed), 0);
+        assert_eq!(registry.held.load(Relaxed), 1);
+        assert_eq!(registry.sequence(8), Some(certified));
+        let before = registry.epoch.load(SeqCst);
+        registry.boundary(true);
+        assert_eq!(registry.clears.load(Relaxed), 1);
+        assert!(registry.epoch.load(SeqCst) > before);
+    }
+
+    #[test]
+    fn a_retaining_registry_clears_only_on_an_invalidation() {
+        let registry = WatchRegistry::retaining();
+        registry.offer_slots(64);
+        registry.boundary(false);
+        registry.set_enabled(true);
+        for address in (1..=40).map(|n| n * 8) {
+            registry.sequence(address).unwrap();
+        }
+        let certified = registry.sequence(8).unwrap();
+        registry.boundary(false);
+        assert_eq!(registry.clears.load(Relaxed), 0);
+        assert_eq!(registry.sequence(8), Some(certified));
+        registry.boundary(true);
+        assert_eq!(registry.clears.load(Relaxed), 1);
+        assert_ne!(registry.sequence(8), Some(certified));
+    }
+
+    #[test]
+    fn a_notification_spanning_a_clear_never_advances_a_new_certificate() {
+        for bumped_after_clear in [false, true] {
+            let registry = registry(64);
+            registry.sequence(8).unwrap();
+            let table = registry.table().unwrap();
+            let Lookup::Watched(_, slot) = table.find(8, false) else {
+                unreachable!("registered above")
+            };
+            let running = (!bumped_after_clear).then(|| registry.notify(8));
+            registry.new_epoch();
+            table.clear();
+            registry.new_epoch();
+            let running = running.unwrap_or_else(|| {
+                let admit = registry.enter();
+                slot.fetch_add(1, SeqCst);
+                Notification {
+                    registry: &registry,
+                    mark: None,
+                    every: false,
+                    admit,
+                }
+            });
+            assert!(registry.sequence(8).is_none());
+            drop(running);
+            let (_, baseline) = registry.sequence(8).unwrap();
+            assert_eq!(registry.sequence(8).map(|(_, s)| s), Some(baseline));
+            drop(registry.notify(8));
+            assert_eq!(registry.sequence(8).map(|(_, s)| s), Some(baseline + 1));
+        }
+    }
+
+    #[test]
+    fn a_larger_table_is_installed_at_a_quiet_full_hour_and_freed_off_thread() {
+        let registry = registry(4);
+        let certified = registry.sequence(8).unwrap();
+        registry.offer_slots(4);
+        assert!(registry.offered.load(SeqCst).is_null());
+        registry.offer(1_000);
+        assert!(!registry.boundary(false).installed());
+        assert_eq!(registry.capacity.load(Relaxed), 4);
+        assert_eq!(registry.held.load(Relaxed), 1);
+        assert_eq!(registry.sequence(8), Some(certified));
+        let running = registry.notify(8);
+        registry.boundary(true);
+        assert_eq!(registry.capacity.load(Relaxed), 4);
+        drop(running);
+        assert!(!registry.boundary(false).installed());
+        assert_eq!(registry.capacity.load(Relaxed), 4);
+        assert!(registry.boundary(true).installed());
+        assert_eq!(registry.capacity.load(Relaxed), 4096);
+        assert_eq!(registry.installs.load(Relaxed), 2);
+        assert_ne!(registry.sequence(8), Some(certified));
+        assert!(registry.draining.load(SeqCst).is_null());
+        assert!(!registry.retired.load(SeqCst).is_null());
+        registry.collect();
+        assert!(registry.retired.load(SeqCst).is_null());
+    }
+
+    #[test]
+    fn pending_growth_survives_deferred_boundaries_and_blocked_fallback_clears() {
+        for marking in [false, true] {
+            let registry = if marking {
+                WatchRegistry::marking()
+            } else {
+                WatchRegistry::new()
+            };
+            assert!(!registry.growth_pending());
+            assert_eq!(registry.boundary(true), Boundary::Unchanged);
+            registry.offer(1);
+            assert!(registry.growth_pending());
+            let running = registry.running();
+            assert_eq!(registry.boundary(false), Boundary::Deferred);
+            assert!(registry.growth_pending());
+            drop(running);
+            assert_eq!(registry.boundary(false), Boundary::Installed);
+            assert!(!registry.growth_pending());
+            registry.set_enabled(true);
+
+            registry.offer(MIN_SLOTS);
+            assert_eq!(registry.boundary(false), Boundary::Unchanged);
+            assert!(registry.growth_pending());
+            assert_eq!(registry.boundary(true), Boundary::Installed);
+            assert!(!registry.growth_pending());
+            registry.defer_retirement();
+            assert!(!registry.draining.load(SeqCst).is_null());
+            assert!(registry.retired.load(SeqCst).is_null());
+            assert!(!registry.growth_pending());
+
+            registry.offer(MIN_SLOTS * 2);
+            assert!(registry.growth_pending());
+            let running = registry.running();
+            assert_eq!(registry.boundary(true), Boundary::Deferred);
+            assert!(registry.growth_pending());
+            assert!(!registry.draining.load(SeqCst).is_null());
+            drop(running);
+            for _ in 0..2 {
+                assert_eq!(registry.boundary(true), Boundary::Cleared);
+                assert!(registry.draining.load(SeqCst).is_null());
+                assert!(!registry.retired.load(SeqCst).is_null());
+                assert!(registry.growth_pending());
+            }
+            registry.collect();
+            assert!(registry.retired.load(SeqCst).is_null());
+            assert!(registry.growth_pending());
+            assert_eq!(registry.boundary(false), Boundary::Unchanged);
+            assert!(registry.growth_pending());
+            assert_eq!(registry.boundary(true), Boundary::Installed);
+            assert!(!registry.growth_pending());
+            assert!(!registry.retired.load(SeqCst).is_null());
+            registry.collect();
+            assert!(!registry.growth_pending());
+        }
+    }
+
+    #[test]
+    fn an_unrepresentable_offer_reports_failure_and_keeps_the_installed_table() {
+        let registry = registry(4);
+        let installed = registry.table.load(SeqCst);
+        let certificate = registry.sequence(8).unwrap();
+        registry.offer(usize::MAX);
+        assert_eq!(registry.failed_offers.load(Relaxed), 1);
+        assert_eq!(registry.table.load(SeqCst), installed);
+        assert!(registry.offered.load(SeqCst).is_null());
+        assert_eq!(registry.sequence(8), Some(certificate));
+    }
+
+    #[test]
+    fn an_unnamed_receiver_revokes_every_certificate() {
+        let registry = registry(64);
+        let certified = [8, 16].map(|address| registry.sequence(address).unwrap());
+        let running = registry.notify_every();
+        assert!(registry.sequence(8).is_none() && registry.quiet().is_none());
+        drop(running);
+        for (address, certificate) in [8, 16].into_iter().zip(certified) {
+            assert_ne!(registry.sequence(address), Some(certificate));
+        }
+    }
+
+    #[test]
+    fn a_writer_bumps_once_at_entry_and_is_refused_until_it_returns() {
+        let registry = registry(64);
+        let (epoch, sequence) = registry.sequence(8).unwrap();
+        let (_, initial_revision) = registry.quiet().unwrap();
+        let writer = registry.notify(8);
+        assert_eq!(registry.active(), 1);
+        assert!(registry.sequence(8).is_none() && registry.quiet().is_none());
+        let nested = registry.notify(16);
+        assert_eq!(registry.active(), 2);
+        drop(nested);
+        drop(writer);
+        assert_eq!(registry.active(), 0);
+        assert_eq!(registry.sequence(8), Some((epoch, sequence + 1)));
+        let (after_epoch, after_revision) = registry.quiet().unwrap();
+        assert_eq!(after_epoch, epoch);
+        assert!(after_revision > initial_revision);
+        drop(registry.running());
+        assert_eq!(registry.quiet(), Some((epoch, after_revision)));
+        assert_eq!(std::mem::align_of::<Hot>(), 64);
+        assert_eq!(std::mem::size_of::<Hot>(), 64);
+        registry
+            .state
+            .0
+            .store(LAST_REVISION << RUNNING_BITS, SeqCst);
+        drop(registry.notify(8));
+        assert!(registry.poisoned());
+        assert_eq!(registry.state.0.load(SeqCst) & UNTRUSTED, UNTRUSTED);
+        assert_eq!(revision(registry.state.0.load(SeqCst)), LAST_REVISION);
+        assert!(registry.quiet().is_none());
+    }
+
+    #[test]
+    fn the_admission_at_the_running_limit_makes_the_word_untrusted() {
+        for guard in [false, true] {
+            let registry = registry(64);
+            registry.sequence(8).unwrap();
+            let draining = Box::into_raw(Table::new(64, false).unwrap());
+            registry.draining.store(draining, SeqCst);
+            registry
+                .state
+                .0
+                .store((7 << RUNNING_BITS) | (RUNNING_LIMIT - 2), SeqCst);
+            let hold = || {
+                (
+                    guard.then(|| registry.running()),
+                    (!guard).then(|| registry.notify(8)),
+                )
+            };
+            let counted = hold();
+            let state = registry.state.0.load(SeqCst);
+            assert_eq!((state & UNTRUSTED, running(state)), (0, RUNNING_LIMIT - 1));
+            let refused = hold();
+            let state = registry.state.0.load(SeqCst);
+            assert_eq!(state & UNTRUSTED, UNTRUSTED);
+            assert_eq!(running(state), RUNNING_LIMIT - 1, "not counted");
+            assert!(registry.poisoned());
+            drop(hold());
+            drop(refused);
+            assert_eq!(running(registry.state.0.load(SeqCst)), RUNNING_LIMIT - 1);
+            drop(counted);
+            assert_eq!(running(registry.state.0.load(SeqCst)), RUNNING_LIMIT - 2);
+            registry
+                .state
+                .0
+                .store(UNTRUSTED | (9 << RUNNING_BITS), SeqCst);
+            assert_eq!(registry.active(), UNTRUSTED_ACTIVE);
+            assert!(registry.quiet().is_none() && registry.sequence(8).is_none());
+            let installed = registry.table.load(SeqCst);
+            registry.offer(1_000);
+            for invalidate in [false, true] {
+                assert!(!registry.boundary(invalidate).installed());
+            }
+            assert_eq!(registry.table.load(SeqCst), installed, "no install");
+            assert_eq!(registry.draining.load(SeqCst), draining, "not retired");
+            assert!(registry.retired.load(SeqCst).is_null());
+        }
+    }
+
+    fn marking(len: usize) -> WatchRegistry {
+        let registry = WatchRegistry::marking();
+        registry.offer_slots(len);
+        registry.boundary(false);
+        registry.set_enabled(true);
+        registry
+    }
+
+    fn take(registry: &WatchRegistry) -> (Option<u64>, Vec<usize>) {
+        let mut seen = Vec::new();
+        let epoch = registry.take(|address| seen.push(address));
+        seen.sort_unstable();
+        (epoch, seen)
+    }
+
+    #[test]
+    fn a_marking_registry_takes_each_touched_receiver_once_within_one_epoch() {
+        let registry = marking(64);
+        for address in [8, 16, 24] {
+            registry.sequence(address).unwrap();
+        }
+        let (Some(epoch), seen) = take(&registry) else {
+            unreachable!("observing")
+        };
+        assert!(seen.is_empty());
+        assert_eq!(registry.register(48).map(|(_, fresh)| fresh), Some(true));
+        assert_eq!(registry.register(48).map(|(_, fresh)| fresh), Some(false));
+        drop(registry.notify(16));
+        drop(registry.notify(16));
+        drop(registry.notify(40));
+        assert_eq!(take(&registry), (Some(epoch), vec![16]));
+        assert_eq!(take(&registry), (Some(epoch), vec![]));
+        assert_eq!(registry.takes(), (1, 0));
+        let running = registry.notify(24);
+        assert_eq!(take(&registry), (None, vec![]));
+        drop(running);
+        assert_eq!(take(&registry), (Some(epoch), vec![24]));
+        drop(registry.notify(8));
+        let mut running = None;
+        let certified = registry.take(|address| {
+            if address == 8 {
+                running = Some(registry.notify(8));
+            }
+        });
+        assert_eq!(certified, None);
+        drop(running);
+        assert_eq!(take(&registry), (Some(epoch), vec![8]));
+        registry.boundary(true);
+        assert_ne!(take(&registry).0, Some(epoch));
+    }
+
+    #[test]
+    fn repeated_marks_keep_both_writers_running_and_reassert_after_a_take() {
+        let registry = marking(64);
+        let receiver = 8;
+        let before = registry.sequence(receiver).unwrap();
+        let epoch = before.0;
+        let first = registry.notify(receiver);
+        let second = registry.notify(receiver);
+        assert_eq!(registry.active(), 2);
+        assert_eq!(registry.sequence(receiver), None);
+        assert_eq!(take(&registry), (None, vec![]));
+        drop(first);
+        assert_eq!(registry.active(), 1);
+        assert_eq!(take(&registry), (None, vec![]));
+        drop(second);
+        assert_eq!(registry.sequence(receiver), Some((epoch, before.1 + 2)));
+        assert_eq!(take(&registry), (Some(epoch), vec![receiver]));
+        let mut writer = None;
+        drop(registry.notify(receiver));
+        assert_eq!(
+            registry.take(|address| {
+                assert_eq!(address, receiver);
+                drop(registry.notify(receiver));
+                writer = Some(registry.notify(receiver));
+            }),
+            None
+        );
+        drop(writer);
+        assert_eq!(take(&registry), (Some(epoch), vec![receiver]));
+        assert_eq!(take(&registry), (Some(epoch), vec![]));
+    }
+
+    #[test]
+    fn receiver_zero_changes_only_the_domain_revision_and_running_count() {
+        let registry = registry(64);
+        let before = registry.sequence(8).unwrap();
+        let quiet = registry.quiet().unwrap();
+        let writer = registry.notify(0);
+        assert_eq!(registry.active(), 1);
+        assert_eq!(registry.sequence(8), None);
+        assert_eq!(registry.quiet(), None);
+        drop(writer);
+        assert_eq!(registry.sequence(8), Some(before));
+        assert_eq!(registry.quiet(), Some((quiet.0, quiet.1 + 1)));
+        assert_eq!(registry.registered(), 1);
+        assert_eq!(registry.register(0), None);
+    }
+
+    #[test]
+    fn only_a_marking_registry_takes_and_a_poisoned_one_refuses() {
+        let plain = registry(64);
+        plain.sequence(8).unwrap();
+        drop(plain.notify(8));
+        assert_eq!(take(&plain), (None, vec![]));
+        let marking = marking(64);
+        marking.sequence(8).unwrap();
+        marking.poison();
+        drop(marking.notify(8));
+        assert_eq!(take(&marking), (None, vec![]));
+    }
+
+    #[test]
+    fn observation_is_off_until_enabled_and_enabling_starts_an_epoch() {
+        let registry = WatchRegistry::new();
+        registry.offer(1);
+        registry.boundary(false);
+        assert!(registry.sequence(8).is_none() && registry.quiet().is_none());
+        let before = registry.epoch.load(SeqCst);
+        registry.set_enabled(true);
+        assert!(registry.epoch.load(SeqCst) > before);
+        assert!(registry.sequence(8).is_some());
+        registry.poison();
+        assert!(registry.sequence(8).is_none() && registry.quiet().is_none());
+    }
+    #[test]
+    fn faction_goal_worker_growth_preserves_live_certificates_and_quiet_token() {
+        let registry = WatchRegistry::enabled(64);
+        let first = registry.sequence(0x1000).unwrap();
+        drop(registry.notify(0x2000));
+        let second = registry.sequence(0x2000).unwrap();
+        drop(registry.notify(0x2000));
+        let second = registry
+            .sequence(0x2000)
+            .filter(|value| *value != second)
+            .unwrap();
+        let quiet = registry.quiet().unwrap();
+        registry.offer(5000);
+        crate::test_support::with_allocations_denied(|| {
+            assert!(unsafe { registry.install_growth_quiescent() });
+        });
+        assert_eq!(registry.quiet(), Some(quiet));
+        assert_eq!(registry.sequence(0x1000), Some(first));
+        assert_eq!(registry.sequence(0x2000), Some(second));
+        for index in 0..5000 {
+            assert!(registry.sequence(0x10000 + index * 0x2000).is_some());
+        }
+        registry.collect();
+        unsafe {
+            registry.release();
+        }
+    }
+    #[test]
+    fn faction_goal_worker_growth_waits_for_writers_and_never_takes_marking_storage() {
+        let registry = WatchRegistry::enabled(64);
+        registry.offer(5000);
+        let running = registry.notify(0x1000);
+        assert!(!unsafe { registry.install_growth_quiescent() });
+        assert!(!registry.offered.load(SeqCst).is_null());
+        drop(running);
+        assert!(unsafe { registry.install_growth_quiescent() });
+        registry.collect();
+        unsafe {
+            registry.release();
+        }
+        let marking = WatchRegistry::marking();
+        marking.offer(1);
+        marking.boundary(false);
+        marking.set_enabled(true);
+        marking.offer(5000);
+        assert!(!unsafe { marking.install_growth_quiescent() });
+        assert!(!marking.offered.load(SeqCst).is_null());
+        unsafe {
+            marking.release();
+        }
+    }
+    #[test]
+    fn faction_goal_worker_growth_rejection_retires_off_lease_and_allows_retry() {
+        let registry = WatchRegistry::enabled(64);
+        let certificate = registry.sequence(0x1000).unwrap();
+        let rejected = Table::new(128, false).unwrap();
+        for index in 0..rejected.len() {
+            rejected.entries.address_at(index).store(0x10000 + index * 8, SeqCst);
+        }
+        registry.offered.store(Box::into_raw(rejected), SeqCst);
+        registry.requested.store(128, SeqCst);
+        crate::test_support::with_allocations_denied(|| {
+            assert!(!unsafe { registry.install_growth_quiescent() });
+        });
+        assert!(!registry.retired.load(SeqCst).is_null());
+        assert_eq!(registry.sequence(0x1000), Some(certificate));
+        registry.collect();
+        registry.offer_slots(128);
+        assert!(unsafe { registry.install_growth_quiescent() });
+        assert_eq!(registry.sequence(0x1000), Some(certificate));
+        registry.collect();
+        unsafe {
+            registry.release();
+        }
+    }
+    #[test]
+    fn quiescent_growth_boundary_preserves_sequences_marks_and_self_heals_refusals() {
+        let marking = WatchRegistry::marking();
+        marking.offer_slots(64);
+        marking.boundary(false);
+        marking.set_enabled(true);
+        let a = marking.sequence(0x1000).unwrap();
+        let b = marking.sequence(0x2000).unwrap();
+        drop(marking.notify(0x2000));
+        let b_after = marking.sequence(0x2000).unwrap();
+        assert_ne!(b_after, b);
+        let quiet = marking.quiet().unwrap();
+        marking.offer(500);
+        assert_eq!(marking.boundary(false), Boundary::Unchanged);
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(
+                unsafe { with_quiescent_growth(|| marking.boundary(false)) },
+                Boundary::Installed
+            );
+        });
+        assert_eq!(marking.quiet(), Some(quiet));
+        assert_eq!(marking.sequence(0x1000), Some(a));
+        assert_eq!(marking.sequence(0x2000), Some(b_after));
+        assert_eq!(take(&marking), (Some(a.0), vec![0x2000]));
+        assert_eq!(marking.registered(), 2);
+        marking.collect();
+        unsafe { marking.release() };
+
+        let small = registry(4);
+        for address in [8, 16, 24, 32] {
+            small.sequence(address).unwrap();
+        }
+        assert!(small.sequence(40).is_none());
+        assert_eq!(small.refused(), 1);
+        small.offer(1);
+        assert_eq!(
+            unsafe { with_quiescent_growth(|| small.boundary(false)) },
+            Boundary::Installed
+        );
+        assert!(small.capacity() >= 1024);
+        assert!(small.sequence(40).is_some());
+        small.collect();
+        unsafe { small.release() };
+    }
+
+    #[test]
+    fn purgeable_registry_clears_historical_churn_without_growing_capacity() {
+        let registry = WatchRegistry::new();
+        registry.offer(64);
+        assert_eq!(registry.boundary(false), Boundary::Installed);
+        registry.set_enabled(true);
+        let initial_cap = registry.capacity();
+        assert_eq!(initial_cap, MIN_SLOTS);
+        for round in 0..32usize {
+            for item in 0..100usize {
+                let address = 0x10_0000 + (round * 100 + item) * 8;
+                let _ = registry.sequence(address);
+            }
+            registry.offer(100);
+            unsafe { with_quiescent_growth(|| registry.boundary(false)) };
+            registry.collect();
+        }
+        assert_eq!(registry.capacity(), initial_cap);
+        assert!(registry.clears.load(Relaxed) >= 1);
+
+        let before = registry.clears.load(Relaxed);
+        for item in 0..(initial_cap + 64) {
+            let _ = registry.sequence(0x400_0000 + item * 8);
+        }
+        registry.offer(100);
+        assert_eq!(
+            unsafe { with_quiescent_growth(|| registry.boundary(false)) },
+            Boundary::Cleared
+        );
+        assert_eq!(registry.clears.load(Relaxed), before + 1);
+        for item in 0..(initial_cap + 64) {
+            let _ = registry.sequence(0x400_0000 + item * 8);
+        }
+        registry.offer(100);
+        assert_eq!(
+            unsafe { with_quiescent_growth(|| registry.boundary(false)) },
+            Boundary::Installed
+        );
+        assert!(registry.capacity() >= initial_cap * 2);
+        registry.collect();
+        unsafe { registry.release() };
+    }
+
+    #[test]
+    fn touch_updates_sequence_and_mark_and_never_leaves_active_admissions() {
+        let registry = marking(64);
+        let before = registry.sequence(0x2000).unwrap();
+        registry.touch(0x2000);
+        assert_eq!(registry.active(), 0);
+        assert_eq!(registry.sequence(0x2000), Some((before.0, before.1 + 1)));
+        assert_eq!(take(&registry), (Some(before.0), vec![0x2000]));
+        unsafe { registry.release() };
+    }
+
+    #[test]
+    fn quiet_state_waits_for_in_flight_flush_before_certifying_revision() {
+        let registry = std::sync::Arc::new(WatchRegistry::enabled(64));
+        let initial = registry.quiet().unwrap();
+        drop(registry.notify(0x2000));
+        let locked = registry.lock_flush();
+        assert!(registry.dirty.0.swap(false, SeqCst));
+        assert_eq!(registry.clean_quiet_revision(), None);
+        {
+            let _running = registry.running();
+            assert_eq!(registry.clean_sole_runner_revision(), None);
+        }
+        let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let reader = {
+            let (registry, started) = (
+                std::sync::Arc::clone(&registry),
+                std::sync::Arc::clone(&started),
+            );
+            std::thread::spawn(move || {
+                started.wait();
+                registry.quiet()
+            })
+        };
+        started.wait();
+        registry.revision.fetch_add(1, SeqCst);
+        registry.unlock_flush(locked);
+        let after = reader.join().unwrap().unwrap();
+        assert_ne!(after, initial);
+        assert_eq!(registry.clean_quiet_revision(), Some(after.1));
+        {
+            let _running = registry.running();
+            assert_eq!(registry.clean_sole_runner_revision(), Some(after.1));
+            assert_eq!(registry.sole_runner_revision(), Some(after.1));
+        }
+        unsafe { registry.release() };
+    }
+
+    #[test]
+    fn concurrent_smaller_offer_does_not_replace_larger_pending_offer() {
+        let registry = WatchRegistry::enabled(64);
+        registry.offer_slots_with(128, || {
+            registry.offer_slots(512);
+        });
+        assert_eq!(registry.requested.load(SeqCst), 512);
+        assert!(registry.boundary(true).installed());
+        assert_eq!(registry.capacity(), 512);
+        registry.collect();
+        unsafe {
+            registry.release();
+        }
+    }
 }

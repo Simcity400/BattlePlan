@@ -693,9 +693,302 @@ unsafe extern "system-unwind" fn fog_enter_game(
     timing.original(|| unsafe { original(a, b, c, d, e) })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn design_bonus_refresh_for_test(original: Original) -> Original {
+    ORIGINAL[17].store(original as usize, Ordering::Release);
+    design_mio_bonuses
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn design_mio_read_for_test(original: Original) -> Original {
+    ORIGINAL[21].store(original as usize, Ordering::Release);
+    design_mio_read
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_design_watch_enabled_for_test(enabled: bool) {
+    WATCHES[Domain::DesignIndustrialOrganisation as usize].set_enabled(enabled);
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub struct Isolated {
+    pub watches: [WatchRegistry; DOMAINS],
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Default for Isolated {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Isolated {
+    pub fn new() -> Self {
+        let isolated = Self {
+            watches: [const { WatchRegistry::new() }; DOMAINS],
+        };
+        for watches in &isolated.watches {
+            watches.offer(64);
+            watches.boundary(false);
+            watches.set_enabled(true);
+        }
+        isolated
+    }
 
+    pub fn write(&self, domain: Domain) {
+        drop(self.watches[domain as usize].notify(0));
+    }
+
+    pub fn write_country(&self, country: usize) {
+        drop(self.watches[Domain::DynamicModifiers as usize].notify(country));
+    }
+
+    pub fn poisoned(&self, domain: Domain) -> bool {
+        self.watches[domain as usize].poisoned()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Changes for Isolated {
+    fn token(&self, domain: Domain) -> Option<Token> {
+        self.watches[domain as usize].quiet()
+    }
+    fn country(&self, country: usize) -> Option<[(u64, u64); 2]> {
+        Some([
+            self.watches[Domain::DynamicModifiers as usize].sequence(country)?,
+            (1, 0),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn companion_hook_storage_does_not_withdraw_world_input_coverage() {
+        let mut family = std::mem::ManuallyDrop::new(super::Hooks {
+            hooks: Vec::new(),
+            world_hooks: super::SITES,
+            gain_taps: Vec::new(),
+            doctrines: false,
+        });
+        assert!(family.world_inputs_enabled(true));
+        assert!(!family.world_inputs_enabled(false));
+        family.world_hooks -= 1;
+        assert!(!family.world_inputs_enabled(true));
+    }
+    use super::*;
+
+    static MOVE_CENSUS_PAUSE: std::sync::Barrier = std::sync::Barrier::new(2);
+    unsafe extern "system-unwind" fn paused_move(a: usize, b: usize, c: usize, d: usize) -> usize {
+        MOVE_CENSUS_PAUSE.wait();
+        MOVE_CENSUS_PAUSE.wait();
+        a ^ b ^ c ^ d
+    }
+    #[test]
+    fn withdrawn_forwarder_keeps_shared_move_in_census_through_original() {
+        observe_forwarder(false);
+        let previous = ORIGINAL[19].swap(paused_move as *const () as usize, Ordering::SeqCst);
+        let writer = std::thread::spawn(|| unsafe { design_mio_move(1, 2, 4, 8) });
+        MOVE_CENSUS_PAUSE.wait();
+        let in_original = design_forwarder_active();
+        MOVE_CENSUS_PAUSE.wait();
+        let result = writer.join().unwrap();
+        ORIGINAL[19].store(previous, Ordering::SeqCst);
+        assert_eq!(
+            in_original, 2,
+            "both operands remain counted with dispatch off"
+        );
+        assert_eq!(design_forwarder_active(), 0);
+        assert_eq!(result, 15);
+    }
+
+    #[test]
+    fn design_forwarder_wraps_one_original_call_and_preserves_every_argument_and_return() {
+        thread_local! { static ORDER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+        fn step(value: u32) {
+            ORDER.set(ORDER.get() * 10 + value);
+        }
+        unsafe extern "system-unwind" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
+            assert_eq!([a, b, c, d], [11, 22, 33, 44]);
+            step(2);
+            987
+        }
+        unsafe fn receiver(site: Forward, call: ForwardCall, original: Original) -> usize {
+            let args = call.args;
+            assert_eq!(call.before, [Some(7), Some(8)]);
+            assert_eq!(site, Forward::DesignMove);
+            step(1);
+            let result = unsafe { original(args[0], args[1], args[2], args[3]) };
+            step(3);
+            result
+        }
+        assert_eq!(
+            collector_test_support::with_allocations_denied(|| unsafe {
+                invoke_forwarder(
+                    receiver as *const () as usize,
+                    Some(Forward::DesignMove),
+                    ForwardCall {
+                        args: [11, 22, 33, 44],
+                        before: [Some(7), Some(8)],
+                    },
+                    original,
+                )
+            }),
+            987
+        );
+        assert_eq!(ORDER.get(), 123);
+        ORDER.set(0);
+        assert_eq!(
+            unsafe {
+                invoke_forwarder(
+                    0,
+                    Some(Forward::DesignMove),
+                    ForwardCall {
+                        args: [11, 22, 33, 44],
+                        before: [None, None],
+                    },
+                    original,
+                )
+            },
+            987
+        );
+        assert_eq!(ORDER.get(), 2);
+    }
+
+    #[test]
+    fn non_design_callback_keeps_its_domain_flight_without_entering_design_dispatch() {
+        unsafe extern "system-unwind" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
+            assert_eq!([a, b, c, d], [11, 22, 33, 44]);
+            assert_eq!(WATCHES[Domain::Tension as usize].active(), 1);
+            assert_eq!(WATCHES[Domain::Tension as usize].quiet(), None);
+            assert_eq!(design_forwarder_active(), 0);
+            987
+        }
+        unsafe fn unrelated(_: Forward, _: ForwardCall, _: Original) -> usize {
+            panic!("a non-design writer entered the design forwarder")
+        }
+        forwarder(Some(Forwarder {
+            call: unrelated,
+            enabled: |_| {},
+        }));
+        observe_forwarder(true);
+        let domain = &WATCHES[Domain::Tension as usize];
+        domain.set_enabled(true);
+        let before = domain.quiet().unwrap();
+        let previous = ORIGINAL[4].swap(original as *const () as usize, Ordering::AcqRel);
+        assert_eq!(
+            collector_test_support::with_allocations_denied(|| unsafe {
+                update_threat_total(11, 22, 33, 44)
+            }),
+            987
+        );
+        assert_eq!(domain.quiet(), Some((before.0, before.1 + 1)));
+        assert_eq!(domain.active(), 0);
+        ORIGINAL[4].store(previous, Ordering::Release);
+        forwarder(None);
+    }
+
+    #[test]
+    fn navy_reset_forwarding_brackets_the_original_and_preserves_arguments_and_return() {
+        unsafe extern "system" fn original(state: usize, b: usize, c: usize, d: usize) -> usize {
+            let state = unsafe { &*(state as *const AtomicUsize) };
+            assert_eq!(state.load(Ordering::SeqCst), 7);
+            b.wrapping_add(c).wrapping_add(d)
+        }
+        unsafe fn forward(a: usize, b: usize, c: usize, d: usize, original: usize) -> usize {
+            let state = unsafe { &*(a as *const AtomicUsize) };
+            state.store(7, Ordering::SeqCst);
+            let native: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
+                unsafe { std::mem::transmute(original) };
+            let result = unsafe { native(a, b, c, d) };
+            state.store(11, Ordering::SeqCst);
+            result
+        }
+        let state = AtomicUsize::new(0);
+        let pointer = (&raw const state) as usize;
+        assert_eq!(
+            unsafe {
+                dispatch_navy_reset(
+                    pointer,
+                    2,
+                    3,
+                    4,
+                    original as *const () as usize,
+                    forward as *const () as usize,
+                )
+            },
+            9
+        );
+        assert_eq!(state.load(Ordering::SeqCst), 11);
+        state.store(7, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { dispatch_navy_reset(pointer, 2, 3, 4, original as *const () as usize, 0) },
+            9
+        );
+        assert_eq!(state.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn a_held_table_is_carried_only_while_its_domain_is_quiet() {
+        let changes = Isolated::new();
+        let domain = Domain::ProvinceNames;
+        let mut held = Held::new(Vec::<u32>::new());
+        let read = |held: &mut Held<Vec<u32>>, plan: Plan, rows: &[u32]| {
+            held.settle(domain, plan.read(domain, &changes), true, |held| {
+                assign(held, rows)
+            })
+        };
+        let plan = held.plan(domain, &changes, false);
+        assert!(!plan.carry, "nothing is held yet");
+        read(&mut held, plan, &[1, 2]);
+        assert!(held.plan(domain, &changes, false).carry);
+        assert!(!held.plan(domain, &changes, true).carry);
+        assert_eq!(held.carried(domain), &[1, 2]);
+        changes.write(domain);
+        let plan = held.plan(domain, &changes, false);
+        assert!(!plan.carry);
+        changes.write(domain);
+        read(&mut held, plan, &[3]);
+        assert!(!held.plan(domain, &changes, false).carry);
+        let plan = held.plan(domain, &changes, false);
+        read(&mut held, plan, &[3]);
+        assert!(held.plan(domain, &changes, false).carry);
+        changes.write(Domain::Tension);
+        assert!(held.plan(domain, &changes, false).carry);
+        let plan = held.plan(domain, &changes, false);
+        held.settle(domain, plan, false, |_| true);
+        assert!(!held.plan(domain, &changes, false).carry);
+    }
+}
+
+#[cfg(test)]
+mod mio_certificate_tests {
+    use super::*;
+    #[test]
+    fn mio_receivers_require_quiet_writers_matching_lifetimes_and_unpoisoned_epochs() {
+        for domain in [
+            Domain::IndustrialOrganisationRosters,
+            Domain::DesignIndustrialOrganisation,
+        ] {
+            let changes = Isolated::new();
+            let watches = &changes.watches[domain as usize];
+            let held = watches.sequence(0x1230).unwrap();
+            assert_eq!(Some(held), watches.sequence(0x1230));
+            let writer = watches.notify(0x1230);
+            assert_eq!(watches.sequence(0x1230), None);
+            drop(writer);
+            assert_ne!(watches.sequence(0x1230), Some(held));
+            let current = watches.sequence(0x1230).unwrap();
+            drop(watches.notify(0x4560));
+            assert_eq!(watches.sequence(0x1230), Some(current));
+            watches.boundary(true);
+            assert_ne!(watches.sequence(0x1230), Some(current));
+            watches.poison();
+            assert_eq!(watches.sequence(0x1230), None);
+            watches.set_enabled(false);
+            assert_eq!(watches.sequence(0x4560), None);
+        }
+    }
+}

@@ -123,3 +123,21 @@ fn alive(id: u32, wait: WAIT_EVENT, error: u32) -> Result<bool, String> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::WAIT_ABANDONED;
+
+    #[test]
+    fn only_a_signalled_wait_is_a_thread_gone() {
+        assert_eq!(alive(7, WAIT_OBJECT_0, 0), Ok(false));
+        assert_eq!(alive(7, WAIT_TIMEOUT, 0), Ok(true));
+        let failed = alive(7, WAIT_FAILED, 6).unwrap_err();
+        assert!(
+            failed.contains("thread 7") && failed.contains("error 6"),
+            "{failed}"
+        );
+        assert!(alive(7, WAIT_ABANDONED, 0).is_err());
+    }
+}

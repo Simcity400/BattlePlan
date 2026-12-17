@@ -91,3 +91,88 @@ pub fn owner(
         id,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    const STATUS: usize = 0x1000;
+    const COUNTRY: usize = 0x3000;
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x5000];
+        bytes[STATUS..STATUS + 8].copy_from_slice(&(status::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[STATUS + 8..STATUS + 16].copy_from_slice(&(COUNTRY as u64).to_le_bytes());
+        bytes[COUNTRY..COUNTRY + 8].copy_from_slice(&(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[COUNTRY + 8..COUNTRY + 12].copy_from_slice(&5001_u32.to_le_bytes());
+        bytes[COUNTRY + 12..COUNTRY + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        bytes[COUNTRY + ccountry::EXPERIENCE_STATUS..COUNTRY + ccountry::EXPERIENCE_STATUS + 8]
+            .copy_from_slice(&(STATUS as u64).to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn native_owner_preserves_current_link_and_requires_its_backlink() {
+        let mut bytes = fixture();
+        assert_eq!(
+            owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                STATUS
+            )
+            .unwrap(),
+            (
+                Owner {
+                    pointer: COUNTRY,
+                    country: 5001
+                },
+                5001
+            )
+        );
+        bytes[COUNTRY + ccountry::EXPERIENCE_STATUS] ^= 1;
+        assert_eq!(
+            owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                STATUS
+            ),
+            Err("experience gain owner backlink mismatch")
+        );
+    }
+    #[test]
+    fn short_status_country_and_backlink_copies_refuse_instead_of_zero() {
+        let bytes = fixture();
+        for end in [
+            STATUS + 15,
+            COUNTRY + 15,
+            COUNTRY + ccountry::EXPERIENCE_STATUS + 7,
+        ] {
+            assert!(
+                owner(
+                    &SliceMemory {
+                        base: 0,
+                        bytes: &bytes[..end]
+                    },
+                    0,
+                    STATUS
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                usize::MAX,
+                STATUS
+            )
+            .is_err()
+        );
+    }
+}

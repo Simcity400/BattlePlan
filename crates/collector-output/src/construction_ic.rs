@@ -798,4 +798,803 @@ unsafe extern "system" fn railway_progress(
     completed
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
+#[cfg(test)]
+pub(crate) fn observe_for_test(enabled: bool, base: usize) {
+    if enabled {
+        // SAFETY: In-crate tests hold `test_lock()` with hooks quiescent before enabling.
+        unsafe { reset_log_for_test(crate::output_log::CAPACITY) };
+    }
+    BASE.store(base, Ordering::Relaxed);
+    bind_returns(base).unwrap();
+    ENABLED.store(enabled, Ordering::SeqCst);
+    CONSUMED.store(CURSOR.load(Ordering::SeqCst), Ordering::Relaxed);
+    RAILWAY_LINE.set((0, 0));
+    ADVANCE.set(None);
+}
+
+/// # Safety
+/// Caller holds [`test_lock()`] (or exclusive fixture ownership) with construction-IC hooks
+/// disabled and quiescent (`ACTIVE == 0`).
+#[cfg(any(test, feature = "test-support"))]
+pub unsafe fn reset_log_for_test(capacity: usize) {
+    assert_eq!(active(), 0);
+    let mut current = Storage::new(capacity).unwrap();
+    let pointer = &raw mut *current;
+    *LOG_SWAP.lock().unwrap() = LogSwap {
+        current: Some(current),
+        ..Default::default()
+    };
+    LOG.store(pointer, Ordering::SeqCst);
+    OBSERVATION.capacity.store(capacity, Ordering::Release);
+    OBSERVATION.required.store(0, Ordering::Release);
+    CONSUMED.store(CURSOR.load(Ordering::SeqCst), Ordering::Relaxed);
+    SPILL.clear();
+}
+
+#[cfg(test)]
+#[path = "construction_ic/growth_tests.rs"]
+mod growth_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::{ccountry, cgame_state::{self, SINGLETON_RVA}, cproduction_status};
+    use engine_native_parts::cproduction_line;
+    use engine_production::{
+        construction_ic_sites::CIC_BANK_DRAW, construction_ic_sites::INSTANT_CONSTRUCTION,
+        construction_ic_sites::INVALID_REFERENCE, construction_ic_sites::LINE_HANDLE,
+        construction_ic_sites::LINE_VTABLES, construction_ic_sites::LINKED_LINE,
+        construction_ic_sites::RAILWAY_INSTANT_AMOUNT, construction_ic_sites::REPAIR_LEVELS,
+    };
+
+    #[test]
+    fn count_reset_entries_preserve_quantity_without_spending_or_completion() {
+        let _lock = test_lock();
+        observe_for_test(true, 0);
+        for count in [0, 1, i32::MAX, i32::MIN] {
+            let expected = Entry {
+                line: 19,
+                count_reset: Some(count),
+                ..Entry::default()
+            };
+            let _writer = OBSERVATION.enter();
+            append(expected);
+            drop(_writer);
+            let mut entries = vec![Entry::default(); 1];
+            drain(&mut entries).unwrap();
+            assert_eq!(entries[0], expected);
+        }
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn completion_entries_keep_native_date_and_do_not_become_output() {
+        let _lock = test_lock();
+        observe_for_test(true, 0);
+        observe_completion(0, COMPLETE_RETURN.0, 0, false);
+        observe_completion(0, COMPLETE_RETURN.0 + 1, 1, false);
+        observe_linked_completion(0, 0, LINKED_COMPLETE_RETURN.0 + 1);
+        for cancelled in [false, true] {
+            append(Entry {
+                line: 9,
+                railway: true,
+                completion: Some(replay_data::rows::ConstructionCompletion {
+                    hour: -1,
+                    cancelled,
+                }),
+                ..Entry::default()
+            });
+        }
+        append_completion(
+            engine_production::construction_ic_sites::Completion {
+                line: 10,
+                identity: Default::default(),
+                hour: -1,
+                cancelled: false,
+            },
+            false,
+            true,
+        );
+        let (result, rows) = drained(4);
+        assert!(result.unwrap().complete());
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.completion.unwrap().cancelled)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.amount == 0 && row.bank == 0 && row.completion.unwrap().hour == -1)
+        );
+        assert!(rows[2].linked_completion && rows[2].partner.is_none());
+        observe_for_test(false, 0);
+    }
+
+    struct Image {
+        bytes: Vec<u64>,
+        owner: Option<Owner>,
+    }
+    impl Image {
+        const INVALID: u64 = 0xffff_ffff_0000_0000;
+        fn new() -> Self {
+            let mut bytes = vec![0_u64; (INVALID_REFERENCE.0 - SINGLETON_RVA.0) / 8 + 1];
+            bytes[(INVALID_REFERENCE.0 - SINGLETON_RVA.0) / 8] = Self::INVALID;
+            let mut image = Self { bytes, owner: None };
+            image.owner = Some(Owner::new(&mut image, 7, 0));
+            image
+        }
+        fn base(&self) -> usize {
+            (self.bytes.as_ptr() as usize) - SINGLETON_RVA.0
+        }
+        fn set_instant(&mut self, on: bool) {
+            self.bytes[(INSTANT_CONSTRUCTION.0 - SINGLETON_RVA.0) / 8] = u64::from(on);
+        }
+        fn set_state(&mut self, state: usize) {
+            self.bytes[0] = state as u64;
+        }
+    }
+
+    struct Owner {
+        status: Vec<u64>,
+        country: Vec<u64>,
+        state: Vec<u64>,
+        links: Vec<u32>,
+        map_state: Vec<u64>,
+        map: Vec<u64>,
+        building: Vec<u64>,
+    }
+    impl Owner {
+        fn new(image: &mut Image, id: u32, playing: u32) -> Self {
+            let base = image.base();
+            let mut owner = Self {
+                status: vec![0; cproduction_status::COUNTRY / 8 + 1],
+                country: vec![0; ccountry::PRODUCTION_STATUS / 8 + 1],
+                state: vec![0; cgame_state::LOCAL_PLAYER_COUNTRY / 8 + 1],
+                links: vec![0, 1, 2, 3, 4, 5, 6, 5],
+                map_state: vec![0; 0x200 / 8],
+                map: vec![0; 2],
+                building: vec![0; 0x200 / 8],
+            };
+            let status = owner.status.as_ptr() as u64;
+            let country = owner.country.as_ptr() as u64;
+            owner.status[0] = (base + cproduction_status::VTABLE_RVA.0) as u64;
+            owner.status[cproduction_status::COUNTRY / 8] = country;
+            owner.country[0] = (base + ccountry::VTABLE_RVA.0) as u64;
+            owner.country[ccountry::ID / 8] = u64::from(id);
+            owner.country[ccountry::PRODUCTION_STATUS / 8] = status;
+            owner.state[cgame_state::COUNTRY_LINKS / 8] = owner.links.as_ptr() as u64;
+            owner.state[cgame_state::COUNTRY_LINKS / 8 + 1] = 8 | 8 << 32;
+            owner.state[cgame_state::LOCAL_PLAYER_COUNTRY / 8] = u64::from(playing);
+            use engine_native_parts::cbuilding;
+            use engine_native::{cprovince::buildings as cbuilding_status, cstate};
+            owner.map[1] = owner.map_state.as_ptr() as u64;
+            for field in [cgame_state::STATES, cgame_state::PROVINCES] {
+                owner.state[field / 8] = owner.map.as_ptr() as u64;
+                owner.state[field / 8 + 1] = 2 | 2 << 32;
+            }
+            owner.map_state[0] = (base + cstate::VTABLE_RVA.0) as u64;
+            owner.map_state[cstate::ID / 8] = 1;
+            let status = cstate::BUILDING_STATUS;
+            owner.map_state[status / 8] = (base + cbuilding_status::VTABLE_RVA.0) as u64;
+            owner.map_state[(status + cbuilding_status::FLAGS) / 8] = 2 | 1 << 32;
+            owner.building[0] = (base + cbuilding::VTABLE_RVA.0) as u64;
+            owner.building[cbuilding::TYPE_ID / 8] = 9;
+            owner.building[cbuilding::BUILDING_STATUS / 8] =
+                owner.map_state.as_ptr() as u64 + status as u64;
+            image.set_state(owner.state.as_ptr() as usize);
+            owner
+        }
+    }
+
+    struct Line {
+        line: Vec<u64>,
+        _route: Vec<u32>,
+    }
+    impl Line {
+        fn new(
+            image: &Image,
+            railway: bool,
+            handle: u64,
+            bank: i64,
+            repair: i32,
+            linked: bool,
+        ) -> Self {
+            let base = image.base();
+            let mut line = vec![0_u64; 0x20];
+            line[0] = (base + LINE_VTABLES[usize::from(railway)].0) as u64;
+            line[LINE_HANDLE / 8] = handle;
+            line[cproduction_line::COST / 8] = 2_000_000;
+            line[cproduction_line::SPEED / 8] = 180_000;
+            line[CIC_BANK_DRAW / 8] = bank as u64;
+            line[REPAIR_LEVELS / 8] = repair as u32 as u64;
+            line[LINKED_LINE / 8] = if linked {
+                0x7_0000_003b
+            } else {
+                Image::INVALID
+            };
+            let owner = image.owner.as_ref().unwrap();
+            line[cproduction_line::PRODUCTION_STATUS / 8] = owner.status.as_ptr() as u64;
+            let route = vec![3_u32, 4];
+            if railway {
+                line[engine_production::crailway_production_line::ROUTE / 8] =
+                    route.as_ptr() as u64;
+                line[engine_production::crailway_production_line::ROUTE / 8 + 1] = 2 | 2 << 32;
+            } else {
+                line[engine_production::cbuilding_production_line::BUILDING / 8] =
+                    owner.building.as_ptr() as u64;
+            }
+            Self {
+                line,
+                _route: route,
+            }
+        }
+        fn owned_by(mut self, owner: &Owner) -> Self {
+            self.line[cproduction_line::PRODUCTION_STATUS / 8] = owner.status.as_ptr() as u64;
+            self
+        }
+        fn address(&self) -> usize {
+            self.line.as_ptr() as usize
+        }
+    }
+
+    fn observe_speed(line: &mut Line, amount: i64, caller: usize) {
+        line.line[cproduction_line::SPEED / 8] = amount as u64;
+        observe_building(line.address(), caller);
+    }
+
+    fn drained(capacity: usize) -> (Result<Drained, &'static str>, Vec<Entry>) {
+        let mut output = vec![Entry::default(); capacity];
+        let result = drain(&mut output);
+        let copied = result.map_or(0, |drained| drained.copied);
+        output.truncate(copied);
+        (result, output)
+    }
+
+    fn building_identity() -> engine_production::construction_ic_sites::Identity {
+        engine_production::construction_ic_sites::Identity {
+            country: 7,
+            building_type: 9,
+            target_flags: 2,
+            target_location: 1,
+            target_state: 1,
+            ..Default::default()
+        }
+    }
+    fn railway_identity() -> engine_production::construction_ic_sites::Identity {
+        engine_production::construction_ic_sites::Identity {
+            country: 7,
+            route_first: Some(3),
+            route_last: Some(4),
+            ..Default::default()
+        }
+    }
+
+    fn spend_site(image: &Image) -> usize {
+        image.base() + BUILDING_SPEND_RETURN.0
+    }
+
+    #[test]
+    fn a_building_spend_is_the_speed_read_at_its_advance() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let mut building = Line::new(&image, false, 0x11_0000_003b, 50_000, 0, false);
+        let mut repairing = Line::new(&image, false, 0x12_0000_003b, 0, 2, true);
+        let mut idle = Line::new(&image, false, 0x13_0000_003b, 0, 0, false);
+        observe_speed(&mut building, 1_850_000, spend_site(&image));
+        observe_speed(&mut building, 1_850_000, 0x1234);
+        observe_building(usize::MAX, spend_site(&image) + 1);
+        observe_speed(&mut repairing, 900_000, spend_site(&image));
+        observe_speed(&mut idle, 0, spend_site(&image));
+        let (result, entries) = drained(8);
+        assert!(result.unwrap().complete());
+        assert_eq!(
+            entries,
+            [
+                Entry {
+                    line: 0x11_0000_003b,
+                    identity: Some(building_identity()),
+                    amount: 1_850_000,
+                    bank: 50_000,
+                    ..Entry::default()
+                },
+                Entry {
+                    line: 0x12_0000_003b,
+                    identity: Some(building_identity()),
+                    amount: 900_000,
+                    repair: true,
+                    partner: Some(0x7_0000_003b),
+                    ..Entry::default()
+                },
+                Entry {
+                    line: 0x13_0000_003b,
+                    identity: Some(building_identity()),
+                    ..Entry::default()
+                },
+            ]
+        );
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn a_railway_spend_is_the_first_segment_call_of_its_advance() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let rail = Line::new(&image, true, 0x21_0000_1269, 0, 0, false);
+        RAILWAY_LINE.set((rail.address(), 0));
+        observe_segment(1_800_000);
+        observe_segment(300_000);
+        RAILWAY_LINE.set((0, 0));
+        observe_segment(700_000);
+        let (_, entries) = drained(8);
+        assert_eq!(
+            entries,
+            [
+                Entry {
+                    line: 0x21_0000_1269,
+                    identity: Some(railway_identity()),
+                    amount: 1_800_000,
+                    railway: true,
+                    ..Entry::default()
+                },
+                Entry {
+                    line: 0x21_0000_1269,
+                    identity: Some(railway_identity()),
+                    amount: 300_000,
+                    railway: true,
+                    carry: true,
+                    ..Entry::default()
+                }
+            ]
+        );
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn instant_construction_is_marked_not_factory_output() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        image.set_instant(true);
+        observe_for_test(true, image.base());
+        let mut building = Line::new(&image, false, 0x31_0000_003b, 0, 0, false);
+        observe_speed(&mut building, 0, spend_site(&image));
+        let (_, entries) = drained(8);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].instant);
+        assert_eq!(entries[0].amount, 2_000_000);
+        observe_speed(&mut building, 3_000_000, spend_site(&image));
+        assert_eq!(drained(1).1[0].amount, 3_000_000);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn a_repair_under_instant_construction_is_factory_output_without_a_bank_draw() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        image.set_instant(true);
+        observe_for_test(true, image.base());
+        let mut repairing = Line::new(&image, false, 0x36_0000_003b, 20_000, 2, false);
+        observe_speed(&mut repairing, 100_000, spend_site(&image));
+        let (result, entries) = drained(2);
+        assert!(result.unwrap().complete());
+        assert_eq!(
+            entries,
+            [Entry {
+                line: 0x36_0000_003b,
+                identity: Some(building_identity()),
+                amount: 80_000,
+                repair: true,
+                ..Entry::default()
+            }]
+        );
+        observe_speed(&mut repairing, 10_000, spend_site(&image));
+        assert!(drained(2).0.is_err());
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn partner_and_zero_ic_repair_fields_survive_the_log() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let mut building = Line::new(&image, false, 0x33_0000_003b, 0, 2, true);
+        observe_speed(&mut building, 0, spend_site(&image));
+        let entries = drained(1).1;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (entries[0].partner, entries[0].amount, entries[0].repair,),
+            (Some(0x7_0000_003b), 0, true)
+        );
+        observe_for_test(false, 0);
+    }
+
+    fn set_levels(owner: &mut Owner, level: i16, healthy: i16) {
+        use engine_native_parts::cbuilding;
+        let word = &mut owner.building[cbuilding::LEVEL / 8];
+        *word = (*word & !0xffff_ffff) | u64::from(level as u16) | u64::from(healthy as u16) << 16;
+    }
+
+    fn set_amount(line: &mut Line, amount: i32) {
+        line.line[cproduction_line::AMOUNT / 8] = amount as u32 as u64;
+    }
+
+    fn complete_site(image: &Image) -> usize {
+        image.base() + COMPLETE_RETURN.0
+    }
+
+    fn levels(line: u64, built: u32, repaired: u32, unknown: bool) -> Entry {
+        Entry { line, levels: Some(Levels { built, repaired, unknown }), ..Entry::default() }
+    }
+
+    #[test]
+    fn an_advance_counts_the_levels_its_own_building_gained() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        set_levels(image.owner.as_mut().unwrap(), 3, 3);
+        let mut building = Line::new(&image, false, 0x41_0000_003b, 0, 0, false);
+        set_amount(&mut building, 4);
+        observe_speed(&mut building, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 5, 5);
+        set_amount(&mut building, 2);
+        observe_advance(building.address(), complete_site(&image));
+        set_amount(&mut building, 0);
+        observe_speed(&mut building, 1_000, spend_site(&image));
+        observe_advance(building.address(), complete_site(&image));
+        let mut repairing = Line::new(&image, false, 0x42_0000_003b, 0, 2, false);
+        set_levels(image.owner.as_mut().unwrap(), 5, 2);
+        observe_speed(&mut repairing, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 5, 4);
+        observe_advance(repairing.address(), image.base() + 1);
+        observe_advance(repairing.address(), complete_site(&image));
+        let (result, entries) = drained(8);
+        assert!(result.unwrap().complete());
+        let counted: Vec<Entry> = entries.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x41_0000_003b, 2, 0, false), levels(0x42_0000_003b, 0, 2, false)]);
+        let mut unread = Line::new(&image, false, 0x44_0000_003b, 0, 0, false);
+        unread.line[engine_production::cbuilding_production_line::BUILDING / 8] = 0;
+        observe_speed(&mut unread, 1_000, spend_site(&image));
+        observe_advance(unread.address(), complete_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 5, 5);
+        observe_speed(&mut building, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 4, 4);
+        observe_advance(building.address(), complete_site(&image));
+        let (result, entries) = drained(8);
+        assert!(result.unwrap().complete());
+        let counted: Vec<Entry> = entries.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x44_0000_003b, 0, 0, true), levels(0x41_0000_003b, 0, 0, true)]);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn a_linked_advance_credits_its_partner_no_more_than_the_partner_held() {
+        use engine_native_parts::cbuilding;
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        set_levels(image.owner.as_mut().unwrap(), 1, 1);
+        let mut primary = Line::new(&image, false, 0x43_0000_003b, 0, 0, true);
+        let mut partner = Line::new(&image, false, 0x7_0000_003b, 0, 0, false);
+        set_amount(&mut primary, 3);
+        set_amount(&mut partner, 1);
+        let list = vec![partner.address() as u64];
+        let at = cbuilding::SECONDARY_CONSTRUCTION_LINES / 8;
+        (image.owner.as_mut().unwrap().building[at], image.owner.as_mut().unwrap().building[at + 1]) = (list.as_ptr() as u64, 1 | 1 << 32);
+        observe_speed(&mut primary, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 4, 4);
+        set_amount(&mut primary, 0);
+        set_amount(&mut partner, 0);
+        observe_advance(primary.address(), complete_site(&image));
+        let counted: Vec<Entry> = drained(8).1.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x43_0000_003b, 3, 0, false), levels(0x7_0000_003b, 1, 0, false)]);
+        (image.owner.as_mut().unwrap().building[at], image.owner.as_mut().unwrap().building[at + 1]) = (0, 0);
+        set_levels(image.owner.as_mut().unwrap(), 1, 1);
+        observe_speed(&mut primary, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 2, 2);
+        observe_advance(primary.address(), complete_site(&image));
+        let counted: Vec<Entry> = drained(8).1.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x43_0000_003b, 1, 0, false), levels(0x7_0000_003b, 0, 0, true)]);
+        drop(list);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn unread_identities_keep_spends_resets_and_completions_without_invalidating() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let epoch = drained(0).0.unwrap().epoch;
+        let refused = COUNTERS[11].load(Ordering::Relaxed);
+        let unread = COUNTERS[12].load(Ordering::Relaxed);
+        let mut building = Line::new(&image, false, 0x34_0000_003b, 0, 0, false);
+        building.line[engine_production::cbuilding_production_line::BUILDING / 8] = 0;
+        observe_speed(&mut building, 99, spend_site(&image));
+        building.line[cproduction_line::AMOUNT / 8] = 3;
+        observe_count_reset(building.address());
+        observe_completion(building.address(), image.base() + COMPLETE_RETURN.0, 1, false);
+        let mut known = Line::new(&image, false, 0x35_0000_003b, 0, 0, false);
+        observe_speed(&mut known, 55, spend_site(&image));
+        let (result, entries) = drained(4);
+        let result = result.unwrap();
+        assert!(result.complete());
+        assert_eq!(result.epoch, epoch);
+        assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused);
+        assert_eq!(COUNTERS[12].load(Ordering::Relaxed), unread + 3);
+        assert_eq!(entries.len(), 4);
+        assert!(entries[..3].iter().all(|entry| entry.identity.is_none()));
+        assert_eq!((entries[0].amount, entries[1].count_reset), (99, Some(3)));
+        assert!(entries[2].completion.is_some());
+        assert_eq!(
+            (entries[3].amount, entries[3].identity),
+            (55, Some(building_identity()))
+        );
+        let diagnostics = serde_json::to_value(status()).unwrap();
+        assert_eq!(diagnostics["identity_unread"].as_u64(), Some(unread + 3));
+        assert!(diagnostics["identity_conflicts"].is_u64());
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn unread_railway_route_keeps_spend_and_carry_in_the_same_observation() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        let epoch = drained(0).0.unwrap().epoch;
+        let refused = COUNTERS[11].load(Ordering::Relaxed);
+        let mut rail = Line::new(&image, true, 0x36_0000_1269, 0, 0, false);
+        rail.line[engine_production::crailway_production_line::ROUTE / 8] = 0;
+        RAILWAY_LINE.set((rail.address(), 0));
+        observe_segment(80);
+        observe_segment(20);
+        let (result, entries) = drained(2);
+        assert_eq!(result.unwrap().epoch, epoch);
+        assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.identity.is_none()));
+        assert_eq!((entries[0].amount, entries[0].carry), (80, false));
+        assert_eq!((entries[1].amount, entries[1].carry), (20, true));
+        image.set_instant(true);
+        let owner = Owner::new(&mut image, 7, 7);
+        let rail = rail.owned_by(&owner);
+        RAILWAY_LINE.set((rail.address(), 0));
+        observe_segment(RAILWAY_INSTANT_AMOUNT);
+        let (result, entries) = drained(1);
+        assert_eq!(result.unwrap().epoch, epoch);
+        assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].identity.is_none() && entries[0].instant);
+        assert_eq!(entries[0].amount, RAILWAY_INSTANT_AMOUNT);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn unreadable_spends_and_unsupported_bank_amounts_break_continuity() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let mut building = Line::new(&image, false, 0x34_0000_003b, 50_000, 0, false);
+        let mut previous = drained(1).0.unwrap().epoch;
+        for unreadable in [true, false] {
+            let refused = COUNTERS[11].load(Ordering::Relaxed);
+            if unreadable {
+                observe_building(usize::MAX, spend_site(&image));
+            } else {
+                observe_speed(&mut building, 0, spend_site(&image));
+            }
+            assert!(drained(1).0.is_err());
+            assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused + 1);
+            let (next, entries) = drained(1);
+            let next = next.unwrap();
+            assert!(next.epoch > previous && next.complete());
+            assert!(entries.is_empty());
+            previous = next.epoch;
+        }
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn native_signed_building_speed_is_output_without_changing_counters() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let mut building = Line::new(&image, false, 0x35_0000_003b, 0, 0, false);
+        observe_speed(&mut building, -25, spend_site(&image));
+        building.line[CIC_BANK_DRAW / 8] = 1;
+        observe_speed(&mut building, i64::MIN, spend_site(&image));
+        let (result, entries) = drained(4);
+        assert!(result.unwrap().complete());
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.amount, e.bank))
+                .collect::<Vec<_>>(),
+            [(-25, 0), (i64::MIN, 1)]
+        );
+        assert!(entries.iter().all(|e| e.completion.is_none() && !e.carry));
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn railway_without_a_segment_call_spends_nothing_and_instant_many_calls_stay_apart() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        let owner = Owner::new(&mut image, 5, 5);
+        let rail = Line::new(&image, true, 0x32_0000_1269, 0, 0, false).owned_by(&owner);
+        RAILWAY_LINE.set((rail.address(), 0));
+        RAILWAY_LINE.set((0, 0));
+        assert!(drained(8).1.is_empty());
+        image.set_instant(true);
+        RAILWAY_LINE.set((rail.address(), 0));
+        for _ in 0..6 {
+            observe_segment(RAILWAY_INSTANT_AMOUNT);
+        }
+        RAILWAY_LINE.set((0, 0));
+        let entries = drained(8).1;
+        assert_eq!(entries.len(), 6);
+        assert!(entries.iter().all(|e| e.instant && e.bank == 0));
+        assert_eq!(entries.iter().filter(|e| !e.carry).count(), 1);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn normal_railway_spend_keeps_its_bank_draw_with_the_console_flag_set() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        image.set_instant(true);
+        observe_for_test(true, image.base());
+        let owner = Owner::new(&mut image, 6, 5);
+        let rail = Line::new(&image, true, 0x35_0000_1269, 50_000, 0, false).owned_by(&owner);
+        RAILWAY_LINE.set((rail.address(), 0));
+        observe_segment(180_000);
+        observe_segment(30_000);
+        RAILWAY_LINE.set((0, 0));
+        let entries = drained(2).1;
+        assert_eq!(
+            (entries[0].amount, entries[0].bank, entries[0].instant),
+            (180_000, 50_000, false)
+        );
+        assert_eq!(
+            (entries[1].bank, entries[1].instant, entries[1].carry),
+            (0, false, true)
+        );
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn an_ordinary_railway_spend_equal_to_the_instant_amount_keeps_its_bank_draw() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        let other = Owner::new(&mut image, 6, 5);
+        let rail = Line::new(&image, true, 0x37_0000_1269, 50_000, 0, false).owned_by(&other);
+        for instant in [false, true] {
+            image.set_instant(instant);
+            RAILWAY_LINE.set((rail.address(), 0));
+            observe_segment(RAILWAY_INSTANT_AMOUNT);
+            observe_segment(RAILWAY_INSTANT_AMOUNT);
+            RAILWAY_LINE.set((0, 0));
+            let (result, entries) = drained(2);
+            assert!(result.unwrap().complete());
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|e| (e.amount, e.bank, e.instant, e.carry))
+                    .collect::<Vec<_>>(),
+                [
+                    (RAILWAY_INSTANT_AMOUNT, 50_000, false, false),
+                    (RAILWAY_INSTANT_AMOUNT, 0, false, true)
+                ]
+            );
+        }
+        let player = Owner::new(&mut image, 7, 5);
+        let rail = Line::new(&image, true, 0x38_0000_1269, 50_000, 0, false).owned_by(&player);
+        let refused = COUNTERS[11].load(Ordering::Relaxed);
+        RAILWAY_LINE.set((rail.address(), 0));
+        observe_segment(180_000);
+        RAILWAY_LINE.set((0, 0));
+        assert!(drained(2).0.is_err());
+        assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused + 1);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn drains_defer_restart_and_refuse_as_the_line_output_log_does() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let mut building = Line::new(&image, false, 0x51_0000_003b, 0, 0, false);
+        for amount in 1..=5 {
+            observe_speed(&mut building, amount, spend_site(&image));
+        }
+        let writer = OBSERVATION.enter();
+        assert_eq!(drained(8).0.unwrap().copied, 0);
+        drop(writer);
+        let (result, entries) = drained(2);
+        let first = result.unwrap();
+        assert!(first.complete());
+        assert_eq!((first.copied, first.pending), (5, 5));
+        assert_eq!(
+            entries.iter().map(|e| e.amount).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        let burst = capacity() + 1;
+        for _ in 0..burst {
+            observe_speed(&mut building, 1, spend_site(&image));
+        }
+        let (result, entries) = drained(4);
+        let whole = result.unwrap();
+        assert!(whole.complete());
+        assert_eq!((whole.copied, whole.pending), (burst, burst));
+        assert!(entries.iter().all(|entry| entry.amount == 1));
+        ENABLED.store(false, Ordering::SeqCst);
+        assert_eq!(drained(4).0, Err("construction line hooks are not enabled"));
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn railway_pairing_is_local_to_each_producer_thread() {
+        let _lock = test_lock();
+        let image = Image::new();
+        observe_for_test(true, image.base());
+        let lines = [
+            Line::new(&image, true, 0x61_0000_1269, 0, 0, false),
+            Line::new(&image, true, 0x62_0000_1269, 0, 0, false),
+        ];
+        std::thread::scope(|scope| {
+            for line in &lines {
+                scope.spawn(move || {
+                    for _ in 0..100 {
+                        let _advance = OBSERVATION.enter();
+                        RAILWAY_LINE.set((line.address(), 0));
+                        {
+                            let _progress = OBSERVATION.enter();
+                            observe_segment(100);
+                        }
+                        {
+                            let _progress = OBSERVATION.enter();
+                            observe_segment(20);
+                        }
+                        RAILWAY_LINE.set((0, 0));
+                    }
+                });
+            }
+        });
+        let (d, entries) = drained(512);
+        assert!(d.unwrap().complete());
+        assert_eq!(entries.len(), 400);
+        for line in &lines {
+            let entries: Vec<_> = entries
+                .iter()
+                .filter(|e| e.line == line.line[LINE_HANDLE / 8])
+                .collect();
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|e| !e.carry)
+                    .map(|e| e.amount)
+                    .sum::<i64>(),
+                10_000
+            );
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|e| e.carry)
+                    .map(|e| e.amount)
+                    .sum::<i64>(),
+                2_000
+            );
+        }
+        observe_for_test(false, 0);
+    }
+}

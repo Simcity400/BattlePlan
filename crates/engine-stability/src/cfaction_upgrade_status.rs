@@ -167,3 +167,6 @@ impl Status {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

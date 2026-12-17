@@ -2,6 +2,10 @@
 pub const KIND: usize = 0x00;
 pub const KIND_PRESENT: usize = 0x04;
 pub const PROVINCE: usize = 0x08;
+#[cfg(test)]
+pub const SHIP_REFERENCE_TYPE: usize = 0x10;
+#[cfg(test)]
+pub const SHIP_REFERENCE_ID: usize = 0x14;
 pub const COUNTRY: usize = 0x18;
 pub const BUILDING: usize = 0x20;
 pub const BUILDING_LOCATION: usize = 0x28;

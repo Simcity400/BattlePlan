@@ -204,4 +204,65 @@ fn copy<T: Copy>(values: &[T]) -> Option<Vec<T>> {
 }
 
 impl Store {
+    #[cfg(test)]
+    pub const fn new() -> Self {
+        Self {
+            held: Vec::new(),
+            walks: 0,
+            generation: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world_input_changes::Isolated;
+
+    fn row(days: i32) -> container::Row {
+        container::Row {
+            country: 7,
+            days_remaining: days,
+            token_len: 3,
+            value_len: 1,
+            ..container::Row::default()
+        }
+    }
+
+    #[test]
+    fn a_country_is_carried_until_a_writer_touches_its_container() {
+        let changes = Isolated::new();
+        let store = Mutex::new(Store::new());
+        let country = engine_native_memory::country_identity::Country {
+            pointer: 0x7000,
+            canonical_slot: 3,
+            id: 7,
+        };
+        let hour = |rows: &[container::Row], mid_read: bool| {
+            let mut walk = Walk::begin_in(&store, &changes).unwrap();
+            let plan = walk.plan(country);
+            let carried = plan.carry.then(|| {
+                let (mut out, mut tokens, mut values) = (Vec::new(), Vec::new(), Vec::new());
+                walk.carry(country, &mut out, 0, &mut tokens, 0, &mut values, 0);
+                out
+            });
+            if carried.is_none() {
+                if mid_read {
+                    changes.write_country(country.pointer);
+                }
+                walk.read(country, plan, Some((rows, b"abc", &[5])));
+            }
+            walk.finish(true);
+            carried
+        };
+        assert_eq!(hour(&[row(3)], false), None, "first read");
+        assert_eq!(hour(&[row(9)], false), Some(vec![row(3)]));
+        changes.write_country(country.pointer);
+        assert_eq!(hour(&[row(2)], false), None);
+        assert_eq!(hour(&[row(9)], false), Some(vec![row(2)]));
+        changes.write_country(country.pointer);
+        assert_eq!(hour(&[row(1)], true), None);
+        assert_eq!(hour(&[row(1)], false), None);
+        assert_eq!(hour(&[row(9)], false), Some(vec![row(1)]));
+    }
 }

@@ -114,6 +114,23 @@ impl Bases {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decode_states(
+        &mut self,
+        job: &super::AirBasesJob,
+        image: usize,
+        source: &[engine_native_air::cair_base::Row],
+        resolved: &mut [engine_native_air::cair_base::ResolvedLink],
+    ) -> Result<(), &'static str> {
+        let log = collector_raw::raw::Recorded::build(&job.log)?;
+        let recorded = crate::extended::roster_replay::RosterReplay::new(
+            &log,
+            &job.roster,
+            image,
+            job.game_state,
+        );
+        self.decode_states_with_recorded(job, image, source, resolved, &recorded)
+    }
 
     pub(crate) fn decode_states_with_recorded<M: Memory>(
         &mut self,
@@ -459,6 +476,25 @@ impl Registrations {
     }
     pub fn registration(&self, source: &cair_base::RegistrationRow) -> Registration<'_> {
         self.cursor().registration(source)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn state_fuel(&self, source: &cair_base::RegistrationRow) -> [Option<i64>; 2] {
+        self.registration(source).state_fuel()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn packet(
+        &self,
+        source: &cair_base::RegistrationRow,
+    ) -> rows::Recorded<Option<rows::AirBaseRegistrationCarrierInputs>> {
+        self.registration(source).packet()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn equal(
+        &self,
+        source: &cair_base::RegistrationRow,
+        old: &rows::Recorded<Option<rows::AirBaseRegistrationCarrierInputs>>,
+    ) -> bool {
+        self.registration(source).equal(old)
     }
 }
 
@@ -913,3 +949,5 @@ impl Memo {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests;

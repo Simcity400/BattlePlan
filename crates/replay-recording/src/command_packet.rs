@@ -487,3 +487,5 @@ fn varint_bytes(value: u128) -> usize {
 }
 
 
+#[cfg(feature = "test-support")]
+pub mod test_support;

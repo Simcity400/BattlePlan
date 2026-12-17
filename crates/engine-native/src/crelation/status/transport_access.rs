@@ -150,3 +150,89 @@ pub(super) fn capture_with(
         parties: Some([Some(first), second]),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x400];
+        bytes[SUBJECT_RELATION..SUBJECT_RELATION + 8].copy_from_slice(&0x300_u64.to_le_bytes());
+        bytes[0x300..0x308]
+            .copy_from_slice(&(csubject_relation::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[0x308..0x30c].copy_from_slice(&engine_sites::FixedToken::SubjectRelation.id().to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn raw_and_alias_first_matches_do_not_read_second_or_dates() {
+        let mut bytes = fixture();
+        bytes[0x310..0x314].copy_from_slice(&12_u32.to_le_bytes());
+        for target in [12, 11] {
+            let value = capture(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes[..0x314],
+                },
+                0,
+                0,
+                target,
+                |_| Ok(1),
+            )
+            .unwrap();
+            assert_eq!(value.parties, Some([Some(12), None]));
+        }
+    }
+    #[test]
+    fn null_non_subject_and_second_endpoint_remain_distinct() {
+        let mut bytes = fixture();
+        bytes[0x310..0x314].copy_from_slice(&7_u32.to_le_bytes());
+        bytes[0x314..0x318].copy_from_slice(&11_u32.to_le_bytes());
+        bytes[0x349] = 1;
+        assert_eq!(
+            capture(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                0,
+                11,
+                Ok
+            )
+            .unwrap()
+            .parties,
+            Some([Some(7), Some(11)])
+        );
+        bytes[0x308..0x30c].copy_from_slice(&0x1234_u32.to_le_bytes());
+        assert_eq!(
+            capture(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes[..0x30c]
+                },
+                0,
+                0,
+                11,
+                Ok
+            ),
+            Ok(ZeroSubjectInputs {
+                relation_type: Some(0x1234),
+                parties: None
+            })
+        );
+        bytes[SUBJECT_RELATION..SUBJECT_RELATION + 8].fill(0);
+        assert_eq!(
+            capture(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                0,
+                11,
+                Ok
+            ),
+            Ok(ZeroSubjectInputs::default())
+        );
+    }
+}

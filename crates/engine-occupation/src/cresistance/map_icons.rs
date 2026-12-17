@@ -163,3 +163,185 @@ pub fn read_inputs(
         ],
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn occupation_map_captures_inactive_lists_and_core_scope_without_hover_active_gate() {
+        let mut bytes = super::super::hover::tests::fixture();
+        let source = cstate::Source {
+            pointer: 0x6000,
+            id: 7,
+        };
+        let object = source.pointer + cstate::RESISTANCE;
+        let mut put =
+            |at: usize, value: u64| bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        put(0x2000 + ccountry::OCCUPATION_STATUS, 0xc000);
+        put(0xc000, ccountry_occupation_status::VTABLE_RVA.0 as u64);
+        put(
+            0xc000 + ccountry_occupation_status::SECONDARY_BASE,
+            ccountry_occupation_status::SECONDARY_VTABLE_RVA.0 as u64,
+        );
+        put(
+            0xc000 + ccountry_occupation_status::OCCUPATION_DATA_TABLE,
+            0x11300,
+        );
+        put(
+            0xc000 + ccountry_occupation_status::OCCUPATION_DATA_TABLE + 8,
+            1 | (1u64 << 32),
+        );
+        put(0x11300, 1u64 << 32);
+        put(0x11300 + 8, 2);
+        put(0x11300 + 16, 0xd000);
+        put(0xd000, ccountry_occupation_data::VTABLE_RVA.0 as u64);
+        put(0xd000 + ccountry_occupation_data::PARENT_STATUS, 0xc000);
+        put(0xd000 + ccountry_occupation_data::OCCUPIED_COUNTRY, 3);
+        put(
+            0xd000 + ccountry_occupation_data::OCCUPIED_COUNTRY_POINTER,
+            0x4000,
+        );
+        for (header, storage, definition) in [
+            (object + STATE_RESISTANCE_DEFINITIONS, 0x13600, 0x13400),
+            (0xd000 + CORE_RESISTANCE_DEFINITIONS, 0x13620, 0x13500),
+        ] {
+            put(header, storage);
+            put(header + 8, 1 | (1u64 << 32));
+            put(storage as usize, definition);
+            put(definition as usize, DEFINITION_VTABLE_RVA.0 as u64);
+            put(definition as usize + DEFINITION_NAME + 16, 1);
+            put(definition as usize + DEFINITION_NAME + 24, 15);
+        }
+        bytes[0x13400 + DEFINITION_NAME] = b'S';
+        bytes[0x13500 + DEFINITION_NAME] = b'C';
+        bytes[object + ACTIVE] = 0;
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let row = super::super::read_state(&memory, 0, source.pointer, source.id).unwrap();
+        let input = read_inputs(&memory, 0, 0x1000, source, row).unwrap();
+        assert_eq!(input.receivers, [0x2000, 0x4000, 0xc000, 0x4000]);
+        let map = input.markers.unwrap();
+        assert_eq!(map.resistance, [b"S".to_vec(), b"C".to_vec()]);
+        assert_eq!(map.core_country, Some(2));
+        assert_eq!(map.stored_target, None);
+        bytes[0xd000 + ccountry_occupation_data::OCCUPIED_COUNTRY_POINTER..][..8]
+            .copy_from_slice(&0x2000u64.to_le_bytes());
+        bytes[0xd000 + CORE_RESISTANCE_DEFINITIONS + 12..][..4].fill(0);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let input = read_inputs(&memory, 0, 0x1000, source, row).unwrap();
+        assert_eq!(input.receivers, [0x2000, 0x4000, 0xc000, 0x2000]);
+        let map = input.markers.unwrap();
+        assert_eq!(map.core_country, Some(1));
+        assert_eq!(map.resistance, [b"S".to_vec()]);
+        bytes[0xd000 + ccountry_occupation_data::OCCUPIED_COUNTRY_POINTER..][..8].fill(0);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert!(read_inputs(&memory, 0, 0x1000, source, row).is_err());
+        bytes[0x11300 + 4] = 0;
+        bytes[0xc000 + ccountry_occupation_status::OCCUPATION_DATA_TABLE + 8..][..4].fill(0);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let input = read_inputs(&memory, 0, 0x1000, source, row).unwrap();
+        assert_eq!(input.receivers, [0x2000, 0x4000, 0xc000, 0]);
+        assert_eq!(input.markers.unwrap().core_country, None);
+    }
+
+    #[test]
+    fn occupation_map_keeps_active_identity_occurrences_in_state_then_core_order() {
+        let mut bytes = vec![0; 0x600];
+        let mut put =
+            |at: usize, value: u64| bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        put(STATE_RESISTANCE_DEFINITIONS, 0x400);
+        put(STATE_RESISTANCE_DEFINITIONS + 8, 2 | (2u64 << 32));
+        put(0x300 + CORE_RESISTANCE_DEFINITIONS, 0x410);
+        put(0x300 + CORE_RESISTANCE_DEFINITIONS + 8, 1 | (1u64 << 32));
+        put(0x400, 0x480);
+        put(0x408, 0x480);
+        put(0x410, 0x500);
+        for (definition, token) in [(0x480, b"state".as_slice()), (0x500, b"core".as_slice())] {
+            put(definition, DEFINITION_VTABLE_RVA.0 as u64);
+            put(definition + DEFINITION_NAME + 16, token.len() as u64);
+            put(definition + DEFINITION_NAME + 24, 15);
+        }
+        bytes[0x480 + DEFINITION_NAME..][..5].copy_from_slice(b"state");
+        bytes[0x500 + DEFINITION_NAME..][..4].copy_from_slice(b"core");
+        let mut output = Vec::new();
+        for at in [
+            STATE_RESISTANCE_DEFINITIONS,
+            0x300 + CORE_RESISTANCE_DEFINITIONS,
+            0x400,
+            0x408,
+            0x410,
+        ] {
+            let value = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) + 0x1000;
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let memory = SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        append_definitions(
+            &memory,
+            0,
+            0x1000,
+            STATE_RESISTANCE_DEFINITIONS,
+            &mut output,
+        )
+        .unwrap();
+        append_definitions(&memory, 0, 0x1300, CORE_RESISTANCE_DEFINITIONS, &mut output).unwrap();
+        assert_eq!(
+            output,
+            [b"state".to_vec(), b"state".to_vec(), b"core".to_vec()]
+        );
+    }
+
+    #[test]
+    fn occupation_map_target_is_read_only_for_the_zero_level_suppression_edge() {
+        struct Unreadable;
+        impl Memory for Unreadable {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        for row in [
+            Row {
+                level: 1,
+                ..Default::default()
+            },
+            Row {
+                compliance: 1,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(target(&Unreadable, 0x1000, row), Ok(None));
+        }
+        assert!(target(&Unreadable, 0x1000, Row::default()).is_err());
+        let bytes = 234_567i64.to_le_bytes();
+        assert_eq!(
+            target(
+                &SliceMemory {
+                    base: 0x1000 + STORED_TARGET,
+                    bytes: &bytes
+                },
+                0x1000,
+                Row::default()
+            ),
+            Ok(Some(234_567))
+        );
+        let input =
+            read_inputs(&Unreadable, 0, 0, cstate::Source::default(), Row::default()).unwrap();
+        assert_eq!(input.markers, None);
+        assert_eq!(input.receivers, [0; 4]);
+    }
+}

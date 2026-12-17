@@ -219,3 +219,113 @@ impl Store {
         changed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinct_account_and_member_aliases_demand_and_carry_both_country_keys() {
+        let bytes = super::super::tests::alias_fixture();
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let reader = ccountry::Reader::new(&memory, 0, 0x1000).unwrap();
+        let account = Account {
+            account: 3,
+            country: 5,
+            ..Default::default()
+        };
+        let member = reader.resolve(9).unwrap();
+        let owner = reader.resolve(account.country).unwrap();
+        assert_eq!(member, owner);
+        assert!(demanded_account(&[member.canonical_slot], &account));
+        assert!(!demanded_account(&[4], &account));
+        let registry = collector_certificates::watch_registry::WatchRegistry::enabled(16);
+        let sequence = |pointer| registry.sequence(pointer);
+        let mut store = Store::default();
+        let first = store.raw(&memory, owner, &sequence);
+        assert_eq!(first[0].unwrap().raw, -17_000);
+        assert_eq!(first[1].unwrap().raw, 25_000);
+        struct NoReads;
+        impl Memory for NoReads {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                panic!("quiet alias carry read memory")
+            }
+        }
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(store.raw(&NoReads, member, &sequence), first);
+        });
+        let mut changed = bytes.clone();
+        changed[0x6008..0x6010].copy_from_slice(&(-25_000i64).to_le_bytes());
+        let changed = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &changed,
+        };
+        drop(registry.notify(owner.pointer));
+        let next = store.raw(&changed, owner, &sequence);
+        assert_eq!(next[0], first[0]);
+        assert_eq!(next[1].unwrap().raw, -25_000);
+    }
+    #[test]
+    fn point_keys_carry_without_reads_and_retry_only_their_writer() {
+        struct Counted {
+            bytes: Vec<u8>,
+            reads: std::cell::Cell<usize>,
+            fail: std::cell::Cell<bool>,
+        }
+        impl Memory for Counted {
+            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+                self.reads.set(self.reads.get() + 1);
+                !self.fail.get()
+                    && engine_native_memory::memory::SliceMemory {
+                        base: 0,
+                        bytes: &self.bytes,
+                    }
+                    .copy(at, out)
+            }
+        }
+        let country = engine_native_memory::country_identity::Country {
+            pointer: 0x1000,
+            canonical_slot: 3,
+            id: 7,
+        };
+        let mut bytes = vec![0; 0x3000];
+        let accumulator = country.pointer + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+        bytes[accumulator..accumulator + 8].copy_from_slice(&0x2000u64.to_le_bytes());
+        bytes[accumulator + modifier_accumulator::COUNT
+            ..accumulator + modifier_accumulator::COUNT + 4]
+            .copy_from_slice(&1i32.to_le_bytes());
+        bytes[0x2000..0x2004].copy_from_slice(&SUBJECT_GAIN.to_le_bytes());
+        bytes[0x2008..0x2010].copy_from_slice(&(-17i64).to_le_bytes());
+        let memory = Counted {
+            bytes,
+            reads: std::cell::Cell::new(0),
+            fail: std::cell::Cell::new(false),
+        };
+        let registry = collector_certificates::watch_registry::WatchRegistry::enabled(16);
+        let sequence = |pointer| registry.sequence(pointer);
+        let mut store = Store::default();
+        assert_eq!(
+            store.raw(&memory, country, &sequence)[0].unwrap(),
+            Value {
+                raw: -17,
+                present: true
+            }
+        );
+        let reads = memory.reads.get();
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(store.raw(&memory, country, &sequence)[0].unwrap().raw, -17);
+        });
+        assert_eq!(memory.reads.get(), reads);
+        drop(registry.notify(country.pointer));
+        memory.fail.set(true);
+        assert!(store.raw(&memory, country, &sequence)[0].is_err());
+        let reads = memory.reads.get();
+        memory.fail.set(false);
+        assert!(store.raw(&memory, country, &sequence)[0].is_err());
+        assert_eq!(memory.reads.get(), reads);
+        drop(registry.notify(country.pointer));
+        assert_eq!(store.raw(&memory, country, &sequence)[0].unwrap().raw, -17);
+    }
+}

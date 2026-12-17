@@ -383,3 +383,6 @@ pub fn annex_before(
 }
 
 pub mod provenance;
+
+#[cfg(test)]
+mod tests;

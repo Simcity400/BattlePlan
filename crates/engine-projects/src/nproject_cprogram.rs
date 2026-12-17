@@ -474,3 +474,144 @@ fn read_row(
         source,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn gap_research_grants_supporting_assignments_preserve_occurrences_timers_and_null_omission() {
+        const BASE: usize = 0x1000;
+        const DATA: usize = 0x200;
+        const COUNT: usize = 3;
+        let mut bytes = vec![0; DATA + COUNT * ASSIGNMENT_STRIDE];
+        bytes[SUPPORTING_SCIENTISTS..SUPPORTING_SCIENTISTS + 8]
+            .copy_from_slice(&((BASE + DATA) as u64).to_le_bytes());
+        bytes[SUPPORTING_SCIENTISTS + 8..SUPPORTING_SCIENTISTS + 12]
+            .copy_from_slice(&(COUNT as u32).to_le_bytes());
+        bytes[SUPPORTING_SCIENTISTS + 12..SUPPORTING_SCIENTISTS + 16]
+            .copy_from_slice(&(COUNT as i32).to_le_bytes());
+        for index in 0..COUNT {
+            let at = DATA + index * ASSIGNMENT_STRIDE;
+            bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+            bytes[at + ASSIGNMENT_TIMER..at + ASSIGNMENT_TIMER + 4]
+                .copy_from_slice(&i32::MIN.to_le_bytes());
+            bytes[at + ASSIGNMENT_TIMER + 4..at + ASSIGNMENT_TIMER + 8]
+                .copy_from_slice(&i32::MAX.to_le_bytes());
+            bytes[at + ASSIGNMENT_TIMED] = 253;
+        }
+        let mut values = Vec::new();
+        assignments(
+            &SliceMemory {
+                base: BASE,
+                bytes: &bytes,
+            },
+            BASE,
+            0,
+            |assignment| {
+                values.push(assignment);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(values.len(), COUNT + 1);
+        assert_eq!(values[0], Assignment::default());
+        assert_eq!(
+            values[COUNT],
+            Assignment {
+                scientist: u64::MAX,
+                target: i32::MIN,
+                current: i32::MAX,
+                timed: 253
+            }
+        );
+        bytes.truncate(DATA + COUNT * ASSIGNMENT_STRIDE - (ASSIGNMENT_STRIDE - ASSIGNMENT_TIMED));
+        assert_eq!(
+            assignments(
+                &SliceMemory {
+                    base: BASE,
+                    bytes: &bytes
+                },
+                BASE,
+                0,
+                |_| Ok(())
+            ),
+            Err("program scientist timer flag unreadable")
+        );
+    }
+
+    struct AbsentPayload<'a>(SliceMemory<'a>);
+    impl Memory for AbsentPayload<'_> {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            let forbidden = self.0.base + ACTIVE_PROJECT_HANDLE;
+            if address < forbidden + 4 && address.saturating_add(destination.len()) > forbidden {
+                return false;
+            }
+            self.0.copy(address, destination)
+        }
+    }
+
+    fn program() -> [u8; 0x188] {
+        let mut bytes = [0; 0x188];
+        bytes[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[TYPE..TYPE + 4].copy_from_slice(&REFERENCE_TYPE.to_le_bytes());
+        bytes[ID..ID + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        bytes[OWNER_PRIMARY..OWNER_PRIMARY + 4].copy_from_slice(&439_u32.to_le_bytes());
+        bytes[PROVINCE_PRIMARY..PROVINCE_PRIMARY + 4].copy_from_slice(&13413_u32.to_le_bytes());
+        let owner_province: [u8; 8] = bytes[OWNER_PRIMARY..OWNER_PRIMARY + 8].try_into().unwrap();
+        bytes[OWNER_COPY..OWNER_COPY + 8].copy_from_slice(&owner_province);
+        bytes[UNREAD_PROTOTYPE_REWARDS..UNREAD_PROTOTYPE_REWARDS + 4]
+            .copy_from_slice(&i32::MAX.to_le_bytes());
+        bytes[BUILDING..BUILDING + 3].copy_from_slice(&[b'A', 0xff, b'B']);
+        bytes[BUILDING + 16..BUILDING + 24].copy_from_slice(&3_u64.to_le_bytes());
+        bytes[BUILDING + 24..BUILDING + 32].copy_from_slice(&15_u64.to_le_bytes());
+        bytes[SCIENTIST_REFERENCE_TYPE..SCIENTIST_REFERENCE_TYPE + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn absent_active_project_never_reads_payload_and_preserves_native_fields() {
+        let bytes = program();
+        let memory = AbsentPayload(SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        });
+        let (row, source) = read_row(&memory, 0, 0x1000).unwrap();
+        assert_eq!(row.id, u32::MAX);
+        assert_eq!(row.owner, 439);
+        assert_eq!(row.province, 13413);
+        assert_eq!(row.active_project, None);
+        assert_eq!(row.scientist, u64::MAX);
+        assert_eq!(row.unread_rewards, i32::MAX);
+        assert_eq!(row.building_len, 3);
+        let mut name = [0; 3];
+        assert!(read_slice(&memory, source, &mut name));
+        assert_eq!(name, [b'A', 0xff, b'B']);
+    }
+
+    #[test]
+    fn owner_copy_conflict_and_present_unreadable_payload_are_errors() {
+        let mut bytes = program();
+        bytes[OWNER_COPY] ^= 1;
+        let memory = SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            read_row(&memory, 0, 0x1000),
+            Err("program owner or province copies mismatch")
+        );
+        bytes[OWNER_COPY] ^= 1;
+        bytes[ACTIVE_FLAG] = 1;
+        let memory = AbsentPayload(SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        });
+        assert_eq!(
+            read_row(&memory, 0, 0x1000),
+            Err("program active project unreadable")
+        );
+    }
+}

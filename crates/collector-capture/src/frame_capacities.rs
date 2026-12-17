@@ -36,6 +36,16 @@ impl Capacities {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_lock(&self) -> Option<Guard<'_>> {
+        use std::sync::TryLockError;
+        let held = match self.held.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(Guard { cell: self, held })
+    }
 
     pub fn published(&self) -> FrameCapacities {
         loop {

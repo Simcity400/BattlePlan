@@ -48,8 +48,26 @@ impl Watches {
             .offer(receivers.max(self.registry.registered()));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(slots: usize, regions: usize) -> Self {
+        let watches = Self::new();
+        watches.offer(watches_for(slots, regions));
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn grow(&self, receivers: usize) {
+        self.offer(receivers);
+        self.registry.boundary(false);
+        self.registry.collect();
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capacity(&self) -> usize {
+        self.registry.capacity()
+    }
 }
 
 fn watches_for(slots: usize, regions: usize) -> usize {
@@ -239,4 +257,24 @@ unsafe extern "system" fn advance(windows: usize) {
     let original: unsafe extern "system" fn(usize) =
         unsafe { std::mem::transmute(ORIGINAL[1].load(Ordering::Acquire)) };
     timing.original(|| unsafe { original(windows) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_certificate_moves_with_its_calls_and_refuses_a_running_writer() {
+        let watches = Watches::enabled(1, 1);
+        let before = watches.site(1).unwrap();
+        drop(watches.notify(0x40, 0));
+        assert_eq!(watches.site(1), Some(before));
+        let running = watches.notify(0x40, 1);
+        assert_eq!(watches.site(1), None);
+        drop(running);
+        assert_eq!(watches.site(1), Some((before.0, before.1 + 1)));
+        watches.registry.boundary(true);
+        assert_ne!(watches.site(1).unwrap().0, before.0);
+    }
+
 }

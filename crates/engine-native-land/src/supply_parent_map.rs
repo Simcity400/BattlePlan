@@ -99,3 +99,29 @@ impl Map {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_supply_map_mask_above_former_chosen_cap_uses_its_original_geometry() {
+        struct Header;
+        impl Memory for Header {
+            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
+                if at == 0x1000 && output.len() == 17 {
+                    output.fill(0);
+                    output[..8].copy_from_slice(&0x2000_u64.to_le_bytes());
+                    output[12..16].copy_from_slice(&((1_u32 << 21) - 1).to_le_bytes());
+                    true
+                } else if at == 0x2000 + (1 << 21) * STRIDE && output.len() == 1 {
+                    output[0] = 255;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        let map = Map::read(&Header, 0x1000, STRIDE, 0).unwrap();
+        assert_eq!(map.parent(&Header, 1), Ok(-1));
+    }
+}

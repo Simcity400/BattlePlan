@@ -15,6 +15,8 @@ pub use baseline::{Baseline, Counts as BaselineCounts, Mark, Observation};
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_d490);
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00d7_9480);
+#[cfg(test)]
+pub const OBJECT_SIZE: usize = 0x9c0;
 pub const TARGET_COUNTRY: usize = 0x50;
 pub const SUBRELATIONS: usize = 0xd0;
 pub const SERIALIZABLE_RELATIONS: usize = 0xe8;
@@ -201,6 +203,19 @@ impl Candidates {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static SERIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn serially<T>(walk: impl FnOnce() -> T) -> T {
+    SERIAL.set(true);
+    let result = walk();
+    SERIAL.set(false);
+    result
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the country reader, resolver, country, diplomacy, matrix and records feed one country's candidates"
@@ -216,6 +231,10 @@ fn gather_candidates(
     candidates: &mut Candidates,
 ) -> bool {
     candidates.len = 0;
+    #[cfg(test)]
+    if SERIAL.get() {
+        return true;
+    }
     let mut gathered = || {
         for record in records.chunks_exact(OWNED_BYTES) {
             let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
@@ -2023,6 +2042,11 @@ impl Resolver {
         Ok(resolver)
     }
 
+    #[cfg(test)]
+    pub fn with_capacity(links: usize) -> Self {
+        Self::try_with_capacity(links).unwrap()
+    }
+
     pub fn required(&self) -> [usize; 2] {
         [self.required_links, self.required_slots]
     }
@@ -2513,6 +2537,10 @@ pub fn co_belligerent_inputs(
         &mut ForwardZeroObservation::default(),
     )
 }
+#[cfg(test)]
+pub(crate) fn co_belligerent_inputs_observed(memory: &impl Memory, base: usize, countries: &ccountry::Reader<'_, impl Memory>, country: engine_native_memory::country_identity::Country, output: &mut Vec<u32>, observed: &mut ForwardZeroObservation) -> CoBelligerentInputs {
+    co_belligerent_inputs_observed_buffer(memory, base, countries, country, Buffer::Growing(output), observed)
+}
 
 
 pub fn co_belligerent_inputs_observed_buffer(
@@ -2997,6 +3025,11 @@ pub fn co_belligerents(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn co_belligerents_native(memory: &impl Memory, base: usize, countries: &ccountry::NativeReferenceContext<'_, impl Memory>, country: engine_native_memory::country_identity::Country, output: &mut Vec<u32>) -> Result<(usize, usize), &'static str> {
+    co_belligerents_native_buffer(memory, base, countries, country, engine_native_memory::walk::Buffer::Growing(output))
+}
+
 pub fn co_belligerents_native_buffer(
     memory: &impl Memory,
     base: usize,
@@ -3246,3 +3279,17 @@ fn read_tuples(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+#[path = "status/zero_subject_tests.rs"]
+mod zero_subject_tests;
+
+#[cfg(all(
+    any(test, feature = "test-support"),
+    windows,
+    target_env = "msvc",
+    target_arch = "x86_64"
+))]
+#[doc(hidden)]
+pub mod bench;

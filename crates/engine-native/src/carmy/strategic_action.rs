@@ -161,3 +161,6 @@ fn authenticate(
         Err("strategic action object identity mismatch")
     }
 }
+
+#[cfg(test)]
+mod tests;

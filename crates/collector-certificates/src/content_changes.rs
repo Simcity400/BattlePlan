@@ -41,3 +41,55 @@ pub unsafe fn invoke(writer: Writer, args: [usize; 4], original: Original) -> us
         unsafe { original(args[0], args[1], args[2], args[3]) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static STATE: AtomicUsize = AtomicUsize::new(0);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn changed(enabled: bool) {
+        STATE.store(usize::from(enabled), Ordering::SeqCst);
+    }
+    unsafe fn receive(writer: Writer, args: [usize; 4], original: Original) -> usize {
+        assert_eq!(writer, Writer::Technology);
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        unsafe { original(args[0], args[1], args[2], args[3]) }
+    }
+    static FORWARD: Forwarder = Forwarder {
+        call: receive,
+        enabled: changed,
+    };
+    unsafe extern "system" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
+        a ^ b ^ c ^ d
+    }
+    #[test]
+    fn both_patch_owners_are_required_and_disabled_forwarding_preserves_the_original() {
+        let _serial = LOCK.lock().unwrap();
+        forwarder(None);
+        enabled(Writer::Equipment, false);
+        enabled(Writer::Technology, false);
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(
+                unsafe { invoke(Writer::Technology, [1, 2, 4, 8], original) },
+                15
+            )
+        });
+        forwarder(Some(&FORWARD));
+        enabled(Writer::Equipment, true);
+        assert_eq!(STATE.load(Ordering::SeqCst), 0);
+        enabled(Writer::Technology, true);
+        assert_eq!(STATE.load(Ordering::SeqCst), 1);
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(
+                unsafe { invoke(Writer::Technology, [1, 2, 4, 8], original) },
+                15
+            )
+        });
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        enabled(Writer::Equipment, false);
+        assert_eq!(STATE.load(Ordering::SeqCst), 0);
+        forwarder(None);
+    }
+}

@@ -204,7 +204,22 @@ impl Watches {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(objects: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(objects);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches.hq_registry.offer(objects);
+        watches.hq_registry.boundary(false);
+        watches.hq_registry.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned() || self.hq_registry.poisoned()
+    }
 }
 
 pub trait Changes: Sync {
@@ -249,6 +264,12 @@ impl Changes for Watches {
 }
 
 pub struct Observer;
+#[cfg(any(test, feature = "test-support"))]
+pub fn unsized_observer_for_tests() -> Observer {
+    WATCHES.registry.set_enabled(true);
+    WATCHES.hq_registry.set_enabled(true);
+    Observer
+}
 impl Changes for Observer {
     fn fresh_only(&self) -> bool {
         collector_hook_failures::failed(collector_hook_failures::Family::Templates)
@@ -1023,4 +1044,536 @@ unsafe extern "system-unwind" fn destroy_hq_deployment_and_refresh_country(
     let result = unsafe { destroy_hq_deployment(first, second, third, fourth) };
     drop(ManuallyDrop::into_inner(country));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hq_destruction_uses_verified_callbacks_or_refreshes_every_country() {
+        for (identity, expected) in [
+            (Some(&BUILD_1_19_4_2.exe_sha256), destroy_hq_deployment as NativeFunction),
+            (Some(&BUILD_1_19_5.exe_sha256), destroy_hq_deployment as NativeFunction),
+            (Some(&BUILD_1_20_1.exe_sha256), destroy_hq_deployment_and_refresh_country as NativeFunction),
+            (Some(&[0; 32]), destroy_hq_deployment_and_refresh_all_countries as NativeFunction),
+            (None, destroy_hq_deployment_and_refresh_all_countries as NativeFunction),
+        ] {
+            assert!(std::ptr::fn_addr_eq(hq_destruction_callback(identity), expected));
+        }
+    }
+
+    #[test]
+    fn unit_type_stores_preserve_quiet_only_for_a_readable_unchanged_word() {
+        struct Word {
+            address: Option<usize>,
+            value: Option<u32>,
+            reads: std::cell::Cell<usize>,
+        }
+        impl Memory for Word {
+            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
+                self.reads.set(self.reads.get() + 1);
+                assert_eq!(Some(at), self.address);
+                assert_eq!(output.len(), 4);
+                let Some(value) = self.value else {
+                    return false;
+                };
+                output.copy_from_slice(&value.to_le_bytes());
+                true
+            }
+        }
+        for (data, before, unchanged) in [
+            (0x1000 + DATA, Some(7), true),
+            (0x1000 + DATA, Some(8), false),
+            (0x1000 + DATA, None, false),
+            (usize::MAX, Some(7), false),
+            (0, Some(7), false),
+            (DATA - 1, Some(7), false),
+            (DATA, Some(7), false),
+        ] {
+            let watches = Watches::enabled(4);
+            let template = data.checked_sub(DATA).filter(|&pointer| pointer != 0);
+            let receiver = template.unwrap_or(0x1000);
+            let sequence = watches.registry.sequence(receiver).unwrap();
+            let other = watches.registry.sequence(0x2000).unwrap();
+            let quiet = watches.registry.quiet().unwrap();
+            let memory = Word {
+                address: data.checked_add(
+                    engine_native::creferenced_division_template::UNIT_TYPE_OVERRIDE - DATA,
+                ),
+                value: before,
+                reads: Default::default(),
+            };
+            let running = watches.registry.running();
+            collector_test_support::with_allocations_denied(|| {
+                let notification =
+                    watches.unit_type_notification(&memory, data, 0xabcd_0000_0000_0007);
+                assert_eq!(notification.is_none(), unchanged);
+                assert!(watches.registry.quiet().is_none());
+                assert!(watches.registry.sequence(receiver).is_none());
+                drop(notification);
+            });
+            assert!(watches.registry.quiet().is_none());
+            drop(running);
+            assert_eq!(
+                watches.registry.sequence(receiver) == Some(sequence),
+                unchanged
+            );
+            assert_eq!(watches.registry.quiet() == Some(quiet), unchanged);
+            assert_eq!(
+                watches.registry.sequence(0x2000) == Some(other),
+                template.is_some()
+            );
+            assert_eq!(watches.calls.total(UNIT_TYPE_SITE), 1);
+            assert_eq!(
+                watches.unchanged_unit_type_writes.load(Ordering::Relaxed),
+                u64::from(unchanged)
+            );
+            assert_eq!(
+                memory.reads.get(),
+                usize::from(template.is_some() && memory.address.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn unit_type_callback_preserves_arguments_return_and_in_flight_exclusion() {
+        const TEST: &str = "template_changes::tests::unit_type_callback_preserves_arguments_return_and_in_flight_exclusion";
+        const CHILD: &str = "BATTLEPLAN_TEMPLATE_UNIT_TYPE_CALLBACK_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        unsafe extern "system-unwind" fn original(a: usize, b: usize, c: usize, d: usize) -> usize {
+            assert_eq!([c, d], [0x1234_5678_9abc_def0, usize::MAX - 11]);
+            assert!(WATCHES.registry.quiet().is_none());
+            assert!(WATCHES.registry.sequence(a - DATA).is_none());
+            unsafe {
+                std::ptr::write_unaligned(
+                    (a + engine_native::creferenced_division_template::UNIT_TYPE_OVERRIDE - DATA)
+                        as *mut u32,
+                    b as u32,
+                );
+            }
+            a.rotate_left(7) ^ b.rotate_left(19) ^ c.rotate_left(31) ^ d.rotate_left(43)
+        }
+        struct Restore(usize);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ORIGINAL[UNIT_TYPE_SITE].store(self.0, Ordering::Release);
+            }
+        }
+        let _restore = Restore(
+            ORIGINAL[UNIT_TYPE_SITE].swap(original as *const () as usize, Ordering::AcqRel),
+        );
+        let mut bytes = [0; engine_native::creferenced_division_template::UNIT_TYPE_OVERRIDE + 4];
+        bytes[engine_native::creferenced_division_template::UNIT_TYPE_OVERRIDE..]
+            .copy_from_slice(&7_u32.to_le_bytes());
+        let pointer = bytes.as_mut_ptr() as usize;
+        WATCHES.registry.offer(4);
+        WATCHES.registry.boundary(false);
+        WATCHES.registry.set_enabled(true);
+        for (value, unchanged) in [(0xabcd_0000_0000_0007, true), (9, false)] {
+            let quiet = WATCHES.registry.quiet().unwrap();
+            let sequence = WATCHES.registry.sequence(pointer).unwrap();
+            let a = pointer + DATA;
+            let c = 0x1234_5678_9abc_def0_usize;
+            let d = usize::MAX - 11;
+            assert_eq!(
+                unsafe { set_template_unit_type(a, value, c, d) },
+                a.rotate_left(7) ^ value.rotate_left(19) ^ c.rotate_left(31) ^ d.rotate_left(43)
+            );
+            assert_eq!(WATCHES.registry.quiet() == Some(quiet), unchanged);
+            assert_eq!(
+                WATCHES.registry.sequence(pointer) == Some(sequence),
+                unchanged
+            );
+        }
+        assert_eq!(WATCHES.calls.total(UNIT_TYPE_SITE), 2);
+        assert_eq!(
+            WATCHES.unchanged_unit_type_writes.load(Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn occupation_holder_callbacks_forward_real_certificates_and_template_admission() {
+        use collector_observers::occupation_changes as occupation;
+        const TEST: &str = "template_changes::tests::occupation_holder_callbacks_forward_real_certificates_and_template_admission";
+        const CHILD: &str = "BATTLEPLAN_OCCUPATION_TEMPLATE_FORWARDING_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        const HOLDER: usize = 0x4000;
+        const UNRELATED: usize = 0x5000;
+        unsafe extern "system-unwind" fn four(a: usize, b: usize, c: usize, d: usize) -> usize {
+            assert_eq!([b, c, d], [2, 3, 4]);
+            assert!(occupation::active() > 0);
+            assert!(occupation::quiet().is_none());
+            assert!(occupation::sequence(HOLDER).is_none());
+            assert!(WATCHES.registry.quiet().is_none());
+            a.rotate_left(7) ^ b.rotate_left(19) ^ c.rotate_left(31) ^ d.rotate_left(43)
+        }
+        unsafe extern "system-unwind" fn five(
+            a: usize,
+            b: usize,
+            c: usize,
+            d: usize,
+            e: usize,
+        ) -> usize {
+            assert_eq!(e, 5);
+            (unsafe { four(a, b, c, d) }) ^ e.rotate_left(53)
+        }
+        struct Restore([(usize, usize); 4]);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (site, original) in self.0 {
+                    ORIGINAL[site].store(original, Ordering::Release);
+                }
+            }
+        }
+        let _originals = Restore([38, 39, 40, 41].map(|site| {
+            let callback = if site == 39 {
+                five as *const () as usize
+            } else {
+                four as *const () as usize
+            };
+            (site, ORIGINAL[site].swap(callback, Ordering::AcqRel))
+        }));
+        WATCHES.registry.offer(16);
+        WATCHES.registry.boundary(false);
+        WATCHES.registry.set_enabled(true);
+        occupation::demand(16);
+        occupation::prepare();
+        occupation::boundary(true);
+        occupation::observe_for_tests(true);
+        for forwarder in [
+            occupation::Forwarder::Countries,
+            occupation::Forwarder::States,
+            occupation::Forwarder::Territory,
+            occupation::Forwarder::Relations,
+            occupation::Forwarder::Exile,
+        ] {
+            occupation::forwarder(forwarder, true);
+        }
+        assert!(
+            occupation::quiet().is_none(),
+            "templates have not admitted their writers"
+        );
+        assert!(occupation::sequence(HOLDER).is_none());
+        occupation::forwarder(occupation::Forwarder::Templates, true);
+        assert!(occupation::quiet().is_some());
+
+        let mut group = [0_usize; 2];
+        group[engine_mutations::template_mutations::OCCUPATION_PARENT / size_of::<usize>()] =
+            HOLDER;
+        let group_pointer = group.as_ptr() as usize;
+        for (site, first) in [
+            (38, HOLDER),
+            (
+                39,
+                HOLDER + engine_mutations::template_mutations::OCCUPATION_MEMBERSHIP,
+            ),
+            (40, group_pointer),
+            (41, HOLDER),
+        ] {
+            let holder = occupation::sequence(HOLDER).unwrap();
+            let unrelated = occupation::sequence(UNRELATED).unwrap();
+            let quiet = occupation::quiet().unwrap();
+            let expected = first.rotate_left(7)
+                ^ 2_usize.rotate_left(19)
+                ^ 3_usize.rotate_left(31)
+                ^ 4_usize.rotate_left(43);
+            let result = unsafe {
+                match site {
+                    38 => reset_occupation_status(first, 2, 3, 4),
+                    39 => insert_occupation_group(first, 2, 3, 4, 5),
+                    40 => destroy_occupation_group(first, 2, 3, 4),
+                    41 => destroy_occupation_status(first, 2, 3, 4),
+                    _ => unreachable!(),
+                }
+            };
+            assert_eq!(
+                result,
+                expected
+                    ^ if site == 39 {
+                        5_usize.rotate_left(53)
+                    } else {
+                        0
+                    }
+            );
+            assert_ne!(occupation::sequence(HOLDER), Some(holder));
+            assert_eq!(occupation::sequence(UNRELATED), Some(unrelated));
+            assert_ne!(occupation::quiet(), Some(quiet));
+        }
+
+        group[engine_mutations::template_mutations::OCCUPATION_PARENT / size_of::<usize>()] = 0;
+        for first in [group.as_ptr() as usize, 0] {
+            let holder = occupation::sequence(HOLDER).unwrap();
+            let unrelated = occupation::sequence(UNRELATED).unwrap();
+            unsafe { destroy_occupation_group(first, 2, 3, 4) };
+            assert_ne!(occupation::sequence(HOLDER), Some(holder));
+            assert_ne!(occupation::sequence(UNRELATED), Some(unrelated));
+        }
+
+        let before_disabled = occupation::sequence(HOLDER).unwrap();
+        let mut hooks = Hooks { hooks: Vec::new() };
+        assert!(hooks.set_enabled(false).unwrap());
+        assert!(occupation::quiet().is_none());
+        assert!(occupation::sequence(HOLDER).is_none());
+        occupation::forwarder(occupation::Forwarder::Templates, true);
+        assert!(occupation::quiet().is_some());
+        assert_ne!(occupation::sequence(HOLDER), Some(before_disabled));
+        drop(hooks);
+        assert!(occupation::quiet().is_none());
+        assert!(occupation::sequence(HOLDER).is_none());
+        occupation::observe_for_tests(false);
+    }
+
+    #[test]
+    fn equipment_distribution_notifies_only_a_delivery_or_unreadable_result() {
+        assert!(!equipment_delivered(17, Some(17)));
+        assert!(!equipment_delivered(0, Some(0)));
+        assert!(!equipment_delivered(-17, Some(0)));
+        assert!(equipment_delivered(17, Some(16)));
+        assert!(equipment_delivered(17, None));
+    }
+
+    #[test]
+    fn equal_hourly_hq_rebuild_inputs_do_not_revoke_pool_carry() {
+        let source = HqSource {
+            source: 0x5000,
+            requested: 17,
+            template: Some((1, 9)),
+            holder: Some((1, 11)),
+        };
+        assert!(same_hq_source(source, source));
+        for changed in [
+            HqSource {
+                requested: 18,
+                ..source
+            },
+            HqSource {
+                source: 0x6000,
+                ..source
+            },
+            HqSource {
+                template: Some((1, 10)),
+                ..source
+            },
+            HqSource {
+                holder: Some((1, 12)),
+                ..source
+            },
+            HqSource {
+                template: None,
+                holder: None,
+                ..source
+            },
+        ] {
+            assert!(!same_hq_source(source, changed));
+        }
+    }
+
+    #[test]
+    fn template_callbacks_preserve_register_arguments_stack_argument_and_full_return() {
+        unsafe extern "system-unwind" fn four(a: usize, b: usize, c: usize, d: usize) -> usize {
+            a.rotate_left(7) ^ b.rotate_left(19) ^ c.rotate_left(31) ^ d.rotate_left(43)
+        }
+        unsafe extern "system-unwind" fn five(
+            a: usize,
+            b: usize,
+            c: usize,
+            d: usize,
+            e: usize,
+        ) -> usize {
+            (unsafe { four(a, b, c, d) }) ^ e.rotate_left(53)
+        }
+        struct Restore(usize, usize);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ORIGINAL[self.0].store(self.1, Ordering::Release);
+            }
+        }
+        let _four = Restore(
+            43,
+            ORIGINAL[43].swap(four as *const () as usize, Ordering::AcqRel),
+        );
+        let _five = Restore(
+            39,
+            ORIGINAL[39].swap(five as *const () as usize, Ordering::AcqRel),
+        );
+        let args = [
+            0x1234,
+            usize::MAX - 17,
+            0xabcd_9876_1234_4567,
+            0x9876_5432_ffff_0001,
+            0xfedc_ba98_7654_3210,
+        ];
+        unsafe {
+            assert_eq!(
+                set_hq_target(args[0], args[1], args[2], args[3]),
+                four(args[0], args[1], args[2], args[3])
+            );
+            assert_eq!(
+                insert_occupation_group(args[0], args[1], args[2], args[3], args[4]),
+                five(args[0], args[1], args[2], args[3], args[4])
+            );
+        }
+    }
+
+    #[test]
+    fn a_writer_moves_only_its_templates_certificate_and_the_quiet_token() {
+        let watches = Watches::enabled(16);
+        let [first, second] =
+            [0x1000, 0x2000].map(|template| Changes::sequence(&watches, template).unwrap());
+        let quiet = Changes::quiet(&watches).unwrap();
+        let named = receiver(MUTATIONS[0].1, 0x2000 + DATA);
+        assert_eq!(named, 0x2000);
+        drop(watches.notify(named, 0));
+        assert_eq!(Changes::sequence(&watches, 0x1000), Some(first));
+        assert_ne!(Changes::sequence(&watches, 0x2000), Some(second));
+        assert_ne!(Changes::quiet(&watches), Some(quiet));
+        assert_eq!(watches.calls.total(0), 1);
+        assert_eq!(receiver(MUTATIONS[3].1, 0x1000), 0x1000);
+        let running = watches.notify(0x1000, 3);
+        assert!(Changes::sequence(&watches, 0x1000).is_none());
+        assert!(Changes::quiet(&watches).is_none());
+        drop(running);
+        assert!(!watches.poisoned());
+    }
+
+    #[test]
+    fn the_custom_icon_command_revokes_every_template_certificate() {
+        let site = MUTATIONS
+            .iter()
+            .position(|(site, _)| site.name == "set_template_symbol")
+            .unwrap();
+        assert_eq!(MUTATIONS[site].1, Receiver::Every);
+        let watches = Watches::enabled(16);
+        let receivers = [0x1000, 0x2000, 7];
+        let before = receivers.map(|receiver| Changes::sequence(&watches, receiver).unwrap());
+        let quiet = Changes::quiet(&watches).unwrap();
+        let (running, occupation) = native_notification(&watches, site, 0xc0de, 0);
+        assert!(occupation.is_none());
+        assert!(Changes::sequence(&watches, 0x1000).is_none());
+        drop(running);
+        for (receiver, before) in receivers.into_iter().zip(before) {
+            assert_ne!(Changes::sequence(&watches, receiver), Some(before));
+        }
+        assert_ne!(Changes::quiet(&watches), Some(quiet));
+        assert_eq!(watches.calls.total(site), 1);
+        assert!(!watches.poisoned());
+    }
+
+    #[test]
+    fn scripted_template_additions_revoke_only_their_scope_countrys_templates() {
+        use engine_mutations::template_mutations::EFFECT_SCOPE_COUNTRY;
+        use engine_native::{ccountry, cgame_state};
+        use engine_native_memory::memory::SliceMemory;
+        const START: usize = 0x1000_0000;
+        let base = START - cgame_state::SINGLETON_RVA.0;
+        let state = START + 0x100;
+        let countries = START + 0x800;
+        let links = START + 0x900;
+        let country = START + 0x1000;
+        let scope = START + 0x2000;
+        let unlinked = START + 0x2100;
+        let mut bytes = vec![0_u8; 0x3000];
+        let mut put = |address: usize, value: &[u8]| {
+            let at = address - START;
+            bytes[at..at + value.len()].copy_from_slice(value);
+        };
+        let mut array = |address: usize, data: usize, count: u32| {
+            put(address, &(data as u64).to_le_bytes());
+            put(address + 8, &count.to_le_bytes());
+            put(address + 12, &count.to_le_bytes());
+        };
+        array(state + cgame_state::COUNTRIES, countries, 2);
+        array(state + cgame_state::COUNTRY_LINKS, links, 16);
+        put(START, &(state as u64).to_le_bytes());
+        put(countries + 8, &(country as u64).to_le_bytes());
+        put(links + 7 * 4, &1_u32.to_le_bytes());
+        put(country + ccountry::ID, &7_u32.to_le_bytes());
+        put(scope + EFFECT_SCOPE_COUNTRY, &7_u32.to_le_bytes());
+        put(unlinked + EFFECT_SCOPE_COUNTRY, &11_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base: START,
+            bytes: &bytes,
+        };
+        for name in ["add_template_effect", "add_colonial_template_effect"] {
+            let site = MUTATIONS
+                .iter()
+                .position(|(site, _)| site.name == name)
+                .unwrap();
+            assert_eq!(MUTATIONS[site].1, Receiver::ScopeCountry, "{name}");
+            let watches = Watches::enabled(16);
+            let receivers = [7, 9, 0x5000, 0x6000];
+            let before = receivers.map(|receiver| Changes::sequence(&watches, receiver).unwrap());
+            let (running, occupation) = notification(&watches, &memory, base, site, 0xe0, scope);
+            assert!(occupation.is_none());
+            assert!(Changes::sequence(&watches, 7).is_none(), "{name}");
+            drop(running);
+            let after = receivers.map(|receiver| Changes::sequence(&watches, receiver));
+            assert_ne!(after[0], Some(before[0]), "{name}");
+            for index in 1..receivers.len() {
+                assert_eq!(after[index], Some(before[index]), "{name}");
+            }
+            assert_eq!(watches.calls.total(site), 1);
+            drop(notification(&watches, &memory, base, site, 0xe0, unlinked));
+            assert!(
+                receivers[1..]
+                    .iter()
+                    .zip(&before[1..])
+                    .all(|(&receiver, &before)| Changes::sequence(&watches, receiver)
+                        != Some(before)),
+                "{name}"
+            );
+            assert!(!watches.poisoned());
+        }
+    }
+
+    #[test]
+    fn hq_sites_advance_only_hq_sequences_and_preserve_template_quiet() {
+        let watches = Watches::enabled(16);
+        let template_quiet = Changes::quiet(&watches).unwrap();
+        let template_seq = Changes::sequence(&watches, 0x1000).unwrap();
+        for site in 43..=54 {
+            let hq_before = Changes::hq_sequence(&watches, 0x1000).unwrap();
+            let hq_other = Changes::hq_sequence(&watches, 0x2000).unwrap();
+            drop(watches.notify(0x1000, site));
+            assert_eq!(Changes::quiet(&watches), Some(template_quiet));
+            assert_eq!(Changes::sequence(&watches, 0x1000), Some(template_seq));
+            assert_ne!(Changes::hq_sequence(&watches, 0x1000), Some(hq_before));
+            assert_eq!(Changes::hq_sequence(&watches, 0x2000), Some(hq_other));
+        }
+        let hq_before = Changes::hq_sequence(&watches, 0x1000).unwrap();
+        drop(watches.notify(0x1000, 42));
+        assert_ne!(Changes::quiet(&watches), Some(template_quiet));
+        assert_ne!(Changes::sequence(&watches, 0x1000), Some(template_seq));
+        assert_eq!(Changes::hq_sequence(&watches, 0x1000), Some(hq_before));
+        assert!(!watches.poisoned());
+    }
 }

@@ -271,6 +271,227 @@ pub fn status_owner(
     Ok(owner)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    const BASE: usize = 0x140000000;
+    const COUNTRY: usize = 0x100;
+    const STATUS: usize = 0x1800;
+    const PARTY: usize = 0x2000;
+    const IDEOLOGY: usize = 0x2400;
+    fn put(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x2800];
+        for (at, value) in [
+            (COUNTRY, BASE + ccountry::VTABLE_RVA.0),
+            (COUNTRY + ccountry::ID, 5001),
+            (COUNTRY + ccountry::POLITICAL_STATUS, STATUS),
+            (STATUS, BASE + engine_native_parts::cpolitical_status_layout::VTABLE_RVA.0),
+            (STATUS + engine_native_parts::cpolitical_status_layout::COUNTRY, COUNTRY),
+            (PARTY, BASE + engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0),
+            (PARTY + engine_native_parts::cpolitical_party_layout::ID, 37),
+            (PARTY + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, IDEOLOGY),
+            (IDEOLOGY, BASE + cideology_group::VTABLE_RVA.0),
+            (IDEOLOGY + cideology_group::ID, 37),
+        ] {
+            put(&mut bytes, at, value as u64);
+        }
+        let text = IDEOLOGY + cideology_group::TOKEN;
+        bytes[text..text + 9].copy_from_slice(b"mod_party");
+        put(&mut bytes, text + msvc_string::LENGTH, 9);
+        put(&mut bytes, text + msvc_string::CAPACITY, 15);
+        bytes
+    }
+    #[test]
+    fn command_owner_authenticates_only_the_original_country_identity() {
+        struct IdentityOnly {
+            header: [u8; 16],
+            reads: std::cell::RefCell<Vec<(usize, usize)>>,
+        }
+        impl Memory for IdentityOnly {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.reads.borrow_mut().push((address, output.len()));
+                if address != COUNTRY || output.len() != self.header.len() {
+                    return false;
+                }
+                output.copy_from_slice(&self.header);
+                true
+            }
+        }
+        let memory = IdentityOnly {
+            header: fixture()[COUNTRY..COUNTRY + 16].try_into().unwrap(),
+            reads: Default::default(),
+        };
+        assert_eq!(
+            command_owner(&memory, BASE, COUNTRY),
+            Ok(Owner {
+                pointer: COUNTRY,
+                country: 5001,
+                instance: 0,
+                politics: None,
+            })
+        );
+        assert_eq!(*memory.reads.borrow(), [(COUNTRY, 16)]);
+        assert_eq!(
+            country_owner(&memory, BASE, COUNTRY),
+            Err("politics country identity unreadable")
+        );
+    }
+    #[test]
+    fn every_country_owner_and_native_null_status_are_preserved() {
+        let mut bytes = fixture();
+        let expected = Owner {
+            pointer: COUNTRY,
+            country: 5001,
+            instance: 0,
+            politics: Some(STATUS),
+        };
+        assert_eq!(
+            country_owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                COUNTRY
+            ),
+            Ok(expected)
+        );
+        assert_eq!(
+            status_owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                STATUS
+            ),
+            Ok(expected)
+        );
+        put(&mut bytes, COUNTRY + ccountry::POLITICAL_STATUS, 0);
+        assert_eq!(
+            country_owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                COUNTRY
+            ),
+            Ok(Owner {
+                politics: None,
+                ..expected
+            })
+        );
+        assert!(
+            status_owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                STATUS
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn broken_ownership_short_reads_and_address_overflow_fail() {
+        for at in [
+            COUNTRY,
+            COUNTRY + ccountry::ID,
+            STATUS,
+            STATUS + engine_native_parts::cpolitical_status_layout::COUNTRY,
+        ] {
+            let mut bytes = fixture();
+            put(&mut bytes, at, 0);
+            assert!(
+                country_owner(
+                    &SliceMemory {
+                        base: 0,
+                        bytes: &bytes
+                    },
+                    BASE,
+                    COUNTRY
+                )
+                .is_err()
+            );
+        }
+        let bytes = fixture();
+        for end in [
+            COUNTRY + 15,
+            COUNTRY + ccountry::POLITICAL_STATUS + 7,
+            STATUS + 7,
+            STATUS + engine_native_parts::cpolitical_status_layout::COUNTRY + 7,
+        ] {
+            assert!(
+                country_owner(
+                    &SliceMemory {
+                        base: 0,
+                        bytes: &bytes[..end]
+                    },
+                    BASE,
+                    COUNTRY
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            country_owner(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                usize::MAX - 8
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn party_identity_is_owned_before_deletion_and_never_truncated() {
+        let mut bytes = fixture();
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let (id, literal) = party_literal(&memory, BASE, PARTY).unwrap().unwrap();
+        assert_eq!(id, 37);
+        let mut token = [0; 9];
+        literal.copy(&memory, &mut token).unwrap();
+        assert_eq!(&token, b"mod_party");
+        assert!(literal.copy(&memory, &mut [0; 8]).is_err());
+        put(&mut bytes, PARTY + engine_native_parts::cpolitical_party_layout::ID, 38);
+        assert!(
+            party_literal(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                PARTY
+            )
+            .is_err()
+        );
+        bytes[PARTY..].fill(0);
+        assert_eq!(&token, b"mod_party");
+        assert_eq!(
+            party_literal(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                0
+            ),
+            Ok(None)
+        );
+    }
+}
+
 pub const CHARGING_CALLERS: &[(Rva, &str)] = &[
     (Rva(0x259452), "Console"),
     (Rva(0x2865c2), "Console"),
@@ -727,6 +948,122 @@ pub fn lexical_key_demand(memory: &impl Memory, base: usize) -> Result<usize, &'
         .ok_or("politics key staging extent overflow")
 }
 
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn politics_staging_demand_counts_daily_rosters() {
+        use engine_native_memory::cpdx_array;
+        use crate::nindustrial_organisation_corganisation as organisation;
+
+        for countries in [1, 2] {
+            let mut world = ccountry::synthetic::World::new(0x4000_0000, countries, 0x1700);
+            for slot in 1..=countries {
+                let country = world.object(slot);
+                let status = world.alloc(0x110);
+                world.u64(country + ccountry::POLITICAL_STATUS, status as u64);
+                world.u64(
+                    status,
+                    (world.module + engine_native_parts::cpolitical_status_layout::VTABLE_RVA.0) as u64,
+                );
+                world.u64(status + engine_native_parts::cpolitical_status_layout::COUNTRY, country as u64);
+                world.array(status + 8, country, 2);
+                world.array(country + ccountry::ACTIVE_COMMAND_ABILITIES, country, 3);
+                for (offset, vtable, backlink, roster, count) in [
+                    (
+                        ccountry::DIPLOMACY_STATUS,
+                        engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA,
+                        engine_native_parts::cdiplomacy_status_layout::COUNTRY,
+                        engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS,
+                        4,
+                    ),
+                    (
+                        ccountry::PRODUCTION_STATUS,
+                        engine_native::cproduction_status::VTABLE_RVA,
+                        engine_native::cproduction_status::COUNTRY,
+                        engine_native::cproduction_status::ORGANISATIONS,
+                        1,
+                    ),
+                ] {
+                    let pointer = world.alloc(0x300);
+                    world.u64(country + offset, pointer as u64);
+                    world.u64(pointer, (world.module + vtable.0) as u64);
+                    world.u64(pointer + backlink, country as u64);
+                    let data = if offset == ccountry::PRODUCTION_STATUS {
+                        let object = world.alloc(0x130);
+                        world.u64(object, (world.module + organisation::VTABLE_RVA.0) as u64);
+                        world.u32(object + organisation::OWNER, slot);
+                        world.array(object + organisation::PRODUCTION_LINES, country, 7);
+                        let data = world.alloc(8);
+                        world.u64(data, object as u64);
+                        data
+                    } else {
+                        country
+                    };
+                    world.array(pointer + roster, data, count);
+                    world.u32(pointer + roster + cpdx_array::CAPACITY, 10_000);
+                }
+            }
+            assert_eq!(
+                daily_record_demand(&world.memory(), world.module, world.game_state()),
+                Ok(countries as usize * 28)
+            );
+            world.u64(world.object(countries) + ccountry::PRODUCTION_STATUS, 0);
+            assert_eq!(
+                daily_record_demand(&world.memory(), world.module, world.game_state()),
+                Err("politics staging status unreadable or null")
+            );
+        }
+    }
+
+    #[test]
+    fn every_site_is_unique_including_scoped_native_commands() {
+        let mut sites = std::collections::BTreeSet::new();
+        for site in [
+            ADD_POLITICAL_POWER,
+            ADD_POLITICAL_POWER_NO_DEFICIT,
+            SET_POLITICAL_POWER,
+            CLEAR_POLITICS,
+            RESET_COUNTRY,
+            ADD_COMMAND_POWER,
+            SPEND_COMMAND_POWER,
+            ALLOCATE_COMMAND_POWER,
+            RELEASE_COMMAND_POWER,
+            ACTIVATE_ABILITY,
+            ABILITY_UPKEEP,
+            GROUND_CREW,
+            SET_RULING_PARTY,
+            FORCE_RULING_PARTY,
+            SETUP_POLITICS,
+            FALLBACK_RULING_PARTY,
+            DAILY_POLITICAL_RATE,
+        ]
+        .into_iter()
+        .chain(SCOPES.iter().copied())
+        {
+            assert!(
+                sites.insert(site.rva),
+                "duplicate native hook {}",
+                site.name
+            );
+        }
+        assert!(
+            CHARGING_CALLERS
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0)
+        );
+    }
+    #[test]
+    fn blockade_integer_to_fixed5_conversion_keeps_native_wrapping() {
+        assert_eq!(blockade_cost(3, 2), 6);
+        assert_eq!(blockade_cost(2, -3), -6);
+        assert_eq!(blockade_cost(0, i64::MAX), 0);
+        assert_eq!(blockade_cost(1, i64::MAX), -1);
+        assert_eq!(blockade_cost(usize::MAX, 2), -2);
+    }
+}
+
 #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 pub struct NativeOperands(engine_native_memory::memory::LiveMemory);
 #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
@@ -748,5 +1085,21 @@ impl Memory for NativeOperands {
     #[inline(always)]
     fn read_scalar<T: engine_native_memory::memory::Raw>(&self, address: usize) -> Option<T> {
         self.0.read_scalar(address)
+    }
+}
+
+#[cfg(all(test, windows, target_env = "msvc", target_arch = "x86_64"))]
+mod operand_guard_tests {
+    use super::*;
+    #[test]
+    fn politics_native_operands_keep_seh_guard_for_invalid_spans() {
+        let memory = unsafe { NativeOperands::new() };
+        let value = 123_i64;
+        assert_eq!(
+            read::<i64>(&memory, (&raw const value) as usize),
+            Some(value)
+        );
+        assert_eq!(read::<i64>(&memory, 1), None);
+        assert!(!memory.copy(1, &mut [0; 16]));
     }
 }

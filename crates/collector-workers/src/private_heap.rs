@@ -645,6 +645,10 @@ pub struct PrivateHeap {
     steady_reclaim_ticks: AtomicU64,
     last_slab_reclaim_depot: AtomicUsize,
     sides: [Side; 2],
+    #[cfg(test)]
+    failures: AtomicUsize,
+    #[cfg(test)]
+    page_refusal: AtomicUsize,
 }
 
 impl PrivateHeap {
@@ -660,12 +664,23 @@ impl PrivateHeap {
             steady_reclaim_ticks: AtomicU64::new(0),
             last_slab_reclaim_depot: AtomicUsize::new(0),
             sides: [const { Side::new() }; 2],
+            #[cfg(test)]
+            failures: AtomicUsize::new(0),
+            #[cfg(test)]
+            page_refusal: AtomicUsize::new(0),
         }
     }
 
     fn domain(&self) -> &Domain {
         self.heap.get_or_init(|| {
             let id = DOMAINS.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            if self.refuse(tests::CREATE) {
+                return Domain {
+                    handle: AtomicUsize::new(0),
+                    id,
+                };
+            }
             let handle = unsafe { HeapCreate(0, 0, 0) } as usize;
             if handle != 0 {
                 self.domain_id.store(id, Ordering::Release);
@@ -713,6 +728,10 @@ impl PrivateHeap {
         bytes: usize,
         kind: VIRTUAL_ALLOCATION_TYPE,
     ) -> *mut u8 {
+        #[cfg(test)]
+        if self.refuse_page() {
+            return ptr::null_mut();
+        }
         self.page_call(|| unsafe { VirtualAlloc(address.cast(), bytes, kind, PAGE_READWRITE) })
             .cast()
     }
@@ -724,6 +743,10 @@ impl PrivateHeap {
         if size <= SMALL_LIMIT && align <= HEAP_ALIGNMENT {
             let id = self.domain_id.load(Ordering::Relaxed);
             if id != 0 {
+                #[cfg(test)]
+                if self.refuse(tests::ALLOCATE) {
+                    return ptr::null_mut();
+                }
                 if let Some(class) = class(size) {
                     if let Some(cache) = unsafe { (*thread()).cache(id) } {
                         let kept = cache.take(class, &self.depot);
@@ -804,6 +827,10 @@ impl PrivateHeap {
         let domain = self.domain();
         let heap = domain.handle.load(Ordering::Relaxed) as HANDLE;
         if heap.is_null() {
+            return ptr::null_mut();
+        }
+        #[cfg(test)]
+        if self.refuse(tests::ALLOCATE) {
             return ptr::null_mut();
         }
         if size > SMALL_LIMIT {
@@ -2129,6 +2156,20 @@ impl PrivateHeap {
         }
         !heap.is_null() && unsafe { HeapDestroy(heap) } != 0
     }
+
+    #[cfg(test)]
+    fn refuse(&self, operation: usize) -> bool {
+        self.failures.fetch_and(!operation, Ordering::Relaxed) & operation != 0
+    }
+
+    #[cfg(test)]
+    fn refuse_page(&self) -> bool {
+        self.page_refusal
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |ahead| {
+                ahead.checked_sub(1)
+            })
+            == Ok(1)
+    }
 }
 
 // SAFETY: small blocks belong to this heap and pass between threads whole;
@@ -2187,6 +2228,10 @@ unsafe impl GlobalAlloc for PrivateHeap {
         if self.detached.load(Ordering::Acquire) {
             return ptr::null_mut();
         }
+        #[cfg(test)]
+        if layout.align() <= HEAP_ALIGNMENT && self.refuse(tests::REALLOCATE) {
+            return ptr::null_mut();
+        }
         if layout.size() > SMALL_LIMIT && new_size > SMALL_LIMIT {
             return unsafe { self.reallocate_large(pointer, layout, new_size) };
         }
@@ -2214,5 +2259,8 @@ impl PrivateHeap {
         replacement
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 pub static PRIVATE_HEAP: PrivateHeap = PrivateHeap::new();

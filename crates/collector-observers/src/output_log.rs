@@ -8,6 +8,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
+#[cfg(any(test, feature = "test-support"))]
+pub const CAPACITY: usize = 1 << 16;
 
 pub const STORAGE_FAILED: &str = "output log entry storage allocation failed";
 
@@ -64,6 +66,18 @@ impl<T> Spill<T> {
         drop(self.pushed.take());
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Vec::new();
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn len(&self) -> usize {
+        self.held(0).0.len()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear(&self) {
+        self.held(0).0.clear();
+    }
 }
 
 #[inline(always)]
@@ -84,6 +98,12 @@ pub struct Drained {
     pub cursor: u64,
     pub copied: usize,
     pub pending: usize,
+}
+#[cfg(any(test, feature = "test-support"))]
+impl Drained {
+    pub fn complete(&self) -> bool {
+        self.first + self.copied as u64 >= self.cursor
+    }
 }
 
 pub struct DrainCounters<'a> {
@@ -273,5 +293,153 @@ impl Log {
             copied,
             pending,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Counters {
+        drains: AtomicU64,
+        copied: AtomicU64,
+        overflow: AtomicU64,
+        unobserved: AtomicU64,
+    }
+    impl Counters {
+        fn borrowed(&self) -> DrainCounters<'_> {
+            DrainCounters {
+                drains: &self.drains,
+                copied: &self.copied,
+                overflow: &self.overflow,
+                unobserved: &self.unobserved,
+            }
+        }
+    }
+
+    struct Ring {
+        log: Log,
+        slots: Vec<AtomicU64>,
+        spill: Spill<u64>,
+    }
+    impl Ring {
+        fn new(capacity: usize) -> Self {
+            Self {
+                log: Log::new(capacity),
+                slots: (0..capacity).map(|_| AtomicU64::new(u64::MAX)).collect(),
+                spill: Spill::new(),
+            }
+        }
+        fn append(&self) -> u64 {
+            let _writer = self.log.enter();
+            let (index, reserved) = self.log.reserve();
+            match reserved {
+                Reserved::Slot(slot) => {
+                    self.slots[slot].store(index, Ordering::SeqCst);
+                    self.log.finish(index);
+                }
+                Reserved::Spill => self.log.spill(&self.spill, index, index),
+            }
+            index
+        }
+        fn drain(&self, output: &mut Vec<u64>, counters: &Counters) -> Result<Drained, &'static str> {
+            self.log.drain(
+                output,
+                &self.spill,
+                |slot| Some(self.slots[slot].load(Ordering::SeqCst)),
+                || None,
+                "restarted",
+                counters.borrowed(),
+            )
+        }
+    }
+
+    #[test]
+    fn worker_drain_sizes_empty_and_recycled_output_from_the_original_cursor() {
+        let ring = Ring::new(10003);
+        let counters = Counters::default();
+        let mut frame = Vec::new();
+        for count in [5000, 10003] {
+            let first = ring.log.cursor.load(Ordering::SeqCst);
+            for _ in 0..count {
+                ring.append();
+            }
+            let drained = ring.drain(&mut frame, &counters).unwrap();
+            assert_eq!(drained.first, first);
+            assert_eq!(drained.pending, count);
+            assert_eq!(drained.copied, count);
+            assert_eq!(frame[..count], (first..first + count as u64).collect::<Vec<_>>());
+        }
+        assert_eq!(counters.overflow.load(Ordering::Relaxed), 0);
+        assert!(ring.spill.is_empty());
+    }
+
+    #[test]
+    fn a_burst_over_the_ring_or_with_no_ring_hands_over_every_entry_in_order() {
+        for capacity in [0, 2, 8] {
+            let ring = Ring::new(capacity);
+            let counters = Counters::default();
+            let mut frame = Vec::new();
+            for burst in [10003_u64, 5, 70_001] {
+                let first = ring.log.cursor.load(Ordering::SeqCst);
+                for _ in 0..burst {
+                    ring.append();
+                }
+                let drained = ring.drain(&mut frame, &counters).unwrap();
+                assert_eq!((drained.first, drained.cursor), (first, first + burst));
+                assert_eq!(drained.copied as u64, burst);
+                assert!(drained.complete());
+                assert_eq!(frame[..burst as usize], (first..first + burst).collect::<Vec<_>>());
+                assert!(ring.spill.is_empty());
+            }
+            assert_eq!(ring.log.required.load(Ordering::Relaxed), 70_001);
+            assert_eq!(counters.overflow.load(Ordering::Relaxed), 0);
+            assert_eq!(ring.log.epoch.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_spill_never_waits_for_the_drain_and_a_burst_keeps_every_entry_in_order() {
+        let ring = Ring::new(4);
+        let counters = Counters::default();
+        let held = ring.spill.held.lock().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let ring = &ring;
+            scope.spawn(move || {
+                for _ in 0..1_000 {
+                    ring.append();
+                }
+                done.send(()).unwrap();
+            });
+            finished
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("an output log spill waited for the drain's lock");
+            drop(held);
+        });
+        let mut frame = Vec::new();
+        let drained = ring.drain(&mut frame, &counters).unwrap();
+        assert_eq!((drained.first, drained.cursor, drained.copied), (0, 1_000, 1_000));
+        assert_eq!(frame[..1_000], (0..1_000).collect::<Vec<_>>());
+        assert_eq!(counters.overflow.load(Ordering::Relaxed), 0);
+        assert!(ring.spill.is_empty());
+    }
+
+    #[test]
+    fn an_entry_no_storage_holds_gives_up_its_interval_by_name() {
+        let ring = Ring::new(1);
+        let counters = Counters::default();
+        ring.append();
+        ring.append();
+        ring.log.lost.store(1, Ordering::SeqCst);
+        let mut frame = Vec::new();
+        assert_eq!(ring.drain(&mut frame, &counters), Err(STORAGE_FAILED));
+        assert_eq!(counters.overflow.load(Ordering::Relaxed), 1);
+        assert!(ring.spill.is_empty());
+        ring.append();
+        let next = ring.drain(&mut frame, &counters).unwrap();
+        assert_eq!((next.first, next.copied), (2, 1));
+        assert_eq!(frame, [2]);
     }
 }

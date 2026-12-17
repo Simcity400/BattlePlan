@@ -9,7 +9,17 @@ fn instances<M: Memory + 'static>() {
     );
 }
 
+#[cfg(feature = "test-support")]
+fn tested<M: Memory + 'static>() {
+    black_box(
+        crate::extended::equipment_destruction::Captured::capture as fn(&mut _, &M, _, _) -> _,
+    );
+}
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
+    #[cfg(feature = "test-support")]
+    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
+    #[cfg(feature = "test-support")]
+    tested::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

@@ -119,3 +119,101 @@ fn project(events: &[producer::Entry]) -> Result<Vec<BuildingBombingDamageRow>, 
     }))
     .map_err(|_| "collector allocation failed")
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn events_keep_native_units_hour_identity_null_attacker_and_credit_separate() {
+        let first = producer::Entry {
+            id: 11,
+            game_hour: 60827795,
+            attacker: Some(4999),
+            victim: 1500,
+            state: 77777,
+            province: Some(88888),
+            building_type: 0xf004,
+            native_cause: 1,
+            cause: engine_events::building_damage_sites::Cause::AirNaval,
+            amount_raw: 9_000_001,
+            credited_raw: 3_000_000,
+        };
+        let second = producer::Entry {
+            id: 12,
+            attacker: None,
+            native_cause: 99,
+            cause: engine_events::building_damage_sites::Cause::Unknown,
+            ..first
+        };
+        let rows = project(&[first, second]).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, 11);
+        assert_eq!(rows[0].game_hour, first.game_hour);
+        assert_eq!(rows[0].attacker, Some(4999));
+        assert_eq!(rows[0].building_type, 0xf004);
+        assert_eq!(rows[0].state, 77777);
+        assert_eq!(rows[0].province, Some(88888));
+        assert_eq!(rows[0].amount_raw, 9_000_001);
+        assert_eq!(rows[0].credited_raw, 3_000_000);
+        assert_eq!(
+            project(&[producer::Entry {
+                amount_raw: -1,
+                ..first
+            }])
+            .unwrap()[0]
+                .amount_raw,
+            -1
+        );
+        assert_eq!(rows[1].attacker, None);
+        assert_eq!(rows[1].native_cause, 99);
+        assert_eq!(
+            rows[1].cause,
+            replay_data::rows::BuildingBombingDamageCause::Unknown
+        );
+        assert!(project(&[second, first]).is_err());
+        assert!(
+            project(&[producer::Entry {
+                amount_raw: 0,
+                ..first
+            }])
+            .is_err()
+        );
+        assert!(project(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn tables_is_pure_and_table_inputs_records_loss_at_most_once() {
+        let mut captured = Captured::with_capacities(&1);
+        captured.rows.rows = vec![producer::Entry {
+            id: 1,
+            game_hour: 1,
+            attacker: None,
+            victim: 1,
+            state: 1,
+            province: None,
+            building_type: 1,
+            native_cause: 1,
+            cause: engine_events::building_damage_sites::Cause::Unknown,
+            amount_raw: 0,
+            credited_raw: 0,
+        }];
+        captured.rows.outcome = Outcome::Rows { len: 1 };
+        assert!(matches!(captured.tables()[0], TableView::Unavailable { .. }));
+        assert!(matches!(captured.tables()[0], TableView::Unavailable { .. }));
+        assert!(!captured.loss_recorded.load(Ordering::Acquire));
+        // SAFETY: Test exercises owning publication loss reporting on an isolated frame.
+        let first = unsafe { captured.table_inputs() };
+        assert!(matches!(
+            first[0],
+            TableInput::Sampled(TableView::Unavailable { .. })
+        ));
+        assert!(captured.loss_recorded.load(Ordering::Acquire));
+        // SAFETY: Test verifies repeated publication on the same frame does not double-record.
+        let second = unsafe { captured.table_inputs() };
+        assert!(matches!(
+            second[0],
+            TableInput::Sampled(TableView::Unavailable { .. })
+        ));
+        captured.reset();
+        assert!(!captured.loss_recorded.load(Ordering::Acquire));
+    }
+}

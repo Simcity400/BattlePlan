@@ -578,3 +578,6 @@ fn effective_flags(
         None => read_flags(memory, base, key),
     }
 }
+
+#[cfg(test)]
+mod tests;

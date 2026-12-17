@@ -157,3 +157,84 @@ pub fn visible_origin(
 pub const ACTIVE: usize = 0x130;
 pub const INJURY_DAYS: usize = 0x134;
 pub const SIZE: usize = 0x138;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::{Memory, memory::SliceMemory, walk::Buffer};
+    struct Fixture(Vec<u8>);
+    impl Memory for Fixture {
+        fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+            if at == SOURCE_FILES_RVA.0 && out.len() == 8 {
+                out.copy_from_slice(&0xe00u64.to_le_bytes());
+                return true;
+            }
+            SliceMemory {
+                base: 0,
+                bytes: &self.0,
+            }
+            .copy(at, out)
+        }
+    }
+    fn put64(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn fixture() -> Fixture {
+        let mut bytes = vec![0; 0x2000];
+        put64(&mut bytes, 0x200 + VISIBILITY_TEMPLATE, 0x400);
+        put64(&mut bytes, 0x400, TEMPLATE_VTABLE_RVA.0 as u64);
+        let visible = 0x400 + TEMPLATE_VISIBLE;
+        put64(&mut bytes, visible, VISIBLE_VTABLE_RVA.0 as u64);
+        put64(&mut bytes, visible + VISIBLE_CHILDREN, 0x900);
+        put32(&mut bytes, visible + VISIBLE_CHILDREN + 8, 1);
+        put32(&mut bytes, visible + VISIBLE_CHILDREN + 12, 1);
+        put32(&mut bytes, visible + VISIBLE_SOURCE, 0);
+        put32(&mut bytes, visible + VISIBLE_SOURCE + 4, 17);
+        bytes[visible + VISIBLE_HAS_SOURCE] = 1;
+        put32(&mut bytes, 0xe00, 1);
+        put64(&mut bytes, 0xe08, 0x1000);
+        put64(&mut bytes, 0xe10, 1);
+        put64(&mut bytes, 0x1000, 0x1020);
+        put64(&mut bytes, 0x1008, 0x1020);
+        put64(&mut bytes, 0x1020, 0x1000);
+        put64(&mut bytes, 0x1028, 0x1000);
+        put64(&mut bytes, 0x1030, 0x1100);
+        put32(&mut bytes, 0x1100, 4);
+        put32(&mut bytes, 0x1104, 1);
+        bytes[0x1108..0x1116].copy_from_slice(b"events/mod.txt");
+        put64(&mut bytes, 0x1118, 14);
+        put64(&mut bytes, 0x1120, 15);
+        Fixture(bytes)
+    }
+    #[test]
+    fn retained_role_origin_is_authenticated_and_empty_visibility_needs_no_origin() {
+        let mut memory = fixture();
+        let mut names = Vec::new();
+        let mut used = 0;
+        let observed = visibility(
+            &memory,
+            0,
+            0x200,
+            &mut Buffer::Growing(&mut names),
+            &mut used,
+        )
+        .unwrap();
+        assert_eq!(observed, (1, Some((0, 14, 17))));
+        assert_eq!(&names[..used], b"events/mod.txt");
+        put32(
+            &mut memory.0,
+            0x400 + TEMPLATE_VISIBLE + VISIBLE_CHILDREN + 12,
+            0,
+        );
+        memory.0[0x400 + TEMPLATE_VISIBLE + VISIBLE_HAS_SOURCE] = 0;
+        assert_eq!(
+            visibility(&memory, 0, 0x200, &mut Buffer::Count, &mut 0).unwrap(),
+            (2, None)
+        );
+        put64(&mut memory.0, 0x400, 0);
+        assert!(visibility(&memory, 0, 0x200, &mut Buffer::Count, &mut 0).is_err());
+    }
+}

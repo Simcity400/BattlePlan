@@ -219,7 +219,7 @@ fn operative_storage_outcome(outcome: Outcome, refused: u32) -> Outcome {
     }
 }
 
-#[cfg(feature = "conversion_check")]
+#[cfg(any(test, feature = "conversion_check"))]
 pub mod conversion_check;
 mod demand;
 mod flag_store;
@@ -2369,6 +2369,30 @@ impl Captured {
                 > self.agency_upgrade_catalog.capacity()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> [u64; N] {
+        let report = self.capture_tables(
+            memory,
+            CaptureContext {
+                base,
+                game_state: state,
+                hour,
+                force_full,
+            },
+            true,
+            true,
+            None,
+            None,
+        );
+        report.ticks
+    }
 
     pub fn take_country_intel(&mut self, context: CaptureContext) -> Option<CountryIntelPart> {
         if self.left_out[15]
@@ -3628,9 +3652,208 @@ impl Captured {
             var_values,
         ]
     }
+
+    #[cfg(test)]
+    fn tables(&self) -> [TableView; N] {
+        let outcomes = self.outcomes();
+        self.convert_tables(
+            std::convert::identity,
+            |rows| TableView::Complete(rows.try_clone().expect("synthetic snapshot clone")),
+            self.flags_table(outcomes[7]),
+            self.country_intel_table(outcomes[15]),
+            |outcome| self.complete_variable_views(outcome),
+        )
+    }
+
+    #[cfg(test)]
+    fn certified_table<V>(
+        &self,
+        slot: usize,
+        sample: impl FnOnce(TableView) -> V,
+        shared: impl FnOnce(Arc<TableRows>) -> V,
+        project: impl FnOnce() -> TableView,
+    ) -> V {
+        match &self.certified_snapshots[slot - 22] {
+            Some(snapshot) => match snapshot.input() {
+                TableInput::SharedComplete(rows) => shared(rows),
+                TableInput::Sampled(view) => sample(view),
+                _ => unreachable!("certified snapshot only projects complete rows or refusal"),
+            },
+            None => sample(project()),
+        }
+    }
+
+    #[cfg(test)]
+    fn convert_tables<V>(
+        &self,
+        sample: impl Fn(TableView) -> V,
+        shared: impl Fn(Arc<TableRows>) -> V,
+        flags: V,
+        country_intel: V,
+        variables: impl FnOnce(Outcome) -> [V; 3],
+    ) -> [V; N] {
+        let outcomes = self.outcomes();
+        let [var_scopes, var_names, var_values] = variables(outcomes[8]);
+        [
+            sample(self.capitulation_table(outcomes[0])),
+            sample(self.subjects_table(outcomes[1])),
+            sample(self.autonomy_table(outcomes[2])),
+            sample(self.agencies_table(outcomes[3])),
+            sample(self.operatives_table(outcomes[4])),
+            sample(table::<tables::Cryptology, _>(
+                outcomes[5],
+                &self.cryptology.rows,
+                |r| rows::CryptologyRow {
+                    owner_country: r.owner_country,
+                    target_country: r.target_country,
+                    amount_raw: r.amount_raw,
+                    bonus_days: r.bonus_days,
+                    bonus_active: r.bonus_active,
+                    decrypting: r.decrypting,
+                    ordinal: rows::Recorded::Value(r.ordinal),
+                },
+            )),
+            sample(table::<tables::IntelNetworks, _>(
+                outcomes[6],
+                &self.networks.rows,
+                |r| rows::IntelNetworkRow {
+                    owner_country: r.owner_country,
+                    target_country: r.target_country,
+                    state_id: r.state_id,
+                    strength_raw: r.strength_raw,
+                    subnetwork_selector: r.subnetwork_selector,
+                    local_strength_raw: r.local_strength_raw,
+                    gain_raw: r.gain_raw,
+                    gain_from_operatives_raw: r.gain_from_operatives_raw,
+                    gain_from_adjacency_raw: r.gain_from_adjacency_raw,
+                    local_quiet: r.local_quiet,
+                    gain_factor_raw: r.gain_factor_raw,
+                    strength_target_raw: r.strength_target_raw,
+                    target_from_operatives_raw: r.target_from_operatives_raw,
+                    target_from_counterintelligence_raw: r.target_from_counterintelligence_raw,
+                    subnetwork_quiet: r.subnetwork_quiet,
+                },
+            )),
+            flags,
+            var_scopes,
+            sample(self.operations_table(outcomes[9])),
+            sample(table::<tables::OperationAssignments, _>(
+                outcomes[10],
+                &self.assignments.rows,
+                |r| rows::OperationAssignmentRow {
+                    operation: r.operation,
+                    ordinal: r.ordinal,
+                    operative: r.operative,
+                    selection: r.selection,
+                },
+            )),
+            sample(self.operation_tokens_table(outcomes[11])),
+            sample(table::<tables::IncomingDiplomaticActions, _>(
+                outcomes[12],
+                &self.incoming_actions.rows,
+                |r| rows::IncomingDiplomaticActionRow {
+                    country: r.country,
+                    ordinal: r.ordinal,
+                    handle: r.handle,
+                    status: r.status,
+                    action_type: r.action_type,
+                    actor: r.actor,
+                    original_actor: r.original_actor,
+                    recipient: r.recipient,
+                    original_recipient: r.original_recipient,
+                    hour: r.hour,
+                    last_command_hour: r.last_command_hour,
+                },
+            )),
+            sample(table::<tables::RelationOpinions, _>(
+                outcomes[13],
+                &self.relation_opinions.rows,
+                |r| rows::RelationOpinionRow {
+                    owner_country: r.owner_country,
+                    target_country: r.target_country,
+                    opinion: r.opinion,
+                },
+            )),
+            sample(self.relation_tuples_table(outcomes[14])),
+            country_intel,
+            sample(table::<tables::CapturedOperativeReferences, _>(
+                outcomes[16],
+                &self.captured_operatives.rows,
+                |r| rows::CapturedOperativeReferenceRow {
+                    country: r.country,
+                    ordinal: r.ordinal,
+                    operative: r.operative,
+                    owner: r.owner,
+                },
+            )),
+            sample(self.agency_upgrades_table(outcomes[17])),
+            sample(self.operative_missions_table(outcomes[18])),
+            sample(self.strategic_operatives_table(outcomes[19])),
+            sample(self.agency_operation_buffers_table(outcomes[20])),
+            sample(table::<tables::IntelNetworkSummaries, _>(
+                outcomes[21],
+                &self.network_summaries.rows,
+                |r| rows::IntelNetworkSummaryRow {
+                    owner_country: r.owner_country,
+                    target_country: r.target_country,
+                    covered_core_states: r.covered_core_states,
+                    ordinal: r.ordinal,
+                    covered_controlled_states: r.covered_controlled_states,
+                    covered_worth: r.covered_worth,
+                    controlled_strength_sum: r.controlled_strength_sum,
+                    core_strength_sum: r.core_strength_sum,
+                    max_state_strength: r.max_state_strength,
+                },
+            )),
+            self.certified_table(22, &sample, &shared, || {
+                table::<tables::PropagandaEfforts, _>(outcomes[22], &self.propaganda.rows, |r| {
+                    rows::PropagandaEffortRow {
+                        slot: r.slot,
+                        country: r.country,
+                        sequence: r.sequence,
+                        stability: r.stability,
+                        war_support: r.war_support,
+                        derived_drift: r.derived_drift,
+                    }
+                })
+            }),
+            self.certified_table(23, &sample, &shared, || {
+                table::<tables::IntelContributions, _>(
+                    outcomes[23],
+                    &self.source_contributions.rows,
+                    |row| *row,
+                )
+            }),
+            self.certified_table(24, &sample, &shared, || {
+                table::<tables::IntelSources, _>(outcomes[24], &self.source_values.rows, |row| *row)
+            }),
+            self.certified_table(25, &sample, &shared, || {
+                table::<tables::IntelNetworkAuxiliaries, _>(
+                    outcomes[25],
+                    &self.network_auxiliary.rows,
+                    |row| *row,
+                )
+            }),
+            var_names,
+            var_values,
+        ]
+    }
 }
 
 impl Captured {
+    #[cfg(test)]
+    fn country_intel_table(&self, outcome: Outcome) -> TableView {
+        let source = self.country_intel.rows().unwrap_or_default();
+        table::<tables::CountryIntel, _>(outcome, source, |r| rows::CountryIntelRow {
+            owner_country: r.owner_country,
+            target_index: r.target_index,
+            army: r.army,
+            air: r.air,
+            civilian: r.civilian,
+            navy: r.navy,
+        })
+    }
+
     fn subjects_table(&self, outcome: Outcome) -> TableView {
         if !valid_arena(
             outcome,
@@ -4028,6 +4251,45 @@ impl Captured {
         }
     }
 
+    #[cfg(test)]
+    fn variables_equal(
+        &self,
+        outcome: Outcome,
+        previous_scopes: &[rows::ScriptVariablesRow],
+        previous_names: &[rows::ScriptVariableNameRow],
+        previous_values: &[rows::ScriptVariableValueRow],
+        scratch: &mut ScriptVariableComparison,
+    ) -> bool {
+        let Some(len) = self.variable_scope_count(outcome) else {
+            return false;
+        };
+        if !matches!(outcome, Outcome::Rows { .. }) || !scratch.interner.sync(previous_names) {
+            return false;
+        }
+        let mut scope_edits = ScopeEdits::new();
+        let mut value_edits = ValueEdits::new();
+        let mut prev_scope_rows = Vec::new();
+        let ok = self
+            .mapped_edits(
+                len,
+                None,
+                previous_scopes,
+                PrevValues::Rows(previous_values),
+                &mut prev_scope_rows,
+                scratch,
+                &mut VariableWork::default(),
+                &mut scope_edits,
+                &mut value_edits,
+            )
+            .is_some();
+        let equal = ok
+            && scope_edits.is_empty()
+            && value_edits.is_empty()
+            && scratch.interner.len() == scratch.interner.published;
+        scratch.interner.rollback();
+        equal
+    }
+
     fn variables_inputs(
         &self,
         outcome: Outcome,
@@ -4422,7 +4684,7 @@ impl Captured {
         inputs
     }
 
-    #[cfg(feature = "conversion_check")]
+    #[cfg(any(test, feature = "conversion_check"))]
     fn complete_variable_views(&self, outcome: Outcome) -> [TableView; 3] {
         let mut fresh = VariableInterner::default();
         self.complete_variable_views_with(outcome, &mut fresh)
@@ -6561,20 +6823,35 @@ impl SharedOpinions {
     }
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
 fn default_cursor() -> u64 {
     crate::opinion_changes::cursor()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn default_cursor() -> u64 {
+    0
+}
 
+#[cfg(not(any(test, feature = "test-support")))]
 fn default_drain() -> Drain {
     crate::opinion_changes::drain
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
 fn default_offer() -> fn(usize) {
     crate::opinion_changes::offer
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn default_offer() -> fn(usize) {
+    |_| {}
+}
 
+#[cfg(any(test, feature = "test-support"))]
+fn default_drain() -> Drain {
+    |_, _, _| None
+}
 
 #[expect(
     clippy::large_enum_variant,
@@ -6590,23 +6867,35 @@ type OpinionStore = std::sync::Mutex<OpinionSlot>;
 
 #[derive(Clone)]
 enum StoreRef {
+    #[cfg(not(any(test, feature = "test-support")))]
     Shared(&'static OpinionStore),
+    #[cfg(any(test, feature = "test-support"))]
+    Owned(std::sync::Arc<OpinionStore>),
 }
 
 impl StoreRef {
     fn get(&self) -> &OpinionStore {
         match self {
+            #[cfg(not(any(test, feature = "test-support")))]
             Self::Shared(store) => store,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Owned(store) => store,
         }
     }
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
 static RELATION_OPINIONS: OpinionStore = std::sync::Mutex::new(OpinionSlot::Unmade);
 
+#[cfg(not(any(test, feature = "test-support")))]
 fn default_opinion_store() -> StoreRef {
     StoreRef::Shared(&RELATION_OPINIONS)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn default_opinion_store() -> StoreRef {
+    StoreRef::Owned(std::sync::Arc::new(std::sync::Mutex::new(OpinionSlot::Unmade)))
+}
 
 struct LentOpinions {
     store: StoreRef,
@@ -7543,4 +7832,4235 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod relations_test_kit {
+    use super::*;
+        use engine_native::{cgame_state, crelation};
+    use engine_native_parts::{cguarantee_relation, cmarket_access_rights_relation};
+    use engine_native_memory::memory::SliceMemory;
 
+    pub const BASE: usize = 0;
+    pub const GS: usize = 0x1000;
+    pub const COUNTRIES: [usize; 3] = [0x4000, 0x5000, 0x6000];
+    pub const DIPLOMACY: [usize; 3] = [0x8000, 0x9000, 0xa000];
+    pub const RELATION: [usize; 2] = [0x1c000, 0x1c800];
+
+    pub fn p32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    pub fn p64(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    pub fn array(bytes: &mut [u8], at: usize, data: usize, values: &[u64]) {
+        p64(bytes, at, data as u64);
+        p32(bytes, at + 8, values.len() as u32);
+        p32(bytes, at + 12, values.len() as u32);
+        for (index, value) in values.iter().enumerate() {
+            p64(bytes, data + index * 8, *value);
+        }
+    }
+    pub fn status(owner: usize, target: usize) -> usize {
+        0x10000 + owner * 0x4000 + target * 0x1000
+    }
+    pub fn own(bytes: &mut [u8], owner: usize, relations: &[usize]) {
+        let relations: Vec<u64> = relations.iter().map(|&r| r as u64).collect();
+        array(
+            bytes,
+            DIPLOMACY[owner] + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS,
+            0x3400 + owner * 0x40,
+            &relations,
+        );
+    }
+    pub fn matrix_data(owner: usize) -> usize {
+        0x3200 + owner * 0x40
+    }
+    pub fn serializable_data(owner: usize, target: usize) -> usize {
+        0x2800 + owner * 0x80 + target * 0x20
+    }
+
+    pub fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 0x24000];
+        array(
+            &mut bytes,
+            GS + cgame_state::COUNTRIES,
+            0x3000,
+            &[
+                u64::MAX,
+                COUNTRIES[0] as u64,
+                COUNTRIES[1] as u64,
+                COUNTRIES[2] as u64,
+            ],
+        );
+        p64(&mut bytes, GS + cgame_state::COUNTRY_LINKS, 0x3100);
+        p32(&mut bytes, GS + cgame_state::COUNTRY_LINKS + 8, 4);
+        p32(&mut bytes, GS + cgame_state::COUNTRY_LINKS + 12, 4);
+        for (index, value) in [0_u32, 1, 2, 3].into_iter().enumerate() {
+            p32(&mut bytes, 0x3100 + index * 4, value);
+        }
+        for owner in 0..3 {
+            let country = COUNTRIES[owner];
+            let diplomacy = DIPLOMACY[owner];
+            p64(&mut bytes, country, (BASE + ccountry::VTABLE_RVA.0) as u64);
+            p32(&mut bytes, country + ccountry::ID, owner as u32 + 1);
+            p64(
+                &mut bytes,
+                country + ccountry::DIPLOMACY_STATUS,
+                diplomacy as u64,
+            );
+            p64(
+                &mut bytes,
+                diplomacy,
+                (BASE + engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA.0) as u64,
+            );
+            p64(
+                &mut bytes,
+                diplomacy + engine_native_parts::cdiplomacy_status_layout::COUNTRY,
+                country as u64,
+            );
+            let slots: Vec<u64> = (0..4).map(|t| status(owner, t) as u64).collect();
+            array(
+                &mut bytes,
+                diplomacy + engine_native_parts::cdiplomacy_status_layout::RELATIONS,
+                matrix_data(owner),
+                &slots,
+            );
+            for target in 0..4 {
+                let object = status(owner, target);
+                p64(
+                    &mut bytes,
+                    object,
+                    (BASE + crelation_status::VTABLE_RVA.0) as u64,
+                );
+                p64(
+                    &mut bytes,
+                    object + crelation_status::DIPLOMACY_STATUS,
+                    diplomacy as u64,
+                );
+                p32(
+                    &mut bytes,
+                    object + crelation_status::TARGET_COUNTRY,
+                    target as u32,
+                );
+                array(
+                    &mut bytes,
+                    object + crelation_status::SERIALIZABLE_RELATIONS,
+                    serializable_data(owner, target),
+                    &[],
+                );
+            }
+            p32(
+                &mut bytes,
+                status(owner, 0) + crelation_status::TARGET_COUNTRY,
+                1,
+            );
+        }
+        bytes
+    }
+
+    pub fn relation(
+        bytes: &mut [u8],
+        object: usize,
+        vtable: engine_sites::Rva,
+        type_id: u32,
+        first: u32,
+        second: u32,
+    ) {
+        p64(bytes, object, (BASE + vtable.0) as u64);
+        p32(bytes, object + crelation::TYPE_ID, type_id);
+        p32(bytes, object + crelation::FIRST_COUNTRY, first);
+        p32(bytes, object + crelation::SECOND_COUNTRY, second);
+    }
+
+    pub fn memory(bytes: &[u8]) -> SliceMemory<'_> {
+        SliceMemory { base: 0, bytes }
+    }
+
+    pub struct Direct {
+        pub opinion_rows: Vec<crelation_status::OpinionRow>,
+        pub opinion_outcome: Outcome,
+        pub tuple_rows: Vec<crelation_status::TupleRow>,
+        pub tuple_outcome: Outcome,
+    }
+
+    pub fn direct(memory: &impl Memory, opinion_cap: usize, tuple_cap: usize) -> Direct {
+        let mut opinions = vec![crelation_status::OpinionRow::default(); opinion_cap];
+        let mut tuples = vec![crelation_status::TupleRow::default(); tuple_cap];
+        let result =
+            crelation_status::walk(memory, BASE, GS, &mut opinions, &mut tuples, [true; 2]);
+        let opinions = bounded_for_test(result.opinions, opinions);
+        let tuples = bounded_for_test(result.tuples, tuples);
+        Direct {
+            opinion_rows: opinions.1,
+            opinion_outcome: opinions.0,
+            tuple_rows: tuples.1,
+            tuple_outcome: tuples.0,
+        }
+    }
+
+    fn bounded_for_test<R: Default + Clone>(
+        outcome: Outcome,
+        mut rows: Vec<R>,
+    ) -> (Outcome, Vec<R>) {
+        let outcome = if outcome.len() > rows.len() {
+            Outcome::Unavailable {
+                reason: "walker row count exceeds allocated buffer",
+            }
+        } else {
+            outcome
+        };
+        let kept = rows.drain(..outcome.len().min(rows.len())).collect();
+        (outcome, kept)
+    }
+
+    pub fn split(
+        memory: &impl Memory,
+        intel: &mut Captured,
+    ) -> (RelationsCopyReport, RelationsJob) {
+        let mut job = RelationsJob::new();
+        let ctx = RelationsCopyContext {
+            base: BASE,
+            game_state: GS,
+            active: [true; 2],
+            epoch: 0,
+        };
+        let report = copy_relations_refresh(memory, ctx, &mut job);
+        assert!(report.raw_ok);
+        intel.decode_relations_payload(&job, &mut [0; 2]);
+        (report, job)
+    }
+
+    pub fn assert_matches_direct(intel: &Captured, direct: &Direct) {
+        assert_eq!(intel.relation_opinions.outcome, direct.opinion_outcome);
+        assert_eq!(
+            &intel.relation_opinions.rows[..direct.opinion_outcome.len()],
+            direct.opinion_rows.as_slice()
+        );
+        assert_eq!(intel.relation_tuples.outcome, direct.tuple_outcome);
+        assert_eq!(
+            &intel.relation_tuples.rows[..direct.tuple_outcome.len()],
+            direct.tuple_rows.as_slice()
+        );
+    }
+
+    pub fn intel_captured(opinion_cap: usize, tuple_cap: usize) -> Captured {
+        let mut capacities = Capacities::default();
+        capacities.rows[13] = opinion_cap;
+        capacities.rows[14] = tuple_cap;
+        Captured::with_capacities(&capacities)
+    }
+
+    pub fn opinionated_fixture() -> Vec<u8> {
+        let mut bytes = fixture();
+        p32(
+            &mut bytes,
+            status(0, 2) + crelation_status::OPINION,
+            (-100_i32) as u32,
+        );
+        p32(&mut bytes, status(1, 3) + crelation_status::OPINION, 60);
+        p32(&mut bytes, status(2, 0) + crelation_status::OPINION, 7);
+        relation(
+            &mut bytes,
+            RELATION[0],
+            cmarket_access_rights_relation::VTABLE_RVA,
+            engine_sites::FixedToken::MarketAccessRightsRelation.id(),
+            1,
+            3,
+        );
+        p32(&mut bytes, RELATION[0] + crelation::START_HOUR, 100);
+        p32(
+            &mut bytes,
+            RELATION[0] + crelation::END_HOUR,
+            (-5_i32) as u32,
+        );
+        bytes[RELATION[0] + crelation::CANCEL] = 0x80;
+        bytes[RELATION[0] + crelation::RETIRED] = 0x02;
+        relation(
+            &mut bytes,
+            RELATION[1],
+            cguarantee_relation::VTABLE_RVA,
+            engine_sites::FixedToken::GuaranteeRelation.id(),
+            1,
+            3,
+        );
+        array(
+            &mut bytes,
+            status(0, 3) + crelation_status::SERIALIZABLE_RELATIONS,
+            serializable_data(0, 3),
+            &[RELATION[0] as u64, RELATION[1] as u64],
+        );
+        for owner in [0, 2] {
+            own(&mut bytes, owner, &RELATION);
+        }
+        bytes
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn intel_shadow_fixture(value: i64) -> Captured {
+    let capacities = Capacities {
+        rows: [2; N],
+        intel_scratch: 0,
+        subject_names: 0,
+        autonomy_names: 0,
+        agency_names: 0,
+        agency_upgrade_definitions: 0,
+        operation_descriptions: 0,
+        operative_names: 0,
+        operative_mission_bytes: 0,
+        operation_parts: 0,
+        strategic_operative_entries: 0,
+        agency_operation_entries: 0,
+        variable_entries: 0,
+        variable_names: 0,
+        tokens: 0,
+    };
+    let mut capture = Captured::with_capacities(&capacities);
+    let Walk::Ready(buffer) = capture.country_intel.borrow(true) else {
+        unreachable!("a new frame holds its own buffer")
+    };
+    for (index, row) in buffer.rows.rows.iter_mut().enumerate() {
+        *row = engine_native_intelligence::country_intel_row::Row {
+            owner_country: 7,
+            target_index: index as u32,
+            army: value,
+            air: i64::MIN,
+            civilian: 0,
+            navy: 0,
+        };
+    }
+    for (index, row) in capture.flags.rows.iter_mut().enumerate() {
+        *row = ScopedFlag {
+            scope_kind: COUNTRY_SCOPE,
+            scope_id: 7,
+            flag: cscript_flag::Row {
+                token: index as u32,
+                set_hour: -(value as i32),
+                value: i16::MIN,
+                remaining_days: i16::MAX,
+            },
+        };
+    }
+    capture.flags.outcome = Outcome::Rows { len: 2 };
+    capture.country_intel_outcome = Outcome::Rows { len: 2 };
+    capture
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn certified_quiet_tables_seed_first_off_slot_periodic_and_post_gap_keyframes() {
+        use crate::retained_snapshot::RetainedSnapshot;
+        use replay_frame::frame::{
+            FrameDecoder, FrameEncoder, FrameInput, Metrics, TABLE_COUNT, TableUpdate,
+        };
+        let expected = [
+            TableRows::PropagandaEfforts(vec![
+                rows::PropagandaEffortRow {
+                    slot: 0,
+                    country: 0,
+                    sequence: 7,
+                    stability: -17,
+                    war_support: 29,
+                    derived_drift: 0,
+                },
+                rows::PropagandaEffortRow {
+                    slot: 0,
+                    country: 0,
+                    sequence: u64::MAX,
+                    stability: -31,
+                    war_support: 43,
+                    derived_drift: 0,
+                },
+            ]),
+            TableRows::IntelContributions(vec![rows::IntelContributionRow {
+                owner: 0,
+                kind: 1,
+                pool: 2,
+                ordinal: 3,
+                target: 4,
+                civilian: -5,
+                army: 6,
+                navy: 7,
+                air: 8,
+            }]),
+            TableRows::IntelSources(vec![
+                rows::IntelSourceRow {
+                    owner: 0,
+                    pool: 1,
+                    source: 2,
+                    ordinal: 3,
+                    target: 4,
+                    civilian: -5,
+                    army: 6,
+                    navy: 7,
+                    air: 8,
+                    id: 9,
+                    removed: 1,
+                    next_id: 10,
+                    discriminant: 11,
+                    count: 12,
+                    other_count: 13,
+                    reference_country: 14,
+                    reference_pool: -15,
+                },
+                rows::IntelSourceRow {
+                    owner: 0,
+                    pool: u32::MAX,
+                    source: 0,
+                    ordinal: 0,
+                    reference_country: 7,
+                    reference_pool: 9,
+                    ..Default::default()
+                },
+                rows::IntelSourceRow {
+                    owner: 0,
+                    pool: u32::MAX,
+                    source: u32::MAX,
+                    ordinal: u32::MAX,
+                    discriminant: 19,
+                    count: 4,
+                    other_count: 2,
+                    ..Default::default()
+                },
+            ]),
+            TableRows::IntelNetworkAuxiliaries(vec![
+                rows::IntelNetworkAuxiliaryRow {
+                    owner: 1,
+                    target: 2,
+                    id: 3,
+                    kind: 11,
+                    subnetwork: 4,
+                    ordinal: 5,
+                    country: 6,
+                    count_a: 7,
+                    count_b: -8,
+                    count_c: 9,
+                    first: -10,
+                    second: 11,
+                    third: 12,
+                },
+                rows::IntelNetworkAuxiliaryRow {
+                    owner: 2,
+                    target: 1,
+                    id: 1,
+                    kind: 6,
+                    country: 9,
+                    ..Default::default()
+                },
+            ]),
+        ];
+        assert_eq!(TABLES[22..26], expected.each_ref().map(TableRows::table));
+        let mut retained = std::array::from_fn::<_, 4, _>(|_| RetainedSnapshot::new());
+        let mut snapshots = std::array::from_fn::<_, 4, _>(|_| None);
+        for (index, rows) in expected.iter().enumerate() {
+            assert_eq!(
+                retained[index].publish(
+                    rows.table(),
+                    Outcome::Rows { len: rows.len() },
+                    || crate::retained_snapshot::fixture(rows.try_clone().unwrap()),
+                    &mut snapshots[index]
+                ),
+                Outcome::Rows { len: rows.len() }
+            );
+        }
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        let mut encoder = FrameEncoder::new();
+        let mut decoder = FrameDecoder::new();
+        for (hour, reset, force, keyframe) in [
+            (1, false, false, true),
+            (2, false, false, false),
+            (721, false, false, true),
+            (723, true, false, true),
+            (724, false, true, true),
+        ] {
+            if reset {
+                encoder = FrameEncoder::new();
+                decoder = FrameDecoder::new();
+            }
+            captured.reset_residual();
+            for (index, expected) in expected.iter().enumerate() {
+                crate::test_support::with_allocations_denied(|| {
+                    let quiet = Outcome::Unavailable {
+                        reason: replay_data::cadence::SKIPPED_REASON,
+                    };
+                    assert_eq!(
+                        retained[index].publish(
+                            expected.table(),
+                            quiet,
+                            || panic!("quiet cut must not project rows"),
+                            &mut captured.certified_snapshots[index]
+                        ),
+                        quiet
+                    );
+                    assert!(Arc::ptr_eq(
+                        snapshots[index].as_ref().unwrap(),
+                        captured.certified_snapshots[index].as_ref().unwrap()
+                    ));
+                });
+            }
+            let inputs = captured.table_inputs(
+                VariableBaselines::default(),
+                &mut ScriptVariableComparison::default(),
+                None,
+            );
+            let mut tables = std::array::from_fn::<_, TABLE_COUNT, _>(|_| {
+                TableInput::Sampled(TableView::Unavailable {
+                    reason: "outside intel regression".into(),
+                })
+            });
+            for (table, input) in TABLES.into_iter().zip(inputs) {
+                if expected.iter().any(|rows| rows.table() == table) {
+                    let TableInput::SharedComplete(rows) = &input else {
+                        panic!("{table:?} lost baseline")
+                    };
+                    let TableInput::SharedComplete(projected) =
+                        snapshots[table_slot(table) - 22].as_ref().unwrap().input()
+                    else {
+                        panic!()
+                    };
+                    assert!(Arc::ptr_eq(rows, &projected));
+                    tables[table.index()] = input;
+                }
+            }
+            let mut prepared = encoder
+                .prepare_bytes(
+                    FrameInput {
+                        branch: 1,
+                        hour,
+                        tables,
+                        metrics: Metrics::default(),
+                    },
+                    force,
+                )
+                .unwrap();
+            let encoded = prepared.take_frame();
+            encoder.commit(prepared).unwrap();
+            let frame = encoded.decode().unwrap();
+            assert_eq!(frame.keyframe, keyframe);
+            let decoded = decoder.apply(&frame).unwrap();
+            for expected in &expected {
+                let actual = &*decoded.tables[expected.table().index()];
+                assert_eq!(actual, &TableView::Complete(expected.try_clone().unwrap()));
+                assert!(expected.field_gaps().next().is_none());
+                for row in expected {
+                    assert_eq!(row.not_recorded_fields(), 0);
+                    row.visit_nested_field_gaps(&mut |name| panic!("missing {name}"));
+                }
+                assert!(
+                    matches!(
+                        frame.tables[expected.table().index()],
+                        TableUpdate::Snapshot(_)
+                    ) == keyframe
+                );
+                if !keyframe {
+                    assert!(matches!(
+                        frame.tables[expected.table().index()],
+                        TableUpdate::Unchanged { .. }
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spool_return_recycles_original_native_buffer_and_preserves_an_unadmitted_baseline() {
+        use crate::retained_snapshot::{AcquiredRows, RetainedSnapshot};
+        let mut capacities = Capacities::default();
+        capacities.rows[24] = 16_384;
+        let mut captured = Captured::with_capacities(&capacities);
+        for (index, row) in captured.source_values.rows[..5000].iter_mut().enumerate() {
+            *row = rows::IntelSourceRow {
+                owner: (5000 - index) as u32,
+                pool: u32::MAX,
+                source: u32::MAX,
+                ordinal: u32::MAX,
+                count: 3,
+                ..Default::default()
+            };
+        }
+        let pointer = captured.source_values.rows.as_ptr();
+        let allocated = captured.allocated_bytes();
+        let mut retained = RetainedSnapshot::new();
+        captured.source_values.outcome = Outcome::Rows { len: 5000 };
+        assert_eq!(
+            retained.publish(
+                TableId::IntelSources,
+                captured.source_values.outcome,
+                || AcquiredRows::Sources(std::mem::take(&mut captured.source_values.rows)),
+                &mut captured.certified_snapshots[2]
+            ),
+            Outcome::Rows { len: 5000 }
+        );
+        assert_eq!(captured.source_values.rows.capacity(), 0);
+        assert_eq!(
+            captured.allocated_bytes(),
+            allocated,
+            "handoff must not lose/double frame accounting"
+        );
+        captured.grow(&mut capacities);
+        assert_eq!(captured.source_values.rows.as_ptr(), pointer);
+        assert_eq!(captured.source_values.rows.capacity(), 16_384);
+        captured.reset_residual();
+        crate::test_support::with_allocations_denied(|| {
+            let quiet = Outcome::Unavailable {
+                reason: replay_data::cadence::SKIPPED_REASON,
+            };
+            assert_eq!(
+                retained.publish(
+                    TableId::IntelSources,
+                    quiet,
+                    || panic!("quiet copy"),
+                    &mut captured.certified_snapshots[2]
+                ),
+                quiet
+            );
+        });
+        let inputs = captured.table_inputs(
+            VariableBaselines::default(),
+            &mut ScriptVariableComparison::default(),
+            None,
+        );
+        let TableInput::SharedComplete(rows) = &inputs[24] else {
+            panic!("lost unadmitted baseline")
+        };
+        assert_eq!(rows.len(), 5000);
+        rows.validate_keys().unwrap();
+        assert_eq!(rows.rows::<tables::IntelSources>().unwrap()[0].owner, 1);
+        assert_eq!(
+            rows.rows::<tables::IntelSources>().unwrap()[4999].owner,
+            5000
+        );
+    }
+
+    #[test]
+    fn network_summary_without_a_writer_certificate_never_adds_off_cadence_payload_reads() {
+        use engine_intelligence::{
+            clocal_intel_network as local, cstrategic_operative as strategic,
+            cstrategic_operative_manager as manager,
+        };
+        use engine_native::ccountry::synthetic::World;
+        let mut world = World::new(0, 2, 0x1100);
+        let manager_root = world.alloc(0x40);
+        let objects = world.alloc(3 * 8);
+        let network_pointers = world.alloc(8);
+        let network = world.alloc(0x108);
+        let graph = world.alloc(engine_intelligence::intel_network_graph::SIZE);
+        world.u64(
+            world.game_state() + cgame_state::STRATEGIC_OPERATIVE_MANAGER,
+            manager_root as u64,
+        );
+        world.array(manager_root + manager::OPERATIVES_DATA, objects, 3);
+        for slot in 1..=2 {
+            let object = world.alloc(strategic::SIZE);
+            world.u64(objects + slot * 8, object as u64);
+            world.u64(object, strategic::VTABLE_RVA.0 as u64);
+            world.u32(object + strategic::OWNER, slot as u32);
+            if slot == 1 {
+                world.array(object + strategic::NETWORKS_DATA, network_pointers, 1);
+            }
+        }
+        world.u64(network_pointers, network as u64);
+        world.u64(network, ccountry_intel_network::VTABLE_RVA.0 as u64);
+        world.u32(network + ccountry_intel_network::TARGET, 2);
+        world.u64(
+            network + ccountry_intel_network::LOCAL_NETWORK,
+            local::VTABLE_RVA.0 as u64,
+        );
+        world.u64(
+            network + ccountry_intel_network::LOCAL_NETWORK + local::GRAPH,
+            graph as u64,
+        );
+        world.u32(network + ccountry_intel_network::COVERED_CORE_STATES, 17);
+        let mut captured = Captured::with_capacities(&Capacities {
+            rows: [1; N],
+            ..Default::default()
+        });
+        let context = CaptureContext {
+            base: 0,
+            game_state: world.game_state(),
+            hour: 1,
+            force_full: true,
+        };
+        captured.capture_residual(&world.memory(), context, None, None);
+        assert_eq!(captured.network_summaries.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(captured.network_summaries.rows[0].covered_core_states, 17);
+        assert!(crate::country_input_changes::intel_network_writes().is_none());
+        fn audit_admission(captured: &Captured) {
+            for (id, view) in TABLES.into_iter().zip(captured.tables()) {
+                if ![
+                    TableId::IntelNetworkSummaries,
+                    TableId::PropagandaEfforts,
+                    TableId::IntelContributions,
+                    TableId::IntelSources,
+                    TableId::IntelNetworkAuxiliaries,
+                ]
+                .contains(&id)
+                {
+                    continue;
+                }
+                match view {
+                    TableView::Complete(rows) => {
+                        assert!(rows.field_gaps().next().is_none(), "{id:?}");
+                        for row in &rows {
+                            assert_eq!(row.not_recorded_fields(), 0, "{id:?}");
+                            row.visit_nested_field_gaps(&mut |name| panic!("{id:?}: {name}"));
+                        }
+                    }
+                    TableView::Unavailable { reason } => {
+                        assert!(!reason.is_empty(), "{id:?}");
+                        assert_ne!(reason, replay_data::cadence::SKIPPED_REASON, "{id:?}");
+                    }
+                    TableView::Truncated { .. } => panic!("unexpected incomplete {id:?}"),
+                    TableView::NotRecorded { .. } => panic!("unexpected unrecorded {id:?}"),
+                }
+            }
+        }
+        audit_admission(&captured);
+        captured.fail_residual_capture(context, "synthetic spool gap");
+        captured.capture_residual(
+            &world.memory(),
+            CaptureContext { hour: 3, ..context },
+            None,
+            None,
+        );
+        assert_eq!(captured.network_summaries.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(captured.network_summaries.rows[0].covered_core_states, 17);
+        audit_admission(&captured);
+
+        struct DenyPayload<'a, M> {
+            inner: &'a M,
+            start: usize,
+            end: usize,
+            attempts: std::cell::Cell<usize>,
+        }
+        impl<M: Memory> Memory for DenyPayload<'_, M> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address < self.end && address.saturating_add(output.len()) > self.start {
+                    self.attempts.set(self.attempts.get() + 1);
+                    return false;
+                }
+                self.inner.copy(address, output)
+            }
+        }
+        let memory = world.memory();
+        let denied = DenyPayload {
+            inner: &memory,
+            start: network + ccountry_intel_network::COVERED_CORE_STATES,
+            end: network + ccountry_intel_network::MAX_STATE_STRENGTH + 8,
+            attempts: std::cell::Cell::new(0),
+        };
+        captured.capture_residual(
+            &denied,
+            CaptureContext {
+                hour: 4,
+                force_full: false,
+                ..context
+            },
+            None,
+            None,
+        );
+        assert_eq!(denied.attempts.get(), 0);
+        assert_eq!(captured.networks.outcome, Outcome::Rows { len: 0 });
+        assert_eq!(
+            captured.network_summaries.outcome,
+            Outcome::Unavailable {
+                reason: "intel network summary writer certificate unavailable"
+            }
+        );
+    }
+    use super::*;
+    mod flag_store_tests;
+    mod variable_projection_tests;
+    mod variable_store_tests;
+
+    #[test]
+    fn intel_catalog_growth_and_refusal_projection_handle_allocator_denial() {
+        let mut catalog = agency_upgrade_levels::Catalog::new(1);
+        crate::test_support::with_allocations_denied(|| catalog.resize(5000));
+        assert_eq!(catalog.capacity(), 1);
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        captured.operative_failure = Some((u64::MAX, 5000, 3));
+        let view = crate::test_support::with_allocations_denied(|| {
+            captured.operatives_table(Outcome::Unavailable {
+                reason: "synthetic operative read failed",
+            })
+        });
+        assert!(matches!(view, TableView::Unavailable { .. }));
+    }
+
+    #[test]
+    fn delegated_capture_preserves_residual_results_and_obeys_raw_gates_and_cadence() {
+        struct GuardedReads {
+            allowed: bool,
+            calls: std::cell::Cell<usize>,
+        }
+        impl Memory for GuardedReads {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                assert!(
+                    self.allowed,
+                    "delegated raw or skipped tables must not read again"
+                );
+                self.calls.set(self.calls.get() + 1);
+                false
+            }
+        }
+        for (capitulation_raw, relations_raw, hour, force_full) in [
+            (true, true, 1, true),
+            (true, false, 0, false),
+            (true, false, 1, false),
+            (false, true, 2, false),
+            (false, false, 0, true),
+        ] {
+            let mut captured = intel_shadow_fixture(42);
+            let active = [
+                replay_data::cadence::should_walk(TableId::RelationOpinions, hour, force_full),
+                replay_data::cadence::should_walk(TableId::RelationTuples, hour, force_full),
+            ];
+            captured.set_relation_activity(active);
+            captured.capitulation_raw_mode = capitulation_raw;
+            captured.relations_raw_mode = relations_raw;
+            let outcomes = captured.outcomes();
+            let flags = captured.flags.rows.clone();
+            let country_intel = captured.country_intel.rows().unwrap().to_vec();
+            let allocated = captured.allocated_bytes();
+            let context = CaptureContext {
+                base: 0,
+                game_state: 0x1000,
+                hour,
+                force_full,
+            };
+            let relation_walk = !relations_raw && active.into_iter().any(|active| active);
+            let memory = GuardedReads {
+                allowed: !capitulation_raw || relation_walk,
+                calls: std::cell::Cell::new(0),
+            };
+            let report = captured.capture_delegated(&memory, context);
+            assert_eq!(memory.calls.get() != 0, memory.allowed);
+            assert_eq!(report.ticks[13], 0, "tuples owns the shared relation cost");
+            if !relation_walk {
+                assert_eq!(report.ticks[14], 0);
+                if !relations_raw {
+                    for slot in [13, 14] {
+                        if active[slot - 13] {
+                            continue;
+                        }
+                        assert_eq!(
+                            captured.outcomes()[slot],
+                            Outcome::Unavailable {
+                                reason: replay_data::cadence::SKIPPED_REASON,
+                            }
+                        );
+                    }
+                }
+            }
+            for slot in (1..=12).chain(std::iter::once(15)) {
+                assert_eq!(captured.outcomes()[slot], outcomes[slot]);
+                assert_eq!(report.ticks[slot], 0);
+            }
+            assert_eq!(captured.flags.rows, flags);
+            assert_eq!(captured.country_intel.rows().unwrap(), country_intel);
+            assert_eq!(captured.capitulation_raw_mode, capitulation_raw);
+            assert_eq!(captured.relations_raw_mode, relations_raw);
+            assert_eq!(captured.allocated_bytes(), allocated);
+        }
+    }
+
+    #[test]
+    fn residual_capture_and_failure_preserve_delegated_slots() {
+        struct Unreadable;
+        impl Memory for Unreadable {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        let capacities = Capacities {
+            rows: [1; N],
+            intel_scratch: 32,
+            subject_names: 0,
+            autonomy_names: 0,
+            agency_names: 0,
+            agency_upgrade_definitions: 0,
+            operation_descriptions: 0,
+            operative_names: 0,
+            operative_mission_bytes: 0,
+            operation_parts: 0,
+            strategic_operative_entries: 0,
+            agency_operation_entries: 0,
+            variable_entries: 0,
+            variable_names: 0,
+            tokens: 0,
+        };
+        for raw_modes in 0..4 {
+            let mut captured = Captured::with_capacities(&capacities);
+            captured.capitulation.outcome = Outcome::Rows { len: 1 };
+            captured.relation_opinions.outcome = Outcome::Rows { len: 1 };
+            captured.relation_tuples.outcome = Outcome::Rows { len: 1 };
+            captured.capitulation_raw_mode = raw_modes & 1 != 0;
+            captured.relations_raw_mode = raw_modes & 2 != 0;
+            let before = captured.outcomes();
+            let allocated = captured.allocated_bytes();
+            let context = CaptureContext {
+                base: 0,
+                game_state: 0x1000,
+                hour: raw_modes,
+                force_full: raw_modes == 0,
+            };
+            let report = captured.capture_residual(&Unreadable, context, None, None);
+            assert_eq!(report.ticks[10], 0, "operations owns the shared read cost");
+            for slot in [0, 13, 14] {
+                assert_eq!(captured.outcomes()[slot], before[slot]);
+                assert_eq!(report.ticks[slot], 0);
+            }
+            let report = captured.fail_residual_capture(context, "residual worker failed");
+            assert_eq!(report.ticks, [0; N]);
+            for slot in (1..=12).chain(15..N) {
+                assert_eq!(
+                    captured.outcomes()[slot],
+                    Outcome::Unavailable {
+                        reason: if replay_data::cadence::should_walk(
+                            TABLES[slot],
+                            context.hour,
+                            context.force_full
+                        ) {
+                            "residual worker failed"
+                        } else {
+                            replay_data::cadence::SKIPPED_REASON
+                        },
+                    }
+                );
+            }
+            for slot in [0, 13, 14] {
+                assert_eq!(captured.outcomes()[slot], before[slot]);
+            }
+            assert_eq!(captured.capitulation_raw_mode, raw_modes & 1 != 0);
+            assert_eq!(captured.relations_raw_mode, raw_modes & 2 != 0);
+            assert_eq!(captured.allocated_bytes(), allocated);
+        }
+    }
+
+    fn memo_inputs(
+        capture: &Captured,
+        shadow: &mut IntelShadow,
+        branch: BranchId,
+    ) -> [TableInput; N] {
+        capture.table_inputs(
+            VariableBaselines::default(),
+            &mut ScriptVariableComparison::default(),
+            Some(&mut IntelConversion::new(branch, 0, shadow)),
+        )
+    }
+
+    #[test]
+    fn residual_daily_gates_keep_skips_and_zero_native_work_through_faults() {
+        struct Unreadable;
+        impl Memory for Unreadable {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        let memory = engine_native_memory::memory::CountedMemory::new(Unreadable);
+        let mut captured = Captured::with_capacities(&Capacities::default());
+        for hour in 0..24 {
+            let accounting = read_accounting::Capture::new();
+            captured.capture_residual(
+                &memory,
+                CaptureContext {
+                    base: 0,
+                    game_state: 0x1000,
+                    hour,
+                    force_full: false,
+                },
+                None,
+                None,
+            );
+            let counts = accounting.finish();
+            assert!(crate::country_input_changes::intel_network_writes().is_none());
+            assert_ne!(
+                captured.outcomes()[6],
+                Outcome::Unavailable {
+                    reason: replay_data::cadence::SKIPPED_REASON
+                }
+            );
+            for index in (1..=12).chain(std::iter::once(15)) {
+                if index != 6 && !replay_data::cadence::should_walk(TABLES[index], hour, false) {
+                    assert_eq!(
+                        captured.outcomes()[index],
+                        Outcome::Unavailable {
+                            reason: replay_data::cadence::SKIPPED_REASON
+                        }
+                    );
+                    assert_eq!(counts[TABLES[index].index()].spans, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_intel_buffer_defers_the_daily_walk_one_hour_without_waiting() {
+        struct Unreadable;
+        impl Memory for Unreadable {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        let mut first = Captured::with_capacities(&Capacities::default());
+        let mut second = Captured::with_capacities(&Capacities::default());
+        second.share_country_intel(first.country_intel_home().unwrap());
+        let capture = |captured: &mut Captured, hour| {
+            captured.capture_residual(
+                &Unreadable,
+                CaptureContext {
+                    base: 0,
+                    game_state: 0x1000,
+                    hour,
+                    force_full: false,
+                },
+                None,
+                None,
+            );
+            captured.outcomes()[15]
+                != Outcome::Unavailable {
+                    reason: replay_data::cadence::SKIPPED_REASON,
+                }
+        };
+        assert!(capture(&mut first, 0));
+        assert!(matches!(first.country_intel_sample(), Some(Err(_))));
+        assert!(!capture(&mut second, 1));
+        assert_eq!(second.country_intel_sample(), None);
+        assert!(!capture(&mut second, 24));
+        assert_eq!(second.country_intel_sample(), None);
+        assert!(!capture(&mut second, 25));
+        first.grow(&mut Capacities::default());
+        assert!(capture(&mut second, 26));
+        assert!(matches!(second.country_intel_sample(), Some(Err(_))));
+        second.fail_residual_capture(
+            CaptureContext {
+                base: 0,
+                game_state: 0x1000,
+                hour: 26,
+                force_full: false,
+            },
+            "deferred residual worker failed",
+        );
+        assert_eq!(
+            second.country_intel_sample(),
+            Some(Err("deferred residual worker failed"))
+        );
+        assert_eq!(
+            second.outcomes()[15],
+            Outcome::Unavailable {
+                reason: "deferred residual worker failed"
+            }
+        );
+        second.grow(&mut Capacities::default());
+        assert!(!capture(&mut first, 27));
+        assert_eq!(first.country_intel_sample(), None);
+        assert!(capture(&mut first, 48));
+    }
+
+    fn shared(input: &TableInput) -> &Arc<TableRows> {
+        let TableInput::SharedComplete(rows) = input else {
+            panic!("expected complete shared rows")
+        };
+        rows
+    }
+
+    #[test]
+    fn intel_shadow_exact_hits_own_rows_and_account_actual_capacities() {
+        let mut capture = intel_shadow_fixture(42);
+        let mut shadow = IntelShadow::default();
+        let original = capture.tables();
+        let first = memo_inputs(&capture, &mut shadow, 1);
+        let second = memo_inputs(&capture, &mut shadow, 1);
+        assert!(Arc::ptr_eq(shared(&first[7]), shared(&second[7])));
+        assert_eq!(
+            TableView::Complete((**shared(&first[7])).clone()),
+            original[7]
+        );
+        assert_eq!(second[15], TableInput::Sampled(original[15].clone()));
+        let stats = shadow.statistics();
+        assert_eq!((stats.hits, stats.misses), (1, 1));
+        assert_eq!(
+            stats.row_capacity_bytes,
+            shadow.flags.rows.capacity() * size_of::<ScopedFlag>()
+        );
+        assert_eq!(
+            stats.replay_capacity_bytes,
+            std::mem::size_of_val(shared(&first[7]).rows::<tables::ScriptFlags>().unwrap())
+        );
+        capture.flags.rows.push(ScopedFlag::default());
+        let third = memo_inputs(&capture, &mut shadow, 1);
+        assert!(Arc::ptr_eq(shared(&first[7]), shared(&third[7])));
+        drop(capture);
+        assert_eq!(shadow.flags.rows.len(), 2);
+    }
+
+    #[test]
+    fn intel_shadow_compares_every_native_field_and_order_before_reuse() {
+        for change in 0..8 {
+            let mut capture = intel_shadow_fixture(42);
+            let mut shadow = IntelShadow::default();
+            let first = memo_inputs(&capture, &mut shadow, 1);
+            let row = &mut capture.flags.rows[0];
+            match change {
+                0 => row.scope_kind = STATE_SCOPE,
+                1 => row.scope_id += 1,
+                2 => row.flag.token += 10,
+                3 => row.flag.set_hour += 1,
+                4 => row.flag.value += 1,
+                5 => row.flag.remaining_days -= 1,
+                6 => capture.flags.rows.swap(0, 1),
+                _ => capture.flags.outcome = Outcome::Rows { len: 1 },
+            }
+            let expected = capture.tables();
+            let next = memo_inputs(&capture, &mut shadow, 1);
+            assert!(
+                !Arc::ptr_eq(shared(&first[7]), shared(&next[7])),
+                "change {change}"
+            );
+            assert_eq!(
+                TableView::Complete((**shared(&next[7])).clone()),
+                expected[7]
+            );
+        }
+    }
+
+    #[test]
+    fn intel_shadow_current_faults_truncation_and_duplicate_keys_clear_only_affected_table() {
+        for fault in 0..5 {
+            let mut capture = intel_shadow_fixture(42);
+            let mut shadow = IntelShadow::default();
+            let first = memo_inputs(&capture, &mut shadow, 1);
+            capture.flags.outcome = match fault {
+                0 => Outcome::Unavailable {
+                    reason: "fixture unreadable",
+                },
+                1 => Outcome::Truncated {
+                    len: 1,
+                    unread_rows: 3,
+                },
+                2 => Outcome::Rows { len: 3 },
+                3 => Outcome::Truncated {
+                    len: 1,
+                    unread_rows: 0,
+                },
+                _ => Outcome::Rows { len: 2 },
+            };
+            if fault == 4 {
+                capture.flags.rows[1] = capture.flags.rows[0];
+            }
+            let expected = capture.tables();
+            let next = memo_inputs(&capture, &mut shadow, 1);
+            assert_eq!(next[7], TableInput::Sampled(expected[7].clone()));
+            assert!(matches!(
+                next[7],
+                TableInput::Sampled(TableView::Unavailable { .. } | TableView::Truncated { .. })
+            ));
+            assert_eq!(shadow.statistics().replay_capacity_bytes, 0);
+            let recovered = memo_inputs(&intel_shadow_fixture(42), &mut shadow, 1);
+            assert!(!Arc::ptr_eq(shared(&first[7]), shared(&recovered[7])));
+        }
+    }
+
+    #[test]
+    fn intel_shadow_branch_changes_and_empty_success_never_resurrect_old_rows() {
+        let mut capture = intel_shadow_fixture(42);
+        let mut shadow = IntelShadow::default();
+        let first = memo_inputs(&capture, &mut shadow, 1);
+        let next = memo_inputs(&capture, &mut shadow, 2);
+        assert!(!Arc::ptr_eq(shared(&first[7]), shared(&next[7])));
+        capture.flags.outcome = Outcome::Rows { len: 0 };
+        let empty = memo_inputs(&capture, &mut shadow, 2);
+        let repeated = memo_inputs(&capture, &mut shadow, 2);
+        assert!(Arc::ptr_eq(shared(&empty[7]), shared(&repeated[7])));
+        assert!(!Arc::ptr_eq(shared(&next[7]), shared(&empty[7])));
+    }
+
+    #[test]
+    fn a_witnessed_flags_hour_republishes_without_comparing_and_any_other_hour_compares() {
+        let inputs = |capture: &Captured, shadow: &mut IntelShadow, hour| {
+            capture.table_inputs(
+                VariableBaselines::default(),
+                &mut ScriptVariableComparison::default(),
+                Some(&mut IntelConversion::new(1, hour, shadow)),
+            )
+        };
+        let mut capture = intel_shadow_fixture(42);
+        capture.flags_witness = Some(9);
+        let mut shadow = IntelShadow::default();
+        let first = inputs(&capture, &mut shadow, 0);
+        capture.flags.rows[0].flag.value += 1;
+        let republished = inputs(&capture, &mut shadow, 1);
+        assert!(Arc::ptr_eq(shared(&first[7]), shared(&republished[7])));
+        let stats = shadow.statistics();
+        assert_eq!((stats.republished, stats.hits, stats.misses), (1, 0, 1));
+        let gap = inputs(&capture, &mut shadow, 3);
+        assert!(!Arc::ptr_eq(shared(&first[7]), shared(&gap[7])));
+        assert_eq!(
+            TableView::Complete((**shared(&gap[7])).clone()),
+            capture.tables()[7]
+        );
+        capture.flags_witness = Some(10);
+        let moved = inputs(&capture, &mut shadow, 4);
+        capture.flags_witness = None;
+        let unwitnessed = inputs(&capture, &mut shadow, 5);
+        assert!(Arc::ptr_eq(shared(&gap[7]), shared(&moved[7])));
+        assert!(Arc::ptr_eq(shared(&gap[7]), shared(&unwitnessed[7])));
+        let stats = shadow.statistics();
+        assert_eq!((stats.republished, stats.hits, stats.misses), (1, 2, 2));
+        shadow.forget(TableId::ScriptFlags);
+        capture.flags_witness = Some(10);
+        let refused = inputs(&capture, &mut shadow, 6);
+        assert!(!Arc::ptr_eq(shared(&gap[7]), shared(&refused[7])));
+    }
+
+    #[test]
+    fn relations_job_capacity_accounting_tracks_all_vectors_through_growth_clear_and_drop() {
+        use crate::raw_memory::{Capacity, Charge, Tracker, vector_bytes};
+        static LOCAL: Tracker = Tracker::new();
+        let mut job = RelationsJob::new();
+        job.capacity_charge = Charge::empty_on(&LOCAL);
+        job.update_capacity_charge();
+        let expected = |job: &RelationsJob| {
+            vector_bytes(&job.opinions)
+                + vector_bytes(&job.tuples)
+                + job.resolver.allocated_bytes() as u64
+        };
+        let initial = LOCAL.snapshot().current.payload_vectors;
+        assert_eq!(initial, expected(&job));
+        let bytes = relations_kit::opinionated_fixture();
+        let ctx = RelationsCopyContext {
+            base: relations_kit::BASE,
+            game_state: relations_kit::GS,
+            active: [true; 2],
+            epoch: 0,
+        };
+        assert!(job.store.is_none(), "no store is made before a refresh");
+        assert!(copy_relations_refresh(&relations_kit::memory(&bytes), ctx, &mut job).raw_ok);
+        assert!(job.grow_for_next());
+        job.grow();
+        let grown = LOCAL.snapshot().current.payload_vectors;
+        assert!(grown > initial);
+        assert_eq!(grown, expected(&job));
+        job.return_opinions();
+        let Some(StoreRef::Owned(store)) = &job.store else {
+            panic!("the refresh made the job its own opinion store");
+        };
+        let store = std::sync::Arc::downgrade(store);
+        let mut lent = LentOpinions::borrow(job.store.clone().unwrap()).unwrap();
+        let baseline = &lent.shared().baseline;
+        assert!(baseline.allocated_bytes() > 0);
+        assert!(!baseline.needs_growth());
+        drop(lent);
+        job.clear();
+        assert_eq!(LOCAL.snapshot().current.payload_vectors, grown);
+        drop(job);
+        assert_eq!(LOCAL.snapshot().current, Capacity::default());
+        assert!(
+            store.upgrade().is_none(),
+            "the job's own store and the baseline its refresh grew are released with it"
+        );
+    }
+
+    use engine_native_memory::memory::SliceMemory;
+    use replay_data::rows::TableSchema;
+
+    fn small() -> (Capacities, Captured) {
+        let capacities = Capacities {
+            rows: [3; N],
+            intel_scratch: 2 * engine_native_intelligence::country_intel_row::STRIDE,
+            subject_names: 8,
+            autonomy_names: 8,
+            agency_names: 8,
+            agency_upgrade_definitions: 0,
+            operation_descriptions: 0,
+            operative_names: 0,
+            operative_mission_bytes: 0,
+            operation_parts: 0,
+            strategic_operative_entries: 0,
+            agency_operation_entries: 0,
+            variable_entries: 4,
+            variable_names: 8,
+            tokens: 8,
+        };
+        let captured = Captured::with_capacities(&capacities);
+        (capacities, captured)
+    }
+
+    #[test]
+    fn intel_outcomes_preserve_raw_refused_entries_and_description_bytes() {
+        let mut capacity = Capacities {
+            rows: [2; N],
+            operation_descriptions: 8,
+            ..Capacities::default()
+        };
+        let mut capture = Captured::with_capacities(&capacity);
+        capture.agency_upgrades.rows[0] = agency_upgrade_levels::Row {
+            country: 5000,
+            ordinal: 0,
+            definition_pointer: 0x1234,
+            branch_pointer: 0x5678,
+            upgrade_token: Some(90001),
+            branch_token: Some(90002),
+            level: -7,
+            identity_status: agency_upgrade_levels::AUTHENTICATED,
+        };
+        capture.agency_upgrades.rows[1] = agency_upgrade_levels::Row {
+            country: 5000,
+            ordinal: 1,
+            definition_pointer: 0x9999,
+            level: i32::MIN,
+            identity_status: agency_upgrade_levels::DEFINITION_NOT_REGISTERED,
+            ..Default::default()
+        };
+        capture.agency_upgrades.outcome = Outcome::Rows { len: 2 };
+        capture.agency_upgrade_required = 2;
+        capture.operations.rows[0] = coperation_instance::Row {
+            id: 44,
+            terminal: 1,
+            bonus: 0xfe,
+            detected: 0xfd,
+            effect_description: Name { start: 0, len: 4 },
+            ..Default::default()
+        };
+        capture.operations.outcome = Outcome::Rows { len: 1 };
+        capture.operation_descriptions.first[..4].copy_from_slice(b"a\r\xffz");
+        capture.operation_descriptions.len = 4;
+        capture.operation_descriptions.required = 4;
+        let views = capture.tables();
+        let TableView::Complete(rows) = &views[17] else {
+            panic!("complete raw acquired census must retain identity refusals")
+        };
+        let upgrades = rows.rows::<tables::AgencyUpgradeLevels>().unwrap();
+        assert_eq!(upgrades.len(), 2);
+        assert_eq!(upgrades[0].level, -7);
+        assert_eq!(upgrades[1].level, i32::MIN);
+        assert_eq!(upgrades[1].definition_pointer, 0x9999);
+        assert_eq!(upgrades[1].upgrade_token, None);
+        let operations = complete::<tables::Operations>(&views[9]);
+        assert_eq!(
+            (&operations[0].bonus, &operations[0].detected),
+            (&rows::Recorded::Value(0xfe), &rows::Recorded::Value(0xfd))
+        );
+        assert_eq!(
+            operations[0].effect_description,
+            rows::Recorded::Value(b"a\r\xffz".to_vec())
+        );
+        capture.grow(&mut capacity);
+        assert_eq!(capacity.rows[17], 2);
+        capture.operations.rows[0].effect_description.len = 9;
+        assert!(matches!(capture.tables()[9], TableView::Unavailable { .. }));
+    }
+
+    #[test]
+    fn agency_upgrade_capture_retains_refused_raw_rows_and_counts_only_omissions() {
+        const AGENCY: usize = 0xc000;
+        const ENTRIES: usize = 0xc200;
+        let mut bytes = flag_scopes();
+        bytes.resize(0xd000, 0);
+        put(
+            &mut bytes,
+            0x4000 + ccountry::INTELLIGENCE_AGENCY,
+            &(AGENCY as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AGENCY,
+            &((BASE + cintelligence_agency::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AGENCY + cintelligence_agency::OWNER_COUNTRY,
+            &0x4000_u64.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AGENCY + cintelligence_agency::NAME + engine_native_memory::msvc_string::CAPACITY,
+            &engine_native_memory::msvc_string::INLINE_CAPACITY.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AGENCY + agency_upgrade_levels::ACQUIRED,
+            &(ENTRIES as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AGENCY + agency_upgrade_levels::ACQUIRED + 8,
+            &2_u32.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AGENCY + agency_upgrade_levels::ACQUIRED + 12,
+            &2_u32.to_le_bytes(),
+        );
+        put(&mut bytes, ENTRIES + 8, &i32::MIN.to_le_bytes());
+        put(
+            &mut bytes,
+            ENTRIES + agency_upgrade_levels::ENTRY_STRIDE,
+            &0xfeed_cafe_u64.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            ENTRIES + agency_upgrade_levels::ENTRY_STRIDE + 8,
+            &i32::MAX.to_le_bytes(),
+        );
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+
+        for (capacity, growing) in [(1, false), (2, false), (1, true), (2, true)] {
+            let (mut capacities, _) = small();
+            capacities.rows[17] = capacity;
+            let mut captured = Captured::with_capacities(&capacities);
+            if growing {
+                captured.capture_residual(
+                    &memory,
+                    CaptureContext {
+                        base: BASE,
+                        game_state: GAME,
+                        hour: 0,
+                        force_full: true,
+                    },
+                    None,
+                    None,
+                );
+            } else {
+                let result = cintelligence_agency::walk_with_upgrades(
+                    &memory,
+                    BASE,
+                    GAME,
+                    &mut captured.agencies.rows,
+                    &mut captured.agency_names.first,
+                    &mut captured.agency_upgrades.rows,
+                    &mut captured.agency_upgrade_catalog,
+                );
+                first_named(
+                    &mut captured.agencies,
+                    &mut captured.agency_names,
+                    ArenaRead::from(result.agencies),
+                );
+                captured.agency_upgrades.outcome = result.upgrades.outcome;
+                captured.agency_upgrade_required = result.upgrades.required_rows;
+                assert_eq!(result.upgrades.omitted_rows, 0, "capacity {capacity}");
+                assert_eq!(result.upgrades.refused_rows, 2);
+                assert_eq!(
+                    result.upgrades.refusal_counts[agency_upgrade_levels::NULL_DEFINITION as usize],
+                    1
+                );
+                assert_eq!(
+                    result.upgrades.refusal_counts
+                        [agency_upgrade_levels::DATABASE_UNAVAILABLE as usize],
+                    1
+                );
+            }
+            let tables = captured.tables();
+            let (rows, missing) = match &tables[17] {
+                TableView::Complete(rows) => (rows, 0),
+                TableView::Truncated { rows, missing } => (rows, *missing),
+                other => panic!("raw refused entries must survive acquisition: {other:?}"),
+            };
+            let upgrades = rows.rows::<tables::AgencyUpgradeLevels>().unwrap();
+            let retained = 2;
+            assert_eq!(upgrades.len(), retained);
+            assert_eq!(upgrades.len() + missing as usize, 2);
+            assert_eq!(captured.agency_upgrade_required, 2);
+            assert_eq!(
+                upgrades[0].identity_status,
+                agency_upgrade_levels::NULL_DEFINITION
+            );
+            assert_eq!(upgrades[0].level, i32::MIN);
+            if retained == 2 {
+                assert!(matches!(tables[17], TableView::Complete(_)));
+                assert_eq!(missing, 0);
+                assert_eq!(upgrades[1].definition_pointer, 0xfeed_cafe);
+                assert_eq!(
+                    upgrades[1].identity_status,
+                    agency_upgrade_levels::DATABASE_UNAVAILABLE
+                );
+                assert_eq!(upgrades[1].level, i32::MAX);
+            }
+
+            let mut encoder = replay_frame::frame::FrameEncoder::new();
+            let first = encoder
+                .encode(
+                    replay_frame::frame::DecodedFrame {
+                        branch: 1,
+                        hour: 0,
+                        tables: std::array::from_fn(|_| {
+                            unavailable("fixture table not acquired").into()
+                        }),
+                        metrics: replay_frame::frame::Metrics::default(),
+                    },
+                    false,
+                )
+                .unwrap();
+            let mut views = std::array::from_fn(|_| unavailable("fixture table not acquired"));
+            views[TableId::AgencyUpgradeLevels.index()] = tables[17].clone();
+            let source = replay_frame::frame::DecodedFrame {
+                branch: 1,
+                hour: 1,
+                tables: views.map(Into::into),
+                metrics: replay_frame::frame::Metrics::default(),
+            };
+            let decoded_wire = encoder
+                .encode(source.clone(), false)
+                .unwrap()
+                .encoded()
+                .unwrap()
+                .decode()
+                .unwrap();
+            let mut decoder = replay_frame::frame::FrameDecoder::new();
+            decoder.advance(&first).unwrap();
+            let round_trip = decoder.advance(&decoded_wire).unwrap();
+            assert_eq!(
+                round_trip.tables[TableId::AgencyUpgradeLevels.index()],
+                source.tables[TableId::AgencyUpgradeLevels.index()]
+            );
+        }
+    }
+
+    fn complete<S: TableSchema>(view: &TableView) -> &[S::Row] {
+        let TableView::Complete(rows) = view else {
+            panic!("expected complete table");
+        };
+        rows.rows::<S>().unwrap()
+    }
+
+    fn variable_fixture(
+        scopes: &mut [cvariables::ScopeRow],
+        entries: &mut [cvariables::Row],
+        names: &mut [u8],
+    ) -> cvariables::ScopeWalk {
+        scopes[0] = cvariables::ScopeRow {
+            scope: cvariables::Scope::Country(u32::MAX),
+            entries_start: 0,
+            entries_len: 2,
+            seed: Some(u32::MAX),
+        };
+        entries[0] = cvariables::Row {
+            name_start: 0,
+            name_len: 2,
+            value_raw: i64::MIN,
+        };
+        entries[1] = cvariables::Row {
+            name_start: 2,
+            name_len: 1,
+            value_raw: i64::MAX,
+        };
+        names[..3].copy_from_slice(&[0xff, 0, b'x']);
+        cvariables::ScopeWalk {
+            outcome: Outcome::Rows { len: 1 },
+            entries_len: 2,
+            required_entries: 2,
+            bytes_len: 3,
+            required_bytes: 3,
+        }
+    }
+
+    #[test]
+    fn variable_capture_reads_once_and_preserves_scope_values_and_literal_bytes() {
+        let (_, mut capture) = small();
+        let mut calls = 0;
+        capture_variables(
+            &mut capture.variables,
+            &mut capture.variable_entries,
+            &mut capture.variable_names,
+            |scopes, entries, names| {
+                calls += 1;
+                variable_fixture(scopes, entries, names)
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(capture.variables.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(capture.variable_entries.len, 2);
+        assert_eq!(
+            &capture.variable_names.first[..capture.variable_names.len],
+            &[0xff, 0, b'x']
+        );
+        assert!(valid_variables(
+            capture.variables.outcome,
+            &capture.variables.rows,
+            &capture.variable_entries,
+            &capture.variable_names
+        ));
+    }
+
+    #[test]
+    fn variable_primary_truncation_grows_both_arenas_and_recovers() {
+        let (mut capacities, mut capture) = small();
+        capture_variables(
+            &mut capture.variables,
+            &mut capture.variable_entries,
+            &mut capture.variable_names,
+            |scopes, entries, names| {
+                let mut result = variable_fixture(scopes, entries, names);
+                result.outcome = Outcome::Truncated {
+                    len: 1,
+                    unread_rows: 1,
+                };
+                result.required_entries = 17;
+                result.required_bytes = 65;
+                result
+            },
+        );
+        assert_eq!(
+            capture.outcomes()[8],
+            Outcome::Truncated {
+                len: 1,
+                unread_rows: 1
+            }
+        );
+        capture.grow(&mut capacities);
+        assert!(capacities.variable_entries >= 17);
+        assert!(capacities.variable_names >= 65);
+        capture.reset();
+        let mut calls = 0;
+        capture_variables(
+            &mut capture.variables,
+            &mut capture.variable_entries,
+            &mut capture.variable_names,
+            |scopes, entries, names| {
+                calls += 1;
+                variable_fixture(scopes, entries, names)
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(capture.variables.outcome, Outcome::Rows { len: 1 });
+    }
+
+    #[test]
+    fn replay_conversion_retains_native_widths_nullability_literal_keys_and_vector_order() {
+        let (_, mut capture) = small();
+        capture.capitulation.outcome = Outcome::Rows { len: 1 };
+        capture.capitulation.rows[0] = cdiplomacy_status::CapitulationRow {
+            country: u32::MAX,
+            capitulated: 0xfe,
+            capitulated_hour: i32::MIN,
+            war_goals: Some(0),
+            war_goals_start: 0,
+        };
+        capture.operatives.outcome = Outcome::Rows { len: 1 };
+        capture.operatives.rows[0] = coperative_leader::Row {
+            id: u64::MAX,
+            owner_country: u32::MAX,
+            roster_country: u32::MAX - 1,
+            roster_kind: u8::MAX,
+            ordinal: u32::MAX,
+            assignment: u32::MAX,
+            experience_raw: i64::MIN,
+            skill: Some(i32::MIN),
+            capturer_country: 0,
+            captured_hour: i32::MAX,
+            action_variant: None,
+            target_country: Some(2),
+            operation: Some(u64::MAX),
+            name: Name { start: 0, len: 3 },
+            cooldown_kind: Some(u32::MAX),
+            cooldown_start_hour: Some(i32::MIN),
+            cooldown_end_hour: Some(i32::MAX),
+        };
+        capture.operative_names.first = vec![0xff, 0, b'x'];
+        capture.operative_names.len = 3;
+        capture.operative_names.required = 3;
+        capture.networks.outcome = Outcome::Rows { len: 2 };
+        capture.networks.rows[0] = ccountry_intel_network::Row {
+            owner_country: 1,
+            target_country: 2,
+            state_id: 3,
+            strength_raw: None,
+            subnetwork_selector: i32::MIN,
+            local_strength_raw: i64::MIN,
+            gain_raw: -175_000,
+            gain_from_operatives_raw: 0,
+            gain_from_adjacency_raw: 0,
+            ..Default::default()
+        };
+        capture.networks.rows[1] = ccountry_intel_network::Row {
+            native_ordinal: 1,
+            owner_country: 1,
+            target_country: 2,
+            state_id: 4,
+            strength_raw: Some(i64::MIN),
+            subnetwork_selector: 0,
+            local_strength_raw: i64::MAX,
+            gain_raw: 85_000,
+            gain_from_operatives_raw: 42_500,
+            gain_from_adjacency_raw: 21_250,
+            local_quiet: 1,
+            gain_factor_raw: Some(100_000),
+            strength_target_raw: Some(7_250_000),
+            target_from_operatives_raw: Some(3_000_000),
+            target_from_counterintelligence_raw: Some(-4_750_000),
+            subnetwork_quiet: 1,
+        };
+        capture.operations.outcome = Outcome::Rows { len: 1 };
+        capture.operations.rows[0] = coperation_instance::Row {
+            id: u64::MAX,
+            definition_token: u32::MAX,
+            preparation_current: i64::MIN,
+            ..Default::default()
+        };
+        capture.operation_tokens.outcome = Outcome::Rows { len: 2 };
+        capture.operation_tokens.rows[0] = ccountry_operation_token_manager::Row {
+            owner: u32::MAX,
+            target: 2,
+            tokens_start: 0,
+            tokens_len: 4,
+        };
+        capture.operation_tokens.rows[1] = ccountry_operation_token_manager::Row {
+            owner: u32::MAX,
+            target: 0,
+            tokens_start: 4,
+            tokens_len: 0,
+        };
+        capture.tokens.first[..4].copy_from_slice(&[u32::MAX, 2, 2, 0]);
+        capture.tokens.len = 4;
+        capture.tokens.required = 4;
+        capture.autonomy.outcome = Outcome::Rows { len: 1 };
+        capture.autonomy.rows[0] = ccurrent_autonomy_status::Row {
+            subject: 9,
+            state: Name { start: 0, len: 1 },
+            previous: None,
+            next: Some(Name { start: 1, len: 0 }),
+            ..Default::default()
+        };
+        capture.autonomy_names.first[0] = 0xff;
+        capture.autonomy_names.len = 1;
+        capture.autonomy_names.required = 1;
+        capture.variables.outcome = Outcome::Rows { len: 1 };
+        capture.variables.rows[0] = cvariables::ScopeRow {
+            scope: cvariables::Scope::Country(u32::MAX),
+            entries_start: 0,
+            entries_len: 2,
+            seed: Some(u32::MAX),
+        };
+        capture.variable_entries.first[0] = cvariables::Row {
+            name_start: 0,
+            name_len: 2,
+            value_raw: i64::MIN,
+        };
+        capture.variable_entries.first[1] = cvariables::Row {
+            name_start: 2,
+            name_len: 1,
+            value_raw: i64::MAX,
+        };
+        capture.variable_entries.len = 2;
+        capture.variable_entries.required = 2;
+        capture.variable_names.first[..3].copy_from_slice(&[0xff, 0, b'x']);
+        capture.variable_names.len = 3;
+        capture.variable_names.required = 3;
+
+        let views = capture.tables();
+        let networks = complete::<tables::IntelNetworks>(&views[6]);
+        assert_eq!(networks[0].local_strength_raw, i64::MIN);
+        assert_eq!(networks[1].local_strength_raw, i64::MAX);
+        assert_eq!(
+            (
+                networks[0].gain_raw,
+                networks[0].local_quiet,
+                networks[0].subnetwork_quiet,
+                networks[0].strength_target_raw,
+            ),
+            (-175_000, 0, 0, None)
+        );
+        assert_eq!(
+            (
+                networks[1].gain_raw,
+                networks[1].gain_from_operatives_raw,
+                networks[1].gain_from_adjacency_raw,
+                networks[1].local_quiet,
+                networks[1].gain_factor_raw,
+                networks[1].strength_target_raw,
+                networks[1].target_from_operatives_raw,
+                networks[1].target_from_counterintelligence_raw,
+                networks[1].subnetwork_quiet,
+            ),
+            (
+                85_000,
+                42_500,
+                21_250,
+                1,
+                Some(100_000),
+                Some(7_250_000),
+                Some(3_000_000),
+                Some(-4_750_000),
+                1
+            )
+        );
+        assert_eq!(
+            (networks[0].subnetwork_selector, networks[0].strength_raw),
+            (i32::MIN, None)
+        );
+        assert_eq!(
+            (networks[1].subnetwork_selector, networks[1].strength_raw),
+            (0, Some(i64::MIN))
+        );
+        let operation = &complete::<tables::Operations>(&views[9])[0];
+        assert_eq!(
+            (
+                operation.id,
+                operation.definition_token,
+                operation.preparation_current
+            ),
+            (u64::MAX, u32::MAX, i64::MIN)
+        );
+        let capitulation = &complete::<tables::Capitulation>(&views[0])[0];
+        assert_eq!(
+            (
+                capitulation.country,
+                capitulation.capitulated,
+                capitulation.legitimacy_raw
+            ),
+            (u32::MAX, 0xfe, replay_data::rows::RetiredI64::default())
+        );
+        let operative = &complete::<tables::OperativeMemberships>(&views[4])[0];
+        assert_eq!(
+            operative
+                .ordinal
+                .require("OperativeMemberships.ordinal")
+                .unwrap(),
+            &u32::MAX
+        );
+        assert_eq!(
+            (
+                operative.id,
+                operative.roster_country,
+                operative.roster_kind
+            ),
+            (u64::MAX, u32::MAX - 1, u8::MAX)
+        );
+        assert_eq!(
+            (operative.skill, operative.action_variant),
+            (Some(i32::MIN), None)
+        );
+        assert_eq!(operative.target_country, rows::Recorded::Value(Some(2)));
+        assert_eq!(operative.operation, rows::Recorded::Value(Some(u64::MAX)));
+        assert_eq!(operative.name, rows::Recorded::Value(vec![0xff, 0, b'x']));
+        assert_eq!(
+            operative.cooldown_kind,
+            rows::Recorded::Value(Some(u32::MAX))
+        );
+        assert_eq!(
+            operative.cooldown_start_hour,
+            rows::Recorded::Value(Some(i32::MIN))
+        );
+        assert_eq!(
+            operative.cooldown_end_hour,
+            rows::Recorded::Value(Some(i32::MAX))
+        );
+        let autonomy = &complete::<tables::Autonomy>(&views[2])[0];
+        assert_eq!(
+            (autonomy.previous.as_deref(), autonomy.next.as_deref()),
+            (None, Some(&[][..]))
+        );
+        let tokens = complete::<tables::OperationTokens>(&views[11]);
+        assert_eq!(tokens[0].target, 0);
+        assert!(tokens[0].tokens.is_empty());
+        assert_eq!(tokens[1].tokens, [u32::MAX, 2, 2, 0]);
+        let scope = &complete::<tables::ScriptVariables>(&views[8])[0];
+        assert_eq!(
+            (scope.scope_kind, scope.scope_id, scope.seed),
+            (COUNTRY_SCOPE, u32::MAX, rows::Recorded::Value(Some(u32::MAX)))
+        );
+        assert!(scope.entries.is_empty());
+        let var_names = complete::<tables::ScriptVariableNames>(
+            &views[table_slot(TableId::ScriptVariableNames)],
+        );
+        let var_values = complete::<tables::ScriptVariableValues>(
+            &views[table_slot(TableId::ScriptVariableValues)],
+        );
+        let mut variables: Vec<(&[u8], i64)> = var_values
+            .iter()
+            .map(|row| {
+                assert_eq!((row.scope_kind, row.scope_id), (COUNTRY_SCOPE, u32::MAX));
+                let name = var_names
+                    .iter()
+                    .find(|entry| entry.id == row.var_id)
+                    .expect("interned script variable name");
+                (name.name.as_slice(), row.value_raw)
+            })
+            .collect();
+        variables.sort_unstable_by_key(|&(name, _)| name);
+        assert_eq!(
+            variables,
+            [(&b"x"[..], i64::MAX), (&[0xff, 0][..], i64::MIN)]
+        );
+        capture.operatives.rows[0].cooldown_kind = None;
+        capture.operatives.rows[0].cooldown_start_hour = None;
+        capture.operatives.rows[0].cooldown_end_hour = None;
+        let views = capture.tables();
+        let operative = &complete::<tables::OperativeMemberships>(&views[4])[0];
+        assert_eq!(operative.cooldown_kind, rows::Recorded::Value(None));
+        assert_eq!(operative.cooldown_start_hour, rows::Recorded::Value(None));
+        assert_eq!(operative.cooldown_end_hour, rows::Recorded::Value(None));
+    }
+
+    #[test]
+    fn operative_missions_convert_every_field_and_name_their_refusals() {
+        let (_, mut capture) = small();
+        capture.operative_missions.outcome = Outcome::Rows { len: 1 };
+        capture.operative_missions.rows[0] = operative_missions::Row {
+            native_pointer: 0,
+            map_selected: None,
+            map_warning: None,
+            roster_country: u32::MAX,
+            id: u64::MAX,
+            ordinal: 2,
+            owner_country: 7,
+            assignment: 1,
+            cooldown_kind: Some(3),
+            cooldown_start_hour: Some(i32::MIN),
+            cooldown_end_hour: Some(i32::MAX),
+            variant: Some(5),
+            target_country: Some(u32::MAX),
+            target_state: Some(-1),
+            ideology: Name { start: 0, len: 2 },
+            pending_variant: Some(1),
+            pending_country: Some(0),
+            pending_state: None,
+            pending_ideology: Name { start: 2, len: 1 },
+            portrait: Name { start: 3, len: 3 },
+            root_out_country_factor: Some(i64::MIN),
+            root_out_operative_factor: Some(i64::MAX),
+            root_out_nationality: Some(1),
+        };
+        capture.operative_mission_bytes.first = vec![b'f', b'a', b'c', b'G', 0, b'x'];
+        capture.operative_mission_bytes.len = 6;
+        capture.operative_mission_bytes.required = 6;
+        let views = capture.tables();
+        assert_eq!(
+            complete::<tables::OperativeMissions>(&views[18]),
+            [rows::OperativeMissionRow {
+                active_effect: rows::Recorded::Value(None),
+                pending_effect: rows::Recorded::Value(None),
+                map_selected: rows::Recorded::Value(None),
+                map_warning: rows::Recorded::Value(None),
+                roster_country: u32::MAX,
+                id: u64::MAX,
+                ordinal: 2,
+                owner_country: 7,
+                assignment: 1,
+                cooldown_kind: Some(3),
+                cooldown_start_hour: Some(i32::MIN),
+                cooldown_end_hour: Some(i32::MAX),
+                variant: Some(5),
+                target_country: Some(u32::MAX),
+                target_state: Some(-1),
+                ideology: b"fa".to_vec(),
+                pending_variant: Some(1),
+                pending_country: Some(0),
+                pending_state: None,
+                pending_ideology: b"c".to_vec(),
+                portrait: vec![b'G', 0, b'x'],
+                root_out_country_factor: Some(i64::MIN),
+                root_out_operative_factor: Some(i64::MAX),
+                root_out_nationality: Some(1),
+            }]
+        );
+        capture.operative_missions.rows[0].portrait = Name { start: 5, len: 2 };
+        assert!(matches!(
+            capture.tables()[18],
+            TableView::Unavailable { .. }
+        ));
+        capture.operative_mission_failure = Some((99, 7));
+        capture.operative_missions.outcome = Outcome::Unavailable {
+            reason: "operative portrait unreadable or invalid",
+        };
+        let TableView::Unavailable { reason } = &capture.tables()[18] else {
+            panic!()
+        };
+        assert!(reason.contains("operative=99 roster=7 refused_reads=1"));
+        capture.operative_mission_failure = None;
+        capture.operative_mission_bytes.required = 40_000;
+        let mut capacity = Capacities::default();
+        capture.grow(&mut capacity);
+        assert!(capacity.operative_mission_bytes >= 40_000);
+    }
+
+    #[test]
+    fn strategic_operatives_convert_both_maps_from_their_entry_spans() {
+        let (_, mut capture) = small();
+        capture.strategic_operatives.outcome = Outcome::Rows { len: 2 };
+        capture.strategic_operatives.rows[0] = strategic_operatives::Row {
+            mission_counts: [0; 5],
+            native_pointer: 0,
+            country: u32::MAX,
+            slot: 7,
+            mission_activity: i64::MIN,
+            operation_activity: i64::MAX,
+            entries_start: 0,
+            trade_len: 2,
+            pressure_len: 1,
+        };
+        capture.strategic_operatives.rows[1] = strategic_operatives::Row {
+            country: 2,
+            slot: 2,
+            entries_start: 3,
+            ..Default::default()
+        };
+        capture.strategic_operative_entries.first = vec![
+            strategic_operatives::Entry {
+                operative: 0,
+                owner: 2,
+                value: 250_000,
+                tension: 0,
+            },
+            strategic_operatives::Entry {
+                operative: 0,
+                owner: 3,
+                value: 0,
+                tension: 0,
+            },
+            strategic_operatives::Entry {
+                operative: 0,
+                owner: 2,
+                value: 32_768,
+                tension: -16_384,
+            },
+        ];
+        capture.strategic_operative_entries.len = 3;
+        capture.strategic_operative_entries.required = 3;
+        let views = capture.tables();
+        assert_eq!(
+            complete::<tables::StrategicOperatives>(&views[19]),
+            [
+                rows::StrategicOperativeRow {
+                    mission_rosters: rows::Recorded::Value(Some(Default::default())),
+                    country: 2,
+                    slot: 2,
+                    ..Default::default()
+                },
+                rows::StrategicOperativeRow {
+                    mission_rosters: rows::Recorded::Value(Some(Default::default())),
+                    country: u32::MAX,
+                    slot: 7,
+                    mission_activity: i64::MIN,
+                    operation_activity: i64::MAX,
+                    trade_influence: vec![
+                        rows::TradeInfluence {
+                            owner: 2,
+                            value: 250_000,
+                        },
+                        rows::TradeInfluence { owner: 3, value: 0 },
+                    ],
+                    diplomatic_pressure: vec![rows::DiplomaticPressure {
+                        owner: 2,
+                        acceptance: 32_768,
+                        tension: -16_384,
+                    }],
+                },
+            ]
+        );
+        capture.strategic_operatives.rows[0].pressure_len = 2;
+        assert!(matches!(
+            capture.tables()[19],
+            TableView::Unavailable { .. }
+        ));
+        capture.strategic_operative_entries.required = 40_000;
+        let mut capacity = Capacities::default();
+        capture.grow(&mut capacity);
+        assert!(capacity.strategic_operative_entries >= 40_000);
+    }
+
+    #[test]
+    fn operations_convert_their_parts_by_kind_and_refuse_spans_out_of_order() {
+        use coperation_instance::{Equipment, EquipmentTotal, Part, Requirement};
+        let (_, mut capture) = small();
+        capture.operations.outcome = Outcome::Rows { len: 1 };
+        capture.operations.rows[0] = coperation_instance::Row {
+            id: 9,
+            phase_count: 2,
+            requirement_count: 1,
+            equipment_count: 1,
+            equipment_total_count: 1,
+            equipment_allow_zero: 1,
+            parts_start: 1,
+            ..Default::default()
+        };
+        capture.operation_parts.first = vec![
+            Part::Empty,
+            Part::Phase(0x11),
+            Part::Phase(0x11),
+            Part::Requirement(Requirement {
+                amount: 250_000,
+                days: 3,
+                archetype: 0,
+                equipment: 0,
+                uses_time: 1,
+            }),
+            Part::Equipment(Equipment {
+                variant: u64::MAX,
+                archetype: 0x77,
+                amount: i64::MIN,
+            }),
+            Part::EquipmentTotal(EquipmentTotal {
+                archetype: 0x77,
+                amount: i64::MAX,
+            }),
+        ];
+        capture.operation_parts.len = 6;
+        capture.operation_parts.required = 6;
+        let views = capture.tables();
+        let operation = &complete::<tables::Operations>(&views[9])[0];
+        assert_eq!(
+            (
+                &operation.phases,
+                &operation.requirements,
+                &operation.equipment,
+                &operation.equipment_totals,
+                operation.equipment_allow_zero
+            ),
+            (
+                &vec![0x11_u32, 0x11],
+                &vec![rows::OperationRequirement {
+                    amount: 250_000,
+                    days: 3,
+                    archetype: 0,
+                    equipment: 0,
+                    uses_time: 1,
+                }],
+                &vec![rows::OperationEquipment {
+                    variant: u64::MAX,
+                    archetype: 0x77,
+                    amount: i64::MIN,
+                }],
+                &vec![rows::OperationEquipmentTotal {
+                    archetype: 0x77,
+                    amount: i64::MAX,
+                }],
+                1_u8
+            )
+        );
+        capture.operations.rows[0].parts_start = 0;
+        assert!(matches!(capture.tables()[9], TableView::Unavailable { .. }));
+        capture.operations.rows[0].parts_start = 2;
+        assert!(matches!(capture.tables()[9], TableView::Unavailable { .. }));
+        capture.operation_parts.required = 40_000;
+        let mut capacity = Capacities::default();
+        capture.grow(&mut capacity);
+        assert!(capacity.operation_parts >= 40_000);
+    }
+
+    #[test]
+    fn invalid_arenas_duplicate_literal_keys_and_unavailable_scopes_never_become_empty_tables() {
+        let (_, mut capture) = small();
+        capture.operatives.outcome = Outcome::Rows { len: 1 };
+        capture.operatives.rows[0].name = Name {
+            start: usize::MAX,
+            len: 1,
+        };
+        assert!(matches!(capture.tables()[4], TableView::Unavailable { .. }));
+        capture.operative_failure = Some((99, 7, 2));
+        capture.operatives.outcome = Outcome::Unavailable {
+            reason: "operative saved name unreadable or invalid",
+        };
+        let TableView::Unavailable { reason } = &capture.tables()[4] else {
+            panic!()
+        };
+        assert!(reason.contains("operative=99 roster=7 kind=2 refused_reads=1"));
+        capture.operative_failure = None;
+        capture.operative_names.required = 40_000;
+        let mut capacity = Capacities::default();
+        capture.grow(&mut capacity);
+        assert!(capacity.operative_names >= 40_000);
+        capture.operation_tokens.outcome = Outcome::Rows { len: 1 };
+        capture.operation_tokens.rows[0].tokens_start = usize::MAX;
+        capture.operation_tokens.rows[0].tokens_len = 2;
+        assert!(matches!(
+            capture.tables()[11],
+            TableView::Unavailable { .. }
+        ));
+
+        capture.variables.outcome = Outcome::Rows { len: 1 };
+        capture.variables.rows[0].entries_len = 2;
+        capture.variable_entries.len = 2;
+        capture.variable_entries.required = 2;
+        capture.variable_entries.first[0] = cvariables::Row {
+            name_start: 0,
+            name_len: 1,
+            value_raw: 1,
+        };
+        capture.variable_entries.first[1] = cvariables::Row {
+            name_start: 1,
+            name_len: 1,
+            value_raw: 2,
+        };
+        capture.variable_names.first[..2].copy_from_slice(b"aa");
+        capture.variable_names.len = 2;
+        capture.variable_names.required = 2;
+        assert!(matches!(capture.tables()[8], TableView::Unavailable { .. }));
+        let unavailable = Outcome::Unavailable {
+            reason: "script variable scope root is null",
+        };
+        capture.variables.outcome = unavailable;
+        assert!(matches!(capture.tables()[8], TableView::Unavailable { .. }));
+        capture.reset();
+        assert_eq!(capture.tokens.len, 0);
+    }
+
+    #[test]
+    fn operative_refusals_keep_rows_without_storage_growth() {
+        let (_, mut capture) = small();
+        capture.operatives.outcome = Outcome::Truncated {
+            len: 1,
+            unread_rows: 2,
+        };
+        capture.operatives.rows[0].id = 88;
+        capture.operative_refused_rows = 2;
+        let refusal = coperative_leader::Refusal {
+            id: 99,
+            roster_country: 7,
+            roster_kind: 2,
+            reason: "active operative operation reference is stale",
+        };
+        capture.operative_first_refused = Some(refusal);
+        let TableView::Truncated {
+            rows: TableRows::OperativeMemberships(rows),
+            missing,
+        } = &capture.tables()[4]
+        else {
+            panic!()
+        };
+        assert_eq!(*missing, 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 88);
+        assert_eq!(
+            operative_storage_outcome(capture.operatives.outcome, 2),
+            Outcome::Rows { len: 1 }
+        );
+        assert!(!capture.operative_storage_truncated());
+        capture.operative_refused_rows = 1;
+        assert!(capture.operative_storage_truncated());
+        capture.operative_refused_rows = 2;
+        let mut capacity = Capacities {
+            rows: [8; N],
+            ..Capacities::default()
+        };
+        capture.grow(&mut capacity);
+        assert_eq!(capacity.rows[4], 8);
+        assert_eq!(
+            capture.operatives.outcome,
+            Outcome::Truncated {
+                len: 1,
+                unread_rows: 2
+            }
+        );
+    }
+
+    fn variable_comparison_fixture() -> (
+        Captured,
+        Vec<rows::ScriptVariablesRow>,
+        Vec<rows::ScriptVariableNameRow>,
+        Vec<rows::ScriptVariableValueRow>,
+    ) {
+        let (_, mut capture) = small();
+        capture.variables.outcome = Outcome::Rows { len: 3 };
+        capture.variables.rows[..3].copy_from_slice(&[
+            cvariables::ScopeRow {
+                scope: cvariables::Scope::State(4),
+                entries_start: 3,
+                entries_len: 1,
+                seed: Some(0),
+            },
+            cvariables::ScopeRow {
+                scope: cvariables::Scope::Country(9),
+                entries_start: 0,
+                entries_len: 3,
+                seed: Some(u32::MAX),
+            },
+            cvariables::ScopeRow {
+                scope: cvariables::Scope::Global,
+                entries_start: 4,
+                entries_len: 0,
+                seed: Some(1),
+            },
+        ]);
+        capture.variable_entries.first[..4].copy_from_slice(&[
+            cvariables::Row {
+                name_start: 0,
+                name_len: 2,
+                value_raw: i64::MIN,
+            },
+            cvariables::Row {
+                name_start: 2,
+                name_len: 1,
+                value_raw: i64::MAX,
+            },
+            cvariables::Row {
+                name_start: 3,
+                name_len: 0,
+                value_raw: -1,
+            },
+            cvariables::Row {
+                name_start: 3,
+                name_len: 2,
+                value_raw: 42,
+            },
+        ]);
+        capture.variable_entries.len = 4;
+        capture.variable_entries.required = 4;
+        capture.variable_names.first[..5].copy_from_slice(&[0xff, 0, b'a', b'A', 0]);
+        capture.variable_names.len = 5;
+        capture.variable_names.required = 5;
+        let [scopes_v, names_v, values_v] = capture.complete_variable_views(capture.outcomes()[8]);
+        let scopes = complete::<tables::ScriptVariables>(&scopes_v).to_vec();
+        let names = complete::<tables::ScriptVariableNames>(&names_v).to_vec();
+        let values = complete::<tables::ScriptVariableValues>(&values_v).to_vec();
+        (capture, scopes, names, values)
+    }
+
+    fn variable_baseline(
+        scopes: Vec<rows::ScriptVariablesRow>,
+        names: Vec<rows::ScriptVariableNameRow>,
+        values: Vec<rows::ScriptVariableValueRow>,
+    ) -> replay_frame::frame::FrameEncoder {
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        let mut tables: [TableInput; replay_data::rows::TABLE_COUNT] =
+            std::array::from_fn(|_| unavailable("fixture table not acquired").into());
+        tables[TableId::ScriptVariables.index()] =
+            TableInput::SharedComplete(Arc::new(rows::TableRows::ScriptVariables(scopes)));
+        tables[TableId::ScriptVariableNames.index()] =
+            TableInput::SharedComplete(Arc::new(rows::TableRows::ScriptVariableNames(names)));
+        tables[TableId::ScriptVariableValues.index()] =
+            TableInput::SharedComplete(Arc::new(rows::TableRows::ScriptVariableValues(values)));
+        encoder
+            .encode_input(
+                replay_frame::frame::FrameInput {
+                    branch: 1,
+                    hour: 0,
+                    tables,
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        encoder
+    }
+
+    fn variable_baselines(
+        encoder: &replay_frame::frame::FrameEncoder,
+        hour: i32,
+        force: bool,
+    ) -> VariableBaselines<'_> {
+        VariableBaselines {
+            scopes: encoder.comparison_baseline::<tables::ScriptVariables>(1, hour, force),
+            names: encoder.comparison_baseline::<tables::ScriptVariableNames>(1, hour, force),
+            values: encoder.comparison_baseline::<tables::ScriptVariableValues>(1, hour, force),
+            values_token: None,
+        }
+    }
+
+    #[test]
+    fn variable_precomparison_handles_hash_order_empty_scopes_and_literal_bytes_without_row_leases()
+    {
+        let (mut capture, prev_scopes, prev_names, prev_values) = variable_comparison_fixture();
+        let encoder = variable_baseline(prev_scopes.clone(), prev_names.clone(), prev_values.clone());
+        let mut scratch = ScriptVariableComparison::default();
+        let bytes = capture.allocated_bytes();
+        assert!(capture.variables_equal(
+            capture.outcomes()[8],
+            &prev_scopes,
+            &prev_names,
+            &prev_values,
+            &mut scratch,
+        ));
+        let capacities = (scratch.scopes.capacity(), scratch.entries.capacity());
+        capture.variable_names.first[6..8].copy_from_slice(&[0xff, 0]);
+        capture.variable_entries.first[0].name_start = 6;
+        capture.variable_names.len = 8;
+        capture.variable_names.required = 8;
+        capture.variables.rows.swap(0, 2);
+        let views = capture.table_inputs(variable_baselines(&encoder, 1, false), &mut scratch, None);
+        assert!(matches!(views[8], TableInput::ComparedEqual(_)));
+        assert!(matches!(views[26], TableInput::ComparedEqual(_)));
+        assert!(matches!(views[27], TableInput::ComparedEqual(_)));
+        assert_eq!(
+            capacities,
+            (scratch.scopes.capacity(), scratch.entries.capacity())
+        );
+        assert_eq!(capture.allocated_bytes(), bytes);
+        capture.variables.outcome = Outcome::Rows { len: 0 };
+        capture.variable_entries.len = 0;
+        capture.variable_names.len = 0;
+        assert!(capture.variables_equal(capture.outcomes()[8], &[], &[], &[], &mut scratch));
+        assert!(!capture.variables_equal(
+            capture.outcomes()[8],
+            &prev_scopes,
+            &prev_names,
+            &prev_values,
+            &mut scratch,
+        ));
+    }
+
+    #[test]
+    fn variable_precomparison_preserves_changed_values_names_and_scope_identity() {
+        for change in 0..5 {
+            let (mut capture, prev_scopes, prev_names, prev_values) = variable_comparison_fixture();
+            let encoder = variable_baseline(prev_scopes, prev_names, prev_values);
+            match change {
+                0 => capture.variable_entries.first[0].value_raw += 1,
+                1 => capture.variable_names.first[2] = b'A',
+                2 => capture.variables.rows[0].scope = cvariables::Scope::State(5),
+                3 => capture.variable_entries.first[2].name_len = 1,
+                _ => capture.variables.rows[0].seed = Some(u32::MAX),
+            }
+            let views = capture.table_inputs(
+                variable_baselines(&encoder, 1, false),
+                &mut ScriptVariableComparison::default(),
+                None,
+            );
+            match change {
+                0 => {
+                    assert!(matches!(views[8], TableInput::ComparedEqual(_)));
+                    assert!(matches!(views[26], TableInput::ComparedEqual(_)));
+                    let TableInput::SliceUpdate { update, .. } = &views[27] else {
+                        panic!("change 0: {:?}", views[27]);
+                    };
+                    assert_eq!(update.keys.len(), 1);
+                }
+                1 | 3 => {
+                    assert!(matches!(views[8], TableInput::ComparedEqual(_)));
+                    let TableInput::SliceUpdate { update, .. } = &views[27] else {
+                        panic!("change {change}: {:?}", views[27]);
+                    };
+                    assert_eq!(update.keys.len(), 2);
+                }
+                2 => {
+                    let TableInput::SliceUpdate { update, .. } = &views[8] else {
+                        panic!("change 2: {:?}", views[8]);
+                    };
+                    assert_eq!(update.keys.len(), 2);
+                    let TableInput::SliceUpdate { update, .. } = &views[27] else {
+                        panic!("change 2 values: {:?}", views[27]);
+                    };
+                    assert_eq!(update.keys.len(), 2);
+                }
+                _ => {
+                    let TableInput::SliceUpdate { update, .. } = &views[8] else {
+                        panic!("change 4: {:?}", views[8]);
+                    };
+                    assert_eq!(update.keys.len(), 1);
+                    assert!(matches!(views[26], TableInput::ComparedEqual(_)));
+                    assert!(matches!(views[27], TableInput::ComparedEqual(_)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variable_precomparison_distinguishes_unrecorded_seed_from_captured_absence() {
+        let (mut capture, _, _, _) = variable_comparison_fixture();
+        capture.variables.rows[0].seed = None;
+        let [scopes_v, names_v, values_v] = capture.complete_variable_views(capture.outcomes()[8]);
+        let mut previous = complete::<tables::ScriptVariables>(&scopes_v).to_vec();
+        let prev_names = complete::<tables::ScriptVariableNames>(&names_v).to_vec();
+        let prev_values = complete::<tables::ScriptVariableValues>(&values_v).to_vec();
+        let index = previous
+            .iter()
+            .position(|row| (row.scope_kind, row.scope_id) == (STATE_SCOPE, 4))
+            .unwrap();
+        assert_eq!(previous[index].seed, rows::Recorded::Value(None));
+        let mut scratch = ScriptVariableComparison::default();
+        assert!(capture.variables_equal(
+            capture.outcomes()[8],
+            &previous,
+            &prev_names,
+            &prev_values,
+            &mut scratch,
+        ));
+        previous[index].seed = rows::Recorded::NotRecorded;
+        assert_eq!(
+            previous[index].seed.require("ScriptVariables.seed"),
+            Err("ScriptVariables.seed not recorded".into())
+        );
+        assert!(!capture.variables_equal(
+            capture.outcomes()[8],
+            &previous,
+            &prev_names,
+            &prev_values,
+            &mut scratch,
+        ));
+    }
+
+    #[test]
+    fn variable_seeds_use_live_scope_capacity_and_detect_seed_only_changes() {
+        let (mut capacities, mut capture) = small();
+        const COUNTRIES: usize = 5;
+        let count = COUNTRIES + 1;
+        capacities.raise_for_script_variables(VariableDemand {
+            scopes: count,
+            entries: 0,
+            bytes: 0,
+        });
+        capture.grow(&mut capacities);
+        assert!(capture.variables.rows.len() >= count);
+        capture.variables.outcome = Outcome::Rows { len: count };
+        for (index, scope) in capture.variables.rows[..count].iter_mut().enumerate() {
+            *scope = cvariables::ScopeRow {
+                scope: if index == 0 {
+                    cvariables::Scope::Global
+                } else {
+                    cvariables::Scope::Country(index as u32)
+                },
+                entries_start: 0,
+                entries_len: 0,
+                seed: Some(u32::MAX - index as u32),
+            };
+        }
+        let [scopes_v, names_v, values_v] = capture.complete_variable_views(capture.outcomes()[8]);
+        let previous = complete::<tables::ScriptVariables>(&scopes_v);
+        let prev_names = complete::<tables::ScriptVariableNames>(&names_v);
+        let prev_values = complete::<tables::ScriptVariableValues>(&values_v);
+        assert_eq!(previous.len(), count);
+        assert_eq!(previous[0].seed, rows::Recorded::Value(Some(u32::MAX)));
+        assert_eq!(
+            previous[COUNTRIES].seed,
+            rows::Recorded::Value(Some(u32::MAX - COUNTRIES as u32))
+        );
+        let mut scratch = ScriptVariableComparison::default();
+        assert!(capture.variables_equal(
+            capture.outcomes()[8],
+            previous,
+            prev_names,
+            prev_values,
+            &mut scratch,
+        ));
+        capture.variables.rows[COUNTRIES].seed = Some(0);
+        assert!(!capture.variables_equal(
+            capture.outcomes()[8],
+            previous,
+            prev_names,
+            prev_values,
+            &mut scratch,
+        ));
+        let [changed, _, _] = capture.complete_variable_views(capture.outcomes()[8]);
+        assert_eq!(
+            complete::<tables::ScriptVariables>(&changed)[COUNTRIES].seed,
+            rows::Recorded::Value(Some(0))
+        );
+        capture.variables.rows[COUNTRIES].seed = None;
+        let mut work = SeedWork::default();
+        capture.observe_seeds(&mut work);
+        assert_eq!((work.captured, work.refused), (COUNTRIES as u64, 1));
+        let status = serde_json::to_value(work.status()).unwrap();
+        assert_eq!(
+            status["refusals"]["script variable random seed unreadable"],
+            1
+        );
+        assert!(!capture.variables_equal(
+            capture.outcomes()[8],
+            previous,
+            prev_names,
+            prev_values,
+            &mut scratch,
+        ));
+        let [unknown, _, _] = capture.complete_variable_views(capture.outcomes()[8]);
+        assert_eq!(
+            complete::<tables::ScriptVariables>(&unknown)[COUNTRIES].seed,
+            rows::Recorded::Value(None)
+        );
+    }
+
+    #[test]
+    fn variable_precomparison_scope_hint_accepts_ordered_and_reordered_country_and_state_ids() {
+        let (mut capture, _, _, _) = variable_comparison_fixture();
+        capture.variables.rows.extend_from_slice(&[
+            cvariables::ScopeRow {
+                scope: cvariables::Scope::Country(2),
+                entries_start: 4,
+                entries_len: 0,
+                seed: Some(2),
+            },
+            cvariables::ScopeRow {
+                scope: cvariables::Scope::State(1),
+                entries_start: 4,
+                entries_len: 0,
+                seed: Some(1),
+            },
+        ]);
+        capture.variables.outcome = Outcome::Rows { len: 5 };
+        capture
+            .variables
+            .rows
+            .sort_unstable_by_key(|row| scope_identity(row.scope));
+        let ordered = capture.variables.rows.clone();
+        let [scopes_v, names_v, values_v] = capture.complete_variable_views(capture.outcomes()[8]);
+        let previous = complete::<tables::ScriptVariables>(&scopes_v).to_vec();
+        let prev_names = complete::<tables::ScriptVariableNames>(&names_v).to_vec();
+        let prev_values = complete::<tables::ScriptVariableValues>(&values_v).to_vec();
+        let encoder = variable_baseline(previous.clone(), prev_names, prev_values);
+        let mut scratch = ScriptVariableComparison::default();
+        for order in [
+            [0, 1, 2, 3, 4],
+            [0, 2, 1, 3, 4],
+            [0, 1, 2, 4, 3],
+            [0, 2, 1, 4, 3],
+        ] {
+            for (row, index) in capture.variables.rows.iter_mut().zip(order) {
+                *row = ordered[index];
+            }
+            let views =
+                capture.table_inputs(variable_baselines(&encoder, 1, false), &mut scratch, None);
+            assert!(
+                matches!(views[8], TableInput::ComparedEqual(_))
+                    && matches!(views[26], TableInput::ComparedEqual(_))
+                    && matches!(views[27], TableInput::ComparedEqual(_)),
+                "scope order {order:?}"
+            );
+            let [converted, _, _] = capture.complete_variable_views(capture.outcomes()[8]);
+            assert_eq!(
+                complete::<tables::ScriptVariables>(&converted),
+                previous.as_slice(),
+                "scope order {order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn variable_precomparison_rejects_duplicate_names_and_scopes_instead_of_hiding_missing_keys() {
+        for duplicate_scope in [false, true] {
+            let (mut capture, prev_scopes, prev_names, prev_values) = variable_comparison_fixture();
+            let encoder = variable_baseline(prev_scopes, prev_names, prev_values);
+            if duplicate_scope {
+                capture.variables.rows[0] = capture.variables.rows[1];
+            } else {
+                capture.variable_entries.first[1] = capture.variable_entries.first[0];
+            }
+            let views = capture.table_inputs(
+                variable_baselines(&encoder, 1, false),
+                &mut ScriptVariableComparison::default(),
+                None,
+            );
+            assert!(matches!(
+                views[8],
+                TableInput::Sampled(TableView::Unavailable { .. })
+            ));
+            assert!(matches!(
+                views[26],
+                TableInput::Sampled(TableView::Unavailable { .. })
+            ));
+            assert!(matches!(
+                views[27],
+                TableInput::Sampled(TableView::Unavailable { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn variable_precomparison_arena_faults_retain_unavailable_verdicts() {
+        for fault in 0..8 {
+            let (mut capture, prev_scopes, prev_names, prev_values) = variable_comparison_fixture();
+            let encoder = variable_baseline(prev_scopes, prev_names, prev_values);
+            match fault {
+                0 => capture.variables.rows[0].entries_start = usize::MAX,
+                1 => capture.variable_entries.len = capture.variable_entries.first.len() + 1,
+                2 => capture.variable_entries.required = 0,
+                3 => capture.variable_names.len = capture.variable_names.first.len() + 1,
+                4 => capture.variable_names.required = 0,
+                5 => capture.variable_entries.first[0].name_start = u32::MAX,
+                6 => capture.variable_entries.first[0].name_len = u32::MAX,
+                _ => capture.variables.outcome = Outcome::Rows { len: 4 },
+            }
+            let views = capture.table_inputs(
+                variable_baselines(&encoder, 1, false),
+                &mut ScriptVariableComparison::default(),
+                None,
+            );
+            assert!(
+                matches!(views[8], TableInput::Sampled(TableView::Unavailable { .. }))
+                    && matches!(views[26], TableInput::Sampled(TableView::Unavailable { .. }))
+                    && matches!(views[27], TableInput::Sampled(TableView::Unavailable { .. })),
+                "fault {fault}"
+            );
+        }
+    }
+
+    #[test]
+    fn variable_precomparison_noncomplete_sources_never_reuse() {
+        for fault in 0..2 {
+            let (mut capture, prev_scopes, prev_names, prev_values) = variable_comparison_fixture();
+            let encoder = variable_baseline(prev_scopes, prev_names, prev_values);
+            match fault {
+                0 => {
+                    capture.variables.outcome = Outcome::Truncated {
+                        len: 3,
+                        unread_rows: 1,
+                    }
+                }
+                1 => {
+                    capture.variables.outcome = Outcome::Unavailable {
+                        reason: "fixture source unreadable",
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let views = capture.table_inputs(
+                variable_baselines(&encoder, 1, false),
+                &mut ScriptVariableComparison::default(),
+                None,
+            );
+            if fault == 0 {
+                assert!(matches!(
+                    views[8],
+                    TableInput::Sampled(TableView::Truncated { .. })
+                ));
+                assert!(matches!(
+                    views[26],
+                    TableInput::Sampled(TableView::Unavailable { .. })
+                ));
+                assert!(matches!(
+                    views[27],
+                    TableInput::Sampled(TableView::Unavailable { .. })
+                ));
+            } else {
+                assert!(matches!(
+                    views[8],
+                    TableInput::Sampled(TableView::Unavailable { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn primary_growth_preserves_row_and_arena_requirements() {
+        let (mut capacities, mut capture) = small();
+        capture.subjects.outcome = Outcome::Truncated {
+            len: 3,
+            unread_rows: 12,
+        };
+        capture.subject_names.required = 33;
+        capture.grow(&mut capacities);
+        assert!(capacities.rows[1] >= 15);
+        assert!(capacities.subject_names >= 33);
+        let before = capture.allocated_bytes();
+        capture.reset();
+        capture.grow(&mut capacities);
+        assert_eq!(capture.allocated_bytes(), before);
+    }
+
+    const BASE: usize = 0x0001_4000_0000;
+    const GAME: usize = 0x1000;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+
+    fn flag_scopes() -> Vec<u8> {
+        let mut bytes = vec![0; 0xc000];
+        for (offset, data, count) in [
+            (cgame_state::COUNTRIES, 0x2000_u64, 3_u32),
+            (cgame_state::COUNTRY_LINKS, 0x2100, 3),
+            (cgame_state::STATES, 0x2200, 3),
+        ] {
+            put(&mut bytes, GAME + offset, &data.to_le_bytes());
+            put(&mut bytes, GAME + offset + 8, &count.to_le_bytes());
+            put(&mut bytes, GAME + offset + 12, &count.to_le_bytes());
+        }
+        put(&mut bytes, 0x2008, &0x4000_u64.to_le_bytes());
+        put(&mut bytes, 0x2010, &0x4000_u64.to_le_bytes());
+        put(&mut bytes, 0x2104, &1_u32.to_le_bytes());
+        put(&mut bytes, 0x2108, &1_u32.to_le_bytes());
+        put(
+            &mut bytes,
+            0x4000,
+            &((BASE + ccountry::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(&mut bytes, 0x4000 + ccountry::ID, &2_u32.to_le_bytes());
+        put(&mut bytes, 0x2200, &u64::MAX.to_le_bytes());
+        put(&mut bytes, 0x2208, &0x8000_u64.to_le_bytes());
+        put(
+            &mut bytes,
+            0x8000,
+            &((BASE + cstate::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(&mut bytes, 0x8000 + cstate::ID, &1_u32.to_le_bytes());
+        put(
+            &mut bytes,
+            GAME + cgame_state::CHARACTER_MANAGER,
+            &0x5000_u64.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            0x5000,
+            &((BASE + ccharacter_manager::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        let historical = 0x5000 + ccharacter_manager::HISTORICAL_CHARACTERS;
+        put(&mut bytes, historical, &0x5100_u64.to_le_bytes());
+        put(&mut bytes, historical + 8, &2_u32.to_le_bytes());
+        put(&mut bytes, historical + 12, &2_u32.to_le_bytes());
+        for (index, (character, id)) in [(0x6000_usize, 44_u32), (0x6200, 45)]
+            .into_iter()
+            .enumerate()
+        {
+            put(
+                &mut bytes,
+                0x5100 + index * 8,
+                &(character as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                character,
+                &((BASE + ccharacter::VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                character + ccharacter::TYPE,
+                &ccharacter::REFERENCE_TYPE.to_le_bytes(),
+            );
+            put(&mut bytes, character + ccharacter::ID, &id.to_le_bytes());
+        }
+        put(
+            &mut bytes,
+            0x6200 + ccharacter::FLAGS,
+            &((BASE + cflag_manager::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        for (index, (root, offset)) in [
+            (Some(GAME), cgame_state::GLOBAL_FLAGS),
+            (Some(0x4000), ccountry::FLAG_MANAGER),
+            (Some(0x8000), cstate::FLAGS),
+            (None, 0x6000 + ccharacter::FLAGS),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = 0xb000 + index * cscript_flag::STRIDE;
+            let manager = match root {
+                Some(root) => {
+                    let manager = 0xa000 + index * 0x100;
+                    put(&mut bytes, root + offset, &(manager as u64).to_le_bytes());
+                    manager
+                }
+                None => offset,
+            };
+            put(
+                &mut bytes,
+                manager,
+                &((BASE + cflag_manager::VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                manager + cflag_manager::ROWS,
+                &(row as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                manager + cflag_manager::SLOT_COUNT,
+                &1_i32.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                manager + cflag_manager::ENTRY_COUNT,
+                &1_i32.to_le_bytes(),
+            );
+            for (field, vtable) in [
+                (0, cscript_flag::VTABLE_RVA),
+                (cscript_flag::DATE, cscript_flag::DATE_VTABLE_RVA),
+                (
+                    cscript_flag::DATE_SECONDARY,
+                    cscript_flag::DATE_SECONDARY_VTABLE_RVA,
+                ),
+            ] {
+                put(
+                    &mut bytes,
+                    row + field,
+                    &((BASE + vtable.0) as u64).to_le_bytes(),
+                );
+            }
+            put(
+                &mut bytes,
+                row + cscript_flag::TOKEN_ID,
+                &u32::MAX.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                row + cscript_flag::SET_HOUR,
+                &i32::MIN.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                row + cscript_flag::VALUE,
+                &i16::MIN.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                row + cscript_flag::REMAINING_DAYS,
+                &(-3_i16).to_le_bytes(),
+            );
+        }
+        bytes
+    }
+
+    #[test]
+    fn flag_census_preserves_all_scope_identities_aliases_and_exact_truncation() {
+        let _globals = crate::flag_changes::test_globals();
+        let mut bytes = flag_scopes();
+        let mut rows = vec![ScopedFlag::default(); 4];
+        let mut scratch = vec![cscript_flag::Row::default(); 4];
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            walk_flags(&memory, BASE, GAME, &mut rows, &mut scratch, None),
+            Outcome::Rows { len: 4 }
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.scope_kind, row.scope_id))
+                .collect::<Vec<_>>(),
+            [
+                (GLOBAL_SCOPE, 0),
+                (COUNTRY_SCOPE, 2),
+                (STATE_SCOPE, 1),
+                (CHARACTER_SCOPE, 44)
+            ]
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.flag.value == i16::MIN && row.flag.remaining_days == -3)
+        );
+        assert_eq!(script_flag_demand(&memory, BASE, GAME), Some(4));
+        let mut capacities = Capacities::default();
+        capacities.rows[7] = 1;
+        capacities.raise_for_script_flags(4);
+        let mut sized = vec![ScopedFlag::default(); capacities.rows[7]];
+        let mut scratch = vec![cscript_flag::Row::default(); capacities.rows[7]];
+        assert_eq!(
+            walk_flags(&memory, BASE, GAME, &mut sized, &mut scratch, None),
+            Outcome::Rows { len: 4 }
+        );
+        let mut broken = bytes.clone();
+        put(
+            &mut broken,
+            0x6200 + ccharacter::FLAGS,
+            &0_u64.to_le_bytes(),
+        );
+        assert!(matches!(
+            walk_flags(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &broken
+                },
+                BASE,
+                GAME,
+                &mut rows,
+                &mut scratch
+            ,
+                None),
+            Outcome::Unavailable {
+                reason: "flag manager vtable mismatch"
+            }
+        ));
+        put(&mut bytes, 0x8000 + cstate::FLAGS, &0_u64.to_le_bytes());
+        assert!(matches!(
+            walk_flags(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                BASE,
+                GAME,
+                &mut rows,
+                &mut scratch
+            ,
+                None),
+            Outcome::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn flag_scopes_read_each_character_and_state_once_with_sequential_verdicts() {
+        use std::cell::RefCell;
+        struct Calls<'a> {
+            bytes: &'a [u8],
+            denied: Option<usize>,
+            calls: RefCell<Vec<usize>>,
+        }
+        impl Calls<'_> {
+            fn span(&self, address: usize, output: &mut [u8]) -> bool {
+                if self
+                    .denied
+                    .is_some_and(|at| (address..address + output.len()).contains(&at))
+                {
+                    return false;
+                }
+                SliceMemory {
+                    base: 0,
+                    bytes: self.bytes,
+                }
+                .copy(address, output)
+            }
+        }
+        impl Memory for Calls<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.calls.borrow_mut().push(address);
+                self.span(address, output)
+            }
+            fn copy_scattered<const N: usize>(
+                &self,
+                addresses: [usize; N],
+                destinations: &mut [&mut [u8]; N],
+            ) -> usize {
+                self.calls.borrow_mut().push(addresses[0]);
+                for (index, (address, output)) in addresses
+                    .into_iter()
+                    .zip(destinations.iter_mut())
+                    .enumerate()
+                {
+                    if !output.is_empty() && !self.span(address, output) {
+                        return index;
+                    }
+                }
+                N
+            }
+            fn copy_records(
+                &self,
+                sources: engine_native_memory::memory::RecordSources<'_>,
+                layout: &engine_native_memory::memory::RecordLayout<'_>,
+                destination: &mut [u8],
+            ) -> usize {
+                let mut completed = 0;
+                for index in 0..sources.len() {
+                    let Some(base) = (match sources {
+                        engine_native_memory::memory::RecordSources::Pointers(ptrs) => {
+                            Some(ptrs[index])
+                        }
+                        engine_native_memory::memory::RecordSources::Strided {
+                            base, stride, ..
+                        } => base.checked_add(index * stride),
+                    }) else {
+                        return completed;
+                    };
+                    self.calls.borrow_mut().push(base);
+                    let row = &mut destination[index * layout.stride()..(index + 1) * layout.stride()];
+                    for field in layout.fields() {
+                        let Some(address) = base.checked_add(field.source_offset) else {
+                            return completed;
+                        };
+                        let out = &mut row[field.destination_offset..field.destination_offset + field.len];
+                        if !out.is_empty() && !self.span(address, out) {
+                            return completed;
+                        }
+                        completed += 1;
+                    }
+                }
+                completed
+            }
+        }
+        let bytes = flag_scopes();
+        let walk = |denied| {
+            let memory = Calls {
+                bytes: &bytes,
+                denied,
+                calls: RefCell::default(),
+            };
+            let mut rows = vec![ScopedFlag::default(); 4];
+            let mut scratch = vec![cscript_flag::Row::default(); 4];
+            let outcome = walk_flags(&memory, BASE, GAME, &mut rows, &mut scratch, None);
+            (outcome, memory.calls.into_inner())
+        };
+        let (outcome, calls) = walk(None);
+        assert_eq!(outcome, Outcome::Rows { len: 4 });
+        let within = |start: usize, len: usize| {
+            calls
+                .iter()
+                .filter(|address| (start..start + len).contains(address))
+                .count()
+        };
+        assert_eq!(within(0x6000, 0x200), 1);
+        assert_eq!(within(0x6200, 0x200), 1);
+        assert_eq!(within(0x8000, 0x1000), 1);
+        for (denied, reason) in [
+            (0x8000, "state scope vtable mismatch"),
+            (0x8000 + cstate::ID, "state scope id unreadable"),
+            (0x8000 + cstate::FLAGS, "script scope root unreadable"),
+            (0x6000, "character identity unreadable"),
+            (0x6200 + ccharacter::FLAGS, "flag manager header unreadable"),
+            (
+                0xb000 + 3 * cscript_flag::STRIDE + cscript_flag::DATE,
+                "script flag fields unreadable",
+            ),
+        ] {
+            assert_eq!(walk(Some(denied)).0, Outcome::Unavailable { reason });
+        }
+    }
+
+    use super::relations_test_kit as relations_kit;
+
+    #[test]
+    fn relations_job_matches_typed_rows_including_skips_and_ordinals() {
+        let bytes = relations_kit::opinionated_fixture();
+        let memory = relations_kit::memory(&bytes);
+        let direct = relations_kit::direct(&memory, 16, 16);
+        assert_eq!(direct.opinion_outcome, Outcome::Rows { len: 2 });
+        assert_eq!(direct.tuple_outcome, Outcome::Rows { len: 2 });
+        assert_eq!(
+            direct
+                .opinion_rows
+                .iter()
+                .map(|row| (row.owner_country, row.target_country, row.opinion))
+                .collect::<Vec<_>>(),
+            [(1, 2, -100), (2, 3, 60)]
+        );
+        assert_eq!(direct.tuple_rows[0].ordinal, 0);
+        assert_eq!(direct.tuple_rows[1].ordinal, 1);
+        let mut intel = relations_kit::intel_captured(16, 16);
+        let memory = engine_native_memory::memory::CountedMemory::new(memory);
+        let native = read_accounting::Capture::new();
+        let (report, _) = relations_kit::split(&memory, &mut intel);
+        let counts = native.finish();
+        let mut expected_counts = read_accounting::ZERO;
+        expected_counts[TABLES[14].index()] = counts[TABLES[14].index()];
+        assert!(counts[TABLES[14].index()].spans > 0);
+        assert!(counts[TABLES[14].index()].bytes > 0);
+        assert_eq!(counts, expected_counts);
+        assert!(report.raw_ok);
+        assert_eq!(
+            report.raw_bytes,
+            [
+                2 * size_of::<crelation_status::OpinionRow>() as u64,
+                2 * size_of::<crelation_status::TupleRow>() as u64
+            ]
+        );
+        relations_kit::assert_matches_direct(&intel, &direct);
+    }
+
+    #[test]
+    fn daily_opinion_gate_preserves_tuple_rows_faults_and_capacity() {
+        struct OpinionReads<'a> {
+            memory: SliceMemory<'a>,
+            fault: bool,
+            reads: std::cell::Cell<usize>,
+        }
+        impl Memory for OpinionReads<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let private = relations_kit::status(0, 2) + crelation_status::OPINION;
+                if address <= private && private < address.saturating_add(output.len()) {
+                    self.reads.set(self.reads.get() + 1);
+                    if self.fault {
+                        return false;
+                    }
+                }
+                self.memory.copy(address, output)
+            }
+        }
+        let bytes = relations_kit::opinionated_fixture();
+        let mut job = RelationsJob::new();
+        for fault in [false, true] {
+            for hour in 0..24 {
+                let active = [
+                    replay_data::cadence::should_walk(TABLES[13], hour, false),
+                    true,
+                ];
+                let opinion_cap = if active[0] { 16 } else { 0 };
+                let tuple_cap = hour as usize % 3;
+                let make_memory = || OpinionReads {
+                    memory: relations_kit::memory(&bytes),
+                    fault,
+                    reads: std::cell::Cell::new(0),
+                };
+                let typed_memory = make_memory();
+                let mut opinions = vec![crelation_status::OpinionRow::default(); opinion_cap];
+                let mut tuples = vec![crelation_status::TupleRow::default(); 16];
+                let typed = crelation_status::walk(
+                    &typed_memory,
+                    relations_kit::BASE,
+                    relations_kit::GS,
+                    &mut opinions,
+                    &mut tuples,
+                    active,
+                );
+                let raw_memory = make_memory();
+                let report = copy_relations_refresh(
+                    &raw_memory,
+                    RelationsCopyContext {
+                        base: relations_kit::BASE,
+                        game_state: relations_kit::GS,
+                        active,
+                        epoch: 0,
+                    },
+                    &mut job,
+                );
+                assert!(report.raw_ok, "hour={hour} fault={fault}");
+                let mut captured = relations_kit::intel_captured(opinion_cap, tuple_cap);
+                let mut ticks = [0; 2];
+                captured.decode_relations_payload(&job, &mut ticks);
+                let skipped = Outcome::Unavailable {
+                    reason: replay_data::cadence::SKIPPED_REASON,
+                };
+                assert_eq!(
+                    captured.relation_opinions.outcome,
+                    if active[0] { typed.opinions } else { skipped }
+                );
+                assert_eq!(captured.relation_tuples.outcome, typed.tuples);
+                assert_eq!(
+                    &captured.relation_tuples.rows[..typed.tuples.len()],
+                    &tuples[..typed.tuples.len()]
+                );
+                if active[0] {
+                    assert_eq!(
+                        &captured.relation_opinions.rows[..typed.opinions.len()],
+                        &opinions[..typed.opinions.len()]
+                    );
+                    assert!(typed_memory.reads.get() > 0 && raw_memory.reads.get() > 0);
+                } else {
+                    assert_eq!(typed_memory.reads.get(), 0);
+                    assert_eq!(raw_memory.reads.get(), 0);
+                    assert_eq!(report.copy_ticks[0], 0);
+                    assert_eq!(report.raw_bytes[0], 0);
+                    assert_eq!(ticks[0], 0);
+                }
+                assert_eq!(captured.relation_activity(), active);
+                captured.fail_relations_capture(active, "accepted worker stopped");
+                assert_eq!(
+                    captured.relation_opinions.outcome,
+                    if active[0] {
+                        Outcome::Unavailable {
+                            reason: "accepted worker stopped",
+                        }
+                    } else {
+                        skipped
+                    }
+                );
+                assert_eq!(
+                    captured.relation_tuples.outcome,
+                    Outcome::Unavailable {
+                        reason: "accepted worker stopped"
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn growing_relation_destinations_match_complete_rows_with_skipped_boundary() {
+        let bytes = relations_kit::opinionated_fixture();
+        let memory = relations_kit::memory(&bytes);
+        for (opinion_cap, tuple_cap) in [(0, 0), (1, 1), (2, 2), (64, 64)] {
+            let direct = relations_kit::direct(&memory, 2, 2);
+            let mut intel = relations_kit::intel_captured(opinion_cap, tuple_cap);
+            let (_, _) = relations_kit::split(&memory, &mut intel);
+            relations_kit::assert_matches_direct(&intel, &direct);
+        }
+    }
+
+    #[test]
+    fn relations_job_matches_faults_with_identical_reasons() {
+        use engine_native::{crelation::subject as csubject_relation, cwar_relation};
+        let valid = relations_kit::opinionated_fixture();
+        type Fault = (&'static str, fn(&mut Vec<u8>));
+        let cases: &[Fault] = &[
+            ("relation status vtable mismatch", |bytes: &mut Vec<u8>| {
+                relations_kit::p64(bytes, relations_kit::status(0, 2), 0);
+            }),
+            ("null relation matrix entry", |bytes: &mut Vec<u8>| {
+                relations_kit::p64(bytes, relations_kit::matrix_data(0) + 2 * 8, 0);
+            }),
+            (
+                "relation status target differs from matrix slot",
+                |bytes: &mut Vec<u8>| {
+                    relations_kit::p32(
+                        bytes,
+                        relations_kit::status(0, 2) + crelation_status::TARGET_COUNTRY,
+                        3,
+                    );
+                },
+            ),
+            (
+                "relation matrix does not cover country ordinals",
+                |bytes: &mut Vec<u8>| {
+                    relations_kit::p32(
+                        bytes,
+                        relations_kit::DIPLOMACY[0] + engine_native_parts::cdiplomacy_status_layout::RELATIONS + 12,
+                        2,
+                    );
+                },
+            ),
+            ("diplomacy vtable mismatch", |bytes: &mut Vec<u8>| {
+                relations_kit::p64(bytes, relations_kit::DIPLOMACY[1], 0);
+            }),
+            ("country diplomacy is null", |bytes: &mut Vec<u8>| {
+                relations_kit::p64(
+                    bytes,
+                    relations_kit::COUNTRIES[1] + ccountry::DIPLOMACY_STATUS,
+                    0,
+                );
+            }),
+            (
+                "serializable relation vector invalid",
+                |bytes: &mut Vec<u8>| {
+                    relations_kit::p32(
+                        bytes,
+                        relations_kit::status(0, 1) + crelation_status::SERIALIZABLE_RELATIONS + 12,
+                        9,
+                    );
+                },
+            ),
+            (
+                "serializable relation has an unclassified vtable",
+                |bytes: &mut Vec<u8>| {
+                    relations_kit::p64(bytes, relations_kit::RELATION[0], 0x1234);
+                },
+            ),
+            (
+                "relation type word differs from its class",
+                |bytes: &mut Vec<u8>| {
+                    relations_kit::p32(
+                        bytes,
+                        relations_kit::RELATION[0] + engine_native::crelation::TYPE_ID,
+                        1,
+                    );
+                },
+            ),
+            ("null serializable relation entry", |bytes: &mut Vec<u8>| {
+                relations_kit::p64(bytes, relations_kit::serializable_data(0, 3), 0);
+            }),
+        ];
+        for (reason, break_it) in cases {
+            let mut bytes = valid.clone();
+            break_it(&mut bytes);
+            let memory = relations_kit::memory(&bytes);
+            let direct = relations_kit::direct(&memory, 16, 16);
+            let mut intel = relations_kit::intel_captured(16, 16);
+            let (report, _) = relations_kit::split(&memory, &mut intel);
+            assert!(report.raw_ok, "{reason}");
+            assert_eq!(
+                intel.relation_opinions.outcome, direct.opinion_outcome,
+                "{reason}"
+            );
+            assert_eq!(
+                intel.relation_tuples.outcome, direct.tuple_outcome,
+                "{reason}"
+            );
+            let _ = (cwar_relation::VTABLE_RVA, csubject_relation::VTABLE_RVA);
+        }
+    }
+
+    #[test]
+    fn relations_war_and_subject_elements_are_skipped_but_consume_ordinals() {
+        use engine_native_parts::cguarantee_relation;
+        use engine_native::{crelation::subject as csubject_relation, cwar_relation};
+        let mut bytes = relations_kit::fixture();
+        relations_kit::relation(
+            &mut bytes,
+            relations_kit::RELATION[0],
+            cwar_relation::VTABLE_RVA,
+            engine_sites::FixedToken::WarRelation.id(),
+            1,
+            3,
+        );
+        relations_kit::relation(
+            &mut bytes,
+            relations_kit::RELATION[1],
+            cguarantee_relation::VTABLE_RVA,
+            engine_sites::FixedToken::GuaranteeRelation.id(),
+            1,
+            3,
+        );
+        let subject = 0x1d000;
+        let market = 0x1d800;
+        relations_kit::relation(
+            &mut bytes,
+            subject,
+            csubject_relation::VTABLE_RVA,
+            engine_sites::FixedToken::SubjectRelation.id(),
+            1,
+            3,
+        );
+        relations_kit::relation(
+            &mut bytes,
+            market,
+            engine_native_parts::cmarket_access_rights_relation::VTABLE_RVA,
+            engine_sites::FixedToken::MarketAccessRightsRelation.id(),
+            1,
+            3,
+        );
+        relations_kit::array(
+            &mut bytes,
+            relations_kit::status(0, 3) + crelation_status::SERIALIZABLE_RELATIONS,
+            relations_kit::serializable_data(0, 3),
+            &[
+                relations_kit::RELATION[0] as u64,
+                relations_kit::RELATION[1] as u64,
+                subject as u64,
+                market as u64,
+            ],
+        );
+        for owner in [0, 2] {
+            relations_kit::own(
+                &mut bytes,
+                owner,
+                &[
+                    relations_kit::RELATION[0],
+                    relations_kit::RELATION[1],
+                    subject,
+                    market,
+                ],
+            );
+        }
+        let memory = relations_kit::memory(&bytes);
+        let direct = relations_kit::direct(&memory, 16, 16);
+        assert_eq!(direct.tuple_outcome, Outcome::Rows { len: 2 });
+        assert_eq!(
+            direct
+                .tuple_rows
+                .iter()
+                .map(|row| (row.type_id, row.ordinal))
+                .collect::<Vec<_>>(),
+            vec![
+                (engine_sites::FixedToken::GuaranteeRelation.id(), 1),
+                (engine_sites::FixedToken::MarketAccessRightsRelation.id(), 3),
+            ]
+        );
+        let mut intel = relations_kit::intel_captured(16, 16);
+        let (_, _) = relations_kit::split(&memory, &mut intel);
+        relations_kit::assert_matches_direct(&intel, &direct);
+    }
+
+    #[test]
+    fn relations_invalid_primary_bytes_preserve_unavailable_rows() {
+        let (mut bytes, ()) = (relations_kit::fixture(), ());
+        bytes[relations_kit::DIPLOMACY[0]] ^= 0xff;
+        let memory = relations_kit::memory(&bytes);
+        let direct = relations_kit::direct(&memory, 16, 16);
+        assert!(matches!(
+            direct.opinion_outcome,
+            Outcome::Unavailable { .. }
+        ));
+        let mut intel = relations_kit::intel_captured(16, 16);
+        let (report, _) = relations_kit::split(&memory, &mut intel);
+        assert!(report.raw_ok);
+        assert_eq!(intel.relation_opinions.outcome, direct.opinion_outcome);
+    }
+
+    thread_local! {
+        static MARKS: std::cell::RefCell<Vec<crelation_status::Mark>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn test_drain(
+        _: &mut u64,
+        output: &mut [crelation_status::Mark],
+        required: &mut usize,
+    ) -> Option<(u64, Option<usize>)> {
+        MARKS.with_borrow_mut(|marks| {
+            *required = marks.len();
+            let fits = marks.len() <= output.len();
+            if fits {
+                output[..marks.len()].copy_from_slice(marks);
+            }
+            let count = fits.then_some(marks.len());
+            marks.clear();
+            Some((1, count))
+        })
+    }
+
+    fn observed_store() -> StoreRef {
+        let mut shared = SharedOpinions::new();
+        shared.drain = test_drain;
+        shared.marks = vec![crelation_status::Mark::default(); 8];
+        StoreRef::Owned(std::sync::Arc::new(std::sync::Mutex::new(OpinionSlot::Home(shared))))
+    }
+
+    fn relations_ctx(epoch: u64) -> RelationsCopyContext {
+        RelationsCopyContext {
+            base: relations_kit::BASE,
+            game_state: relations_kit::GS,
+            active: [true; 2],
+            epoch,
+        }
+    }
+
+    fn observed_refresh(
+        bytes: &[u8],
+        job: &mut RelationsJob,
+        epoch: u64,
+    ) -> (Outcome, Vec<crelation_status::OpinionRow>) {
+        let report =
+            copy_relations_refresh(&relations_kit::memory(bytes), relations_ctx(epoch), job);
+        assert!(report.raw_ok);
+        if job.grow_for_next() {
+            job.grow();
+        }
+        job.return_opinions();
+        let outcome = job.walk.unwrap().opinions;
+        (outcome, job.opinions[..outcome.len()].to_vec())
+    }
+
+    #[test]
+    fn relations_jobs_share_one_opinion_store() {
+        let bytes = relations_kit::opinionated_fixture();
+        let store = observed_store();
+        let [mut first, mut second] = [(); 2].map(|()| RelationsJob {
+            store: Some(store.clone()),
+            ..RelationsJob::new()
+        });
+        let memory = relations_kit::memory(&bytes);
+        let run = |job: &mut RelationsJob| {
+            assert!(copy_relations_refresh(&memory, relations_ctx(0), job).raw_ok);
+            (
+                job.walk.unwrap(),
+                job.opinions[..2].to_vec(),
+                job.tuples[..2].to_vec(),
+            )
+        };
+        let rows = run(&mut first);
+        assert!(first.shared.is_some());
+        assert_eq!(run(&mut second), rows);
+        assert!(second.shared.is_none());
+        first.return_opinions();
+        let mut lent = LentOpinions::borrow(store).unwrap();
+        assert!(lent.shared().baseline.allocated_bytes() > 0);
+        drop(lent);
+        let mut cleared = bytes.clone();
+        relations_kit::p64(&mut cleared, relations_kit::status(0, 2), 0);
+        for _ in 0..2 {
+            assert!(copy_relations_refresh(&memory, relations_ctx(0), &mut second).raw_ok);
+            second.return_opinions();
+        }
+        assert!(
+            copy_relations_refresh(
+                &relations_kit::memory(&cleared),
+                relations_ctx(0),
+                &mut second
+            )
+            .raw_ok
+        );
+        assert_eq!(second.walk.unwrap().opinions, rows.0.opinions);
+    }
+
+    #[test]
+    fn relations_dispatch_spans_the_intel_loan_and_returns_its_slice() {
+        let bytes = relations_kit::opinionated_fixture();
+        let memory = relations_kit::memory(&bytes);
+        let mut pack = relations_kit::intel_captured(16, 16);
+        let mut store = Some(Box::new(SliceFingerprints::new()));
+        let opinions = observed_store();
+        let hour = |pack: &mut Captured,
+                    store: &mut Option<Box<SliceFingerprints>>,
+                    hour: i32,
+                    rows: usize,
+                    failure: Option<(&'static str, bool)>| {
+            let (context, selection) =
+                pack.begin_relations(relations_kit::BASE, relations_kit::GS, hour, false, true);
+            assert_eq!(pack.relation_activity(), [true; 2]);
+            let loaned = std::mem::replace(pack, Captured::vacant());
+            assert_eq!((pack.opinion_rows_cap(), pack.tuple_rows_cap()), (0, 0));
+            let mut job = RelationsJob {
+                opinions: vec![crelation_status::OpinionRow::default(); rows],
+                tuples: vec![crelation_status::TupleRow::default(); rows],
+                selection,
+                fingerprints: store.take(),
+                store: Some(opinions.clone()),
+                ..RelationsJob::default()
+            };
+            let report = match failure {
+                None => copy_relations_refresh(&memory, context, &mut job),
+                Some((_, walked)) => {
+                    if walked {
+                        copy_relations_refresh(&memory, context, &mut job);
+                    }
+                    RelationsCopyReport::default()
+                }
+            };
+            *pack = loaned;
+            let failure = failure.map(|(reason, _)| reason);
+            let published = report.raw_ok && failure.is_none() && job.published();
+            let (fingerprints, payload) = pack.join_relations(job, report, failure);
+            *store = fingerprints;
+            assert!(store.is_some(), "the store comes back at hour {hour}");
+            pack.capture_delegated(
+                &memory,
+                CaptureContext {
+                    base: relations_kit::BASE,
+                    game_state: relations_kit::GS,
+                    hour,
+                    force_full: false,
+                },
+            );
+            let rows = |rows: &[crelation_status::OpinionRow], outcome: Outcome| {
+                rows[..outcome.len()]
+                    .iter()
+                    .map(|row| row.owner_country)
+                    .collect::<std::collections::BTreeSet<u32>>()
+            };
+            let owners = match payload {
+                Ok(mut job) => {
+                    assert!(job.selection.is_none() && job.fingerprints.is_none());
+                    assert_eq!(pack.relation_opinions.outcome, UNCAPTURED, "no typed walk");
+                    assert_eq!(pack.relation_tuples.outcome, UNCAPTURED, "no typed walk");
+                    job.return_opinions();
+                    rows(&job.opinions, job.walk.unwrap().opinions)
+                }
+                Err(mut job) => {
+                    job.return_opinions();
+                    assert!(job.selection.is_none() && job.fingerprints.is_none());
+                    let reason = failure.expect("accepted workers return their owned payload");
+                    assert_eq!(pack.relation_opinions.outcome, UNCAPTURED, "no typed walk");
+                    assert_eq!(pack.relation_tuples.outcome, UNCAPTURED, "no typed walk");
+                    pack.fail_relations_capture(context.active, reason);
+                    for outcome in [pack.relation_opinions.outcome, pack.relation_tuples.outcome] {
+                        assert_eq!(outcome, Outcome::Unavailable { reason });
+                    }
+                    Default::default()
+                }
+            };
+            (owners, published)
+        };
+        let (all, published) = hour(&mut pack, &mut store, 1, 16, None);
+        assert!(published && all.len() >= 2);
+        let slice = |hour: i32| {
+            all.iter()
+                .copied()
+                .filter(|&owner| {
+                    replay_data::cadence::slice_of(owner) == hour.rem_euclid(24) as u32
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let one = *all.iter().next().unwrap();
+        assert_eq!(hour(&mut pack, &mut store, 2, 16, None).0, all);
+        let own = replay_data::cadence::slice_of(one) as i32 + 24;
+        assert_eq!(hour(&mut pack, &mut store, own, 16, None).0, slice(own));
+        let (grown, published) = hour(&mut pack, &mut store, own + 24, 0, None);
+        assert!(published);
+        assert_eq!(grown, slice(own));
+        assert_eq!(
+            hour(&mut pack, &mut store, own + 25, 16, None).0,
+            slice(own + 25)
+        );
+        let (failed, published) = hour(
+            &mut pack,
+            &mut store,
+            own + 48,
+            16,
+            Some(("acquisition worker panicked", true)),
+        );
+        assert!(!published && failed.is_empty());
+        assert_eq!(
+            hour(&mut pack, &mut store, own + 49, 16, None).0,
+            &slice(own) | &slice(own + 49)
+        );
+        let (failed, published) = hour(
+            &mut pack,
+            &mut store,
+            own + 72,
+            16,
+            Some(("acquisition job stopped", false)),
+        );
+        assert!(!published && failed.is_empty());
+        assert_eq!(
+            hour(&mut pack, &mut store, own + 73, 16, None).0,
+            &slice(own) | &slice(own + 73)
+        );
+        assert!(pack.relations_selection().contains(one) || !slice(own + 49).contains(&one));
+    }
+
+    #[test]
+    fn a_relations_job_reads_new_owners_then_only_its_hours_slice() {
+        let bytes = relations_kit::opinionated_fixture();
+        let memory = relations_kit::memory(&bytes);
+        let ctx = RelationsCopyContext {
+            base: relations_kit::BASE,
+            game_state: relations_kit::GS,
+            active: [true; 2],
+            epoch: 0,
+        };
+        let mut job = RelationsJob {
+            store: Some(observed_store()),
+            ..RelationsJob::new()
+        };
+        let mut unobserved = RelationsJob::new();
+        let mut store = Some(Box::new(SliceFingerprints::new()));
+        let mut read = |hour: i32, store: &mut Option<Box<SliceFingerprints>>, observed: bool| {
+            let job = if observed { &mut job } else { &mut unobserved };
+            let mut selection = SliceSelection::new();
+            selection.reset(hour, false);
+            job.selection = Some(selection);
+            job.fingerprints = store.take();
+            assert!(copy_relations_refresh(&memory, ctx, job).raw_ok);
+            job.return_opinions();
+            *store = job.fingerprints.take();
+            let walk = job.walk.unwrap();
+            let owners: std::collections::BTreeSet<u32> = job.opinions[..walk.opinions.len()]
+                .iter()
+                .map(|row| row.owner_country)
+                .chain(
+                    job.tuples[..walk.tuples.len()]
+                        .iter()
+                        .map(|row| row.owner_country),
+                )
+                .collect();
+            (owners, job.selection.take().unwrap())
+        };
+        let (all, _) = read(1, &mut store, true);
+        assert!(all.len() >= 2, "{all:?}");
+        assert_eq!(read(2, &mut store, true).0, all);
+        let slice = |hour: i32| {
+            all.iter()
+                .copied()
+                .filter(|&owner| {
+                    replay_data::cadence::slice_of(owner) == hour.rem_euclid(24) as u32
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let (owners, unpublished) = read(25, &mut store, true);
+        assert!(!owners.is_empty());
+        assert_eq!(owners, slice(25));
+        unpublished.invalidate(store.as_deref_mut().unwrap());
+        let (owners, _) = read(26, &mut store, true);
+        assert_eq!(owners, &slice(25) | &slice(26));
+        let (owners, _) = read(27, &mut store, true);
+        assert_eq!(owners, slice(27));
+        let (owners, _) = read(28, &mut store, false);
+        assert_eq!(owners, all);
+    }
+
+    #[test]
+    fn relation_baselines_last_until_the_epoch_moves() {
+        let bytes = relations_kit::opinionated_fixture();
+        let mut job = RelationsJob {
+            store: Some(observed_store()),
+            ..RelationsJob::new()
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                observed_refresh(&bytes, &mut job, 1).0,
+                Outcome::Rows { len: 2 }
+            );
+        }
+        let mut moved = bytes.clone();
+        relations_kit::p64(&mut moved, relations_kit::status(0, 2), 0);
+        assert_eq!(
+            observed_refresh(&moved, &mut job, 1).0,
+            Outcome::Rows { len: 2 }
+        );
+        assert_eq!(
+            observed_refresh(&moved, &mut job, 2).0,
+            Outcome::Unavailable {
+                reason: "relation status vtable mismatch"
+            }
+        );
+    }
+
+    #[test]
+    fn observed_refreshes_read_marked_statuses() {
+        let mut bytes = relations_kit::opinionated_fixture();
+        let mut job = RelationsJob {
+            store: Some(observed_store()),
+            ..RelationsJob::new()
+        };
+        let opinion =
+            |owner, target| relations_kit::status(owner, target) + crelation_status::OPINION;
+        let initial = observed_refresh(&bytes, &mut job, 1);
+        assert_eq!(initial.0, Outcome::Rows { len: 2 });
+        for _ in 0..3 {
+            assert_eq!(observed_refresh(&bytes, &mut job, 1), initial);
+        }
+        relations_kit::p32(&mut bytes, opinion(1, 3), 61);
+        MARKS.with_borrow_mut(|marks| {
+            marks.push(crelation_status::Mark {
+                status: relations_kit::status(1, 3),
+                diplomacy: relations_kit::DIPLOMACY[1],
+            })
+        });
+        let marked = observed_refresh(&bytes, &mut job, 1);
+        assert_eq!(marked.1[1].opinion, 61);
+    }
+
+    fn sliced_refresh(
+        bytes: &[u8],
+        job: &mut RelationsJob,
+        fingerprints: &mut Option<Box<SliceFingerprints>>,
+        hour: i32,
+    ) -> (Vec<u32>, Vec<crelation_status::OpinionRow>) {
+        let mut selection = SliceSelection::new();
+        selection.reset(hour, false);
+        job.selection = Some(selection);
+        job.fingerprints = fingerprints.take();
+        let (outcome, rows) = observed_refresh(bytes, job, 1);
+        assert!(matches!(outcome, Outcome::Rows { .. }), "{outcome:?}");
+        *fingerprints = job.fingerprints.take();
+        let owners = job.selection.take().unwrap().read_owners().collect();
+        (owners, rows)
+    }
+
+    #[test]
+    fn marked_owners_are_read_the_next_hour_outside_their_slice() {
+        let mut bytes = relations_kit::opinionated_fixture();
+        let mut job = RelationsJob {
+            store: Some(observed_store()),
+            ..RelationsJob::new()
+        };
+        let mut fingerprints = Some(Box::new(SliceFingerprints::new()));
+        let (owners, _) = sliced_refresh(&bytes, &mut job, &mut fingerprints, 24);
+        assert_eq!(owners, [1, 2, 3]);
+        let (owners, _) = sliced_refresh(&bytes, &mut job, &mut fingerprints, 25);
+        assert_eq!(owners, [1, 2, 3]);
+        assert!(
+            sliced_refresh(&bytes, &mut job, &mut fingerprints, 29)
+                .0
+                .is_empty()
+        );
+        relations_kit::p32(
+            &mut bytes,
+            relations_kit::status(1, 3) + crelation_status::OPINION,
+            61,
+        );
+        MARKS.with_borrow_mut(|marks| {
+            marks.push(crelation_status::Mark {
+                status: relations_kit::status(1, 3),
+                diplomacy: relations_kit::DIPLOMACY[1],
+            })
+        });
+        let (owners, rows) = sliced_refresh(&bytes, &mut job, &mut fingerprints, 30);
+        assert_eq!(owners, [2]);
+        assert!(
+            rows.iter()
+                .any(|row| row.owner_country == 2 && row.opinion == 61),
+            "{rows:?}"
+        );
+        MARKS.with_borrow_mut(|marks| {
+            marks.extend(std::iter::repeat_n(
+                crelation_status::Mark {
+                    status: relations_kit::status(0, 2),
+                    diplomacy: relations_kit::DIPLOMACY[0],
+                },
+                9,
+            ))
+        });
+        let (owners, _) = sliced_refresh(&bytes, &mut job, &mut fingerprints, 31);
+        assert_eq!(owners, [1, 2, 3]);
+        MARKS.with_borrow_mut(|marks| {
+            marks.push(crelation_status::Mark {
+                status: relations_kit::status(2, 0),
+                diplomacy: relations_kit::DIPLOMACY[2],
+            })
+        });
+        let (owners, _) = sliced_refresh(&bytes, &mut job, &mut fingerprints, 32);
+        assert_eq!(owners, [3]);
+    }
+
+    #[test]
+    fn a_short_relations_job_grows_during_its_original_worker_walk() {
+        let bytes = relations_kit::opinionated_fixture();
+        let memory = relations_kit::memory(&bytes);
+        let mut intel = relations_kit::intel_captured(0, 0);
+        let mut tiny = RelationsJob::default();
+        let ctx = RelationsCopyContext {
+            base: relations_kit::BASE,
+            game_state: relations_kit::GS,
+            active: [true; 2],
+            epoch: 0,
+        };
+        let report = copy_relations_refresh(&memory, ctx, &mut tiny);
+        assert!(report.raw_ok);
+        intel.decode_relations_payload(&tiny, &mut [0; 2]);
+        let direct = relations_kit::direct(&memory, 16, 16);
+        relations_kit::assert_matches_direct(&intel, &direct);
+        assert_eq!(direct.opinion_outcome, Outcome::Rows { len: 2 });
+    }
+
+    const CAP_BASE: usize = 0;
+    const CAP_GAME: usize = 0x1000;
+    const CAP_COUNTRIES: usize = 0x2000;
+    const CAP_LINKS: usize = 0x2100;
+    const CAP_COUNTRY: usize = 0x3000;
+    const CAP_DIPLO: usize = 0x4000;
+
+    fn cap_put(bytes: &mut [u8], address: usize, value: &[u8]) {
+        bytes[address - CAP_GAME..address - CAP_GAME + value.len()].copy_from_slice(value);
+    }
+
+    fn cap_array(bytes: &mut [u8], header: usize, data: usize, count: u32) {
+        cap_put(bytes, header, &(data as u64).to_le_bytes());
+        cap_put(bytes, header + 8, &count.to_le_bytes());
+        cap_put(bytes, header + 12, &count.to_le_bytes());
+    }
+
+    fn cap_fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x4000];
+        cap_array(
+            &mut bytes,
+            CAP_GAME + cgame_state::COUNTRIES,
+            CAP_COUNTRIES,
+            2,
+        );
+        cap_array(
+            &mut bytes,
+            CAP_GAME + cgame_state::COUNTRY_LINKS,
+            CAP_LINKS,
+            2,
+        );
+        cap_put(&mut bytes, CAP_COUNTRIES, &0_u64.to_le_bytes());
+        cap_put(
+            &mut bytes,
+            CAP_COUNTRIES + 8,
+            &(CAP_COUNTRY as u64).to_le_bytes(),
+        );
+        cap_put(&mut bytes, CAP_LINKS, &0_u32.to_le_bytes());
+        cap_put(&mut bytes, CAP_LINKS + 4, &1_u32.to_le_bytes());
+        cap_put(
+            &mut bytes,
+            CAP_COUNTRY,
+            &(ccountry::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        cap_put(&mut bytes, CAP_COUNTRY + ccountry::ID, &1_u32.to_le_bytes());
+        cap_put(
+            &mut bytes,
+            CAP_COUNTRY + ccountry::DIPLOMACY_STATUS,
+            &(CAP_DIPLO as u64).to_le_bytes(),
+        );
+        cap_put(
+            &mut bytes,
+            CAP_DIPLO,
+            &(engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        cap_put(
+            &mut bytes,
+            CAP_DIPLO + engine_native_parts::cdiplomacy_status_layout::COUNTRY,
+            &(CAP_COUNTRY as u64).to_le_bytes(),
+        );
+        cap_put(&mut bytes, CAP_DIPLO + cdiplomacy_status::CAPITULATED, &[1]);
+        cap_put(
+            &mut bytes,
+            CAP_DIPLO + cdiplomacy_status::CAPITULATED_HOUR,
+            &i32::MIN.to_le_bytes(),
+        );
+        bytes
+    }
+
+    fn cap_capacities() -> Capacities {
+        let mut capacities = Capacities {
+            rows: [2; N],
+            intel_scratch: 2 * engine_native_intelligence::country_intel_row::STRIDE,
+            subject_names: 8,
+            autonomy_names: 8,
+            agency_names: 8,
+            agency_upgrade_definitions: 0,
+            operation_descriptions: 0,
+            operative_names: 0,
+            operative_mission_bytes: 0,
+            operation_parts: 0,
+            strategic_operative_entries: 0,
+            agency_operation_entries: 0,
+            variable_entries: 4,
+            variable_names: 8,
+            tokens: 8,
+        };
+        capacities.rows[0] = 2;
+        capacities
+    }
+
+    fn cap_direct(memory: &SliceMemory<'_>) -> Captured {
+        let capacities = cap_capacities();
+        let mut captured = Captured::with_capacities(&capacities);
+        captured.capitulation.outcome = bounded(
+            cdiplomacy_status::walk_capitulation(
+                memory,
+                CAP_BASE,
+                CAP_GAME,
+                &mut captured.capitulation.rows,
+                &mut Vec::new(),
+            ),
+            captured.capitulation.rows.len(),
+        );
+        captured
+    }
+
+    fn cap_split(memory: &SliceMemory<'_>) -> (Captured, CapitulationCopyReport) {
+        let capacities = cap_capacities();
+        let mut captured = Captured::with_capacities(&capacities);
+        let ctx = CapitulationCopyContext {
+            base: CAP_BASE,
+            game_state: CAP_GAME,
+        };
+        let mut first = CapitulationJob::new();
+        let report = copy_capitulation_refresh(memory, ctx, &mut first);
+        assert!(report.raw_ok);
+        captured.capitulation_raw_mode = report.raw_ok;
+        let mut ticks = [0u64; 1];
+        captured.decode_capitulation_payload(CAP_BASE, &first, &mut ticks);
+        (captured, report)
+    }
+
+    #[test]
+    fn owned_intel_failures_preserve_other_tables_and_capacities() {
+        let mut captured = Captured::with_capacities(&cap_capacities());
+        captured.capitulation.outcome = Outcome::Rows { len: 1 };
+        captured.relation_opinions.outcome = Outcome::Rows { len: 1 };
+        captured.relation_tuples.outcome = Outcome::Rows { len: 1 };
+        captured.subjects.outcome = Outcome::Rows { len: 1 };
+        captured.capitulation_raw_mode = true;
+        captured.relations_raw_mode = true;
+        let bytes = captured.allocated_bytes();
+        let mut outcomes = captured.outcomes();
+        captured.fail_capitulation_capture("capitulation worker failed");
+        outcomes[0] = Outcome::Unavailable {
+            reason: "capitulation worker failed",
+        };
+        assert_eq!(captured.outcomes(), outcomes);
+        assert!(!captured.capitulation_raw_mode);
+        assert!(captured.relations_raw_mode);
+        captured.fail_relations_capture([true; 2], "relations worker failed");
+        for slot in [13, 14] {
+            outcomes[slot] = Outcome::Unavailable {
+                reason: "relations worker failed",
+            };
+        }
+        assert_eq!(captured.outcomes(), outcomes);
+        assert!(!captured.relations_raw_mode);
+        assert_eq!(captured.allocated_bytes(), bytes);
+    }
+
+    #[test]
+    fn capitulation_split_copy_matches_direct_walk() {
+        let bytes = cap_fixture();
+        let memory = SliceMemory {
+            base: CAP_GAME,
+            bytes: &bytes,
+        };
+        let direct = cap_direct(&memory);
+        let (split, report) = cap_split(&memory);
+        assert!(report.raw_ok);
+        assert_eq!(split.capitulation.outcome, direct.capitulation.outcome);
+        let len = split.capitulation.outcome.len();
+        assert_eq!(
+            &split.capitulation.rows[..len],
+            &direct.capitulation.rows[..len]
+        );
+        assert_eq!(split.capitulation.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(split.capitulation.rows[0].country, 1);
+        assert_eq!(split.capitulation.rows[0].capitulated, 1);
+        assert_eq!(split.capitulation.rows[0].capitulated_hour, i32::MIN);
+    }
+
+    #[test]
+    fn capitulation_split_copy_admits_reserved_and_positive_country_aliases() {
+        const RESERVED: usize = 0x2800;
+        let mut bytes = cap_fixture();
+        cap_array(
+            &mut bytes,
+            CAP_GAME + cgame_state::COUNTRIES,
+            CAP_COUNTRIES,
+            4,
+        );
+        cap_array(
+            &mut bytes,
+            CAP_GAME + cgame_state::COUNTRY_LINKS,
+            CAP_LINKS,
+            4,
+        );
+        for (slot, object) in [(0, RESERVED), (2, RESERVED), (3, CAP_COUNTRY)] {
+            cap_put(
+                &mut bytes,
+                CAP_COUNTRIES + slot * 8,
+                &(object as u64).to_le_bytes(),
+            );
+        }
+        cap_put(&mut bytes, CAP_LINKS + 3 * 4, &1_u32.to_le_bytes());
+        cap_put(
+            &mut bytes,
+            RESERVED,
+            &(ccountry::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        let memory = SliceMemory {
+            base: CAP_GAME,
+            bytes: &bytes,
+        };
+        let direct = cap_direct(&memory);
+        assert_eq!(direct.capitulation.outcome, Outcome::Rows { len: 1 });
+        let (split, report) = cap_split(&memory);
+        assert!(report.raw_ok);
+        assert_eq!(split.capitulation.outcome, direct.capitulation.outcome);
+        assert_eq!(split.capitulation.rows[0], direct.capitulation.rows[0]);
+    }
+
+    #[test]
+    fn capitulation_split_copy_reads_owned_war_goal_recipients() {
+        let mut bytes = cap_fixture();
+        bytes.resize(0x5000 - CAP_GAME + 0x1000, 0);
+        cap_array(
+            &mut bytes,
+            CAP_DIPLO + engine_native_parts::cdiplomacy_status_layout::OWNED_WARGOALS,
+            0x4400,
+            2,
+        );
+        for (index, (goal, recipient)) in
+            [(0x4500_usize, 7_u32), (0x4600, 9)].into_iter().enumerate()
+        {
+            cap_put(&mut bytes, 0x4400 + index * 8, &(goal as u64).to_le_bytes());
+            cap_put(
+                &mut bytes,
+                goal,
+                &(engine_native::cwar_relation::goals::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            cap_put(
+                &mut bytes,
+                goal + engine_native::cwar_relation::goals::RECIPIENT,
+                &recipient.to_le_bytes(),
+            );
+        }
+        for (refused, expected) in [(false, Some(vec![7, 9])), (true, None)] {
+            if refused {
+                cap_put(&mut bytes, 0x4600, &0_u64.to_le_bytes());
+            }
+            let memory = SliceMemory {
+                base: CAP_GAME,
+                bytes: &bytes,
+            };
+            let mut rows = Vec::new();
+            let mut recipients = Vec::new();
+            let direct = cdiplomacy_status::walk_capitulation(
+                &memory,
+                CAP_BASE,
+                CAP_GAME,
+                &mut rows,
+                &mut recipients,
+            );
+            let (split, report) = cap_split(&memory);
+            assert!(report.raw_ok);
+            assert_eq!(split.capitulation.outcome, direct);
+            assert_eq!(split.capitulation.rows[0], rows[0]);
+            let table = split.capitulation_table(split.capitulation.outcome);
+            let TableView::Complete(replay_data::rows::TableRows::Capitulation(converted)) = table
+            else {
+                panic!("complete capitulation table");
+            };
+            assert_eq!(
+                converted[0].war_goal_recipients,
+                rows::Recorded::Value(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn capitulation_split_copy_reads_war_goals_beside_an_unreadable_diplomacy_tail() {
+        struct Hole<'a> {
+            memory: SliceMemory<'a>,
+            hole: std::ops::Range<usize>,
+        }
+        impl Memory for Hole<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let end = address.saturating_add(output.len());
+                address.max(self.hole.start) >= end.min(self.hole.end)
+                    && self.memory.copy(address, output)
+            }
+        }
+        let mut bytes = cap_fixture();
+        bytes.resize(0x5000 - CAP_GAME + 0x1000, 0);
+        cap_array(
+            &mut bytes,
+            CAP_DIPLO + engine_native_parts::cdiplomacy_status_layout::OWNED_WARGOALS,
+            0x4400,
+            1,
+        );
+        cap_put(&mut bytes, 0x4400, &0x4500_u64.to_le_bytes());
+        cap_put(
+            &mut bytes,
+            0x4500,
+            &(engine_native::cwar_relation::goals::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        cap_put(
+            &mut bytes,
+            0x4500 + engine_native::cwar_relation::goals::RECIPIENT,
+            &7_u32.to_le_bytes(),
+        );
+        let memory = Hole {
+            memory: SliceMemory {
+                base: CAP_GAME,
+                bytes: &bytes,
+            },
+            hole: CAP_DIPLO + 0x340..CAP_DIPLO + 0x360,
+        };
+        let mut rows = Vec::new();
+        let mut recipients = Vec::new();
+        let direct = cdiplomacy_status::walk_capitulation(
+            &memory,
+            CAP_BASE,
+            CAP_GAME,
+            &mut rows,
+            &mut recipients,
+        );
+        assert_eq!(direct, Outcome::Rows { len: 1 });
+        assert_eq!(rows[0].war_goals, Some(1));
+        let capacities = cap_capacities();
+        let mut split = Captured::with_capacities(&capacities);
+        let mut job = CapitulationJob::new();
+        let ctx = CapitulationCopyContext {
+            base: CAP_BASE,
+            game_state: CAP_GAME,
+        };
+        let report = copy_capitulation_refresh(&memory, ctx, &mut job);
+        assert!(report.raw_ok);
+        split.capitulation_raw_mode = true;
+        split.decode_capitulation_payload(CAP_BASE, &job, &mut [0; 1]);
+        assert_eq!(split.capitulation.outcome, direct);
+        assert_eq!(split.capitulation.rows[0], rows[0]);
+        let TableView::Complete(replay_data::rows::TableRows::Capitulation(converted)) =
+            split.capitulation_table(split.capitulation.outcome)
+        else {
+            panic!("complete capitulation table");
+        };
+        assert_eq!(
+            converted[0].war_goal_recipients,
+            rows::Recorded::Value(Some(vec![7]))
+        );
+    }
+
+    #[test]
+    fn capitulation_split_copy_grows_original_shortage_before_publication() {
+        let bytes = cap_fixture();
+        let memory = SliceMemory {
+            base: CAP_GAME,
+            bytes: &bytes,
+        };
+        let mut capacities = cap_capacities();
+        capacities.rows[0] = 0;
+        let mut direct = Captured::with_capacities(&capacities);
+        direct.capitulation.outcome = bounded(
+            cdiplomacy_status::walk_capitulation(
+                &memory,
+                CAP_BASE,
+                CAP_GAME,
+                &mut direct.capitulation.rows,
+                &mut Vec::new(),
+            ),
+            direct.capitulation.rows.len(),
+        );
+        assert_eq!(direct.capitulation.outcome, Outcome::Rows { len: 1 });
+        let mut split = Captured::with_capacities(&capacities);
+        let ctx = CapitulationCopyContext {
+            base: CAP_BASE,
+            game_state: CAP_GAME,
+        };
+        let mut first = CapitulationJob::new();
+        let report = copy_capitulation_refresh(&memory, ctx, &mut first);
+        assert!(report.raw_ok);
+        split.capitulation_raw_mode = true;
+        let mut ticks = [0u64; 1];
+        split.decode_capitulation_payload(CAP_BASE, &first, &mut ticks);
+        let direct = cap_direct(&memory);
+        assert_eq!(split.capitulation.outcome, Outcome::Rows { len: 1 });
+        assert_eq!(split.capitulation.outcome, direct.capitulation.outcome);
+        assert_eq!(split.capitulation.rows[..1], direct.capitulation.rows[..1]);
+    }
+
+    #[test]
+    fn capitulation_split_copy_matches_direct_walk_on_fault_matrix() {
+        let mut bytes = cap_fixture();
+        cap_put(&mut bytes, CAP_DIPLO, &0_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: CAP_GAME,
+            bytes: &bytes,
+        };
+        let direct = cap_direct(&memory);
+        assert!(matches!(
+            direct.capitulation.outcome,
+            Outcome::Unavailable { .. }
+        ));
+        let (split, report) = cap_split(&memory);
+        assert!(report.raw_ok);
+        assert_eq!(split.capitulation.outcome, direct.capitulation.outcome);
+    }
+
+}

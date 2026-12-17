@@ -47,3 +47,18 @@ pub(crate) fn head(bytes: &[u8], mask: &[u32]) -> u64 {
     }
     fingerprint(&h[..n], &[])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::fingerprint;
+
+    #[test]
+    fn masks_fields_across_words() {
+        let a = [1_u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let mut b = a;
+        b[6..10].copy_from_slice(&[0xaa; 4]);
+        assert_eq!(fingerprint(&a, &[6]), fingerprint(&b, &[6]));
+        assert_ne!(fingerprint(&a, &[]), fingerprint(&b, &[]));
+        assert_ne!(fingerprint(&a, &[6]), fingerprint(&a[..11], &[6]));
+    }
+}

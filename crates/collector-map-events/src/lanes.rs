@@ -849,3 +849,17 @@ pub unsafe fn release() {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
 }
+
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    unsafe { release() };
+    SEQUENCE.store(0, Ordering::SeqCst);
+    PUBLISHED.store(0, Ordering::SeqCst);
+    SHARED_DEMAND.store(0, Ordering::SeqCst);
+    REQUIRED_LANES.store(0, Ordering::SeqCst);
+    SPILLED.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+#[path = "lanes/tests.rs"]
+mod tests;

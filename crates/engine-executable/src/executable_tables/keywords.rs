@@ -134,7 +134,7 @@ impl KeywordTables {
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn pinned(
         names: Vec<(u32, &'static str)>,
         modifier_names: Vec<&'static str>,
@@ -197,7 +197,7 @@ impl KeywordTables {
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn prove_fixed_rows(&mut self, unproven: &[FixedToken]) {
         self.checks.fixed_keywords = FixedToken::ALL
             .iter()
@@ -1076,4 +1076,239 @@ fn canonical_rows(rows: &[(u32, impl AsRef<str>)]) -> String {
         writeln!(canonical, "{id}\t{}", name.as_ref()).expect("writing into a string cannot fail");
     }
     canonical
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{BUILD_1_20_2, BUILD_1_20_2_1};
+
+    const CODE: u32 = 0x1000;
+    const DATA: u32 = 0x2000;
+    const TOKEN_INITIALIZER: u32 = 0x1180;
+    const REGISTRATION: u32 = 0x1190;
+    #[test]
+    fn alternate_keyword_digest_requires_the_verified_executable() {
+        let pinned = crate::build::PINNED_BUILD;
+        assert_eq!(
+            keyword_digest(Some(&ExecutableIdentity {
+                size: pinned.exe_size,
+                sha256: pinned.exe_sha256,
+            })),
+            Some(KEYWORDS_DIGEST)
+        );
+        for (build, digest) in [
+            (BUILD_1_20_1, KEYWORDS_DIGEST_1_20_1),
+            (BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2),
+            (BUILD_1_20_2_1, KEYWORDS_DIGEST_1_20_2),
+        ] {
+            let mut identity = ExecutableIdentity {
+                size: build.exe_size,
+                sha256: build.exe_sha256,
+            };
+            assert_eq!(keyword_digest(Some(&identity)), Some(digest));
+            identity.size += 1;
+            assert_eq!(keyword_digest(Some(&identity)), None);
+            identity.size = build.exe_size;
+            identity.sha256[0] ^= 1;
+            assert_eq!(keyword_digest(Some(&identity)), None);
+        }
+    }
+
+    #[test]
+    fn fixed_rows_verify_each_number_against_its_own_spelling() {
+        let unselected = FixedToken::Unselected;
+        let tables = KeywordTables::recorded(
+            vec![(unselected.id(), "synthetic_word")],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(tables.fixed(unselected), Err(unselected.mismatch()));
+        assert_eq!(tables.fixed(FixedToken::WarRelation), Err(FixedToken::WarRelation.mismatch()));
+    }
+
+    fn synthetic_image(code: &[u8]) -> PeImage {
+        let mut bytes = vec![0; 0x600];
+        let word = |bytes: &mut [u8], offset: usize, value: u16| {
+            bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        };
+        let dword = |bytes: &mut [u8], offset: usize, value: u32| {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        bytes[..2].copy_from_slice(b"MZ");
+        dword(&mut bytes, 0x3c, 0x80);
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        word(&mut bytes, 0x84, 0x8664);
+        word(&mut bytes, 0x86, 2);
+        word(&mut bytes, 0x94, 0xf0);
+        let optional = 0x98;
+        word(&mut bytes, optional, 0x20b);
+        bytes[optional + 24..optional + 32]
+            .copy_from_slice(&super::super::pe::PREFERRED_IMAGE_BASE.to_le_bytes());
+        dword(&mut bytes, optional + 32, 0x1000);
+        dword(&mut bytes, optional + 36, 0x200);
+        dword(&mut bytes, optional + 56, 0x3000);
+        dword(&mut bytes, optional + 60, 0x200);
+        dword(&mut bytes, optional + 108, 4);
+        dword(&mut bytes, optional + 112 + 3 * 8, DATA + 0x80);
+        dword(&mut bytes, optional + 116 + 3 * 8, 24);
+        for (index, (name, rva, characteristics)) in [
+            (&b".text"[..], CODE, 0x6000_0020),
+            (&b".rdata"[..], DATA, 0x4000_0040),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let section = optional + 0xf0 + index * 40;
+            bytes[section..section + name.len()].copy_from_slice(name);
+            dword(&mut bytes, section + 8, 0x200);
+            dword(&mut bytes, section + 12, rva);
+            dword(&mut bytes, section + 16, 0x200);
+            dword(&mut bytes, section + 20, 0x200 + index as u32 * 0x200);
+            dword(&mut bytes, section + 36, characteristics);
+        }
+        bytes[0x200..0x200 + code.len()].copy_from_slice(code);
+        let at = |rva: u32| (rva - CODE) as usize + 0x200;
+        bytes[at(TOKEN_INITIALIZER)..at(TOKEN_INITIALIZER) + 6]
+            .copy_from_slice(&[0x89, 0x11, 0x48, 0x8b, 0xc1, 0xc3]);
+        bytes[at(REGISTRATION)] = 0xc3;
+        dword(&mut bytes, 0x400, 17);
+        bytes[0x404..0x40e].copy_from_slice(b"Synthetic\0");
+        for (index, (start, end)) in [
+            (CODE, CODE + code.len() as u32),
+            (REGISTRATION, REGISTRATION + 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = 0x480 + index * 12;
+            dword(&mut bytes, entry, start);
+            dword(&mut bytes, entry + 4, end);
+            dword(&mut bytes, entry + 8, DATA + 0xa0);
+        }
+        PeImage::parse(bytes).unwrap()
+    }
+
+    fn keyword_code(initialize: bool) -> Vec<u8> {
+        fn relative(code: &mut Vec<u8>, opcode: &[u8], target: u32) {
+            code.extend_from_slice(opcode);
+            let next = CODE + code.len() as u32 + 4;
+            code.extend_from_slice(&(target as i32 - next as i32).to_le_bytes());
+        }
+        let mut code = Vec::new();
+        relative(&mut code, &[0x8b, 0x15], DATA);
+        if initialize {
+            relative(&mut code, &[0xe8], TOKEN_INITIALIZER);
+        }
+        relative(&mut code, &[0x4c, 0x8d, 0x05], DATA + 4);
+        code.extend_from_slice(&[0x8b, 0x10]);
+        relative(&mut code, &[0x48, 0x8d, 0x0d], DATA + 0x40);
+        relative(&mut code, &[0xe8], REGISTRATION);
+        code.push(0xc3);
+        code
+    }
+
+    fn decoded(image: &PeImage, code: &[u8]) -> io::Result<Vec<(u32, String)>> {
+        let instructions = image.instructions(CODE, CODE + code.len() as u32).unwrap();
+        read_keywords(image, &instructions, TOKEN_INITIALIZER, REGISTRATION)
+    }
+
+    #[test]
+    fn keyword_registration_requires_paired_initialization() {
+        let code = keyword_code(true);
+        let image = synthetic_image(&code);
+        assert_eq!(decoded(&image, &code).unwrap(), [(17, "Synthetic".into())]);
+        let code = keyword_code(false);
+        let image = synthetic_image(&code);
+        assert!(decoded(&image, &code).is_err());
+    }
+
+    #[test]
+    fn keywords_are_located_by_shape_and_verified_callees() {
+        let code = keyword_code(true);
+        let image = synthetic_image(&code);
+        let (located, sites) = locate_keywords(&image).unwrap();
+        assert_eq!(
+            located,
+            Located {
+                function: (CODE, CODE + code.len() as u32),
+                token: TOKEN_INITIALIZER,
+                registration: REGISTRATION,
+            }
+        );
+        assert_eq!(sites, 1);
+        verify_token_initializer(&image, located.token).unwrap();
+        verify_function_start(&image, located.registration, "keywords").unwrap();
+        assert!(verify_token_initializer(&image, REGISTRATION).is_err());
+        assert!(locate_keywords(&synthetic_image(&keyword_code(false))).is_err());
+    }
+
+    #[test]
+    fn duplicate_folded_keywords_are_refused() {
+        let rows = vec![(1, "entry".into()), (2, "ENTRY".into())];
+        assert!(validate_keywords(rows).is_err());
+        assert!(validate_keywords(vec![(1, "entry".into()), (1, "other".into())]).is_err());
+        assert!(validate_keywords(vec![(1, "two words".into())]).is_err());
+        assert_eq!(
+            validate_keywords(vec![(2, "b".into()), (1, "a".into())]).unwrap(),
+            [(1, "a".into()), (2, "b".into())]
+        );
+    }
+
+    #[test]
+    fn modifier_alternatives_must_agree_before_later_overwrite() {
+        let initial = ModifierAssignment {
+            key: 7,
+            token: 11,
+            join: 100,
+        };
+        let later = ModifierAssignment {
+            key: 7,
+            token: 12,
+            join: 200,
+        };
+        let mut rows = vec![initial; MODIFIER_ALTERNATIVES];
+        rows.extend([later; MODIFIER_ALTERNATIVES]);
+        assert_eq!(reduce_modifier_groups(&rows).unwrap().get(&7), Some(&12));
+        rows[1].token = 13;
+        assert!(reduce_modifier_groups(&rows).is_err());
+        rows[1] = initial;
+        rows[2].join = 101;
+        assert!(reduce_modifier_groups(&rows).is_err());
+        assert!(reduce_modifier_groups(&rows[..3]).is_err());
+    }
+
+    #[test]
+    fn modifier_indices_are_dense_and_distinct() {
+        let keywords = vec![(11, "first".into()), (12, "second".into())];
+        let named = resolve_modifiers(&keywords, &[(0, 12), (1, 11)].into()).unwrap();
+        assert_eq!(named, [(0, "second".into()), (1, "first".into())]);
+        assert!(resolve_modifiers(&keywords, &[(0, 11), (2, 12)].into()).is_err());
+        assert!(resolve_modifiers(&keywords, &[(0, 11), (1, 11)].into()).is_err());
+        assert!(resolve_modifiers(&keywords, &[(0, 13)].into()).is_err());
+        assert!(resolve_modifiers(&keywords, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn keyword_lookup_folds_ascii_and_stops_at_nul() {
+        let tables = KeywordTables {
+            names: vec![(17, "SyntheticEntry")],
+            modifier_names: Vec::new(),
+            folded: [(b"syntheticentry".to_vec(), (17, "syntheticentry"))].into(),
+            checks: NameChecks {
+                registry_keywords: Err("synthetic".into()),
+                fixed_keywords: vec![false; FixedToken::ALL.len()].into(),
+                fixed_modifiers: Err("synthetic".into()),
+                content: [0; 32],
+            },
+        };
+        assert_eq!(tables.by_id(17), Some("SyntheticEntry"));
+        assert_eq!(
+            tables.static_keyword(b"SYNTHETICENTRY\0other"),
+            Some((17, "syntheticentry"))
+        );
+        assert_eq!(tables.static_keyword(b"syntheticentry\xff"), None);
+        assert!(tables.fixed(FixedToken::Unselected).is_err());
+        assert!(tables.fixed_modifiers().is_err());
+    }
 }

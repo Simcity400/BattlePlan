@@ -114,3 +114,85 @@ fn field<T: Raw>(memory: &impl Memory, object: usize, offset: usize) -> Result<T
         .and_then(|address| read(memory, address))
         .ok_or("propaganda history header unreadable")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::ccountry::synthetic::World;
+
+    #[test]
+    fn propaganda_ring_reads_logical_order_and_only_saved_channels() {
+        let mut world = World::new(0, 1, 0x200);
+        let object = world.alloc(0x200);
+        let data = world.alloc(4 * EFFORT_STRIDE);
+        world.u64(object + HISTORY, data as u64);
+        world.u32(object + HISTORY + 8, 4);
+        world.u32(object + HISTORY + 12, 3);
+        world.u32(object + HISTORY + 16, 2);
+        for (slot, stability, war_support) in [(3, -7_i64, 13_i64), (0, 17, -19), (1, 23, 29)] {
+            world.u64(data + slot * EFFORT_STRIDE, stability as u64);
+            world.u64(data + slot * EFFORT_STRIDE + 8, war_support as u64);
+        }
+        struct SavedOnly<'a> {
+            world: &'a World,
+            data: usize,
+        }
+        impl Memory for SavedOnly<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if address >= self.data && address < self.data + 4 * EFFORT_STRIDE {
+                    let offset = address - self.data;
+                    if offset / EFFORT_STRIDE == 2
+                        || !offset.is_multiple_of(EFFORT_STRIDE)
+                        || output.len() != 16
+                    {
+                        return false;
+                    }
+                }
+                self.world.memory().copy(address, output)
+            }
+        }
+        let memory = SavedOnly {
+            world: &world,
+            data,
+        };
+        let ring = Ring::read(&memory, object).unwrap();
+        assert_eq!(ring.len(), 3);
+        assert_eq!(
+            ring.effort(&memory, 0).unwrap(),
+            Effort {
+                stability: -7,
+                war_support: 13
+            }
+        );
+        assert_eq!(
+            ring.effort(&memory, 1).unwrap(),
+            Effort {
+                stability: 17,
+                war_support: -19
+            }
+        );
+        assert_eq!(
+            ring.newest(&memory).unwrap(),
+            Effort {
+                stability: 23,
+                war_support: 29
+            }
+        );
+        assert!(ring.effort(&memory, 3).is_err());
+    }
+
+    #[test]
+    fn propaganda_ring_empty_does_not_read_stale_payload() {
+        let mut world = World::new(0, 1, 0x200);
+        let object = world.alloc(0x200);
+        world.u64(object + HISTORY, (object + 0x200) as u64);
+        world.u32(object + HISTORY + 8, 4097);
+        world.u32(object + HISTORY + 12, 4096);
+        world.u32(object + HISTORY + 16, 4096);
+        let ring = Ring::read(&world.memory(), object).unwrap();
+        assert!(ring.is_empty());
+        assert!(ring.newest(&world.memory()).is_err());
+        world.u32(object + HISTORY + 16, 4097);
+        assert!(Ring::read(&world.memory(), object).is_err());
+    }
+}

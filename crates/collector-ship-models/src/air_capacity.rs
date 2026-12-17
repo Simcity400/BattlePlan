@@ -112,3 +112,111 @@ impl Store {
         kind
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quiet_carriers_do_not_read_and_dirty_or_reused_hosts_do() {
+        let mut store = Store::default();
+        store.begin(20);
+        for ship in 1..=20 {
+            assert_eq!(
+                store.capture_with(ship as usize * 4096, ship, |_| Some((1, 0)), || Some(2)),
+                Some(2)
+            );
+        }
+        store.finish();
+        store.begin(20);
+        for ship in 1..=20 {
+            assert_eq!(
+                store.capture_with(
+                    ship as usize * 4096,
+                    ship,
+                    |_| Some((1, 0)),
+                    || panic!("quiet host reread")
+                ),
+                Some(2)
+            );
+        }
+        store.finish();
+        store.begin(20);
+        let mut reads = 0;
+        assert_eq!(
+            store.capture_with(
+                4096,
+                1,
+                |_| Some((1, 2)),
+                || {
+                    reads += 1;
+                    Some(1)
+                }
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            store.capture_with(
+                8192,
+                9000,
+                |_| Some((1, 0)),
+                || {
+                    reads += 1;
+                    Some(1)
+                }
+            ),
+            Some(1)
+        );
+        assert_eq!(reads, 2);
+    }
+    #[test]
+    fn uncertified_capture_never_polls_and_running_writers_refuse_the_field() {
+        let mut store = Store::default();
+        store.begin(2);
+        assert_eq!(
+            store.capture_with(4096, 1, |_| None, || panic!("uncertified read")),
+            None
+        );
+        let mut calls = 0;
+        assert_eq!(
+            store.capture_with(
+                4096,
+                1,
+                |_| {
+                    calls += 1;
+                    (calls == 1).then_some((1, 0))
+                },
+                || Some(1)
+            ),
+            None
+        );
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn refused_or_unstorable_values_never_turn_into_periodic_reads() {
+        let mut store = Store::default();
+        assert_eq!(
+            store.capture_with(4096, 1, |_| Some((1, 0)), || panic!("no storage")),
+            None
+        );
+        store.begin(1);
+        assert_eq!(store.capture_with(4096, 1, |_| Some((1, 0)), || None), None);
+        store.finish();
+        store.begin(1);
+        assert_eq!(
+            store.capture_with(
+                4096,
+                1,
+                |_| Some((1, 0)),
+                || panic!("quiet refused value reread")
+            ),
+            None
+        );
+        store.finish();
+        store.begin(1);
+        assert_eq!(
+            store.capture_with(4096, 1, |_| Some((2, 0)), || Some(2)),
+            Some(2)
+        );
+    }
+}

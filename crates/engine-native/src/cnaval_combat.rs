@@ -7,6 +7,8 @@ use std::collections::HashSet;
 type GroupSet = HashSet<usize>;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a5_6d98);
+#[cfg(any(test, feature = "test-support"))]
+pub const OBSERVED_REFERENCE_TYPE: u32 = 4713;
 pub const HANDLE: usize = 0x18;
 pub const ATTACKER: usize = 0x28;
 pub const DEFENDER: usize = 0x30;

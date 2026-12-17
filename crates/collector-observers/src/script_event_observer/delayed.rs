@@ -235,3 +235,30 @@ pub(super) unsafe fn forwarded_taps(base: usize) -> Result<Vec<Tap>, String> {
     }
     Ok(taps)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancellation_can_close_the_pass_with_its_cursor_beyond_the_shortened_queue() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut pass = Pass::default();
+        assert_eq!(pass.advance(5), Ok(5));
+        assert_eq!(pass.finish(3), 0);
+        assert_eq!(pass.cursor, 3);
+    }
+    #[test]
+    fn sparse_cursor_anchors_derive_five_thousand_quiet_decrements_without_timer_callbacks() {
+        let _globals = crate::event_feed_observer::test_globals();
+        let mut pass = Pass::default();
+        assert_eq!(pass.advance(5000), Ok(5000));
+        let mut pass = Pass::default();
+        assert_eq!(pass.advance(3), Ok(3));
+        assert_eq!(pass.retired(2, true), Ok(()));
+        assert_eq!(pass.advance(4), Ok(2));
+        assert_eq!(pass.advance(5), Ok(1));
+        assert_eq!(pass.retired(5, false), Ok(()));
+        assert_eq!(pass.advance(5000), Ok(4995));
+        assert!(pass.advance(4999).is_err());
+    }
+}

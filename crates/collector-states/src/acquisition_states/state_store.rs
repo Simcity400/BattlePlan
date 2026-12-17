@@ -179,6 +179,10 @@ impl StateStore {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
 
     pub(super) fn begin(&mut self, memory: &impl Memory, base: usize, game_state: usize) {
         if std::mem::take(&mut self.forgotten) {

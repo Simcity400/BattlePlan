@@ -28,6 +28,8 @@ pub struct Watches {
     calls: [AtomicU64; MUTATIONS.len()],
     advisor_calls: AtomicU64,
     unnamed: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    scientists: WatchRegistry,
 }
 
 impl Default for Watches {
@@ -45,6 +47,8 @@ impl Watches {
             calls: [const { AtomicU64::new(0) }; MUTATIONS.len()],
             advisor_calls: AtomicU64::new(0),
             unnamed: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            scientists: WatchRegistry::new(),
         }
     }
 
@@ -85,11 +89,48 @@ impl Watches {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(characters: usize) -> Self {
+        let watches = Self::new();
+        watches.enable(characters);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enable(&self, characters: usize) {
+        self.registry.offer(characters);
+        self.registry.boundary(false);
+        self.registry.set_enabled(true);
+        self.identity.offer(characters);
+        self.identity.boundary(false);
+        self.identity.set_enabled(true);
+        self.ideology.boundary(false);
+        self.ideology.set_enabled(true);
+        self.scientists.set_enabled(true);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+        self.identity.boundary(invalidate);
+        self.ideology.boundary(invalidate);
+        self.scientists.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scientist_write(&self) {
+        drop(self.scientists.notify(0));
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scientists_poisoned(&self) -> bool {
+        self.scientists.poisoned()
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 }
 
 pub trait Changes: Sync {
@@ -123,14 +164,66 @@ impl Changes for Watches {
     fn ideology_quiet(&self) -> Option<(u64, u64)> {
         self.ideology.quiet()
     }
+    #[cfg(any(test, feature = "test-support"))]
+    fn scientists(&self) -> Option<(u64, u64)> {
+        self.scientists.quiet()
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
     fn scientists(&self) -> Option<(u64, u64)> {
         crate::roster_changes::scientists()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub struct Counting {
+    pub watches: Watches,
+    lookups: AtomicU64,
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Default for Counting {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Counting {
+    pub const fn new() -> Self {
+        Self {
+            watches: Watches::new(),
+            lookups: AtomicU64::new(0),
+        }
+    }
 
+    pub fn lookups(&self) -> u64 {
+        self.lookups.swap(0, Ordering::Relaxed)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Changes for Counting {
+    fn quiet(&self) -> Option<(u64, u64)> {
+        self.watches.quiet()
+    }
+    fn sequence(&self, character: usize) -> Option<(u64, u64)> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.watches.sequence(character)
+    }
+    fn identity_quiet(&self) -> Option<(u64, u64)> {
+        self.watches.identity_quiet()
+    }
+    fn identity_sequence(&self, character: usize) -> Option<(u64, u64)> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.watches.identity_sequence(character)
+    }
+    fn ideology_quiet(&self) -> Option<(u64, u64)> {
+        self.watches.ideology_quiet()
+    }
+    fn scientists(&self) -> Option<(u64, u64)> {
+        self.watches.scientists()
+    }
+}
 
 pub struct Observer;
 impl Changes for Observer {

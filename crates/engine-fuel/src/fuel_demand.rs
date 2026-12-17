@@ -111,3 +111,6 @@ fn global<T: Raw>(memory: &impl Memory, base: usize, key: Rva) -> Result<T, &'st
 }
 
 pub use game_base::fuel_demand::{capacity_gate, wing_rate, context_sums, wing_rate_with_context, daily_required};
+
+#[cfg(test)]
+mod tests;

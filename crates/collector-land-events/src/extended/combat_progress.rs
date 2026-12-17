@@ -46,6 +46,16 @@ impl DailyObservers {
 }
 static DAILY_OBSERVERS: Mutex<Option<DailyObservers>> = Mutex::new(None);
 
+#[cfg(test)]
+pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *DAILY_OBSERVERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    guard
+}
+
 pub const N: usize = 2;
 pub const TABLES: [TableId; N] = [TableId::LandCombatProgress, TableId::CombatLogObservers];
 
@@ -404,6 +414,14 @@ impl Captured {
             Outcome::Unavailable { .. } => 1,
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn losses_complete(&self) -> bool {
+        matches!(self.rows.outcome, Outcome::Rows { .. })
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tables(&self) -> [TableView; N] {
+        self.tables_with_baseline(&[])
+    }
     pub fn table_inputs(
         &self,
         projection: Option<&mut collector_projection::projection::Projection<'_>>,
@@ -474,3 +492,7 @@ impl Captured {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "combat_progress/tests.rs"]
+pub mod tests;

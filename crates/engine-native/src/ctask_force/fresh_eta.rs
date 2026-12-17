@@ -1600,6 +1600,17 @@ impl<'a, M: Memory> Reader<'a, M> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn capture_mission_risk(
+        &mut self,
+        task: usize,
+        sample_hour: i32,
+        demand: Result<bool, &'static str>,
+        guard: Result<(), &'static str>,
+    ) -> MissionRiskInputs {
+        self.capture_mission_risk_union(task, sample_hour, demand, guard, false)
+    }
+
     pub(super) fn capture_mission_risk_union(
         &mut self,
         task: usize,
@@ -1768,6 +1779,9 @@ impl<'a, M: Memory> Reader<'a, M> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskForceStats {

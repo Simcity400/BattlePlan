@@ -29,6 +29,9 @@ pub(crate) struct Vtables {
     authenticated: [Option<Result<(), &'static str>>; VTABLE_RVAS.len()],
 }
 
+#[cfg(test)]
+mod tests;
+
 impl Vtables {
     pub(crate) fn new(base: usize) -> Self {
         Self {

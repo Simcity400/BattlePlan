@@ -423,3 +423,144 @@ fn capture_node<const N: usize>(
     });
     Ok(children)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_executable::modifier_keys;
+
+    #[test]
+    fn zero_hover_root_reads_no_children_or_labels() {
+        let bytes = vec![0_u8; 0x110];
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let definitions = Definitions {
+            keys: [modifier_keys::CONVOY_ESCORT_EFFICIENCY],
+            operands: [modifier_definition::Operands::default()],
+        };
+        let (mut nodes, mut text, mut stack) = (Vec::new(), Vec::new(), Vec::new());
+        capture_nonzero_tree(
+            &memory,
+            0x100,
+            &definitions,
+            &mut nodes,
+            &mut text,
+            &mut stack,
+        )
+        .unwrap();
+        assert!(nodes.is_empty() && text.is_empty() && stack.is_empty());
+    }
+
+    #[test]
+    fn the_ship_join_names_each_tree_scope_and_skips_the_rest() {
+        let owner = |scope| ship_owner(scope, 3, 0x2a, 0x55, 41, 77, 5, 99, 6, 12);
+        assert_eq!(owner(0), Some((Kind::Country, 5, 0)));
+        assert_eq!(owner(4), Some((Kind::Doctrine, 77, 0x2a)));
+        assert_eq!(owner(5), Some((Kind::Terrain, 77, 6)));
+        assert_eq!(owner(9), Some((Kind::Commander, 99, 0)));
+        assert_eq!(owner(10), Some((Kind::CommanderClass, 99, 12)));
+        assert_eq!(owner(11), Some((Kind::Critical, 41, 3)));
+        assert_eq!(owner(15), Some((Kind::Support3, 0x55, 0)));
+        assert_eq!(owner(16), None);
+        assert_eq!(owner(31), None);
+        assert_eq!(side_owner(SideSource::Country, 1, None, 9, 9), None);
+        assert_eq!(side_owner(SideSource::Commander, 1, Some(4), 0, 9), None);
+        assert_eq!(
+            side_owner(SideSource::OpposingCommander, 1, Some(4), 0, 9),
+            Some((Kind::Commander, 9, 0))
+        );
+    }
+
+    #[test]
+    fn capture_walks_preorder_and_names_only_nonzero_leaves() {
+        use engine_native_memory::memory::SliceMemory;
+        let mut bytes = vec![0_u8; 0x4000];
+        let put = |bytes: &mut Vec<u8>, at: usize, value: &[u8]| {
+            bytes[at..at + value.len()].copy_from_slice(value);
+        };
+        let header = |data: u64, count: u32| {
+            let mut out = [0_u8; 16];
+            out[..8].copy_from_slice(&data.to_le_bytes());
+            out[8..12].copy_from_slice(&count.to_le_bytes());
+            out[12..16].copy_from_slice(&count.to_le_bytes());
+            out
+        };
+        put(&mut bytes, 0x100, &header(0, 0));
+        put(&mut bytes, 0x118, &header(0x800, 2));
+        put(&mut bytes, 0x800, &0x200_u64.to_le_bytes());
+        put(&mut bytes, 0x808, &0x300_u64.to_le_bytes());
+        put(&mut bytes, 0x210, &header(0x900, 1));
+        put(&mut bytes, 0x228, &header(0, 0));
+        put(&mut bytes, 0x900, &modifier_keys::POSITIONING.to_le_bytes());
+        put(&mut bytes, 0x908, &5_000_i64.to_le_bytes());
+        put(&mut bytes, 0x210 + 0x48, b"Alpha");
+        put(&mut bytes, 0x210 + 0x48 + 0x10, &5_u64.to_le_bytes());
+        put(&mut bytes, 0x210 + 0x48 + 0x18, &15_u64.to_le_bytes());
+        put(&mut bytes, 0x310, &header(0, 0));
+        put(&mut bytes, 0x328, &header(0, 0));
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let definitions = Definitions {
+            keys: KEYS,
+            operands: [modifier_definition::Operands::default(); KEYS.len()],
+        };
+        let (mut nodes, mut text, mut stack) = (Vec::new(), Vec::new(), Vec::new());
+        capture_tree(
+            &memory,
+            0x100,
+            &definitions,
+            &mut nodes,
+            &mut text,
+            &mut stack,
+        )
+        .unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0].children, 2);
+        let positioning = KEYS
+            .iter()
+            .position(|&key| key == modifier_keys::POSITIONING)
+            .unwrap();
+        assert_eq!(nodes[1].values[positioning], 5_000);
+        assert_eq!(&text[nodes[1].name[0]..][..nodes[1].name[1]], b"Alpha");
+        assert_eq!(nodes[2].name[1], 0);
+        let narrow = Definitions {
+            keys: [modifier_keys::CONVOY_ESCORT_EFFICIENCY],
+            operands: [modifier_definition::Operands::default()],
+        };
+        let (mut narrow_nodes, mut narrow_text) = (Vec::new(), Vec::new());
+        capture_tree(
+            &memory,
+            0x100,
+            &narrow,
+            &mut narrow_nodes,
+            &mut narrow_text,
+            &mut stack,
+        )
+        .unwrap();
+        assert_eq!(narrow_nodes.len(), 3);
+        assert!(narrow_nodes.iter().all(|node| node.values == [0]));
+        assert!(narrow_text.is_empty());
+        put(&mut bytes, 0x808, &0xf0_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        nodes.clear();
+        text.clear();
+        assert!(
+            capture_tree(
+                &memory,
+                0x100,
+                &definitions,
+                &mut nodes,
+                &mut text,
+                &mut stack
+            )
+            .is_err()
+        );
+    }
+}

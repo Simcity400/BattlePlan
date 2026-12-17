@@ -639,10 +639,49 @@ impl Domain {
         });
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(ids: usize) -> Self {
+        let domain = Self::new();
+        for set in &domain.sets {
+            set.offer(ids);
+            set.boundary(false);
+        }
+        domain.accumulator.offer(ids);
+        domain.accumulator.boundary(false);
+        domain.sharing.offer(ids);
+        domain.sharing.boundary(false);
+        domain.hooks.store(true, Ordering::SeqCst);
+        for forwarder in &domain.forwarders {
+            forwarder.store(true, Ordering::SeqCst);
+        }
+        domain.apply();
+        domain
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn write(&self, table: Table, id: u32) {
+        drop(self.set(table).notify(id as usize));
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn write_every(&self, table: Table) {
+        drop(self.set(table).notify_every());
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.accumulator.boundary(invalidate);
+        self.sharing.boundary(invalidate);
+        let active = self.flight.any_active();
+        for set in &self.sets {
+            set.boundary_with_flight(invalidate, active);
+        }
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self, table: Table) -> bool {
+        self.set(table).poisoned()
+    }
 }
 
 pub trait Changes: Sync {
@@ -894,6 +933,14 @@ pub fn accumulator_sequence(country: usize) -> Option<(u64, u64)> {
 }
 pub fn names_quiet() -> Option<(u64, u64)> {
     DOMAIN.names.quiet()
+}
+#[cfg(test)]
+pub(crate) fn observe_names() {
+    DOMAIN.names.set_enabled(true);
+}
+#[cfg(test)]
+pub(crate) fn rebuilding_name() -> crate::watch_registry::Notification<'static> {
+    DOMAIN.names.notify(0)
 }
 const DEFAULT_COUNTRY_FLOOR: usize = 1536;
 
@@ -1484,6 +1531,9 @@ unsafe extern "system" fn faction_sharing_base(
         || timing.original(|| unsafe { original(first, second, third, fourth) }),
     )
 }
+
+#[cfg(test)]
+mod tests;
 
 /// # Safety
 /// The faction acquisition worker owns the native quiescent lease.

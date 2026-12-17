@@ -81,3 +81,100 @@ pub fn read_naval_power(
     )?;
     Some([weight, range, speed, carrier, attack])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    #[test]
+    fn unavailable_certificate_does_not_invalidate_an_already_unknown_packet() {
+        let mut cache = NavalPowerCache::default();
+        assert!(!cache.prepare(None));
+        assert!(!cache.prepare(None));
+        assert!(cache.prepare(Some((1, 2, 3))));
+        assert!(!cache.prepare(Some((1, 2, 3))));
+        assert!(cache.prepare(None));
+        assert!(!cache.prepare(None));
+    }
+    #[test]
+    fn raw_selected_design_preserves_speed_range_carrier_selection_and_carried_definition() {
+        let mut bytes = vec![0; 0x3000];
+        let definition = 0x1000usize;
+        let variant = 0x2000usize;
+        let word = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+        };
+        word(&mut bytes, definition, cequipment_type::VTABLE_RVA.0 as u64);
+        word(
+            &mut bytes,
+            definition + cequipment_type::ARCHETYPE,
+            definition as u64,
+        );
+        word(
+            &mut bytes,
+            definition + cequipment_type::PRIMARY_CATEGORY_FLAGS,
+            1,
+        );
+        word(&mut bytes, definition + DOMINANCE_WEIGHT, 321);
+        for (offset, value) in [
+            (SPEED_RANGE, 11),
+            (SPEED_RANGE + 8, 22),
+            (HEAVY_ATTACK, 33),
+            (CARRIER_SIZE, 44),
+            (CARRIER_SIZE + 8, 55),
+        ] {
+            word(&mut bytes, variant + offset, value);
+        }
+        word(
+            &mut bytes,
+            variant + cequipment_variant::CLASSIFIER_FLAGS,
+            0x80,
+        );
+        let source = SelectedModelVariant {
+            pointer: variant,
+            handle: 70,
+            definition,
+            token: [0; 4],
+        };
+        let mut cache = NavalPowerCache::default();
+        cache.prepare(Some((1, 2, 3)));
+        assert_eq!(
+            read_naval_power(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                &source,
+                &mut cache
+            ),
+            Some([321, 22, 11, 55, 33])
+        );
+        bytes[definition..definition + 0x600].fill(0);
+        assert_eq!(
+            read_naval_power(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                &source,
+                &mut cache
+            ),
+            Some([321, 22, 11, 55, 33])
+        );
+        cache.prepare(None);
+        assert_eq!(
+            read_naval_power(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                &source,
+                &mut cache
+            ),
+            None
+        );
+    }
+}

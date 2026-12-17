@@ -358,3 +358,6 @@ pub fn subsidies(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -56,3 +56,6 @@ pub fn cached_name_demand(
     cached_name(memory, base, pointer, id, &mut names)?;
     Ok(names.required)
 }
+
+#[cfg(test)]
+mod tests;

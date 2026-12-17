@@ -851,3 +851,6 @@ pub fn removals(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

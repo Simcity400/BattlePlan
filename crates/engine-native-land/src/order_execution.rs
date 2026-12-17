@@ -1409,6 +1409,9 @@ fn seeded_scalar(seed: &carmy::DivisionSeed, offset: usize, len: usize) -> Optio
     Some(word.map(u64::to_le_bytes))
 }
 
+#[cfg(test)]
+mod tests;
+
 fn complete(source: Outcome, len: usize) -> Result<(), &'static str> {
     match source {
         Outcome::Rows { len: actual } if actual == len => Ok(()),

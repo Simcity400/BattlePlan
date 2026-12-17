@@ -195,10 +195,67 @@ fn notify(site: usize, first: usize) -> Guard<'static> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn enable_for_test() {
+    OWN.store(true, Ordering::SeqCst);
+    FORWARD.store(true, Ordering::SeqCst);
+    refresh();
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn write_for_test(domain: Domain) {
+    drop(Guard::new(&STRUCTURE, &POPULARITY, domain));
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub struct Watches {
+    structure: WatchRegistry,
+    popularity: WatchRegistry,
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Watches {
+    pub fn enabled() -> Self {
+        let watches = Self {
+            structure: WatchRegistry::new(),
+            popularity: WatchRegistry::new(),
+        };
+        watches.structure.set_enabled(true);
+        watches.popularity.set_enabled(true);
+        watches
+    }
 
+    pub fn write(&self, domain: Domain) {
+        drop(Guard::new(&self.structure, &self.popularity, domain));
+    }
+
+    pub fn daily(&self, status: usize) -> Guard<'_> {
+        Guard::daily(&self.structure, &self.popularity, status)
+    }
+
+    pub fn capital(&self, country: usize) -> Guard<'_> {
+        Guard::capital(&self.structure, country)
+    }
+
+    pub fn boundary(&self, invalidate: bool) {
+        self.structure.boundary(invalidate);
+        self.popularity.boundary(invalidate);
+    }
+
+    pub fn poisoned(&self) -> bool {
+        self.structure.poisoned() && self.popularity.poisoned()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Changes for Watches {
+    fn structure(&self) -> Option<(u64, u64)> {
+        self.structure.quiet()
+    }
+    fn popularity(&self) -> Option<(u64, u64)> {
+        self.popularity.quiet()
+    }
+}
 
 pub struct Hooks {
     hooks: Vec<Hook>,
@@ -329,3 +386,96 @@ macro_rules! call_site {
 }
 call_site!(set_political_party_popularity, 7);
 call_site!(set_popularities, 8);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_daily_forward_moves_the_structure_only_when_the_last_election_changes() {
+        let domains = Watches::enabled();
+        let mut status = vec![0_u8; 0x100].into_boxed_slice();
+        let at = cpolitical_status::LAST_ELECTION;
+        status[at..at + 4].copy_from_slice(&1_000_i32.to_le_bytes());
+        let address = status.as_ptr() as usize;
+        let before = (domains.structure(), domains.popularity());
+        let guard = domains.daily(address);
+        assert_eq!(domains.popularity(), None);
+        assert_eq!(domains.structure(), before.0);
+        drop(guard);
+        assert_eq!(
+            domains.structure(),
+            before.0,
+            "no election: structure quiet"
+        );
+        assert!(domains.popularity().is_some());
+        assert_ne!(domains.popularity(), before.1);
+
+        let quiet = domains.structure();
+        let guard = domains.daily(address);
+        status[at..at + 4].copy_from_slice(&1_024_i32.to_le_bytes());
+        assert_eq!(domains.structure(), quiet, "the store is seen on return");
+        drop(guard);
+        assert!(domains.structure().is_some());
+        assert_ne!(
+            domains.structure(),
+            quiet,
+            "an election moves the structure"
+        );
+
+        let quiet = domains.structure();
+        let guard = domains.daily(0x10);
+        assert_eq!(
+            domains.structure(),
+            None,
+            "an unreadable status covers the call"
+        );
+        drop(guard);
+        assert_ne!(domains.structure(), quiet);
+        drop(status);
+    }
+
+    #[test]
+    fn the_capital_setter_moves_the_structure_only_when_a_capital_changes() {
+        let domains = Watches::enabled();
+        let mut country = vec![0_u8; ccountry::ORIGINAL_CAPITAL + 4].into_boxed_slice();
+        let address = country.as_ptr() as usize;
+        let quiet = (domains.structure(), domains.popularity());
+        let guard = domains.capital(address);
+        assert_eq!(domains.structure(), quiet.0);
+        drop(guard);
+        assert_eq!((domains.structure(), domains.popularity()), quiet);
+        for at in [ccountry::CAPITAL, ccountry::ORIGINAL_CAPITAL] {
+            let quiet = domains.structure();
+            let guard = domains.capital(address);
+            country[at..at + 4].copy_from_slice(&7_i32.to_le_bytes());
+            assert_eq!(domains.structure(), quiet, "the store is seen on return");
+            drop(guard);
+            assert!(domains.structure().is_some());
+            assert_ne!(domains.structure(), quiet, "a capital change moves it");
+        }
+        let quiet = domains.structure();
+        let guard = domains.capital(0x10);
+        assert_eq!(
+            domains.structure(),
+            None,
+            "an unreadable country covers the call"
+        );
+        drop(guard);
+        assert_ne!(domains.structure(), quiet);
+        drop(country);
+    }
+
+    #[test]
+    fn sites_move_their_own_domains() {
+        let domains = Watches::enabled();
+        for (site, _, domain) in &MUTATIONS {
+            let before = (domains.structure(), domains.popularity());
+            domains.write(*domain);
+            let after = (domains.structure(), domains.popularity());
+            assert_eq!(before.0 != after.0, domain.structure(), "{}", site.name);
+            assert_eq!(before.1 != after.1, domain.popularity(), "{}", site.name);
+        }
+    }
+
+}

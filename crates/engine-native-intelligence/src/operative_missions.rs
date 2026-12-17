@@ -776,3 +776,6 @@ fn at(pointer: usize, offset: usize) -> Result<usize, &'static str> {
 fn field<T: Raw>(memory: &impl Memory, pointer: usize, offset: usize) -> Result<T, &'static str> {
     read(memory, at(pointer, offset)?).ok_or("operative field unreadable")
 }
+
+#[cfg(test)]
+mod tests;

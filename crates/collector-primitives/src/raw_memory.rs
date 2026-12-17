@@ -40,6 +40,8 @@ pub struct Snapshot {
 #[derive(Debug)]
 pub struct Tracker {
     snapshot: Mutex<Snapshot>,
+    #[cfg(test)]
+    updates: std::sync::atomic::AtomicU64,
 }
 
 impl Default for Tracker {
@@ -61,10 +63,15 @@ impl Tracker {
                 allocated_index_owners: 0,
                 peak_total_lower_bound: 0,
             }),
+            #[cfg(test)]
+            updates: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
     fn replace(&self, previous: Capacity, next: Capacity) {
+        #[cfg(test)]
+        self.updates
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut snapshot = self
             .snapshot
             .lock()
@@ -154,4 +161,41 @@ pub fn diagnostics() -> impl serde::Serialize {
             "typed frame pools, spool/encoder allocations, worker stacks and game/process memory",
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charges_follow_moves_replacement_growth_and_drop_without_summing_peaks() {
+        static LOCAL: Tracker = Tracker::new();
+        let mut payload = Charge::empty_on(&LOCAL);
+        payload.set(Capacity {
+            payload_vectors: 100,
+            ..Capacity::default()
+        });
+        let mut moved = Some(payload);
+        assert_eq!(LOCAL.snapshot().current.total(), 100);
+        let mut payload = moved.take().unwrap();
+        drop(moved);
+        payload.set(Capacity {
+            payload_vectors: 160,
+            ..Capacity::default()
+        });
+        payload.set(Capacity::default());
+        let mut index = Charge::empty_on(&LOCAL);
+        index.set(Capacity {
+            index_vectors: 70,
+            index_map_entries_lower_bound: 40,
+            ..Capacity::default()
+        });
+        assert_eq!(LOCAL.snapshot().peak_total_lower_bound, 160);
+        payload = index;
+        assert_eq!(LOCAL.snapshot().current.total(), 110);
+        drop(payload);
+        assert_eq!(LOCAL.snapshot().current, Capacity::default());
+        assert_eq!(LOCAL.snapshot().peak_total_lower_bound, 160);
+    }
+
 }

@@ -330,3 +330,254 @@ impl Store {
             + self.spares.capacity() * size_of::<Arc<TableRows>>()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collector_certificates::watch_registry::WatchRegistry;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    const OWNER: usize = 0x1000;
+    const DATA: usize = 0x3000;
+    struct Observed(WatchRegistry);
+    impl Changes for Observed {
+        fn take_accounts(&self, _: &mut dyn FnMut(usize)) -> Option<u64> {
+            None
+        }
+        fn quiet(&self, _: usize) -> Option<Certificate> {
+            self.0.quiet().map(|(a, b)| (a, b, 0))
+        }
+        fn sequence(&self, _: usize, address: usize) -> Option<Certificate> {
+            self.0.sequence(address).map(|(a, b)| (a, b, 0))
+        }
+    }
+    struct Counted {
+        bytes: Vec<u8>,
+        reads: Cell<usize>,
+    }
+    impl Memory for Counted {
+        fn copy(&self, at: usize, out: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            if at == native::UNSET_CHANGE_HOUR_RVA.0 && out.len() == 4 {
+                out.copy_from_slice(&engine_native_memory::cgame_date::NULL_RAW_HOUR.to_le_bytes());
+                return true;
+            }
+            engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &self.bytes,
+            }
+            .copy(at, out)
+        }
+    }
+    fn put(bytes: &mut [u8], at: usize, value: impl AsRef<[u8]>) {
+        let value = value.as_ref();
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+    fn fixture(count: u32) -> (Counted, Observed) {
+        let mut bytes = vec![0; DATA + count as usize * native::SLOT_STRIDE];
+        let status = OWNER + native::STATUS;
+        put(
+            &mut bytes,
+            status,
+            (native::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            status + native::OWNER,
+            (OWNER as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            status + native::SLOTS,
+            (DATA as u64).to_le_bytes(),
+        );
+        put(&mut bytes, status + native::SLOTS + 8, count.to_le_bytes());
+        put(&mut bytes, status + native::SLOTS + 12, count.to_le_bytes());
+        for ordinal in 0..count as usize {
+            let slot = DATA + ordinal * native::SLOT_STRIDE;
+            let date = slot + native::SLOT_SPYMASTER_DATE;
+            put(
+                &mut bytes,
+                date,
+                (engine_native_memory::cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                date + engine_native_memory::cgame_date::PERSISTENT_BASE,
+                (engine_native_memory::cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                date + engine_native_memory::cgame_date::DATE_BASE,
+                engine_native_memory::cgame_date::NULL_RAW_HOUR.to_le_bytes(),
+            );
+            for offset in [native::SLOT_SPYMASTER_MODIFIER, native::SLOT_MODIFIER] {
+                let modifier = slot + offset;
+                put(
+                    &mut bytes,
+                    modifier,
+                    (engine_stability::cmodifier::VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                put(
+                    &mut bytes,
+                    modifier
+                        + engine_stability::cmodifier::DISPLAY_NAME
+                        + engine_native_memory::msvc_string::CAPACITY,
+                    15u64.to_le_bytes(),
+                );
+            }
+        }
+        let watch = WatchRegistry::retaining();
+        watch.offer(count as usize + 1);
+        watch.boundary(false);
+        watch.set_enabled(true);
+        (
+            Counted {
+                bytes,
+                reads: Cell::new(0),
+            },
+            Observed(watch),
+        )
+    }
+    fn acquire(store: &mut Store, memory: &Counted, changes: &Observed, complete: bool) {
+        store.begin(changes, false);
+        store.visit(memory, 0, OWNER, 7, changes);
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(complete, changes) };
+    }
+    #[test]
+    fn advisor_certificate_carries_slots_and_reads_only_the_changed_slot() {
+        let (mut memory, changes) = fixture(40);
+        let mut store = Store::default();
+        acquire(&mut store, &memory, &changes, true);
+        assert!(store.output().0.is_some());
+        let reads = memory.reads.get();
+        collector_test_support::with_allocations_denied(|| {
+            acquire(&mut store, &memory, &changes, true)
+        });
+        assert_eq!(memory.reads.get(), reads);
+        let selected = DATA + 39 * native::SLOT_STRIDE;
+        put(
+            &mut memory.bytes,
+            selected + native::SLOT_COUNTRY,
+            19u32.to_le_bytes(),
+        );
+        drop(changes.0.notify(selected));
+        acquire(&mut store, &memory, &changes, false);
+        assert!(store.output().0.is_none());
+        let changed_reads = memory.reads.get();
+        assert!(changed_reads > reads && changed_reads - reads < 30);
+        acquire(&mut store, &memory, &changes, true);
+        assert_eq!(memory.reads.get(), changed_reads);
+        let rows = store.output().0.unwrap();
+        let rows = rows.rows::<tables::FactionAdvisorModifiers>().unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.slot == 39 && row.kind == 0)
+                .unwrap()
+                .country,
+            19
+        );
+    }
+    #[test]
+    fn advisor_slot_read_refusal_is_stable_until_its_writer_changes() {
+        let (mut memory, changes) = fixture(2);
+        let slot = DATA + native::SLOT_STRIDE;
+        memory.bytes[slot + native::SLOT_MODIFIER] ^= 1;
+        let mut store = Store::default();
+        acquire(&mut store, &memory, &changes, true);
+        assert!(store.output().1.is_some());
+        let reads = memory.reads.get();
+        acquire(&mut store, &memory, &changes, true);
+        assert_eq!(memory.reads.get(), reads);
+        memory.bytes[slot + native::SLOT_MODIFIER] ^= 1;
+        drop(changes.0.notify(slot));
+        acquire(&mut store, &memory, &changes, true);
+        assert!(store.output().0.is_some());
+    }
+    struct Interrupting<'a> {
+        changes: &'a Observed,
+        at: usize,
+        writer: usize,
+        fired: AtomicBool,
+    }
+    impl Changes for Interrupting<'_> {
+        fn take_accounts(&self, _: &mut dyn FnMut(usize)) -> Option<u64> {
+            None
+        }
+        fn quiet(&self, family: usize) -> Option<Certificate> {
+            self.changes.quiet(family)
+        }
+        fn sequence(&self, family: usize, address: usize) -> Option<Certificate> {
+            if address == self.at && !self.fired.swap(true, SeqCst) {
+                drop(self.changes.0.notify(self.writer));
+            }
+            self.changes.sequence(family, address)
+        }
+    }
+    #[test]
+    fn advisor_owners_read_under_their_own_certificates_survive_other_writers_during_the_walk() {
+        let (mut memory, changes) = fixture(2);
+        put(
+            &mut memory.bytes,
+            DATA + native::SLOT_STRIDE + native::SLOT_COUNTRY,
+            19u32.to_le_bytes(),
+        );
+        let unrelated = 0x10_0000;
+        let mut store = Store::default();
+        store.begin(&changes, true);
+        store.visit(&memory, 0, OWNER, 7, &changes);
+        drop(changes.0.notify(unrelated));
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(true, &changes) };
+        assert_eq!(store.output().1, None);
+        let rows = store.output().0.unwrap();
+        let rows = rows.rows::<tables::FactionAdvisorModifiers>().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|row| row.faction == 7));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.kind == 0)
+                .map(|row| (row.slot, row.country))
+                .collect::<Vec<_>>(),
+            [(0, 0), (1, 19)]
+        );
+
+        acquire(&mut store, &memory, &changes, true);
+        assert_eq!(store.output().1, None);
+        let reads = memory.reads.get();
+        store.begin(&changes, false);
+        store.visit(&memory, 0, OWNER, 7, &changes);
+        assert_eq!(memory.reads.get(), reads, "a quiet family carries the owner");
+        drop(changes.0.notify(unrelated));
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(true, &changes) };
+        assert_eq!(
+            store.output().1,
+            Some("faction advisor observation changed during acquisition")
+        );
+    }
+    #[test]
+    fn advisor_structure_writer_before_slot_reads_refuses_a_forced_hour() {
+        let (memory, changes) = fixture(2);
+        let interrupting = Interrupting {
+            changes: &changes,
+            at: DATA,
+            writer: OWNER + native::STATUS,
+            fired: AtomicBool::new(false),
+        };
+        let mut store = Store::default();
+        store.begin(&interrupting, true);
+        store.visit(&memory, 0, OWNER, 7, &interrupting);
+        // SAFETY: Unit test runs against an isolated fixture.
+        unsafe { store.finish(true, &interrupting) };
+        assert!(interrupting.fired.load(SeqCst));
+        assert!(store.output().0.is_none());
+        assert_eq!(
+            store.output().1,
+            Some("faction advisor structure changed during acquisition")
+        );
+        acquire(&mut store, &memory, &changes, true);
+        assert_eq!(store.output().1, None);
+    }
+}

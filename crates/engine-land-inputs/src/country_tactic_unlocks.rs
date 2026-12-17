@@ -370,3 +370,6 @@ fn capture_buffer(
     };
     capture
 }
+
+#[cfg(test)]
+mod tests;

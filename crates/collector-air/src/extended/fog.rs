@@ -13,6 +13,8 @@ use engine_visibility::unit_viewer_entry;
 use replay_data::{rows, rows::TableId, rows::tables};
 use replay_frame::frame::TableInput;
 
+#[cfg(any(test, feature = "test-support"))]
+use replay_frame::frame::TableView;
 
 pub const N: usize = 7;
 pub const TABLES: [TableId; N] = [
@@ -409,6 +411,13 @@ impl Captured {
         ]
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tables(&self) -> [TableView; N] {
+        self.table_inputs(None).map(|input| match input {
+            TableInput::Sampled(view) => view,
+            _ => unreachable!("no projection supplied"),
+        })
+    }
 
     pub fn table_inputs(
         &self,
@@ -614,7 +623,44 @@ impl Captured {
         super::air::carrier::prepare(&mut self.wings.first, wings)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decode_registrations_payload(
+        &mut self,
+        base: usize,
+        job: &super::air::AirBasesJob,
+        decode_ticks: &mut [u64; super::air::AIR_BASES_N],
+    ) {
+        self.decode_registrations_with_carrier_payload(
+            base,
+            job,
+            &[],
+            &mut super::air::carrier::Bases::new(0),
+            decode_ticks,
+            None,
+        );
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decode_registrations_with_carrier_payload(
+        &mut self,
+        base: usize,
+        job: &super::air::AirBasesJob,
+        base_rows: &[cair_base::Row],
+        carrier_bases: &mut super::air::carrier::Bases,
+        decode_ticks: &mut [u64; super::air::AIR_BASES_N],
+        reuse: Option<&mut (dyn cair_base::RegistrationReuse + '_)>,
+    ) {
+        let prepared = self.prepare_decode(job, carrier_bases);
+        let _ = self.decode_registrations_prepared(
+            base,
+            job,
+            base_rows,
+            carrier_bases,
+            decode_ticks,
+            reuse,
+            prepared,
+        );
+    }
 
     pub fn prepare_decode(
         &mut self,
@@ -938,7 +984,60 @@ impl Captured {
     }
 }
 
+#[cfg(test)]
+mod registrations_memo_tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub struct RegistrationsSnapshot {
+    pub outcome: Outcome,
+    pub rows: Vec<cair_base::RegistrationRow>,
+    pub wings: Vec<u64>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Captured {
+    pub fn collect_registrations_direct(
+        rows_cap: usize,
+        wings_cap: usize,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+    ) -> RegistrationsSnapshot {
+        let capacities = Capacities {
+            rows: [4, 4, 4, 4, 4, rows_cap, 4],
+            radar_provinces: 8,
+            area_provinces: 8,
+            wings: wings_cap,
+        };
+        let mut captured = Captured::with_capacities(&capacities);
+        let first = cair_base::walk_registrations(
+            memory,
+            base,
+            game_state,
+            cair_base::RegistrationBuffers {
+                registrations: &mut captured.registrations.rows,
+                wings: &mut captured.wings.first,
+                resolved: &mut captured.resolved,
+            },
+        );
+        arena_first(
+            &mut captured.registrations,
+            &mut captured.wings,
+            first.outcome,
+            first.wings_len,
+            first.required_wings,
+        );
+        captured.registrations_snapshot()
+    }
+
+    pub fn registrations_snapshot(&self) -> RegistrationsSnapshot {
+        RegistrationsSnapshot {
+            outcome: self.registrations.outcome,
+            rows: self.registrations.rows[..self.registrations.outcome.len()].to_vec(),
+            wings: self.wings.first[..self.wings.len].to_vec(),
+        }
+    }
+}
 
 trait ArenaRow<T>: Default + Clone + Copy + PartialEq {
     fn key(&self) -> u128;
@@ -1037,4 +1136,12 @@ pub use owned::{
 pub type RadarJob = OwnedFogJob<radar_group::Row>;
 pub type IntelJob = OwnedFogJob<unit_viewer_entry::Row>;
 
+#[cfg(test)]
+mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod radar_test_kit;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod intel_test_kit;
 

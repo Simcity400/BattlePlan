@@ -236,3 +236,6 @@ pub fn read_progress_into(
     goal.progress_raw = word(memory, address, GOAL_PROGRESS)?;
     read_sections_into(memory, address, sections)
 }
+
+#[cfg(test)]
+mod tests;

@@ -73,3 +73,6 @@ pub fn from_record(bytes: [u8; 12], token: u32) -> Result<i64, &'static str> {
         bytes[..8].try_into().expect("fixed value width"),
     ))
 }
+
+#[cfg(test)]
+mod tests;

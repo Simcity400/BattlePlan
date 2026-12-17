@@ -26,6 +26,16 @@ pub struct UnitOrderWalk {
     pub required: usize,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn walk_unit_order(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    output: &mut Vec<UnitOrderRow>,
+    handles: &mut Vec<u64>,
+) -> UnitOrderWalk {
+    walk_unit_order_with_land(memory, base, state, output, handles, |_, _| Ok(()))
+}
 
 pub fn count_unit_order_with_land(memory: &impl Memory, base: usize, state: usize, land: impl FnMut(u32, u64) -> Result<(), &'static str>) -> UnitOrderWalk {
     unit_order(memory, base, state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count, |_| None, land, None)
@@ -676,6 +686,11 @@ impl Capture {
             province_store: None,
             copied_generation: 0,
         })
+    }
+
+    #[cfg(test)]
+    pub fn with_capacity(rows: usize, conflicts: usize, groups: usize) -> Self {
+        Self::try_with_capacity(rows, conflicts, groups).unwrap()
     }
 
     pub fn park_buffers(&mut self) {
@@ -1545,6 +1560,20 @@ impl MovementBatch {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn walk(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    output: &mut Vec<Row>,
+) -> Outcome {
+    walk_with_conflicts_buffer(memory, base, game_state, engine_native_memory::walk::Buffer::Growing(output), ConflictBuffers {
+            rows: engine_native_memory::walk::Buffer::Count,
+            groups: engine_native_memory::walk::Buffer::Count,
+        }, engine_native_memory::walk::Buffer::Count, None)
+    .0
+}
+
 fn walk_with_conflicts_buffer(
     memory: &impl Memory,
     base: usize,
@@ -2093,6 +2122,11 @@ impl GeometryPacket {
         Ok(packet)
     }
 
+    #[cfg(test)]
+    pub fn with_capacities(capacities: GeometryCapacities) -> Self {
+        Self::try_with_capacities(capacities).unwrap()
+    }
+
     pub fn vacant() -> Self {
         Self {
             base: 0,
@@ -2444,6 +2478,42 @@ impl GeometryPacket {
             .map(|(id, _)| id)
     }
 
+    #[cfg(test)]
+    pub fn acquire_pointer(
+        &mut self,
+        memory: &impl Memory,
+        id: u32,
+    ) -> Result<usize, &'static str> {
+        let pointer = self.slot(memory, id)?;
+        if id == 0 || pointer == 0 || self.identity(memory, pointer, false, Some(id))?.0 != id {
+            return Err("unit geometry province identity mismatch");
+        }
+        Ok(pointer)
+    }
+
+    #[cfg(test)]
+    pub fn acquire_route_pointer(
+        &mut self,
+        memory: &impl Memory,
+        id: u32,
+    ) -> Result<usize, &'static str> {
+        let pointer = self.slot(memory, id)?;
+        if pointer != 0 && self.identity(memory, pointer, true, Some(id))?.0 != id {
+            return Err("unit geometry province identity mismatch");
+        }
+        Ok(pointer)
+    }
+
+    #[cfg(test)]
+    pub fn acquire_definition(
+        &mut self,
+        memory: &impl Memory,
+        id: u32,
+    ) -> Result<usize, &'static str> {
+        self.definition(memory, id)
+            .map(|(_, definition)| definition)
+    }
+
     fn definition(
         &mut self,
         memory: &impl Memory,
@@ -2479,6 +2549,22 @@ impl GeometryPacket {
         }
         self.provinces[index].validated_definition = Some(definition);
         Ok((index, definition))
+    }
+
+    #[cfg(test)]
+    pub fn acquire_flags(&mut self, memory: &impl Memory, id: u32) -> Result<u8, &'static str> {
+        let (index, definition) = self.definition(memory, id)?;
+        geometry_memo(
+            &mut self.counters,
+            &mut self.provinces[index].fields.flags,
+            || {
+                geometry_field(
+                    memory,
+                    definition,
+                    crate::cprovince::definition::TERRAIN_FLAGS,
+                )
+            },
+        )
     }
 
     fn adjacency(&mut self, memory: &impl Memory, id: u32) -> Result<(usize, Array), &'static str> {
@@ -3062,6 +3148,15 @@ fn geometry_field<T: engine_native_memory::memory::Raw>(
         .and_then(|address| engine_native_memory::read(memory, address))
         .ok_or("unit geometry field unreadable")
 }
+
+#[cfg(test)]
+mod unit_order_tests;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod direct_combat_tests;
 
 pub fn invasion_provinces(memory: &impl Memory, game_state: usize) -> Result<Array, &'static str> {
     game_state

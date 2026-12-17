@@ -2,6 +2,15 @@ use crate::runtime::installation_message;
 use collector_hook_failures::{
     Family, admit, audit_report, failed, refuse_diagnostic, remember_failure,
 };
+#[cfg(test)]
+use collector_hook_failures::{
+    apply, configure, fatal_installation_error, install_failed, refuse, reset_failures_for_test,
+    status,
+};
+#[cfg(test)]
+use replay_data::rows::TableId;
+#[cfg(test)]
+use replay_frame::frame::{FrameInput, TableView};
 use std::ops::Range;
 
 pub(crate) trait RegisteredFamily {
@@ -129,6 +138,29 @@ impl<T: RegisteredFamily> FamilyHooks<T> {
     }
 }
 impl<T> FamilyHooks<T> {
+    #[cfg(test)]
+    pub(crate) fn new(
+        family: Family,
+        hooks: Result<T, &'static str>,
+    ) -> Result<Self, &'static str> {
+        let inner = match hooks {
+            Ok(hooks) => Some(hooks),
+            Err(cause) => {
+                refuse(
+                    crate::hook_inventory::patches,
+                    family,
+                    "construction",
+                    cause,
+                )?;
+                None
+            }
+        };
+        Ok(Self {
+            inner,
+            family,
+            base: 0,
+        })
+    }
     fn toggle(
         &mut self,
         enabled: bool,
@@ -282,6 +314,241 @@ impl FamilyHooks<collector_map_events::hooks::Hooks> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_frame::frame::{FrameInput, Metrics, TABLE_COUNT};
+
+    #[test]
+    fn every_runtime_family_contains_failures_and_restores_safely() {
+        const CHILD: &str = "BATTLEPLAN_HOOK_CONTAINMENT_TEST";
+        const TEST: &str =
+            "hook_failures::tests::every_runtime_family_contains_failures_and_restores_safely";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("hoi4-hooks-contained-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        configure(&directory, 1, 1000, crate::status_file::write_status_bytes);
+        for family in Family::ALL {
+            reset_failures_for_test();
+            if family.essential().is_some() {
+                assert!(
+                    FamilyHooks::<bool>::new(family, Err("synthetic sentinel differs")).is_err()
+                );
+                assert!(
+                    refuse(
+                        crate::hook_inventory::patches,
+                        family,
+                        "publication",
+                        "synthetic publication failure"
+                    )
+                    .is_err()
+                );
+                continue;
+            }
+            if matches!(
+                family,
+                Family::PlayerCommands | Family::OrderMembership | Family::CommandBatch
+            ) {
+                assert!(family.tables().is_empty());
+            } else {
+                assert!(
+                    !family.tables().is_empty(),
+                    "{} needs a refusal contract",
+                    family.name()
+                );
+            }
+            let mut broken = FamilyHooks::new(family, Ok(false)).unwrap();
+            assert_eq!(
+                broken.toggle(true, |_, _| Ok(false)),
+                Ok(false),
+                "busy is retryable"
+            );
+            let mut other = FamilyHooks::new(Family::Hourly, Ok(false)).unwrap();
+            let progress = crate::progress::Progress::open(&directory);
+            let stage = crate::progress::Stage::new(&progress, family.name());
+            let mut attempts = 0;
+            loop {
+                attempts += 1;
+                assert!(attempts <= 2, "failed family retried");
+                let result = crate::runtime::install_attach_batch(
+                    &stage,
+                    &mut [
+                        (family.name(), &mut || {
+                            broken.toggle(true, |installed, enabled| {
+                                *installed = enabled;
+                                if enabled {
+                                    Err("synthetic publication failure".into())
+                                } else {
+                                    Ok(true)
+                                }
+                            })
+                        }),
+                        ("hourly", &mut || {
+                            other.toggle(true, |installed, enabled| {
+                                *installed = enabled;
+                                Ok(true)
+                            })
+                        }),
+                    ],
+                );
+                match result {
+                    Ok(true) => break,
+                    Err(cause) => {
+                        assert_eq!(stage.get(), family.name());
+                        install_failed(
+                            crate::hook_inventory::patches,
+                            family,
+                            cause,
+                            installation_message,
+                        )
+                        .unwrap();
+                    }
+                    Ok(false) => panic!("synthetic families are not busy"),
+                }
+            }
+            assert_eq!(attempts, 2);
+            assert_eq!(
+                broken.inner,
+                Some(false),
+                "partial publication must roll back"
+            );
+            assert_eq!(
+                other.inner,
+                Some(true),
+                "independent family was not installed"
+            );
+            let mut source = FrameInput {
+                branch: 1,
+                hour: 10,
+                metrics: Metrics::default(),
+                tables: std::array::from_fn(|index| {
+                    TableView::Complete(replay_data::rows::TableRows::empty(TableId::ALL[index]))
+                        .into()
+                }),
+            };
+            apply(&mut source).unwrap();
+            for table in super::contract_tests::expected_tables(family) {
+                if family == Family::Templates {
+                    assert!(matches!(
+                        &source.tables[table.index()],
+                        replay_frame::frame::TableInput::Sampled(TableView::Complete(_))
+                    ));
+                    continue;
+                }
+                assert!(
+                    matches!(&source.tables[table.index()], replay_frame::frame::TableInput::Sampled(TableView::Unavailable { reason })
+                    if reason.starts_with("hook family ") && reason.contains("not installed:") && reason.contains("synthetic publication failure")),
+                    "{} {table:?}",
+                    family.name()
+                );
+            }
+            for table in family.tables() {
+                if !super::contract_tests::expected_tables(family).contains(table) {
+                    assert!(
+                        matches!(
+                            &source.tables[table.index()],
+                            replay_frame::frame::TableInput::Sampled(TableView::Complete(_))
+                        ),
+                        "{} {table:?} discarded fresh rows",
+                        family.name()
+                    );
+                }
+            }
+            assert!(matches!(
+                &source.tables[TableId::Clock.index()],
+                replay_frame::frame::TableInput::Sampled(TableView::Complete(_))
+            ));
+            let persisted: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(directory.join("status.json")).unwrap())
+                    .unwrap();
+            assert!(
+                persisted["failed_hook_families"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["family"] == family.name())
+            );
+            let status = serde_json::to_value(status()).unwrap();
+            let failure = status
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["family"] == family.name())
+                .unwrap();
+            assert_eq!(failure["stage"], "publication");
+            assert!(!failure["site"].as_str().unwrap().is_empty());
+            if family == Family::PlayerCommands {
+                let memory = engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &[],
+                };
+                let mut hooks = FamilyHooks::construct(0, || {
+                    Ok::<_, &'static str>(unsafe {
+                        collector_player_commands::player_commands::Hooks::new(
+                            &memory,
+                            0,
+                            collector_capture::sampling::sample_command_roster,
+                        )
+                    })
+                })
+                .unwrap();
+                for enabled in [true, false] {
+                    assert_eq!(hooks.set_enabled(enabled), Ok(true));
+                    assert_eq!(hooks.executable_ranges().count(), 0);
+                }
+                let mut drain = collector_player_commands::player_commands::Drain::default();
+                for final_drain in [false, true] {
+                    assert!(
+                        // SAFETY: The sole spool drains its current installation, with hooks quiet for
+                        // a final drain.
+                        unsafe { drain.take(final_drain) }.unwrap().is_empty()
+                    );
+                }
+                assert!(source.tables.iter().all(|table| matches!(
+                    table,
+                    replay_frame::frame::TableInput::Sampled(TableView::Complete(_))
+                )));
+            }
+            let mut restored = false;
+            broken
+                .toggle(false, |_, enabled| {
+                    assert!(!enabled);
+                    restored = true;
+                    Ok(true)
+                })
+                .unwrap();
+            assert!(restored);
+            other
+                .toggle(false, |installed, enabled| {
+                    *installed = enabled;
+                    Ok(true)
+                })
+                .unwrap();
+            assert_eq!(other.inner, Some(false));
+            let mut absent = FamilyHooks::<bool>::new(family, Err("constructor failed")).unwrap();
+            absent
+                .toggle(false, |_, _| panic!("unconstructed family restored"))
+                .unwrap();
+            assert_eq!(source.tables.len(), TABLE_COUNT);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
 impl FamilyHooks<collector_factions::faction_goal_changes::Hooks> {
     pub(crate) fn busy_sites(&mut self) -> Vec<&'static str> {
         self.inner
@@ -297,3 +564,19 @@ impl FamilyHooks<collector_factions::faction_companion_changes::Hooks> {
             .map_or_else(Vec::new, |hooks| hooks.busy_sites())
     }
 }
+
+#[cfg(test)]
+#[path = "hook_contract_tests.rs"]
+pub(crate) mod contract_tests;
+
+#[cfg(test)]
+#[path = "hook_fresh_reads_tests.rs"]
+mod fresh_reads_tests;
+
+#[cfg(test)]
+#[path = "hook_fresh_producer_tests.rs"]
+mod fresh_producer_tests;
+
+#[cfg(test)]
+#[path = "hook_constructor_gate.rs"]
+mod constructor_gate;

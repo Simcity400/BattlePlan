@@ -105,3 +105,133 @@ fn walk_inner(
         Ok(Outcome::Rows { len })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x700];
+        bytes[cgame_state::SUNK_CONVOY_HISTORY..cgame_state::SUNK_CONVOY_HISTORY + 8]
+            .copy_from_slice(&0x1600_u64.to_le_bytes());
+        bytes[cgame_state::SUNK_CONVOY_HISTORY_CAPACITY
+            ..cgame_state::SUNK_CONVOY_HISTORY_CAPACITY + 4]
+            .copy_from_slice(&2_u32.to_le_bytes());
+        bytes[cgame_state::SUNK_CONVOY_HISTORY_COUNT..cgame_state::SUNK_CONVOY_HISTORY_COUNT + 4]
+            .copy_from_slice(&2_u32.to_le_bytes());
+        bytes[0x600..0x608].copy_from_slice(&0x1620_u64.to_le_bytes());
+        bytes[0x608..0x610].copy_from_slice(&0x1640_u64.to_le_bytes());
+        for (offset, month, killer, owner, count) in [
+            (0x620, i32::MIN, 0_u32, u32::MAX, i32::MAX),
+            (0x640, i32::MAX, u32::MAX, 1, -1),
+        ] {
+            bytes[offset..offset + 8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+            bytes[offset + MONTH..offset + CONVOYS].copy_from_slice(&month.to_le_bytes());
+            bytes[offset + CONVOYS..offset + KILLER_COUNTRY].copy_from_slice(&count.to_le_bytes());
+            bytes[offset + KILLER_COUNTRY..offset + OWNER_COUNTRY]
+                .copy_from_slice(&killer.to_le_bytes());
+            bytes[offset + OWNER_COUNTRY..offset + READ_EXTENT]
+                .copy_from_slice(&owner.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn history_preserves_full_native_values_unknown_killer_and_order() {
+        let bytes = fixture();
+        let mut rows = vec![Row::default(); 2];
+        assert_eq!(
+            walk(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                &mut rows
+            ),
+            Outcome::Rows { len: 2 }
+        );
+        assert_eq!(
+            rows[0],
+            Row {
+                month: i32::MIN,
+                killer_country: 0,
+                owner_country: u32::MAX,
+                convoys: i32::MAX,
+                ordinal: 0
+            }
+        );
+        assert_eq!(rows[1].convoys, -1);
+        assert_eq!(rows[1].ordinal, 1);
+        assert_ne!(rows[0].key(), rows[1].key());
+        assert_eq!(
+            rows[0].key(),
+            (u128::from(0x8000_0000_u32) << 64) | u128::from(u32::MAX)
+        );
+    }
+
+    #[test]
+    fn history_count_fault_and_empty_are_distinct() {
+        let mut bytes = fixture();
+        let mut rows = vec![Row::default(); 1];
+        assert_eq!(
+            count(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+            ),
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 2
+            }
+        );
+        bytes[0x600..0x608].fill(0);
+        assert!(matches!(
+            walk(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                &mut rows
+            ),
+            Outcome::Unavailable { .. }
+        ));
+        bytes[cgame_state::SUNK_CONVOY_HISTORY_COUNT..cgame_state::SUNK_CONVOY_HISTORY_COUNT + 4]
+            .fill(0);
+        assert_eq!(
+            walk(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                &mut rows
+            ),
+            Outcome::Rows { len: 0 }
+        );
+        bytes[cgame_state::SUNK_CONVOY_HISTORY_CAPACITY
+            ..cgame_state::SUNK_CONVOY_HISTORY_CAPACITY + 4]
+            .copy_from_slice(&(-1_i32).to_le_bytes());
+        assert!(matches!(
+            walk(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes
+                },
+                0,
+                0x1000,
+                &mut rows
+            ),
+            Outcome::Unavailable { .. }
+        ));
+    }
+
+}

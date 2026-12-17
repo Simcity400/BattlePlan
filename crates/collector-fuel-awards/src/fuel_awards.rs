@@ -426,6 +426,14 @@ struct Buffer {
 }
 unsafe impl Sync for Buffer {}
 impl Buffer {
+    #[cfg(test)]
+    fn new(
+        entries: usize,
+        names: usize,
+        charge: crate::raw_memory::Charge,
+    ) -> std::io::Result<Self> {
+        Self::with_stride(entries, names, names, charge)
+    }
     fn with_stride(
         entries: usize,
         names: usize,
@@ -716,6 +724,38 @@ impl PendingBatch {
         self.table = table;
     }
 
+    #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "batched recipient carries key fields, decoded recipient, amount, name and live memory"
+    )]
+    fn push(
+        &mut self,
+        kind: u32,
+        pointer: usize,
+        host_ptr: usize,
+        recipient: native::Recipient,
+        amount: i64,
+        stored_name: Option<&native::StoredName>,
+        name_reason: Option<&'static str>,
+        taken: bool,
+        memory: &impl Memory,
+    ) -> bool {
+        let loaded = stored_name.map(native::StoredName::as_loaded);
+        self.push_with_slot(
+            kind,
+            pointer,
+            host_ptr,
+            recipient,
+            amount,
+            loaded.as_ref(),
+            name_reason,
+            taken,
+            None,
+            memory,
+        )
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "batched recipient carries key fields, decoded recipient, amount, name and live memory"
@@ -979,6 +1019,11 @@ fn held_ref(pending: &Pending, epoch_current: bool) -> Option<&native::Located> 
         && pending.stamp == stamp()
         && !crate::world_lifetime::invalidating())
     .then_some(&pending.located)
+}
+
+#[cfg(test)]
+fn held(pending: &Pending) -> Option<native::Located> {
+    held_ref(pending, pending.epoch == LOG.epoch.load(Ordering::Acquire)).copied()
 }
 
 pub fn presize(memory: &impl Memory, base: usize) {
@@ -1602,6 +1647,28 @@ fn append_batch(
     }
 }
 
+#[cfg(test)]
+fn append_root(call: &Call<'_>, pending: Pending, settled: native::Settled, memory: &impl Memory) {
+    let retained = append(
+        call,
+        Entry {
+            root: pending.root,
+            country: pending.started.country,
+            started: pending.started,
+            settled,
+            refused: pending.refused,
+            ..Default::default()
+        },
+        None,
+        memory,
+    );
+    if pending.refused || !retained {
+        if let Some(cause) = pending.cause {
+            SETTLED_CAUSES[cause].fetch_add(1, Ordering::Relaxed);
+        }
+        COUNTERS[2].fetch_add(1, Ordering::Relaxed);
+    }
+}
 fn append_buffer(
     log: &Log,
     spill: &Spill,
@@ -2710,6 +2777,9 @@ fn handover_compact(
     Ok((drained, len, required))
 }
 
+#[cfg(test)]
+#[path = "fuel_awards/tests.rs"]
+mod tests;
 pub fn capacities() -> (usize, usize) {
     (
         CURRENT_ENTRIES

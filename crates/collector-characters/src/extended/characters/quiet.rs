@@ -26,7 +26,16 @@ impl std::fmt::Debug for QuietRoster {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+struct Unobserved;
 
+#[cfg(any(test, feature = "test-support"))]
+impl Roster for Unobserved {
+    fn token(&self) -> Option<(u64, u64)> {
+        None
+    }
+    fn record(&self, _table: Table, _counts: &Counts) {}
+}
 
 impl Default for QuietRoster {
     fn default() -> Self {
@@ -35,6 +44,10 @@ impl Default for QuietRoster {
 }
 
 impl QuietRoster {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn unobserved() -> Self {
+        Self::with(&Unobserved)
+    }
 
     pub(super) fn with(domain: &'static dyn Roster) -> Self {
         Self {
@@ -45,6 +58,11 @@ impl QuietRoster {
             gathered: false,
             counts: Counts::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Counts {
+        self.counts
     }
 
     pub(super) fn token(&self) -> Option<(u64, u64)> {
@@ -510,3 +528,4 @@ pub(super) fn walk<M: Memory>(
         },
     )
 }
+

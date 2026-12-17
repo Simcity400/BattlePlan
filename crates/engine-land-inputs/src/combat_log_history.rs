@@ -426,3 +426,295 @@ impl BattlePool {
 }
 
 pub const MODIFIER_HOURS_VTABLE_RVA: Rva = Rva(0x029d_9f90);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    const BASE: usize = 0x140000000;
+    #[derive(Default)]
+    struct Fixture {
+        bytes: BTreeMap<usize, u8>,
+        next: usize,
+    }
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            for (i, byte) in destination.iter_mut().enumerate() {
+                let Some(value) = address.checked_add(i).and_then(|a| self.bytes.get(&a)) else {
+                    return false;
+                };
+                *byte = *value;
+            }
+            true
+        }
+    }
+    impl Fixture {
+        fn put(&mut self, address: usize, bytes: &[u8]) {
+            self.bytes
+                .extend(bytes.iter().enumerate().map(|(i, b)| (address + i, *b)));
+        }
+        fn u64(&mut self, address: usize, value: u64) {
+            self.put(address, &value.to_le_bytes());
+        }
+        fn i32(&mut self, address: usize, value: i32) {
+            self.put(address, &value.to_le_bytes());
+        }
+        fn alloc(&mut self, size: usize) -> usize {
+            let pointer = 0x10000 + self.next;
+            self.next += size + 32;
+            self.put(pointer, &vec![0; size]);
+            pointer
+        }
+        fn array(&mut self, address: usize, pointer: usize, count: u32) {
+            self.u64(address, pointer as u64);
+            self.put(address + 8, &count.to_le_bytes());
+            self.put(address + 12, &count.to_le_bytes());
+        }
+        fn pointer_array(&mut self, address: usize, pointer: usize) {
+            let list = self.alloc(8);
+            self.u64(list, pointer as u64);
+            self.array(address, list, 1);
+        }
+        fn group(&mut self) -> usize {
+            let p = self.alloc(group::SIZE);
+            self.u64(p, (BASE + group::VTABLE_RVA.0) as u64);
+            p
+        }
+        fn group_bytes(&self, pointer: usize) -> [u8; group::SIZE] {
+            let mut bytes = [0; group::SIZE];
+            assert!(self.copy(pointer, &mut bytes));
+            bytes
+        }
+        fn month(&mut self, reason: i32, date: i32) -> usize {
+            let p = self.alloc(loss::SIZE);
+            self.u64(p, (BASE + loss::VTABLE_RVA.0) as u64);
+            self.i32(p + loss::REASON, reason);
+            self.i32(p + loss::DATE, date);
+            self.u64(p + loss::POOL, (BASE + pool::VTABLE_RVA.0) as u64);
+            p
+        }
+    }
+    #[test]
+    fn event_settlement_reads_only_requested_counts_and_occupancy() {
+        use crate::combat_log_events::settled_counts;
+        let mut f = Fixture::default();
+        let counts = 0x9000;
+        let used = 0xa000;
+        f.array(BASE + BATTLE_COUNTS_RVA.0, counts, 5000);
+        f.array(BASE + BATTLE_USED_RVA.0, used, 5000);
+        f.put(counts + 4999 * 2, &2_i16.to_le_bytes());
+        f.put(used + 4999, &[1]);
+        let mut got = Vec::new();
+        settled_counts(&f, BASE, &[4999], &mut |id, count| got.push((id, count))).unwrap();
+        assert_eq!(got, [(4999, 2)]);
+        f.put(counts + 4999 * 2, &0_i16.to_le_bytes());
+        f.put(used + 4999, &[0]);
+        got.clear();
+        settled_counts(&f, BASE, &[4999], &mut |id, count| got.push((id, count))).unwrap();
+        assert_eq!(got, [(4999, 0)]);
+        f.put(used + 4999, &[1]);
+        assert!(settled_counts(&f, BASE, &[4999], &mut |_, _| {}).is_err());
+        assert!(settled_counts(&f, BASE, &[5000], &mut |_, _| {}).is_err());
+        settled_counts(&Fixture::default(), BASE, &[], &mut |_, _| panic!()).unwrap();
+    }
+    #[test]
+    fn event_reader_demands_only_the_changed_last_month_and_keeps_empty_entries() {
+        use crate::combat_log_events as events;
+        let mut f = Fixture::default();
+        let p = f.group();
+        let m = f.month(0, 60_000_000);
+        let pointers = f.alloc(16);
+        f.u64(pointers, 1);
+        f.u64(pointers + 8, m as u64);
+        f.array(p + group::ENEMY_LOSSES, pointers, 2);
+        let mut facts = [events::Fact::default(); 1];
+        let mut count = 0;
+        events::last_month(&f, BASE, p, ENEMY_KIND, &mut |fact| {
+            facts[count] = fact;
+            count += 1;
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(facts[0].kind, events::MONTH);
+        assert_eq!(facts[0].item, m as u64);
+        assert_eq!(facts[0].values, [5, 0, 60_000_000, 0, 0]);
+    }
+    #[test]
+    fn template_event_reads_the_reached_object_and_matches_wrapping_native_total() {
+        use crate::combat_log_events as events;
+        let mut f = Fixture::default();
+        let t = f.alloc(TEMPLATE_SIZE);
+        f.u64(t, (BASE + TEMPLATE_VTABLE_RVA.0) as u64);
+        f.u64(t + TEMPLATE_REFERENCE, 0xabc0_1234_0000_0036);
+        f.i32(t + TEMPLATE_WINS, -17);
+        f.i32(t + TEMPLATE_TOTAL, i32::MAX);
+        let mut observed = None;
+        events::template(&f, BASE, 1, t, true, &mut |fact| observed = Some(fact)).unwrap();
+        let fact = observed.unwrap();
+        assert_eq!(fact.root, 1);
+        assert_eq!(fact.values[0], 0xabc0_1234_0000_0036);
+        assert_eq!(fact.values[2] as i32, -17);
+        assert_eq!(fact.values[3] as i32, i32::MIN);
+    }
+    #[test]
+    fn captures_empty_months_all_manpower_counters_templates_and_reference_order() {
+        let mut f = Fixture::default();
+        let p = f.group();
+        let m = f.month(0, 60_000_000);
+        f.put(m + loss::POOL + pool::ALLOW_ZERO, &[1]);
+        f.pointer_array(p + group::ENEMY_LOSSES, m);
+        let own = f.month(2, 60_000_001);
+        f.pointer_array(p + group::REASONS + 2 * group::REASON_STRIDE, own);
+        let mp = f.alloc(MANPOWER_SIZE);
+        f.u64(mp, (BASE + MANPOWER_VTABLE_RVA.0) as u64);
+        f.i32(mp + loss::REASON, 0);
+        f.i32(mp + loss::DATE, 60_000_002);
+        for (i, v) in [i32::MIN, 0, i32::MAX].iter().enumerate() {
+            f.i32(mp + MANPOWER_LOSSES + i * 4, *v);
+        }
+        f.pointer_array(p + MANPOWER, mp);
+        let t = f.alloc(TEMPLATE_SIZE);
+        f.u64(t, (BASE + TEMPLATE_VTABLE_RVA.0) as u64);
+        f.u64(t + TEMPLATE_REFERENCE, 7 << 32 | 52);
+        f.i32(t + TEMPLATE_WINS, -1);
+        f.i32(t + TEMPLATE_TOTAL, 5);
+        f.i32(t + TEMPLATE_DATE, 60_000_003);
+        f.pointer_array(p + TEMPLATES, t);
+        let r = f.alloc(16);
+        f.i32(r, 0);
+        f.put(r + 4, &[1]);
+        f.i32(r + 8, 0);
+        f.array(p + REFERENCES, r, 2);
+        let value = read_group(&f, BASE, &f.group_bytes(p)).unwrap();
+        assert_eq!(value.months.len(), 2);
+        assert_eq!(value.months[0].kind, 2);
+        assert_eq!(value.months[1].kind, ENEMY_KIND);
+        assert!(value.months[1].allow_zero);
+        assert!(value.months[1].enemy.is_empty());
+        assert_eq!(value.manpower[0].losses, [i32::MIN, 0, i32::MAX]);
+        assert_eq!(value.templates[0].wins, -1);
+        assert_eq!(
+            value.battles,
+            [
+                BattleReference {
+                    id: 0,
+                    attacker: true
+                },
+                BattleReference {
+                    id: 0,
+                    attacker: false
+                }
+            ]
+        );
+        f.bytes.remove(&(mp + MANPOWER_LOSSES));
+        assert_eq!(
+            read_group(&f, BASE, &f.group_bytes(p)),
+            Err("combat log history object unreadable")
+        );
+    }
+    #[test]
+    fn omitted_side_pool_does_not_demand_unserialized_variant_payload() {
+        let mut f = Fixture::default();
+        let p = f.alloc(64);
+        f.u64(p, (BASE + pool::VTABLE_RVA.0) as u64);
+        f.array(p + pool::ITEMS, 0xdead_0000, 1);
+        let mut bytes = [0; 64];
+        assert!(f.copy(p, &mut bytes));
+        assert_eq!(read_pool(&f, BASE, &bytes, 0).unwrap(), Pool::default());
+        let allocation = f.alloc(24);
+        f.u64(allocation + 16, 1);
+        f.array(p + pool::ALLOCATIONS, allocation, 1);
+        assert!(f.copy(p, &mut bytes));
+        assert_eq!(
+            read_pool(&f, BASE, &bytes, 0),
+            Err("equipment entry unreadable")
+        );
+    }
+
+    #[test]
+    fn enemy_pool_preserves_full_handles_repeated_occurrences_and_signed_amounts() {
+        let mut f = Fixture::default();
+        let p = f.group();
+        let month = f.month(0, 60_000_000);
+        f.pointer_array(p + group::ENEMY_LOSSES, month);
+        let variant = f.alloc(16);
+        f.u64(
+            variant,
+            (BASE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64,
+        );
+        let handle =
+            u64::from(u32::MAX) << 32 | u64::from(engine_native::cequipment_variant::REFERENCE_TYPE);
+        f.u64(variant + 8, handle);
+        let entries = f.alloc(3 * equipment_entry::STRIDE);
+        f.array(month + loss::POOL + pool::ITEMS, entries, 3);
+        for (i, amount) in [i64::MIN, 0, i64::MAX].into_iter().enumerate() {
+            f.u64(entries + i * equipment_entry::STRIDE, variant as u64);
+            f.u64(
+                entries + i * equipment_entry::STRIDE + equipment_entry::AMOUNT,
+                amount as u64,
+            );
+        }
+        let value = read_group(&f, BASE, &f.group_bytes(p)).unwrap();
+        assert_eq!(
+            value.months[0].enemy,
+            [i64::MIN, 0, i64::MAX].map(|amount_raw| Equipment {
+                variant: handle,
+                amount_raw
+            })
+        );
+        f.u64(variant, 0);
+        assert!(read_group(&f, BASE, &f.group_bytes(p)).is_err());
+    }
+
+    #[test]
+    fn empty_group_history_has_no_population_limit() {
+        let mut f = Fixture::default();
+        for _ in 0..5000 {
+            let p = f.group();
+            assert_eq!(
+                read_group(&f, BASE, &f.group_bytes(p)).unwrap(),
+                History::default()
+            );
+        }
+    }
+    #[test]
+    fn battle_pool_reads_only_the_requested_live_index_and_allows_reuse() {
+        let mut f = Fixture::default();
+        let records = f.alloc(2 * BATTLE_SIZE);
+        let counts = f.alloc(4);
+        let used = f.alloc(2);
+        f.array(BASE + BATTLE_POOL_RVA.0, records, 2);
+        f.array(BASE + BATTLE_COUNTS_RVA.0, counts, 2);
+        f.array(BASE + BATTLE_USED_RVA.0, used, 2);
+        for i in 0..BATTLE_SIZE {
+            f.bytes.remove(&(records + i));
+        }
+        f.put(counts + 2, &2_i16.to_le_bytes());
+        f.put(used + 1, &[1]);
+        let p = records + BATTLE_SIZE;
+        f.u64(p, (BASE + BATTLE_VTABLE_RVA.0) as u64);
+        f.i32(p + BATTLE_DATE, 60_000_000);
+        f.i32(p + BATTLE_PROVINCE, 9);
+        f.put(p + BATTLE_FLAGS, &[1, 0, 1, 0]);
+        for offset in [BATTLE_ATTACKER, BATTLE_DEFENDER] {
+            f.u64(p + offset, (BASE + SIDE_VTABLE_RVA.0) as u64);
+            for pool_offset in [SIDE_EQUIPMENT, SIDE_CAPTURED_BY_ENEMY, SIDE_RECOVERED] {
+                f.u64(p + offset + pool_offset, (BASE + pool::VTABLE_RVA.0) as u64);
+            }
+        }
+        let pool = BattlePool::read(&f, BASE).unwrap();
+        let b = pool.read_record(&f, BASE, 1).unwrap().unwrap();
+        assert_eq!(b.ref_count, 2);
+        assert_eq!(b.province, 9);
+        assert!(!b.attacker.equipment.serialized);
+        f.put(counts + 2, &0_i16.to_le_bytes());
+        f.put(used + 1, &[0]);
+        assert_eq!(pool.read_record(&f, BASE, 1).unwrap(), None);
+        f.put(counts + 2, &1_i16.to_le_bytes());
+        f.put(used + 1, &[1]);
+        f.i32(p + BATTLE_PROVINCE, 12);
+        assert_eq!(pool.read_record(&f, BASE, 1).unwrap().unwrap().province, 12);
+        f.put(used + 1, &[0]);
+        assert!(pool.read_record(&f, BASE, 1).is_err());
+    }
+}

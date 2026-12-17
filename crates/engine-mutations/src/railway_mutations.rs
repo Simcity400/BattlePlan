@@ -99,3 +99,67 @@ pub fn info(memory: &impl Memory, manager: usize, province: i32) -> Option<usize
     let slot = slots.element(province, crailway_manager::PROVINCE_INFO_STRIDE)?;
     usize::try_from(read::<u64>(memory, slot)?).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn an_info_names_its_province_through_its_definition() {
+        const BASE: usize = 0x1000;
+        let mut bytes = vec![0_u8; 0x400];
+        let info = BASE;
+        let definition = BASE + 0x100;
+        let at = cprovince_railway_info::PROVINCE_RECORD;
+        bytes[at..at + 8].copy_from_slice(&(definition as u64).to_le_bytes());
+        let id = 0x100 + province_definition::ID;
+        bytes[id..id + 4].copy_from_slice(&517_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert_eq!(province(&memory, info), Some(517));
+        assert_eq!(province(&memory, BASE + 0x1000), None);
+        bytes[id..id + 4].copy_from_slice(&0_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert_eq!(province(&memory, info), None);
+        bytes[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert_eq!(province(&memory, info), None);
+    }
+
+    #[test]
+    fn the_cooldown_setter_names_the_slot_it_writes() {
+        const BASE: usize = 0x1000;
+        let mut bytes = vec![0_u8; 0x200];
+        let manager = BASE;
+        let table = BASE + 0x100;
+        let header = crailway_manager::PROVINCE_INFO_TABLE;
+        bytes[header..header + 8].copy_from_slice(&(table as u64).to_le_bytes());
+        bytes[header + 8..header + 12].copy_from_slice(&4_u32.to_le_bytes());
+        bytes[header + 12..header + 16].copy_from_slice(&3_u32.to_le_bytes());
+        bytes[0x108..0x110].copy_from_slice(&0x7000_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert_eq!(info(&memory, manager, 1), Some(0x7000));
+        assert_eq!(info(&memory, manager, 2), Some(0));
+        assert_eq!(info(&memory, manager, 3), None);
+        assert_eq!(info(&memory, manager, -1), None);
+        assert_eq!(info(&memory, BASE + 0x1000, 1), None);
+        bytes[header + 12..header + 16].copy_from_slice(&5_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert_eq!(info(&memory, manager, 1), None);
+    }
+}

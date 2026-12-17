@@ -495,3 +495,103 @@ fn checked_copy<T: Copy>(source: &[T]) -> std::io::Result<Vec<T>> {
     Ok(rows)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn allocation_exercise() -> bool {
+    let mut observations = Observations::new(1, 1);
+    if crate::allocation::failed() {
+        return false;
+    }
+    observations.begin();
+    observations.observe(0, &[1, 2, 3, 4]);
+    observations.grow_for_next();
+    if crate::allocation::failed() {
+        return false;
+    }
+    observations.begin();
+    observations.observe(0, &[1, 2, 3, 4]);
+    let request = Request {
+        address: 0x1000,
+        len: 4,
+        start: 1,
+        mask: 1,
+        bulk: false,
+    };
+    compact_controls(&[request], &observations, 4).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::{Memory, memory::SliceMemory, read_plan::Outcome};
+
+    #[test]
+    fn redundant_checks_keep_the_first_failure_frontier_and_fresh_unchecked_payload() {
+        let requests = [
+            Request {
+                address: 0x1000,
+                start: 0,
+                len: 4,
+                mask: 1,
+                bulk: false,
+            },
+            Request {
+                address: 0x1004,
+                start: 4,
+                len: 4,
+                mask: 1,
+                bulk: false,
+            },
+        ];
+        let mut observations = Observations::new(8, 32);
+        observations.begin();
+        observations.after_reads = 1;
+        observations.observe(0, &[1, 2, 3, 4]);
+        observations.after_reads = 2;
+        observations.observe(2, &[3, 4]);
+        observations.observe(4, &[5, 6]);
+        observations.observe(0, &[1, 2, 3, 4]);
+        let (controls, expected) = compact_controls(&requests, &observations, 8).unwrap();
+        assert_eq!(controls.len(), 2);
+        let plan = PreparedPlan::try_new(
+            requests
+                .iter()
+                .map(|r| Read {
+                    address: r.address,
+                    destination_offset: r.start,
+                    len: r.len,
+                })
+                .collect(),
+            controls,
+            expected,
+            8,
+        )
+        .unwrap()
+        .unwrap();
+        for (byte, outcome) in [
+            (1, Outcome::ControlChanged { completed_reads: 1 }),
+            (5, Outcome::ControlChanged { completed_reads: 2 }),
+            (7, Outcome::Complete),
+        ] {
+            let mut data = [1, 2, 3, 4, 5, 6, 7, 8];
+            data[byte] = 99;
+            let mut output = [0; 8];
+            assert_eq!(
+                SliceMemory {
+                    base: 0x1000,
+                    bytes: &data
+                }
+                .execute_read_plan(&plan, &mut output),
+                Some(outcome)
+            );
+            if outcome == Outcome::Complete {
+                assert_eq!(output, data);
+            }
+        }
+        let mut overlap = requests;
+        overlap[1].start = 2;
+        assert_eq!(
+            compact_controls(&overlap, &observations, 6).unwrap(),
+            (observations.controls.clone(), observations.expected.clone())
+        );
+    }
+}

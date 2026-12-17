@@ -11,6 +11,9 @@ doctest = false
 test = false
 bench = false
 
+[features]
+test-support = []
+
 [dependencies]
 game-base.workspace = true
 scene-marks.workspace = true

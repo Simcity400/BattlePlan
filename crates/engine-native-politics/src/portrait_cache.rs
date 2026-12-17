@@ -151,6 +151,32 @@ pub fn settled<T>(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_images {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static IMAGE: Cell<Option<(usize, HolderImage<'static>)>> = const { Cell::new(None) };
+    }
+
+    static READERS: Readers = Readers::new();
+
+    struct ThreadImages;
+    impl PreImages for ThreadImages {
+        fn image(&self, array: usize) -> Option<Result<Reading<'_>, &'static str>> {
+            IMAGE
+                .get()
+                .filter(|(at, _)| *at == array)
+                .map(|(_, image)| Ok(Reading::new(READERS.enter(), image)))
+        }
+    }
+
+    pub fn set(array: usize, image: Option<HolderImage<'static>>) {
+        install(&ThreadImages);
+        IMAGE.set(image.map(|image| (array, image)));
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -318,5 +344,126 @@ impl Cache {
             self.keys[rows..self.used].fill(Key::default());
             self.used = rows;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn growth_keeps_the_certified_keys() {
+        let mut cache = Cache::new(1).unwrap();
+        let scope = (1, 2, 0, 4);
+        let key = Key {
+            pointer: 100,
+            character: 7,
+            header: [3; 16],
+            start: 4,
+            count: 2,
+            revision: Some((2, 9)),
+        };
+        cache.begin(scope);
+        cache.remember(0, key);
+        cache.finish(1);
+        cache.grow(8).unwrap();
+        assert_eq!(cache.keys.len(), 8);
+        let row = engine_native::ccharacter::manager::PortraitIdentity {
+            pointer: key.pointer,
+            character: key.character,
+        };
+        assert!(cache.matches_census(&[row]));
+        assert!(cache.all_watched());
+        cache.begin(scope);
+        assert!(cache.matches(0, key));
+    }
+
+    #[test]
+    fn failed_growth_keeps_the_existing_cache() {
+        let mut cache = Cache::new(1).unwrap();
+        cache.valid = true;
+        let pointer = cache.keys.as_ptr();
+        assert_eq!(
+            cache.grow(usize::MAX).unwrap_err().kind(),
+            std::io::ErrorKind::OutOfMemory
+        );
+        assert_eq!(cache.keys.as_ptr(), pointer);
+        assert!(cache.valid);
+    }
+
+    #[test]
+    fn ownership_arena_position_revision_and_scope_are_required() {
+        let mut cache = Cache::new(1).unwrap();
+        let scope = (1, 2, 0, 4);
+        let key = Key {
+            pointer: 100,
+            character: 7,
+            header: [3; 16],
+            start: 4,
+            count: 2,
+            revision: Some((2, 9)),
+        };
+        cache.begin(scope);
+        cache.remember(0, key);
+        let row = engine_native::ccharacter::manager::PortraitIdentity {
+            pointer: key.pointer,
+            character: key.character,
+        };
+        assert!(cache.matches_census(&[row]));
+        assert!(!cache.matches_census(&[]));
+        assert!(!cache.matches_census(&[row, row]));
+        assert!(
+            !cache.matches_census(&[engine_native::ccharacter::manager::PortraitIdentity {
+                pointer: 200,
+                ..row
+            }])
+        );
+        assert!(
+            !cache.matches_census(&[engine_native::ccharacter::manager::PortraitIdentity {
+                character: 99,
+                ..row
+            }])
+        );
+        cache.begin(scope);
+        assert!(cache.matches(0, key));
+        for different in [
+            Key {
+                pointer: 200,
+                ..key
+            },
+            Key {
+                character: 8,
+                ..key
+            },
+            Key {
+                header: [4; 16],
+                ..key
+            },
+            Key { start: 5, ..key },
+            Key {
+                revision: Some((2, 10)),
+                ..key
+            },
+            Key {
+                revision: Some((3, 9)),
+                ..key
+            },
+            Key {
+                revision: None,
+                ..key
+            },
+        ] {
+            assert!(!cache.matches(0, different));
+        }
+        assert!(!cache.matches(1, key));
+        cache.invalidate();
+        cache.begin(scope);
+        assert!(!cache.matches(0, key));
+        cache.remember(0, key);
+        cache.begin((1, 3, 0, 4));
+        assert!(!cache.matches(0, key));
+        cache.remember(0, key);
+        cache.finish(0);
+        assert!(!cache.matches(0, key));
     }
 }

@@ -276,3 +276,325 @@ fn walk_buffer(
         unit_handles_required: unit_required,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_parts::{
+        creference_registry as registry,
+        reference_bucket as bucket,
+    };
+    use engine_native_memory::memory::SliceMemory;
+
+    const STATE: usize = 0x1000;
+    const LAND: usize = 0x2400;
+    const TABLE: usize = 0x3000;
+    const BUCKETS: usize = 0x3100;
+    const KIND: u64 = 4713;
+
+    fn put(bytes: &mut Vec<u8>, at: usize, value: &[u8]) {
+        if bytes.len() < at + value.len() {
+            bytes.resize(at + value.len(), 0);
+        }
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+
+    fn array(bytes: &mut Vec<u8>, at: usize, data: usize, count: u32) {
+        put(bytes, at, &(data as u64).to_le_bytes());
+        put(bytes, at + 8, &count.to_le_bytes());
+        put(bytes, at + 12, &count.to_le_bytes());
+    }
+
+    fn handle(id: u64) -> u64 {
+        (id << 32) | KIND
+    }
+
+    struct Image<'a>(SliceMemory<'a>);
+
+    impl Memory for Image<'_> {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            if address == registry::HIGH_ROOT_RVA.0 {
+                destination.copy_from_slice(&(TABLE as u64).to_le_bytes()[..destination.len()]);
+                return true;
+            }
+            if address >= registry::HIGH_ROOT_RVA.0 {
+                destination.fill(0);
+                return true;
+            }
+            self.0.copy(address, destination)
+        }
+    }
+
+    fn install(bytes: &mut Vec<u8>, objects: &[(u64, u64)]) -> usize {
+        let capacity = (objects.len() * 3).max(8).next_power_of_two();
+        let exponent = capacity.trailing_zeros();
+        let overflow = exponent + 2;
+        let cells = capacity + overflow as usize + 1;
+        let mut table = vec![(0u32, 0u64, 0u64); cells];
+        for &(key, object) in objects {
+            let hash = key.rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER);
+            let mut index = (((hash >> 32) as u32 ^ hash as u32) as usize) & (capacity - 1);
+            let mut entry = (1u32, key, object);
+            loop {
+                assert!(
+                    entry.0 <= overflow + 1 && index < cells - 1,
+                    "table too dense"
+                );
+                if table[index].0 == 0 {
+                    table[index] = entry;
+                    break;
+                }
+                if table[index].0 < entry.0 {
+                    std::mem::swap(&mut table[index], &mut entry);
+                }
+                index += 1;
+                entry.0 += 1;
+            }
+        }
+        put(
+            bytes,
+            TABLE + registry::ENTRIES,
+            &(BUCKETS as u64).to_le_bytes(),
+        );
+        put(
+            bytes,
+            TABLE + registry::COUNT,
+            &(objects.len() as u32).to_le_bytes(),
+        );
+        put(
+            bytes,
+            TABLE + registry::MASK,
+            &(capacity as u32 - 1).to_le_bytes(),
+        );
+        put(
+            bytes,
+            TABLE + registry::OVERFLOW_DISTANCE,
+            &[overflow as u8],
+        );
+        for (index, &(distance, key, object)) in table.iter().enumerate() {
+            let at = BUCKETS + index * bucket::STRIDE;
+            put(bytes, at, &[0; bucket::STRIDE]);
+            put(bytes, at + bucket::DISTANCE, &[distance as u8]);
+            put(bytes, at + bucket::TYPE, &key.to_le_bytes());
+            put(bytes, at + bucket::OBJECT, &object.to_le_bytes());
+        }
+        put(
+            bytes,
+            BUCKETS + (cells - 1) * bucket::STRIDE + bucket::DISTANCE,
+            &[bucket::TERMINAL_DISTANCE],
+        );
+        BUCKETS + cells * bucket::STRIDE
+    }
+
+    struct Fixture {
+        bytes: Vec<u8>,
+    }
+
+    impl Fixture {
+        fn new(
+            combats: &[Vec<u64>],
+            units: &[(u64, Vec<u64>)],
+            live_units: &[u64],
+            null_units: &[u64],
+        ) -> Self {
+            let mut bytes = vec![0; 0x3000];
+            let mut objects = Vec::new();
+            let mut heap = 0x10_0000usize;
+            let mut next = |bytes: &mut Vec<u8>, size: usize| {
+                let at = heap;
+                heap += size.next_multiple_of(0x10);
+                put(bytes, at + size.max(1) - 1, &[0]);
+                at
+            };
+            let mut transfer_objects = Vec::new();
+            for (transfer, unit_handles) in units {
+                let object = next(&mut bytes, 0x50);
+                let slots = next(&mut bytes, unit_handles.len() * 8);
+                put(
+                    &mut bytes,
+                    object,
+                    &(cnaval_unit_transfer::VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                put(
+                    &mut bytes,
+                    object + cnaval_unit_transfer::HANDLE,
+                    &transfer.to_le_bytes(),
+                );
+                array(
+                    &mut bytes,
+                    object + cnaval_unit_transfer::UNITS,
+                    slots,
+                    unit_handles.len() as u32,
+                );
+                for (index, unit) in unit_handles.iter().enumerate() {
+                    put(&mut bytes, slots + index * 8, &unit.to_le_bytes());
+                }
+                transfer_objects.push((*transfer, object as u64));
+            }
+            objects.extend(transfer_objects);
+            objects.extend(live_units.iter().map(|&unit| (unit, 0x20_0010)));
+            objects.extend(null_units.iter().map(|&unit| (unit, 0x10)));
+            let registry_slots = next(&mut bytes, (combats.len() + 1) * 8);
+            array(
+                &mut bytes,
+                STATE + cgame_state::COMBATS + 8,
+                registry_slots,
+                combats.len() as u32 + 1,
+            );
+            put(&mut bytes, registry_slots, &(LAND as u64).to_le_bytes());
+            put(
+                &mut bytes,
+                LAND,
+                &(cland_combat::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            for (index, transfers) in combats.iter().enumerate() {
+                let combat = next(&mut bytes, 0x100);
+                let slots = next(&mut bytes, transfers.len() * 8);
+                put(
+                    &mut bytes,
+                    registry_slots + (index + 1) * 8,
+                    &(combat as u64).to_le_bytes(),
+                );
+                put(
+                    &mut bytes,
+                    combat,
+                    &(cnaval_combat::VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                put(
+                    &mut bytes,
+                    combat + cnaval_combat::HANDLE,
+                    &handle(900_000 + index as u64).to_le_bytes(),
+                );
+                array(
+                    &mut bytes,
+                    combat + cnaval_combat::PARTICIPANTS,
+                    slots,
+                    transfers.len() as u32,
+                );
+                for (entry, transfer) in transfers.iter().enumerate() {
+                    put(&mut bytes, slots + entry * 8, &transfer.to_le_bytes());
+                }
+            }
+            install(&mut bytes, &objects);
+            Self { bytes }
+        }
+
+        fn walk(
+            &self,
+            capacity: [usize; 4],
+        ) -> (
+            Walk,
+            Vec<CombatTransfers>,
+            Vec<u64>,
+            Vec<TransferUnits>,
+            Vec<u64>,
+        ) {
+            let memory = Image(SliceMemory {
+                base: 0,
+                bytes: &self.bytes,
+            });
+            self.walk_on(&memory, capacity)
+        }
+
+        fn walk_on(
+            &self,
+            memory: &impl Memory,
+            capacity: [usize; 4],
+        ) -> (
+            Walk,
+            Vec<CombatTransfers>,
+            Vec<u64>,
+            Vec<TransferUnits>,
+            Vec<u64>,
+        ) {
+            let mut combats = vec![CombatTransfers::default(); capacity[0]];
+            let mut transfer_handles = vec![0; capacity[1]];
+            let mut transfers = vec![TransferUnits::default(); capacity[2]];
+            let mut unit_handles = vec![0; capacity[3]];
+            let walked = walk(
+                memory,
+                0,
+                STATE,
+                Buffers {
+                    combats: &mut combats,
+                    transfer_handles: &mut transfer_handles,
+                    transfers: &mut transfers,
+                    unit_handles: &mut unit_handles,
+                },
+            );
+            (walked, combats, transfer_handles, transfers, unit_handles)
+        }
+    }
+
+    #[test]
+    fn vectors_keep_native_order_and_units_keep_only_live_handles() {
+        let (live, stale) = (handle(1), handle(2));
+        let (unit, gone, null) = (handle(10), handle(11), handle(12));
+        let fixture = Fixture::new(
+            &[vec![live, 0, stale, live], vec![live]],
+            &[(live, vec![gone, unit, null, 0])],
+            &[unit],
+            &[null],
+        );
+        let (walked, combats, handles, transfers, units) = fixture.walk([2, 5, 4, 4]);
+        assert_eq!(walked.combats, Outcome::Rows { len: 2 });
+        assert_eq!(walked.transfer_handles_required, 5);
+        assert_eq!(combats[0].transfers, [0, 4]);
+        assert_eq!(handles, [live, 0, stale, live, live]);
+        assert_eq!(walked.transfers, Outcome::Rows { len: 1 });
+        assert_eq!(
+            transfers[0],
+            TransferUnits {
+                transfer: live,
+                units: [0, 1]
+            }
+        );
+        assert_eq!(units[0], unit);
+        assert_eq!(walked.unit_handles_required, 1);
+        let (short, ..) = fixture.walk([2, 4, 3, 4]);
+        assert_eq!(short.combats, Outcome::Rows { len: 2 });
+        assert_eq!(short.transfers, Outcome::Rows { len: 1 });
+    }
+
+    #[test]
+    fn growing_transfers_keep_full_original_vectors_and_distinct_scratch_before_publication() {
+        let transfer = handle(1);
+        let unit = handle(2);
+        let mut combats = Vec::new();
+        let mut named = Vec::new();
+        let mut transfers = Vec::new();
+        let mut units = Vec::new();
+        for count in [5_000_usize, 12_000] {
+            let fixture = Fixture::new(
+                &vec![vec![transfer, 0, transfer]; count],
+                &[(transfer, vec![unit; count])],
+                &[unit],
+                &[],
+            );
+            let memory = Image(SliceMemory {
+                base: 0,
+                bytes: &fixture.bytes,
+            });
+            let capture = walk(
+                &memory,
+                0,
+                STATE,
+                Buffers {
+                    combats: &mut combats,
+                    transfer_handles: &mut named,
+                    transfers: &mut transfers,
+                    unit_handles: &mut units,
+                },
+            );
+            assert_eq!(capture.combats, Outcome::Rows { len: count });
+            assert_eq!(capture.transfers, Outcome::Rows { len: 1 });
+            assert_eq!(capture.transfer_handles_required, count * 3);
+            assert_eq!(capture.unit_handles_required, count);
+            assert!(transfers.len() >= count * 2);
+            assert_eq!(combats[count - 1].transfers, [(count - 1) * 3, 3]);
+            assert_eq!(transfers[0].units, [0, count]);
+            assert!(units[..count].iter().all(|&value| value == unit));
+        }
+    }
+
+}

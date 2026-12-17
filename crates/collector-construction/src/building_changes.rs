@@ -64,9 +64,29 @@ impl Watches {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(statuses: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(statuses);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn registered(&self) -> usize {
+        self.registry.registered()
+    }
 }
 
 pub trait Changes: Sync {
@@ -329,3 +349,52 @@ callback!(get_or_create_building, 4, (status, template));
 callback!(read_building_status, 5, (status, reader));
 callback!(clear_building_status, 6, (status));
 callback!(enter_nudge_mode, 7, (idler, a, b, c, d));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_building_writer_names_its_backlinked_status() {
+        let mut building = vec![0_u8; engine_native_parts::cbuilding::TEMPLATE + 8];
+        let status = 0x7654_3210_usize;
+        let at = engine_native_parts::cbuilding::BUILDING_STATUS;
+        building[at..at + 8].copy_from_slice(&(status as u64).to_le_bytes());
+        let address = building.as_ptr() as usize;
+        assert_eq!(status_of(Receiver::Building, address), Some(status));
+        assert_eq!(status_of(Receiver::Status, address), Some(address));
+        building[at..at + 8].fill(0);
+        assert_eq!(
+            status_of(Receiver::Building, building.as_ptr() as usize),
+            None
+        );
+        let watches = Watches::enabled(16);
+        let certified = Changes::sequence(&watches, status).unwrap();
+        drop(watches.notify(None, 0));
+        assert_ne!(Changes::sequence(&watches, status), Some(certified));
+        assert_eq!(watches.unnamed.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn entering_nudge_mode_poisons_the_domain() {
+        let site = MUTATIONS
+            .iter()
+            .position(|&(_, receiver)| receiver == Receiver::Structure)
+            .unwrap();
+        let watches = Watches::enabled(16);
+        let certified = Changes::sequence(&watches, 0x1000).unwrap();
+        let taken = Changes::take(&watches, &mut |_| {}).unwrap();
+        let running = watches.notify_site(site, 0x1000);
+        assert!(watches.poisoned());
+        assert_eq!(Changes::take(&watches, &mut |_| {}), None);
+        drop(running);
+        watches.boundary(false);
+        assert_eq!(Changes::sequence(&watches, 0x1000), None);
+        assert_eq!(Changes::take(&watches, &mut |_| {}), None);
+        assert_ne!(Some(certified), Changes::sequence(&watches, 0x1000));
+        assert_ne!(Some(taken), Changes::take(&watches, &mut |_| {}));
+        assert_eq!(watches.calls[site].load(Ordering::Relaxed), 1);
+        assert_eq!(watches.structure.load(Ordering::Relaxed), 1);
+        assert_eq!(watches.unnamed.load(Ordering::Relaxed), 0);
+    }
+}

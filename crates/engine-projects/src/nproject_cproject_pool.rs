@@ -110,3 +110,59 @@ pub(crate) fn from_status(
         .and_then(|p| Array::read(memory, p, nproject_cproject::POOL_STRIDE))
         .ok_or("project pool array unreadable or invalid")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    fn put<T: AsRef<[u8]>>(bytes: &mut [u8], at: usize, value: T) {
+        let value = value.as_ref();
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+
+    #[test]
+    fn active_token_lookup_keeps_missing_negative_zero_and_faults_distinct() {
+        let mut bytes = vec![0; 0x400];
+        put(
+            &mut bytes,
+            nproject_cprogram_status::PROJECT_POOL,
+            0x1100u64.to_le_bytes(),
+        );
+        put(&mut bytes, 0x100, (VTABLE_RVA.0 as u64).to_le_bytes());
+        put(&mut bytes, 0x110, 0x1200u64.to_le_bytes());
+        put(&mut bytes, 0x118, ((1u64 << 32) | 1).to_le_bytes());
+        put(&mut bytes, 0x130, 0x1180u64.to_le_bytes());
+        put(
+            &mut bytes,
+            0x200,
+            (nproject_cproject::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(&mut bytes, 0x21c, 4u32.to_le_bytes());
+        let read = |bytes: &[u8]| {
+            active_definition(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes,
+                },
+                0,
+                0x1000,
+                0,
+            )
+        };
+        assert_eq!(read(&bytes), Ok(None));
+        bytes[0x180] = 1;
+        assert_eq!(read(&bytes), Ok(Some((0, 4))));
+        put(&mut bytes, 0x188, (-2i16).to_le_bytes());
+        assert_eq!(read(&bytes), Ok(None));
+        put(&mut bytes, 0x188, 1i16.to_le_bytes());
+        assert_eq!(read(&bytes), Err("project index outside pool"));
+        put(&mut bytes, 0x188, 0i16.to_le_bytes());
+        assert_eq!(
+            read(&bytes[..0x185]),
+            Err("project index bucket unreadable")
+        );
+        bytes[0x200] ^= 1;
+        assert_eq!(read(&bytes), Err("active project vtable mismatch"));
+    }
+}

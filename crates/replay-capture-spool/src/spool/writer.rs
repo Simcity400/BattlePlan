@@ -432,6 +432,10 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn next_segment_index(&self) -> u32 {
+        self.next_segment
+    }
     pub fn is_open(&self) -> bool {
         self.sink.is_some()
     }
@@ -551,6 +555,16 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn start_segment(&mut self, context: &[Record], keyframe: &Frame) -> io::Result<()> {
+        self.start_segment_with(
+            context,
+            keyframe.branch,
+            keyframe.hour,
+            keyframe.keyframe,
+            || encode_frame_record(keyframe.encoded()?),
+        )
+    }
 
     pub fn start_encoded_segment(
         &mut self,
@@ -753,3 +767,5 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
 }
 
 
+#[cfg(feature = "test-support")]
+pub mod test_support;

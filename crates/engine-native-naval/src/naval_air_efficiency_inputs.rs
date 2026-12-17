@@ -324,3 +324,199 @@ fn capture_kills_buffer(
     *used = end;
     Ok([start, required])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::read_census::ReadCensus;
+    const PLANE: usize = 0x1000;
+    const COMBAT: usize = 0x6000;
+    const WING: usize = 0x4000;
+    const HANDLE: u64 = (123 << 32) | 69;
+    struct Fixture {
+        bytes: Vec<u8>,
+        root: u64,
+    }
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            if address == engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + 69 * 8
+                && destination.len() == 8
+            {
+                destination.copy_from_slice(&self.root.to_le_bytes());
+                return true;
+            }
+            let Some(end) = address.checked_add(destination.len()) else {
+                return false;
+            };
+            let Some(source) = self.bytes.get(address..end) else {
+                return false;
+            };
+            destination.copy_from_slice(source);
+            true
+        }
+    }
+    impl Fixture {
+        fn put(&mut self, at: usize, bytes: &[u8]) {
+            self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        fn q(&mut self, at: usize, value: u64) {
+            self.put(at, &value.to_le_bytes());
+        }
+        fn d(&mut self, at: usize, value: u32) {
+            self.put(at, &value.to_le_bytes());
+        }
+        fn array(&mut self, at: usize, data: usize, count: u32) {
+            self.q(at, data as u64);
+            self.d(at + 8, count);
+            self.d(at + 12, count);
+        }
+        fn new() -> Self {
+            let mut result = Self {
+                bytes: vec![0; 0x8000],
+                root: 0x2000,
+            };
+            result.q(PLANE, engine_native::cfex_air::VTABLE_RVA.0 as u64);
+            result.q(COMBAT, engine_native::cnaval_combat::VTABLE_RVA.0 as u64);
+            result.array(PLANE + 0x40, 0x1500, 1);
+            result.q(0x1500, HANDLE);
+            result.q(0x2008, 0x3000);
+            result.d(0x2010, 1);
+            result.d(0x2014, 7);
+            result.bytes[0x2018] = 5;
+            result.bytes[0x3000 + 13 * 24 + 4] = 255;
+            let hash = HANDLE
+                .rotate_left(32)
+                .wrapping_mul(engine_native_parts::creference_registry::HASH_MULTIPLIER);
+            let slot = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
+            result.bytes[0x3000 + slot * 24 + 4] = 1;
+            result.q(0x3000 + slot * 24 + 8, HANDLE);
+            result.q(0x3000 + slot * 24 + 16, (WING + 0x10) as u64);
+            result.q(WING, engine_native_parts::cair_wing_layout::VTABLE_RVA.0 as u64);
+            result.q(WING + 0x10, engine_native_parts::cair_wing_layout::SECONDARY_VTABLE_RVA.0 as u64);
+            result.q(WING + 0x18, HANDLE);
+            result.array(WING + 0x9f8, 0x5000, 2);
+            for (index, count) in [i32::MIN, i32::MAX].into_iter().enumerate() {
+                result.q(0x5000 + index * 16, 0x100000400);
+                result.d(0x5008 + index * 16, count as u32);
+            }
+            result
+        }
+    }
+
+    #[test]
+    fn kills_preserve_full_wing_category_duplicates_and_signed_counts() {
+        let fixture = Fixture::new();
+        let census = ReadCensus::new(&fixture);
+        let mut rows = vec![WingKill::default(); 2];
+        let (mut used, mut required) = (0, 0);
+        assert_eq!(
+            capture_kills_buffer(&census, 0, PLANE, engine_native_memory::walk::Buffer::Growing(&mut rows), &mut used, &mut required),
+            Ok([0, 2])
+        );
+        assert_eq!((used, required), (2, 2));
+        assert_eq!((census.calls(), census.bytes()), (12, 154));
+        for (index, count) in [i32::MIN, i32::MAX].into_iter().enumerate() {
+            assert_eq!(
+                rows[index],
+                WingKill {
+                    wing: HANDLE,
+                    index: index as u32,
+                    category: 0x100000400,
+                    count
+                }
+            );
+        }
+    }
+    #[test]
+    fn wing_and_category_kill_counts_grow_past_the_old_limits() {
+        for (wings, kills) in [(1, 4097), (257, 2)] {
+            let mut fixture = Fixture::new();
+            fixture.bytes.resize(0x20000 + kills * 16, 0);
+            fixture.array(PLANE + 0x40, 0x10000, wings as u32);
+            fixture.array(WING + 0x9f8, 0x20000, kills as u32);
+            for index in 0..wings {
+                fixture.q(0x10000 + index * 8, HANDLE);
+            }
+            for index in 0..kills {
+                fixture.q(0x20000 + index * 16, index as u64 + 1);
+                fixture.d(0x20008 + index * 16, i32::MIN as u32);
+            }
+            let mut rows = vec![WingKill::default(); wings * kills];
+            let (mut used, mut required) = (0, 0);
+            assert_eq!(
+                capture_kills_buffer(&fixture, 0, PLANE, engine_native_memory::walk::Buffer::Growing(&mut rows), &mut used, &mut required),
+                Ok([0, wings * kills])
+            );
+            assert_eq!((used, required), (wings * kills, wings * kills));
+            assert_eq!(rows.last().unwrap().index, kills as u32 - 1);
+            assert_eq!(rows.last().unwrap().count, i32::MIN);
+        }
+    }
+    #[test]
+    fn pressure_preserves_whole_plane_and_invalid_wing_is_a_failure() {
+        let mut fixture = Fixture::new();
+        let census = ReadCensus::new(&fixture);
+        let (mut used, mut required) = (0, 0);
+        assert_eq!(
+            capture_kills_buffer(&census, 0, PLANE, engine_native_memory::walk::Buffer::Count, &mut used, &mut required),
+            Err(engine_native::cfex_member::DETAIL_ARENA_CAPACITY)
+        );
+        assert_eq!((used, required), (0, 2));
+        assert_eq!((census.calls(), census.bytes()), (11, 122));
+        fixture.q(WING, 0);
+        let census = ReadCensus::new(&fixture);
+        assert_eq!(
+            capture_kills_buffer(&census, 0, PLANE, engine_native_memory::walk::Buffer::Count, &mut 0, &mut 0),
+            Err("naval air source identity mismatch")
+        );
+        assert_eq!((census.calls(), census.bytes()), (8, 90));
+
+        let mut fixture = Fixture::new();
+        fixture.bytes.truncate(0x5000 + 31);
+        let census = ReadCensus::new(&fixture);
+        let mut rows = vec![WingKill::default(); 2];
+        let (mut used, mut required) = (0, 0);
+        assert_eq!(
+            capture_kills_buffer(&census, 0, PLANE, engine_native_memory::walk::Buffer::Growing(&mut rows), &mut used, &mut required),
+            Err("naval air kill entries unreadable")
+        );
+        assert_eq!((used, required), (0, 2));
+        assert_eq!(rows, [WingKill::default(); 2]);
+        assert_eq!((census.calls(), census.bytes()), (12, 122));
+    }
+    #[test]
+    fn no_active_wings_and_no_base_are_distinct_native_branches() {
+        let mut fixture = Fixture::new();
+        let census = ReadCensus::new(&fixture);
+        assert_eq!(read(&census, 0, 0, PLANE, 0, COMBAT).unwrap().source, 1);
+        assert_eq!((census.calls(), census.bytes()), (5, 48));
+        fixture.array(PLANE + 0x40, 0, 0);
+        let census = ReadCensus::new(&fixture);
+        assert_eq!(read(&census, 0, 0, PLANE, 0, COMBAT), Ok(Row::default()));
+        assert_eq!((census.calls(), census.bytes()), (4, 40));
+        fixture.q(PLANE, 0);
+        let census = ReadCensus::new(&fixture);
+        assert_eq!(
+            read(&census, 0, 0, PLANE, 0, COMBAT),
+            Err("naval air source identity mismatch")
+        );
+        assert_eq!((census.calls(), census.bytes()), (1, 8));
+    }
+    #[test]
+    fn modifiers_preserve_raw_values_and_absence_before_ui_clamping() {
+        let mut fixture = Fixture::new();
+        fixture.array(0x7000, 0x7020, 1);
+        fixture.d(0x7020, 0x22);
+        fixture.q(0x7028, i64::MIN as u64);
+        assert_eq!(
+            modifier(&fixture, 0x7000, 0x22),
+            Ok(Modifier {
+                raw: i64::MIN,
+                present: 1
+            })
+        );
+        assert_eq!(modifier(&fixture, 0x7000, 0x23), Ok(Modifier::default()));
+        fixture.array(0x7000, 0x7020, 8193);
+        assert!(modifier(&fixture, 0x7000, 0x22).is_err());
+    }
+}

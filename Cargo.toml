@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/cc", "vendor/eframe"]
+exclude = ["crates/test-unify/host-linux", "crates/test-unify/host-windows", "vendor/cc", "vendor/eframe"]
 
 [workspace.metadata.dev-app]
 visual = [
@@ -40,6 +40,11 @@ todo = "warn"
 unimplemented = "warn"
 
 [workspace.dependencies]
+test-unify = { path = "crates/test-unify" }
+unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
+unify-smallvec = { package = "smallvec", version = "1.16.0", default-features = false, features = ["const_generics", "const_new", "union"] }
+unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
+engine-governance-tests = { path = "crates/engine-governance-tests" }
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
 app-agent = { path = "crates/app-agent" }

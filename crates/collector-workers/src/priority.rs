@@ -23,6 +23,20 @@ enum ConfinementAvailability {
     AllocationFailed,
 }
 
+#[cfg(feature = "test-support")]
+fn confinement_availability() -> &'static str {
+    match CONFINEMENT_AVAILABILITY.load(Ordering::Relaxed) {
+        code if code == ConfinementAvailability::NotQueried as u8 => "not queried",
+        code if code == ConfinementAvailability::Selected as u8 => "selected",
+        code if code == ConfinementAvailability::TooFewCores as u8 => "too few cores",
+        code if code == ConfinementAvailability::SeveralProcessorGroups as u8 => {
+            "several processor groups"
+        }
+        code if code == ConfinementAvailability::QueryFailed as u8 => "query failed",
+        code if code == ConfinementAvailability::AllocationFailed as u8 => "allocation failed",
+        _ => unreachable!("only confinement availability codes are stored"),
+    }
+}
 
 fn background_cpu_sets() -> &'static [u32] {
     background_cpu_sets_with(|buffer, length, required| unsafe {
@@ -288,3 +302,216 @@ impl OwnPriority {
     }
 }
 
+#[cfg(feature = "test-support")]
+/// # Safety
+/// Run only in an isolated fixture that owns the collector affinity state and failure injection.
+pub unsafe fn background_cpu_sets_failure_exercise(
+    ordinal: usize,
+    query_failure: Option<usize>,
+) -> usize {
+    use collector_test_support::{ATTEMPTS, DENIALS, NullGuard};
+    use windows_sys::Win32::System::SystemInformation::{
+        CpuSetInformation, SYSTEM_CPU_SET_INFORMATION, SYSTEM_CPU_SET_INFORMATION_0,
+        SYSTEM_CPU_SET_INFORMATION_0_0,
+    };
+    assert_eq!(confinement_availability(), "not queried");
+    let entries: [_; 8] = std::array::from_fn(|index| SYSTEM_CPU_SET_INFORMATION {
+        Size: size_of::<SYSTEM_CPU_SET_INFORMATION>() as u32,
+        Type: CpuSetInformation,
+        Anonymous: SYSTEM_CPU_SET_INFORMATION_0 {
+            CpuSet: SYSTEM_CPU_SET_INFORMATION_0_0 {
+                Id: 256 + index as u32,
+                CoreIndex: (index / 2) as u8,
+                ..Default::default()
+            },
+        },
+    });
+    let mut calls = 0;
+    let guard = NullGuard::new(ordinal);
+    let sets = background_cpu_sets_with(|buffer, length, required| {
+        calls += 1;
+        if query_failure == Some(calls) {
+            if buffer.is_null() {
+                *required = 0;
+            }
+            return false;
+        }
+        *required = size_of_val(&entries) as u32;
+        if buffer.is_null() {
+            assert_eq!(length, 0);
+            return false;
+        }
+        assert!(length >= *required);
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                entries.as_ptr().cast::<u8>(),
+                buffer,
+                *required as usize,
+            );
+        }
+        true
+    });
+    let attempts = ATTEMPTS.load(Ordering::Relaxed);
+    let expected = if query_failure.is_some() {
+        assert_eq!(DENIALS.load(Ordering::Relaxed), 0);
+        "query failed"
+    } else if ordinal == usize::MAX {
+        assert_eq!(DENIALS.load(Ordering::Relaxed), 0);
+        assert_eq!(sets, [260, 261, 262, 263]);
+        "selected"
+    } else {
+        assert_eq!(attempts, ordinal);
+        assert_eq!(DENIALS.load(Ordering::Relaxed), 1);
+        "allocation failed"
+    };
+    assert_eq!(confinement_availability(), expected);
+    assert_eq!(
+        CONFINEMENT_CPU_SETS.load(Ordering::Relaxed),
+        sets.len() as u64
+    );
+    assert_eq!(
+        background_cpu_sets_with(|_, _, _| panic!("cached topology must not be retried")),
+        sets
+    );
+    if expected != "selected" {
+        assert!(sets.is_empty());
+        let mut priority = OwnPriority::new();
+        // SAFETY: The owning worker adjusts only its own thread's priority.
+        unsafe { priority.follow(false) };
+        assert!(priority.lowest == Some(true) || PRIORITY_FAILURES.load(Ordering::Relaxed) > 0);
+        assert!(priority.eco_qos == Some(true) || ECO_QOS_FAILURES.load(Ordering::Relaxed) > 0);
+        let priority_failures = PRIORITY_FAILURES.load(Ordering::Relaxed);
+        let eco_qos_failures = ECO_QOS_FAILURES.load(Ordering::Relaxed);
+        // SAFETY: The owning worker adjusts only its own thread's priority.
+        unsafe { priority.follow(true) };
+        assert!(
+            priority.lowest == Some(false)
+                || PRIORITY_FAILURES.load(Ordering::Relaxed) > priority_failures
+        );
+        assert!(
+            priority.eco_qos == Some(false)
+                || ECO_QOS_FAILURES.load(Ordering::Relaxed) > eco_qos_failures
+        );
+        assert!(priority.confined.is_none());
+        assert_eq!(CONFINED.load(Ordering::Relaxed), 0);
+        assert_eq!(CONFINEMENT_CLEARED.load(Ordering::Relaxed), 0);
+        assert_eq!(CONFINEMENT_FAILURES.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), attempts);
+    drop(guard);
+    attempts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cpu_sets(cores: &[(u16, u8, u8, u8)], first: u32) -> Vec<CpuSet> {
+        let mut id = first;
+        let mut sets = Vec::new();
+        for &(group, class, efficiency, core) in cores {
+            for _ in 0..2 {
+                let rank = (class, efficiency, std::cmp::Reverse(core));
+                sets.push(CpuSet { group, rank, id });
+                id += 1;
+            }
+        }
+        sets
+    }
+
+    #[test]
+    fn frame_pipeline_never_lowers_even_with_all_four_frames_free() {
+        let pipeline = OwnPriority {
+            frame_pipeline: true,
+            ..OwnPriority::new()
+        };
+        let sizing = OwnPriority::new();
+        for backlogged in [false, true, false] {
+            assert!(!pipeline.should_lower(backlogged));
+            assert_eq!(sizing.should_lower(backlogged), !backlogged);
+        }
+    }
+
+    #[test]
+    fn frame_pipeline_applies_normal_policy_before_waiting_and_keeps_it_between_jobs() {
+        std::thread::spawn(|| {
+            let mut priority =
+            // SAFETY: This is the dedicated worker applying its own session's priority policy.
+            unsafe { OwnPriority::frame_pipeline() };
+            for backlogged in [false, true, false] {
+                // SAFETY: The owning worker adjusts only its own thread's priority.
+                unsafe { priority.follow(backlogged) };
+                assert_eq!(priority.lowest, Some(false));
+                assert_eq!(priority.eco_qos, Some(false));
+                assert_eq!(priority.confined, Some(false));
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn background_threads_take_the_two_least_preferred_physical_cores() {
+        let sets = cpu_sets(
+            &[
+                (0, 6, 0, 0),
+                (0, 2, 0, 2),
+                (0, 0, 0, 4),
+                (0, 0, 0, 6),
+                (0, 0, 0, 8),
+            ],
+            256,
+        );
+        assert_eq!(least_preferred_cores(&sets).unwrap(), [262, 263, 264, 265]);
+        let mut shuffled = sets.clone();
+        shuffled.reverse();
+        assert_eq!(
+            least_preferred_cores(&shuffled).unwrap(),
+            [265, 264, 263, 262]
+        );
+        let hybrid = cpu_sets(
+            &[
+                (0, 0, 1, 0),
+                (0, 0, 1, 2),
+                (0, 0, 0, 4),
+                (0, 0, 0, 6),
+                (0, 0, 1, 8),
+            ],
+            0,
+        );
+        assert_eq!(least_preferred_cores(&hybrid).unwrap(), [4, 5, 6, 7]);
+        let reversed = cpu_sets(
+            &[
+                (0, 0, 0, 0),
+                (0, 0, 0, 2),
+                (0, 0, 1, 4),
+                (0, 0, 1, 6),
+                (0, 0, 1, 8),
+            ],
+            0,
+        );
+        assert_eq!(least_preferred_cores(&reversed).unwrap(), [0, 1, 2, 3]);
+        let groups = cpu_sets(
+            &[
+                (0, 0, 0, 60),
+                (0, 0, 0, 62),
+                (1, 0, 0, 60),
+                (1, 0, 0, 62),
+                (1, 0, 0, 0),
+            ],
+            0,
+        );
+        assert_eq!(
+            least_preferred_cores(&groups),
+            Err(ConfinementAvailability::SeveralProcessorGroups)
+        );
+        assert_eq!(
+            least_preferred_cores(&sets[..6]),
+            Err(ConfinementAvailability::TooFewCores)
+        );
+        assert_eq!(
+            least_preferred_cores(&[]),
+            Err(ConfinementAvailability::TooFewCores)
+        );
+    }
+}

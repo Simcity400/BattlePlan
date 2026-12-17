@@ -18,7 +18,19 @@ fn instances<M: Memory + 'static>() {
     );
 }
 
+#[cfg(feature = "test-support")]
+fn tested<M: Memory + 'static>() {
+    black_box(crate::extended::plans::Capacities::presize_execution as fn(&mut _, &M, _, _) -> _);
+    black_box(
+        crate::extended::plans::Captured::capture_unit_transports
+            as fn(&mut _, &M, _, _, _, _) -> _,
+    );
+}
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
+    #[cfg(feature = "test-support")]
+    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
+    #[cfg(feature = "test-support")]
+    tested::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

@@ -97,6 +97,10 @@ impl Home {
         slot.buffer = Some(buffer);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(rows: usize, scratch: usize) -> Self {
+        Self::try_new(rows, scratch).unwrap()
+    }
 
     pub fn allocated_bytes(&self) -> usize {
         self.0.bytes.load(Ordering::Relaxed)
@@ -127,6 +131,10 @@ impl Home {
             .store(buffer.allocated_bytes(), Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shares(&self, other: &Home) -> bool {
+        SharedBox::ptr_eq(&self.0, &other.0)
+    }
 
     fn slot(&self) -> MutexGuard<'_, Slot> {
         self.0.slot.lock().unwrap_or_else(PoisonError::into_inner)
@@ -231,5 +239,92 @@ impl Loan {
 impl Drop for Loan {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::walk::Outcome;
+
+    #[test]
+    fn a_due_walk_never_waits_for_a_held_buffer_and_the_next_hour_walks_instead() {
+        let home = Home::new(4, 32);
+        let (mut first, mut second) = (Loan::new(home.clone()), Loan::new(home));
+        assert!(matches!(first.borrow(true), Walk::Ready(_)));
+        assert!(matches!(second.borrow(true), Walk::Busy));
+        assert!(matches!(second.borrow(false), Walk::Busy));
+        first.grow(&mut 4);
+        assert!(matches!(second.borrow(false), Walk::Ready(_)));
+        second.release();
+        assert!(matches!(second.borrow(false), Walk::Skip));
+    }
+
+    #[test]
+    fn growth_follows_the_walk_and_raised_capacity_and_a_dropped_loan_returns_the_buffer() {
+        let home = Home::new(4, 32);
+        let mut loan = Loan::new(home.clone());
+        let Walk::Ready(buffer) = loan.borrow(true) else {
+            panic!("buffer is free")
+        };
+        buffer.rows.outcome = Outcome::Truncated {
+            len: 4,
+            unread_rows: 6,
+        };
+        let mut capacity = 4;
+        loan.grow(&mut capacity);
+        assert!(capacity >= 10);
+        assert_eq!(home.allocated_bytes(), capacity * size_of::<Row>() + 32);
+        loan.grow(&mut capacity);
+        assert_eq!(home.allocated_bytes(), capacity * size_of::<Row>() + 32);
+        let mut raised = capacity * 2;
+        loan.grow(&mut raised);
+        assert_eq!(home.allocated_bytes(), raised * size_of::<Row>() + 32);
+        {
+            let mut held = Loan::new(home);
+            assert!(matches!(held.borrow(true), Walk::Ready(_)));
+        }
+        assert!(matches!(loan.borrow(true), Walk::Ready(_)));
+    }
+
+    #[test]
+    fn optional_suffix_pressure_grows_without_poisoning_complete_positive_rows() {
+        let home = Home::new(4, 32);
+        let mut loan = Loan::new(home);
+        let Walk::Ready(buffer) = loan.borrow(true) else {
+            panic!("free buffer")
+        };
+        buffer.rows.outcome = Outcome::Rows { len: 2 };
+        buffer.reserved_required = 13;
+        let mut capacity = 4;
+        loan.grow(&mut capacity);
+        assert!(capacity >= 13);
+        let grown = capacity;
+        loan.grow(&mut capacity);
+        assert_eq!(capacity, grown);
+        let Walk::Ready(buffer) = loan.borrow(true) else {
+            panic!("returned buffer")
+        };
+        assert_eq!(buffer.reserved_required, 0);
+        assert_eq!(buffer.rows.rows.len(), capacity);
+        assert_eq!(buffer.scratch.len(), 32);
+    }
+
+    #[test]
+    fn released_optional_suffix_pressure_is_consumed_by_idle_growth_once() {
+        let home = Home::new(4, 32);
+        let mut loan = Loan::new(home);
+        let Walk::Ready(buffer) = loan.borrow(true) else {
+            panic!("free buffer")
+        };
+        buffer.rows.outcome = Outcome::Rows { len: 2 };
+        buffer.reserved_required = 11;
+        loan.release();
+        let mut capacity = 4;
+        loan.grow(&mut capacity);
+        assert!(capacity >= 11);
+        let grown = capacity;
+        loan.grow(&mut capacity);
+        assert_eq!(capacity, grown);
     }
 }

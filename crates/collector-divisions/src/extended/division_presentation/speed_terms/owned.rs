@@ -30,6 +30,8 @@ pub(super) struct Loan {
     owner: Option<&'static Mutex<State>>,
     complete: bool,
     id: u64,
+    #[cfg(test)]
+    pub(super) before_store: Option<fn()>,
 }
 impl Loan {
     pub(super) fn take() -> Result<Self, &'static str> {
@@ -54,6 +56,8 @@ impl Loan {
             owner: Some(&SLOT),
             complete: false,
             id,
+            #[cfg(test)]
+            before_store: None,
         })
     }
     pub(super) fn return_complete(&mut self) {
@@ -66,6 +70,10 @@ impl Loan {
         if self.owner.is_some() {
             drop(std::mem::take(self));
         }
+    }
+    #[cfg(test)]
+    pub(super) fn replace(&mut self, value: Held) {
+        self.value = value;
     }
 }
 impl Deref for Loan {
@@ -83,6 +91,10 @@ impl Drop for Loan {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
             let mut value = std::mem::take(&mut self.value);
+            #[cfg(test)]
+            if let Some(before_store) = self.before_store {
+                before_store();
+            }
             let mut state = lock_unpoisoned(owner);
             if self.id == state.latest {
                 if !self.complete {

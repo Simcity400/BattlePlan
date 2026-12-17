@@ -604,3 +604,85 @@ pub fn capture_current(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history(roll_up: i32, capacities: [u32; LEVELS]) -> History {
+        History {
+            roll_up,
+            windows: capacities.map(|capacity| Window {
+                capacity,
+                current: 0,
+                wrapped: false,
+            }),
+            records: Vec::new(),
+        }
+    }
+
+    fn value(amount: i64) -> [i64; CHANNELS] {
+        let mut values = ZERO;
+        values[3] = amount;
+        values
+    }
+
+    #[test]
+    fn a_sparse_advance_rolls_days_into_months_and_years_like_the_queue() {
+        let mut held = history(0, [3, 2, 2]);
+        for day in 0..12_i64 {
+            held.set(0, held.windows[0].current, value(day + 1))
+                .unwrap();
+            held.advance(1).unwrap();
+        }
+        assert_eq!(
+            held.windows[0],
+            Window {
+                capacity: 3,
+                current: 0,
+                wrapped: true
+            }
+        );
+        assert!(held.records.iter().all(|record| record.values != ZERO));
+        assert!(
+            held.records
+                .windows(2)
+                .all(|pair| (pair[0].level, pair[0].slot) < (pair[1].level, pair[1].slot))
+        );
+        assert_eq!(held.at(0, 0), None);
+        let mut sum = held.clone();
+        sum.advance(0).unwrap();
+        assert_eq!(sum, held);
+    }
+
+    #[test]
+    fn roll_up_one_keeps_the_newest_positive_record() {
+        let mut held = history(1, [3, 2, 2]);
+        held.set(0, 0, value(5)).unwrap();
+        held.advance(1).unwrap();
+        held.set(0, 1, value(-2)).unwrap();
+        held.advance(1).unwrap();
+        assert_eq!(held.at(1, 0), Some(&value(5)));
+    }
+
+    #[test]
+    fn a_current_read_applies_only_where_every_window_stands() {
+        let mut held = history(0, [3, 2, 2]);
+        let current = Current {
+            roll_up: 0,
+            windows: held.windows,
+            values: value(7),
+        };
+        assert_eq!(held.apply_current(&current), Ok(true));
+        assert_eq!(held.apply_current(&current), Ok(false));
+        let mut moved = current;
+        moved.windows[0].current = 1;
+        assert!(held.apply_current(&moved).is_err());
+        let zero = Current {
+            values: ZERO,
+            ..current
+        };
+        assert_eq!(held.apply_current(&zero), Ok(true));
+        assert!(held.records.is_empty());
+    }
+}

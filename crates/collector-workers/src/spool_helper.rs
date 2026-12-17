@@ -270,3 +270,116 @@ fn serve(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    #[test]
+    fn frame_conversion_is_normal_even_without_buffer_pressure() {
+        use std::sync::atomic::AtomicI32;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_NORMAL,
+        };
+        let helper =
+        // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+        unsafe { SpoolHelper::start(None) }.unwrap();
+        for backlogged in [false, true, false] {
+            let observed = AtomicI32::new(i32::MIN);
+            // SAFETY: The spool exclusively uses this helper until the job joins.
+            unsafe {
+                helper.join(
+                    backlogged,
+                    &|| {
+                        observed.store(GetThreadPriority(GetCurrentThread()), Ordering::Relaxed);
+                    },
+                    || (),
+                )
+            };
+            assert_eq!(observed.load(Ordering::Relaxed), THREAD_PRIORITY_NORMAL);
+        }
+    }
+
+    #[test]
+    fn a_helper_panic_is_resumed_and_an_own_panic_still_waits_for_the_job() {
+        let helper =
+        // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+        unsafe { SpoolHelper::start(None) }.unwrap();
+        let failing = || panic!("synthetic helper failure");
+        let resumed = catch_unwind(AssertUnwindSafe(||
+        // SAFETY: The spool exclusively uses this helper until the job joins.
+        unsafe { helper.join(false, &failing, || 1) }));
+        assert!(resumed.is_err());
+        assert_eq!(
+            // SAFETY: The spool exclusively uses this helper until the job joins.
+            unsafe { helper.join(false, &|| {}, || 2) },
+            2
+        );
+        let finished = AtomicUsize::new(0);
+        let slow = || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            finished.fetch_add(1, Ordering::Relaxed);
+        };
+        let own_panic = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: The spool exclusively uses this helper until the job joins.
+            unsafe { helper.join(false, &slow, || panic!("synthetic own failure")) }
+        }));
+        assert!(own_panic.is_err());
+        assert_eq!(finished.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn join_some_runs_each_index_once_on_its_own_helper_beside_the_own_share() {
+        let pool = [
+            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+            unsafe { SpoolHelper::start(None) }.unwrap(),
+            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+            unsafe { SpoolHelper::start(None) }.unwrap(),
+            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+            unsafe { SpoolHelper::start(None) }.unwrap(),
+        ];
+        let helpers = Helpers {
+            pool: &pool,
+            backlogged: false,
+        };
+        for count in [1, 2, 3, 7] {
+            let ran: [AtomicU32; 3] = std::array::from_fn(|_| AtomicU32::new(0));
+            let runs = AtomicUsize::new(0);
+            let job = |index: usize| {
+                runs.fetch_add(1, Ordering::Relaxed);
+                let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+                assert_eq!(ran[index].swap(id, Ordering::Relaxed), 0);
+            };
+            let own =
+            // SAFETY: The caller's single spool round owns each selected helper until it joins.
+            unsafe { helpers.join_some(count, &job, || count * 10) };
+            assert_eq!(own, count * 10);
+            let used = count.min(pool.len());
+            assert_eq!(runs.load(Ordering::Relaxed), used);
+            for (index, helper) in pool.iter().enumerate() {
+                let expected = if index < used { helper.thread_id() } else { 0 };
+                assert_eq!(ran[index].load(Ordering::Relaxed), expected);
+            }
+        }
+        assert_eq!(helpers.encoding_lanes(), 1 + ENCODING_HELPERS);
+    }
+
+    #[test]
+    fn joining_allocates_nothing_on_the_spool_thread() {
+        let helper =
+        // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+        unsafe { SpoolHelper::start(None) }.unwrap();
+        let count = AtomicUsize::new(0);
+        let job = || {
+            count.fetch_add(1, Ordering::Relaxed);
+        };
+        // SAFETY: The spool exclusively uses this helper until the job joins.
+        unsafe { helper.join(false, &job, || ()) };
+        collector_test_support::with_allocations_denied(|| {
+            // SAFETY: The spool exclusively uses this helper until the job joins.
+            unsafe { helper.join(true, &job, || ()) };
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+    }
+}

@@ -189,6 +189,14 @@ impl CharactersJob {
                 mask | (u32::from(active) << index)
             })
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new() -> Self {
+        let mut job = Self::with_storage(0, 1 << 19, 24 << 20, true);
+        job.traits = TraitCapture::with_test_capacities(4096, 4096, 4096, 1 << 20);
+        job.source_bindings = Some(super::tests::fixture_bindings());
+        job.roster = quiet::QuietRoster::unobserved();
+        job
+    }
 
     pub(super) fn with_storage(part: usize, spans: usize, bytes: usize, has_traits: bool) -> Self {
         let mut log = collector_raw::raw::RawLog::new(spans, bytes);
@@ -565,6 +573,16 @@ impl ViewCopy {
             &job.log.bytes[start..start + len]
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn copy_view(
+    job: &mut CharactersJob,
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+) -> Option<ViewCopy> {
+    copy_view_carrying(job, memory, base, pointer, false)
 }
 
 const CARRIED_SPANS: [usize; 3] = [2, 3, 7];

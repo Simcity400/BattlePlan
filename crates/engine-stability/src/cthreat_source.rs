@@ -119,3 +119,140 @@ fn literal(memory: &impl Memory, string: usize) -> Result<(usize, usize), &'stat
     }
     Ok((source, len))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    fn read_row(
+        memory: &impl Memory,
+        base: usize,
+        ordinal: u32,
+        pointer: usize,
+        reasons: &mut Vec<u8>,
+        used: usize,
+    ) -> Result<(Option<Row>, usize, usize), &'static str> {
+        read_row_buffer(memory, base, ordinal, pointer, &mut Buffer::Growing(reasons), used)
+    }
+
+    const BASE: usize = 0x1000;
+    const SOURCE: usize = BASE + 0x80;
+
+    fn fixture(reason: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 0x200];
+        let mut put = |offset: usize, value: &[u8]| {
+            let at = SOURCE - BASE + offset;
+            bytes[at..at + value.len()].copy_from_slice(value);
+        };
+        put(0, &(VTABLE_RVA.0 as u64).to_le_bytes());
+        put(COUNTRY, &0x8000_0007_u32.to_le_bytes());
+        put(SECOND_COUNTRY, &u32::MAX.to_le_bytes());
+        put(CURRENT, &i64::MIN.to_le_bytes());
+        put(FINAL, &i64::MAX.to_le_bytes());
+        put(DAILY, &(-125_682_i64).to_le_bytes());
+        put(DATE, &i32::MIN.to_le_bytes());
+        put(REASON, reason);
+        put(
+            REASON + msvc_string::LENGTH,
+            &(reason.len() as u64 - 1).to_le_bytes(),
+        );
+        put(REASON + msvc_string::CAPACITY, &15_u64.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn every_native_word_and_literal_reason_survives_with_negative_values() {
+        let bytes = fixture(b"Peace\0");
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let mut arena = vec![0; 16];
+        let (row, used, wanted) = read_row(&memory, 0, 3, SOURCE, &mut arena, 4).unwrap();
+        assert_eq!(wanted, 5);
+        assert_eq!(
+            row.unwrap(),
+            Row {
+                ordinal: 3,
+                country: 0x8000_0007,
+                second_country: u32::MAX,
+                current_raw: i64::MIN,
+                final_raw: i64::MAX,
+                daily_raw: -125_682,
+                date: i32::MIN,
+                reason_start: 4,
+                reason_len: 5,
+            }
+        );
+        assert_eq!(used, 9);
+        assert_eq!(&arena[4..9], b"Peace");
+        let bytes = fixture(b"\0");
+        let (row, used, wanted) = read_row(
+            &SliceMemory {
+                base: BASE,
+                bytes: &bytes,
+            },
+            0,
+            0,
+            SOURCE,
+            &mut arena,
+            0,
+        )
+        .unwrap();
+        let row = row.unwrap();
+        assert_eq!(
+            (row.reason_start, row.reason_len, used, wanted),
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn broken_headers_and_missing_terminators_fail_explicitly() {
+        let bytes = fixture(b"Peace\0");
+        for (offset, value, reason) in [
+            (0_usize, 1_u8, "threat source vtable mismatch"),
+            (
+                REASON + msvc_string::CAPACITY,
+                3,
+                "threat source reason header invalid",
+            ),
+            (
+                REASON + 5,
+                b'!',
+                "threat source reason terminator unreadable or invalid",
+            ),
+        ] {
+            let mut broken = bytes.clone();
+            broken[SOURCE - BASE + offset] = value;
+            assert_eq!(
+                read_row(
+                    &SliceMemory {
+                        base: BASE,
+                        bytes: &broken
+                    },
+                    0,
+                    0,
+                    SOURCE,
+                    &mut vec![0; 16],
+                    0
+                ),
+                Err(reason)
+            );
+        }
+        assert_eq!(
+            read_row(
+                &SliceMemory {
+                    base: BASE,
+                    bytes: &bytes[..SOURCE - BASE]
+                },
+                0,
+                0,
+                SOURCE,
+                &mut vec![0; 16],
+                0
+            ),
+            Err("threat source fields unreadable")
+        );
+    }
+}

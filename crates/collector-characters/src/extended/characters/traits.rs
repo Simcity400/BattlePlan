@@ -263,6 +263,28 @@ pub(super) struct TraitCapture {
 }
 
 impl TraitCapture {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn with_test_capacities(
+        vectors: usize,
+        occurrences: usize,
+        definitions: usize,
+        bytes: usize,
+    ) -> Self {
+        let mut value = Self {
+            definitions: TraitDefinitions {
+                entries: owned_vec(vec(definitions)),
+                log: collector_raw::raw::RawLog::new(definitions.saturating_mul(8), bytes),
+                ..TraitDefinitions::default()
+            },
+            vectors: owned_vec(vec(vectors)),
+            occurrences: owned_vec(vec(occurrences)),
+            ..Self::default()
+        };
+        let _ = reserve_map(&mut value.definitions.by_address, definitions);
+        value.definitions.update_charge();
+        value.update_charge();
+        value
+    }
 
     pub(super) fn new() -> Self {
         let hint = demand::initial_traits();

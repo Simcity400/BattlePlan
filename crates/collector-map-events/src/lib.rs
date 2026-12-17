@@ -20,3 +20,16 @@ pub unsafe fn presize(countries: usize) -> Result<bool, &'static str> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     lanes::grow(threads, largest_event(countries).saturating_mul(8))
 }
+
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
+    collector_test_support::FailingAllocator;
+
+#[cfg(test)]
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;
+
+#[cfg(test)]
+mod tests;

@@ -66,3 +66,6 @@ fn tree_error(error: node::SetError) -> &'static str {
         BudgetOverflow => "state border conflict traversal budget overflow",
     }
 }
+
+#[cfg(test)]
+mod tests;

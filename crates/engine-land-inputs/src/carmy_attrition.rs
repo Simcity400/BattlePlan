@@ -95,6 +95,10 @@ pub const UPKEEP_SOURCE: usize = 0;
 pub const STATE_SOURCE: usize = 1;
 pub const WEATHER_SOURCE: usize = 2;
 pub const HEAT_SOURCE: usize = 3;
+#[cfg(test)]
+pub const HEAT_COUNTRY_SOURCE: usize = 4;
+#[cfg(test)]
+pub const HEAT_LEADER_SOURCE: usize = 5;
 pub const WINTER_SOURCE: usize = 6;
 pub const WINTER_LEADER_SOURCE: usize = 8;
 pub const COUNTRY_SOURCE: usize = 9;
@@ -1101,3 +1105,6 @@ fn template_ratio(memory: &impl Memory, base: usize, template: usize) -> Field<i
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

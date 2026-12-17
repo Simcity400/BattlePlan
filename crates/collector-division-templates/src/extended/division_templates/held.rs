@@ -48,6 +48,220 @@ impl Entry {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template_changes::Watches;
+
+    #[test]
+    fn owned_payload_settlement_uses_the_parked_certificate() {
+        let watches = Watches::enabled(16);
+        let mut store = Store::default();
+        let row = native::IconRow {
+            template: 52,
+            pointer: 0x5000,
+            owner: 1,
+            details_fresh: true,
+            names_group: Some(native::Span { start: 0, len: 3 }),
+            ..Default::default()
+        };
+        store.begin();
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+        store.certify(&watches, &[row]);
+        drop(watches.notify(row.pointer, 0));
+        store.settle(&[row], &[], &[], b"OLD");
+        let settings = store
+            .values(&row)
+            .1
+            .require("settings")
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(settings.names_group.as_deref(), Some(b"OLD".as_slice()));
+        store.begin();
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+    }
+
+    #[test]
+    fn template_first_acquisition_refuses_a_writer_active_at_both_ends_and_retries() {
+        let watches = Watches::enabled(16);
+        let mut store = Store::default();
+        let row = native::IconRow {
+            template: 52,
+            pointer: 0x5000,
+            owner: 1,
+            details_fresh: true,
+            ..Default::default()
+        };
+        let running = watches.notify(row.pointer, 0);
+        assert!(!store.request(&watches, row.owner, row.pointer, row.template, 0));
+        store.finish(&watches, &[row], &[], &[], &[]);
+        assert!(matches!(store.values(&row).1, Recorded::Value(None)));
+        drop(running);
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+        store.finish(&watches, &[row], &[], &[], &[]);
+        assert!(matches!(store.values(&row).1, Recorded::Value(_)));
+    }
+
+    #[test]
+    fn naming_group_changes_in_unused_templates_replace_only_the_dirty_payload() {
+        let watches = Watches::enabled(16);
+        let mut store = Store::default();
+        let row = native::IconRow {
+            template: 52,
+            pointer: 0x5000,
+            owner: 1,
+            details_fresh: true,
+            names_group: Some(native::Span { start: 0, len: 3 }),
+            ..Default::default()
+        };
+        assert!(store.request(&watches, 1, row.pointer, row.template, 0));
+        store.finish(&watches, &[row], &[], &[], b"OLD");
+        let first = store
+            .values(&row)
+            .1
+            .require("settings")
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
+        drop(watches.notify(row.pointer, 11));
+        assert!(store.request(&watches, 1, row.pointer, row.template, 0));
+        store.finish(&watches, &[row], &[], &[], b"NEW");
+        let second = store
+            .values(&row)
+            .1
+            .require("settings")
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(first.names_group.as_deref(), Some(b"OLD".as_slice()));
+        assert_eq!(second.names_group.as_deref(), Some(b"NEW".as_slice()));
+        assert!(!Arc::ptr_eq(&first, &second));
+        store.begin();
+        assert!(!store.request(&watches, 1, row.pointer, row.template, 1));
+        store.finish(&watches, &[row], &[], &[], &[]);
+        let moved = store
+            .values(&row)
+            .1
+            .require("settings")
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(moved.roster_ordinal, 1);
+        assert_eq!(moved.names_group.as_deref(), Some(b"NEW".as_slice()));
+        assert_eq!(
+            store.payload_bytes,
+            store
+                .entries
+                .iter()
+                .map(Entry::allocated_bytes)
+                .sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn template_details_quiet_certificate_shares_payloads_without_allocation_and_writers_revoke_it()
+    {
+        let watches = Watches::enabled(16);
+        let mut store = Store::default();
+        let row = native::IconRow {
+            template: (7_u64 << 32) | 52,
+            pointer: 0x5000,
+            owner: 1,
+            details_fresh: true,
+            grid_dimensions: [0x0002_0001, 0, 0],
+            cells: [
+                native::Span { start: 0, len: 2 },
+                native::Span::default(),
+                native::Span::default(),
+            ],
+            ..Default::default()
+        };
+        let cells = [
+            native::SubunitCount {
+                token: 77,
+                count: 1,
+                ..Default::default()
+            },
+            native::SubunitCount::default(),
+        ];
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+        store.finish(&watches, &[row], &cells, &[], &[]);
+        let (layout, settings) = store.values(&row);
+        collector_test_support::with_allocations_denied(|| {
+            store.begin();
+            assert!(!store.request(&watches, row.owner, row.pointer, row.template, 0));
+            struct QuietOnly((u64, u64));
+            impl Changes for QuietOnly {
+                fn quiet(&self) -> Option<(u64, u64)> {
+                    Some(self.0)
+                }
+                fn sequence(&self, _: usize) -> Option<(u64, u64)> {
+                    panic!("quiet finalization must not walk receiver certificates again")
+                }
+            }
+            store.finish(&QuietOnly(watches.quiet().unwrap()), &[row], &[], &[], &[]);
+            let (next_layout, next_settings) = store.values(&row);
+            assert!(Arc::ptr_eq(
+                layout.require("layout").unwrap().as_ref().unwrap(),
+                next_layout.require("layout").unwrap().as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                settings.require("settings").unwrap().as_ref().unwrap(),
+                next_settings.require("settings").unwrap().as_ref().unwrap()
+            ));
+        });
+        drop(watches.notify(row.pointer, 0));
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+        collector_test_support::with_allocations_denied(|| {
+            store.finish(&watches, &[row], &cells, &[], &[]);
+            assert!(Arc::ptr_eq(
+                settings.require("settings").unwrap().as_ref().unwrap(),
+                store
+                    .values(&row)
+                    .1
+                    .require("settings")
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+            ));
+        });
+        drop(watches.notify(row.owner as usize, 0));
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+        let running = watches.notify(row.pointer, 0);
+        store.finish(&watches, &[row], &cells, &[], &[]);
+        assert!(matches!(store.values(&row).1, Recorded::Value(None)));
+        drop(running);
+        assert!(store.request(&watches, row.owner, row.pointer, row.template, 0));
+        let failed = native::IconRow {
+            details_fresh: false,
+            ..row
+        };
+        store.finish(&watches, &[failed], &[], &[], &[]);
+        assert!(matches!(store.values(&row).1, Recorded::Value(None)));
+        assert!(!store.request(&watches, row.owner, row.pointer, row.template, 0));
+        store.finish(&watches, &[failed], &[], &[], &[]);
+        assert!(
+            matches!(store.values(&row).1, Recorded::Value(None)),
+            "failed acquisition must never revive old operands"
+        );
+        assert_eq!(
+            store.payload_bytes,
+            store
+                .entries
+                .iter()
+                .map(Entry::allocated_bytes)
+                .sum::<usize>()
+        );
+        store.prune(&[]);
+        assert!(store.entries.is_empty());
+        assert_eq!(store.payload_bytes, 0);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Store {
     entries: Vec<Entry>,
@@ -275,6 +489,24 @@ impl Store {
         }
     }
 
+    #[cfg(test)]
+    pub fn request(
+        &mut self,
+        changes: &dyn Changes,
+        owner: u32,
+        pointer: usize,
+        template: u64,
+        ordinal: u32,
+    ) -> bool {
+        self.request_certified(
+            owner,
+            pointer,
+            template,
+            ordinal,
+            certificate(changes, pointer, owner),
+            changes.fresh_only(),
+        )
+    }
     pub(super) fn request_certified(
         &mut self,
         owner: u32,
@@ -391,6 +623,19 @@ impl Store {
             entry.certificate = entry.pending;
             entry.valid = row.details_fresh;
         }
+    }
+
+    #[cfg(test)]
+    pub fn finish(
+        &mut self,
+        changes: &dyn Changes,
+        rows: &[native::IconRow],
+        counts: &[native::SubunitCount],
+        variants: &[u64],
+        bytes: &[u8],
+    ) {
+        self.certify(changes, rows);
+        self.settle(rows, counts, variants, bytes);
     }
 
     pub fn settle(
@@ -526,6 +771,25 @@ impl Store {
             ),
             None => (None, 0, None, 0),
         }
+    }
+
+    #[cfg(test)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the layout and settings are returned together as recorded values"
+    )]
+    pub fn values(
+        &self,
+        row: &native::IconRow,
+    ) -> (
+        Recorded<Option<Arc<TemplateLayout>>>,
+        Recorded<Option<Arc<TemplateSettings>>>,
+    ) {
+        let (layout, _, settings, _) = self.value_refs(row);
+        (
+            Recorded::Value(layout.cloned()),
+            Recorded::Value(settings.cloned()),
+        )
     }
 }
 

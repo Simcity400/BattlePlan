@@ -100,6 +100,37 @@ pub(crate) fn read_hits(
 
 #[expect(
     clippy::too_many_arguments,
+    reason = "the test supplies separate buffers and counters for wing types and plane wings"
+)]
+#[cfg(test)]
+pub(crate) fn read(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    group: usize,
+    wing_types: &mut Vec<u32>,
+    wing_types_len: &mut usize,
+    wing_types_required: &mut usize,
+    plane_wings: &mut Vec<u64>,
+    plane_wings_len: &mut usize,
+    plane_wings_required: &mut usize,
+) -> Result<Row, &'static str> {
+    read_buffer(
+        memory,
+        base,
+        pointer,
+        group,
+        engine_native_memory::walk::Buffer::Growing(wing_types),
+        wing_types_len,
+        wing_types_required,
+        engine_native_memory::walk::Buffer::Growing(plane_wings),
+        plane_wings_len,
+        plane_wings_required,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
     reason = "each output arena has independent written and required entry counts"
 )]
 pub(crate) fn read_buffer(
@@ -238,4 +269,164 @@ pub(crate) fn read_buffer(
     *wing_types_len = end;
     row.wing_types = [start, count];
     Ok(row)
+}
+
+#[cfg(test)]
+mod presentation_cache_tests {
+    use super::*;
+
+    #[test]
+    fn active_air_skips_derived_hover_text_and_grows_its_hits() {
+        const ENTRY: usize = 0x100;
+        struct Guard(Vec<u8>);
+        impl Memory for Guard {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                assert!(address >= ENTRY + 0xf0 || address + output.len() <= ENTRY + 0x88);
+                engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &self.0,
+                }
+                .copy(address, output)
+            }
+        }
+        let mut bytes = vec![0; 0x400];
+        bytes[ENTRY..ENTRY + 8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[ENTRY + 0x88..ENTRY + 0xc0].fill(0xff);
+        bytes[ENTRY + 0xc0..ENTRY + 0xf0].fill(0xff);
+        let mut memory = Guard(bytes);
+        let mut buffers = crate::naval_member_details::DetailBuffers {
+            damage: &mut Vec::new(),
+            air_hits: &mut Vec::new(),
+            naval_hits: &mut Vec::new(),
+            lengths: [0; 3],
+            required: [0; 3],
+            planes: engine_native_memory::walk::Buffer::Count,
+            planes_len: 0,
+            planes_required: 0,
+            plane_air_hits: engine_native_memory::walk::Buffer::Count,
+            plane_naval_hits: engine_native_memory::walk::Buffer::Count,
+            plane_hit_lengths: [0; 2],
+            plane_hit_required: [0; 2],
+            plane_kills: engine_native_memory::walk::Buffer::Count,
+            plane_kills_len: 0,
+            plane_kills_required: 0,
+            weapon_sources: &mut Vec::new(),
+            weapon_terms: &mut Vec::new(),
+            weapon_lengths: [0; 2],
+            weapon_required: [0; 2],
+            doctrine_keys: Default::default(),
+            term_metadata: Default::default(),
+            source_memo: Default::default(),
+            commander_inputs: engine_native_memory::walk::Buffer::Count,
+            commander_inputs_len: 0,
+            commander_inputs_required: 0,
+            commander_timed_traits: &mut Vec::new(),
+            commander_timed_traits_len: 0,
+            side_units: engine_native_memory::walk::Buffer::Count,
+            side_units_len: 0,
+            side_units_required: 0,
+            summary_countries: &mut Vec::new(),
+            summary_countries_len: 0,
+            custom_sea: engine_native_memory::walk::Buffer::Count,
+            custom_sea_len: 0,
+            custom_sea_required: 0,
+            damage_sources: engine_native_memory::walk::Buffer::Count,
+            damage_sources_len: 0,
+            damage_sources_required: 0,
+            wing_types: engine_native_memory::walk::Buffer::Count,
+            wing_types_len: 0,
+            wing_types_required: 0,
+            plane_wings: engine_native_memory::walk::Buffer::Count,
+            plane_wings_len: 0,
+            plane_wings_required: 0,
+        };
+        let mut row = read_buffer(
+            &memory,
+            0,
+            ENTRY,
+            0,
+            buffers.wing_types.suffix(0),
+            &mut buffers.wing_types_len,
+            &mut buffers.wing_types_required,
+            buffers.plane_wings.suffix(0),
+            &mut buffers.plane_wings_len,
+            &mut buffers.plane_wings_required,
+        )
+        .unwrap();
+        assert_eq!(row.wing_types, [0, 0]);
+        read_hits(&memory, 0, ENTRY, &mut row, &mut buffers).unwrap();
+        assert!(row.wings.iter().all(|span| span[1] == 0));
+
+        const COUNT: usize = 65;
+        const DATA: usize = 0x1000;
+        const HIT: usize = 0x900;
+        memory.0.resize(DATA + COUNT * 8, 0);
+        for (at, value) in [
+            (ENTRY + 0x100, DATA as u64),
+            (HIT, crate::naval_combat_hit::VTABLE_RVA.0 as u64),
+            (HIT + 0x28, engine_native_memory::msvc_string::INLINE_CAPACITY),
+            (HIT + 0x38, i64::MIN as u64),
+        ] {
+            memory.0[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        for offset in [0x108, 0x10c] {
+            memory.0[ENTRY + offset..ENTRY + offset + 4]
+                .copy_from_slice(&(COUNT as u32).to_le_bytes());
+        }
+        for entry in memory.0[DATA..].chunks_exact_mut(8) {
+            entry.copy_from_slice(&(HIT as u64).to_le_bytes());
+        }
+        let mut hits = Vec::new();
+        buffers.plane_naval_hits = engine_native_memory::walk::Buffer::Growing(&mut hits);
+        read_hits(&memory, 0, ENTRY, &mut row, &mut buffers).unwrap();
+        assert_eq!(row.naval_hits, [0, COUNT]);
+        assert_eq!(buffers.plane_naval_hits[COUNT - 1].damage, i64::MIN);
+    }
+    #[test]
+    fn original_wing_headers_grow_both_arenas() {
+        const PLANE: usize = 0x100;
+        const DATA: usize = 0x1000;
+        let (mut types, mut wings) = (Vec::new(), Vec::new());
+        for count in [15_usize, 50, 82] {
+            let mut bytes = vec![0; DATA + count * 16];
+            bytes[PLANE..PLANE + 8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+            for (offset, first) in [(0x28, DATA), (0x40, DATA + count * 8)] {
+                bytes[PLANE + offset..PLANE + offset + 8]
+                    .copy_from_slice(&(first as u64).to_le_bytes());
+                bytes[PLANE + offset + 8..PLANE + offset + 16]
+                    .copy_from_slice(&(((count as u64) << 32) | count as u64).to_le_bytes());
+            }
+            for index in 0..count {
+                bytes[DATA + index * 8..DATA + index * 8 + 8]
+                    .copy_from_slice(&(index as u64 + 1).to_le_bytes());
+            }
+            let memory = engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            };
+            let row = read_buffer(
+                &memory,
+                0,
+                PLANE,
+                0,
+                engine_native_memory::walk::Buffer::Growing(&mut types),
+                &mut 0,
+                &mut 0,
+                engine_native_memory::walk::Buffer::Growing(&mut wings),
+                &mut 0,
+                &mut 0,
+            )
+            .unwrap();
+            assert_eq!(row.wings, [[0, count], [count, count]]);
+            assert_eq!(row.wing_types, [0, count]);
+            assert_eq!(&types[..count], vec![u32::MAX; count]);
+            assert!(
+                wings[..count]
+                    .iter()
+                    .enumerate()
+                    .all(|(index, &value)| value == index as u64 + 1)
+            );
+            assert!(wings[count..2 * count].iter().all(|&value| value == 0));
+        }
+    }
 }

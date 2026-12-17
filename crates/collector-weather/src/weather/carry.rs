@@ -859,3 +859,6 @@ fn read_province_statics(
     }
     Some(shared)
 }
+
+#[cfg(test)]
+mod tests;

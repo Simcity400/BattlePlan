@@ -38,7 +38,7 @@ pub const AIR_ACCIDENTS: usize = 0x84;
 pub const MISSION: usize = 0x90;
 pub const EQUIPMENT_BANK: usize = 0x1f8;
 pub const EQUIPMENT_POOL: usize = 0x1d8;
-#[cfg(feature = "layout-fixtures")]
+#[cfg(any(test, feature = "layout-fixtures"))]
 pub const EQUIPMENT_BANK_CAPACITY: usize = 0x200;
 pub const EQUIPMENT_BANK_COUNT: usize = 0x204;
 pub const EXPERIENCE: usize = 0x218;
@@ -635,6 +635,111 @@ pub fn walk_shared(
     .shared
 }
 
+#[cfg(test)]
+pub fn walk_with_names(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    output: &mut Vec<Row>,
+    names: &mut NameArena<'_>,
+    mut visit: impl FnMut(usize, usize, &Row),
+) -> Outcome {
+    walk_projected(
+        memory,
+        base,
+        state,
+        EVERY_OWNER,
+        Buffer::Growing(output),
+        None,
+        false,
+        |pointer, pool, row, admitted| {
+            row.name = names.capture(memory, pointer, admitted.name_header);
+            visit(pointer, pool, row);
+        },
+        |_, _| {},
+        false,
+        |_, _| {},
+    )
+    .shared
+    .map
+}
+
+#[cfg(test)]
+pub fn walk_shared_names_with_operands(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    output: &mut Vec<Row>,
+    sources: &mut Vec<Source>,
+    names: &mut NameArena<'_>,
+    mut visit: impl FnMut(usize, usize, &mut Row, Admitted),
+) -> SharedWalk {
+    walk_projected(
+        memory,
+        base,
+        state,
+        EVERY_OWNER,
+        Buffer::Growing(output),
+        Some(Buffer::Growing(sources)),
+        true,
+        |pointer, pool, row, admitted| {
+            if admitted.map {
+                row.name = names.capture(memory, pointer, admitted.name_header);
+            }
+            visit(pointer, pool, row, admitted);
+        },
+        |_, _| {},
+        false,
+        |_, _| {},
+    )
+    .shared
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the output, names and the row, score and owner callbacks are separate caller-owned parts of one walk"
+)]
+pub(crate) fn walk_game_score_with_owners(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    output: &mut Vec<Row>,
+    mut names: Option<&mut NameArena<'_>>,
+    scored: bool,
+    mut visit: impl FnMut(usize, usize, &mut Row),
+    score_visit: impl FnMut(usize, &ScoreLeaf),
+    owners: impl FnMut(u32, Option<usize>),
+) -> GameScoreWalk {
+    walk_projected(
+        memory,
+        base,
+        game_state,
+        EVERY_OWNER,
+        Buffer::Growing(output),
+        None,
+        false,
+        |pointer, pool, row, admitted| {
+            if let Some(names) = &mut names {
+                row.name = names.capture(memory, pointer, admitted.name_header);
+            }
+            visit(pointer, pool, row);
+        },
+        owners,
+        scored,
+        score_visit,
+    )
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the output, sources, names and the row, score and owner callbacks are separate caller-owned parts of one walk"
+)]
+pub(crate) fn walk_shared_game_score_with_owners(memory: &impl Memory, base: usize, game_state: usize, output: &mut Vec<Row>, sources: &mut Vec<Source>, names: Option<&mut NameArena<'_>>, scored: bool, visit: impl FnMut(usize, usize, &mut Row, Admitted), score_visit: impl FnMut(usize, &ScoreLeaf), owners: impl FnMut(u32, Option<usize>)) -> GameScoreWalk {
+    walk_shared_game_score_buffers_with_owners(memory, base, game_state, EVERY_OWNER, Buffer::Growing(output), Buffer::Growing(sources), names, scored, visit, score_visit, owners)
+}
+
 pub fn walk_shared_game_score_buffers_with_owners(
     memory: &impl Memory,
     base: usize,
@@ -800,6 +905,11 @@ const POOL_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&POOL_FIELDS,
     None => panic!("air wing pool layout"),
 };
 
+#[cfg(test)]
+thread_local! {
+    static SERIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Copy)]
 enum Step {
     Owner {
@@ -865,6 +975,22 @@ fn walk_projected(
     let mut source = sources.as_ref().map(|rows| Projection::new(rows.len()));
     let mut naval = naval.then(|| Projection::new(usize::MAX));
     let mut score = scored.then(|| Projection::new(usize::MAX));
+    #[cfg(test)]
+    if SERIAL.get() {
+        return serial_reference::walk_projected(
+            memory,
+            base,
+            game_state,
+            slots,
+            output,
+            sources,
+            naval.is_some(),
+            visit,
+            owner_visit,
+            scored,
+            score_visit,
+        );
+    }
     let fallbacks = std::cell::Cell::new(0_u32);
     let fallback = || {
         engine_native_memory::batch_fallback::record(engine_native_memory::batch_fallback::Batch::AirWingCensus);
@@ -2182,6 +2308,11 @@ pub fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, 
     .ok_or("strategic bombing selected stat address overflow")?;
     read(memory, at).ok_or("strategic bombing selected stat unreadable")
 }
+
+#[cfg(test)]
+mod serial_reference;
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WingMembership {

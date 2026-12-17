@@ -354,4 +354,35 @@ impl Captured {
         let [e, f, g] = extra;
         [a, b, c, d, inventory, targets, justifications, e, f, g]
     }
+    #[cfg(test)]
+    fn tables(&self) -> [TableView; N] {
+        self.table_inputs().map(|input| match input {
+            TableInput::Sampled(view) => view,
+            TableInput::SharedComplete(rows) => TableView::Complete((*rows).clone()),
+            _ => unreachable!(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn worker_failure_cannot_become_empty_or_restore_the_static_prefix() {
+        let _lock = crate::participation::TEST_LOCK.lock().unwrap();
+        let mut c = Captured::vacant();
+        c.fail_capture(4, true, "stopped worker");
+        assert!(
+            c.tables().iter().all(
+                |t| matches!(t, TableView::Unavailable { reason } if reason == "stopped worker")
+            )
+        );
+        c.fail_capture(4, false, "stopped worker");
+        assert_eq!(
+            c.outcomes()[3],
+            Outcome::Unavailable {
+                reason: "stopped worker"
+            }
+        );
+    }
 }

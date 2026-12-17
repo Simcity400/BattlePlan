@@ -114,3 +114,7 @@ fn capture_buffer(
     })();
     Capture { len, required }
 }
+
+#[cfg(test)]
+#[path = "country_roster/tests.rs"]
+mod tests;

@@ -479,6 +479,18 @@ pub(super) struct Recording<'a, M> {
     refused: Cell<bool>,
 }
 impl<'a, M> Recording<'a, M> {
+    #[cfg(test)]
+    pub(super) fn new(source: &'a M, (spans, bytes): (usize, usize)) -> Self {
+        let (mut span_storage, mut byte_storage) = (Vec::new(), Vec::new());
+        let refused = engine_allocation::reserve(&mut span_storage, spans).is_err()
+            || engine_allocation::reserve(&mut byte_storage, bytes).is_err();
+        Self {
+            source,
+            spans: RefCell::new(span_storage),
+            bytes: RefCell::new(byte_storage),
+            refused: Cell::new(refused),
+        }
+    }
     pub(super) fn with_scratch(
         source: &'a M,
         mut spans: Vec<(usize, u32, bool)>,
@@ -510,6 +522,15 @@ impl<'a, M> Recording<'a, M> {
         }
         let witness = build_witness(&spans, &bytes, id, team);
         (witness, spans, bytes)
+    }
+    #[cfg(test)]
+    pub(super) fn witness(self, id: u64, team: (u64, bool)) -> Option<Witness> {
+        if self.refused.get() {
+            return None;
+        }
+        let spans = self.spans.into_inner();
+        let bytes = self.bytes.into_inner();
+        build_witness(&spans, &bytes, id, team)
     }
     fn record_span(
         spans: &mut Vec<(usize, u32, bool)>,
@@ -687,5 +708,233 @@ impl<M: Memory> Memory for Recording<'_, M> {
             }
         }
         completed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct World(std::cell::RefCell<Vec<u8>>);
+    impl Memory for World {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            let bytes = self.0.borrow();
+            match bytes.get(address..address + output.len()) {
+                Some(source) => {
+                    output.copy_from_slice(source);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+    fn walk(memory: &impl Memory) {
+        let mut pointer = [0; 1];
+        assert!(memory.copy(0, &mut pointer));
+        let mut field = [0; 4];
+        memory.copy(pointer[0] as usize, &mut field);
+        assert!(!memory.copy(1_000, &mut [0; 2]));
+    }
+    fn witness(world: &World) -> Witness {
+        let recording = Recording::new(world, (0, 0));
+        walk(&recording);
+        recording.witness(7, (3, true)).unwrap()
+    }
+    #[test]
+    fn a_witness_holds_while_every_read_returns_the_same_and_fails_on_any_byte_or_status_change() {
+        let world = World(std::cell::RefCell::new(vec![4, 0, 0, 0, 1, 2, 3, 4]));
+        let held = witness(&world);
+        assert_eq!((held.id, held.team, held.size()), (7, (3, true), (3, 5)));
+        let mut scratch = Vec::new();
+        assert!(held.unchanged(&world, &mut scratch));
+        world.0.borrow_mut()[6] = 9;
+        assert!(!held.unchanged(&world, &mut scratch));
+        world.0.borrow_mut()[6] = 3;
+        assert!(held.unchanged(&world, &mut scratch));
+        world.0.borrow_mut()[0] = 3;
+        assert!(!held.unchanged(&world, &mut scratch));
+        world.0.borrow_mut()[0] = 4;
+        world.0.borrow_mut().resize(1_002, 0);
+        assert!(!held.unchanged(&world, &mut scratch));
+    }
+    #[test]
+    fn a_refused_recording_gives_no_witness() {
+        let world = World(std::cell::RefCell::new(vec![4, 0, 0, 0, 1, 2, 3, 4]));
+        let recording = Recording::new(&world, (0, 0));
+        recording.refused.set(true);
+        walk(&recording);
+        assert!(recording.witness(7, (0, false)).is_none());
+    }
+    #[test]
+    fn multi_span_witness_batches_reads_through_surviving_guard() {
+        struct Counted {
+            world: World,
+            scattered: Cell<usize>,
+        }
+        impl Memory for Counted {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.world.copy(address, output)
+            }
+            fn copy_scattered_prefetched<const N: usize>(
+                &self,
+                addresses: [usize; N],
+                destinations: &mut [&mut [u8]; N],
+            ) -> usize {
+                self.scattered.set(self.scattered.get() + 1);
+                self.world.copy_scattered(addresses, destinations)
+            }
+        }
+        let counted = Counted {
+            world: World(std::cell::RefCell::new((0u8..64).collect())),
+            scattered: Cell::new(0),
+        };
+        let recording = Recording::new(&counted, (0, 0));
+        let mut buf = [0u8; 4];
+        for offset in [4, 12, 24, 40] {
+            assert!(recording.copy(offset, &mut buf));
+        }
+        assert!(!recording.copy(1_000, &mut buf[..2]));
+        let held = recording.witness(9, (1, false)).unwrap();
+        let guard = super::repair::Surviving {
+            source: &counted,
+            removed: &[],
+            receiver: 4,
+            consumed: Cell::new(false),
+        };
+        let mut scratch = Vec::new();
+        assert!(held.unchanged(&guard, &mut scratch));
+        assert_eq!(counted.scattered.get(), 1);
+        counted.world.0.borrow_mut()[25] ^= 0xff;
+        assert!(!held.unchanged(&guard, &mut scratch));
+        counted.world.0.borrow_mut()[25] ^= 0xff;
+        let removed_guard = super::repair::Surviving {
+            source: &counted,
+            removed: &[24],
+            receiver: 4,
+            consumed: Cell::new(false),
+        };
+        assert!(!held.unchanged(&removed_guard, &mut scratch));
+        assert!(removed_guard.consumed.get());
+    }
+    #[test]
+    fn recording_batches_scattered_and_record_reads_with_exact_witness_verification() {
+        use engine_native_memory::memory::{RecordField, RecordLayout, RecordSources};
+        struct BatchCounted {
+            world: World,
+            scattered: Cell<usize>,
+            records: Cell<usize>,
+        }
+        impl Memory for BatchCounted {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                self.world.copy(address, output)
+            }
+            fn copy_scattered<const N: usize>(
+                &self,
+                addresses: [usize; N],
+                destinations: &mut [&mut [u8]; N],
+            ) -> usize {
+                self.scattered.set(self.scattered.get() + 1);
+                self.world.copy_scattered(addresses, destinations)
+            }
+            fn copy_scattered_prefetched<const N: usize>(
+                &self,
+                addresses: [usize; N],
+                destinations: &mut [&mut [u8]; N],
+            ) -> usize {
+                self.scattered.set(self.scattered.get() + 1);
+                self.world.copy_scattered_prefetched(addresses, destinations)
+            }
+            fn copy_records(
+                &self,
+                sources: RecordSources<'_>,
+                layout: &RecordLayout<'_>,
+                destination: &mut [u8],
+            ) -> usize {
+                self.records.set(self.records.get() + 1);
+                self.world.copy_records(sources, layout, destination)
+            }
+        }
+        const FIELDS: [RecordField; 2] = [
+            RecordField {
+                source_offset: 0,
+                destination_offset: 0,
+                len: 4,
+            },
+            RecordField {
+                source_offset: 8,
+                destination_offset: 4,
+                len: 4,
+            },
+        ];
+        const LAYOUT: RecordLayout<'static> = RecordLayout::new(&FIELDS, 8).unwrap();
+        let counted = BatchCounted {
+            world: World(std::cell::RefCell::new((0u8..96).collect())),
+            scattered: Cell::new(0),
+            records: Cell::new(0),
+        };
+        let recording = Recording::new(&counted, (0, 0));
+        let mut a = [0u8; 4];
+        let mut b = [0u8; 4];
+        let mut c = [0u8; 4];
+        assert_eq!(
+            recording.copy_scattered([4, 20, 1_000], &mut [&mut a, &mut b, &mut c]),
+            2
+        );
+        let mut rec_buf = [0u8; 24];
+        assert_eq!(
+            recording.copy_records(
+                RecordSources::Pointers(&[32, 48, 2_000]),
+                &LAYOUT,
+                &mut rec_buf,
+            ),
+            4
+        );
+        assert_eq!(counted.scattered.get(), 1);
+        assert_eq!(counted.records.get(), 1);
+        let held = recording.witness(11, (2, true)).unwrap();
+        let mut scratch = Vec::new();
+        assert!(held.unchanged(&counted.world, &mut scratch));
+        counted.world.0.borrow_mut()[57] ^= 1;
+        assert!(!held.unchanged(&counted.world, &mut scratch));
+        counted.world.0.borrow_mut()[57] ^= 1;
+        assert!(held.unchanged(&counted.world, &mut scratch));
+        counted.world.0.borrow_mut().resize(1_010, 0);
+        assert!(!held.unchanged(&counted.world, &mut scratch));
+    }
+    #[test]
+    fn witness_normalizes_out_of_order_duplicate_and_overlapping_spans() {
+        let world = World(std::cell::RefCell::new((0u8..64).collect()));
+        let recording = Recording::new(&world, (0, 0));
+        let mut a = [0u8; 8];
+        let mut b = [0u8; 8];
+        let mut c = [0u8; 12];
+        assert!(recording.copy(16, &mut a));
+        assert!(recording.copy(8, &mut b));
+        assert!(recording.copy(12, &mut c));
+        assert!(recording.copy(8, &mut b));
+        let held = recording.witness(15, (0, false)).unwrap();
+        assert_eq!(held.size(), (1, 16));
+        let mut scratch = Vec::new();
+        assert!(held.unchanged(&world, &mut scratch));
+        world.0.borrow_mut()[20] ^= 0xff;
+        assert!(!held.unchanged(&world, &mut scratch));
+        world.0.borrow_mut()[20] ^= 0xff;
+        assert!(held.unchanged(&world, &mut scratch));
+
+        let wide = World(std::cell::RefCell::new(
+            (0..4300).map(|i| (i & 0xff) as u8).collect(),
+        ));
+        let recording = Recording::new(&wide, (0, 0));
+        let mut first = vec![0u8; 4096];
+        let mut second = vec![0u8; 200];
+        let mut third = vec![0u8; 10];
+        assert!(recording.copy(16, &mut first));
+        assert!(recording.copy(4016, &mut second));
+        assert!(recording.copy(4026, &mut third));
+        let held = recording.witness(16, (0, false)).unwrap();
+        assert!(held.unchanged(&wide, &mut scratch));
+        wide.0.borrow_mut()[4030] ^= 0xff;
+        assert!(!held.unchanged(&wide, &mut scratch));
+        wide.0.borrow_mut()[4030] ^= 0xff;
+        assert!(held.unchanged(&wide, &mut scratch));
     }
 }

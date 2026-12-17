@@ -102,6 +102,20 @@ pub(super) fn authenticate_leader(
     Ok(Some(handle))
 }
 
+#[cfg(test)]
+pub(super) fn leader_enroute_days(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    group: usize,
+) -> Result<i32, &'static str> {
+    let mut registry = HeaderResolver::default();
+    let pointer = direct_leader(memory, group);
+    let leader =
+        pointer.and_then(|pointer| authenticate_leader(memory, base, pointer, &mut registry));
+    leader_enroute_observed(memory, base, game_state, pointer, leader, &mut registry)
+}
+
 pub(super) fn leader_enroute_observed(
     memory: &impl Memory,
     base: usize,
@@ -158,3 +172,6 @@ pub(super) fn leader_enroute_observed(
     }
     Ok(days)
 }
+
+#[cfg(test)]
+mod tests;

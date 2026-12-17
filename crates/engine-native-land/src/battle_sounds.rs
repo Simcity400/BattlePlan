@@ -310,3 +310,6 @@ fn province_id(memory: &impl Memory, base: usize, province: usize) -> Result<u32
         .filter(|&id| id > 0)
         .ok_or("battle sound member province id not positive")
 }
+
+#[cfg(test)]
+mod tests;

@@ -19,7 +19,17 @@ fn instances<M: Memory + 'static>() {
     black_box(crate::production::registry::Registry::acquire as fn(&mut _, &M, _, _));
 }
 
+#[cfg(feature = "test-support")]
+fn tested<M: Memory + 'static>() {
+    black_box(crate::production::Captured::acquire as fn(&mut _, &M, _, _, _, _, _) -> _);
+    black_box(crate::production::DesignContextPart::capture as fn(&mut _, &M, _));
+    black_box(crate::production::Capacities::presize as fn(&mut _, &M, _, _) -> _);
+}
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
+    #[cfg(feature = "test-support")]
+    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
+    #[cfg(feature = "test-support")]
+    tested::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

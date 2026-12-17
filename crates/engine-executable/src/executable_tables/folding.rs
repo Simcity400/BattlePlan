@@ -141,3 +141,89 @@ fn verified_stores(image: &PeImage, at: u32, stores: usize) -> io::Result<Vec<u3
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(code: &[u8]) -> PeImage {
+        use crate::executable_tables::synthetic_image::{Code, SyntheticImage, TEXT};
+        SyntheticImage::new()
+            .function(Code::at(TEXT).raw(code))
+            .image()
+    }
+
+    fn pairs(count: u32) -> Vec<(u32, u32)> {
+        (0..count).map(|index| (0x100 + index, 0x61 + index % 26)).collect()
+    }
+
+    fn stores(pairs: &[(u32, u32)], rsp_pairs: usize) -> Vec<u8> {
+        let mut code = vec![0x48, 0x83, 0xec, 0x08];
+        for (index, word) in pairs.iter().flat_map(|&(point, letter)| [point, letter]).enumerate() {
+            let offset = 0x20 + 4 * index as i32;
+            if index < 2 * rsp_pairs {
+                code.extend([0xc7, 0x84, 0x24]);
+                code.extend(offset.to_le_bytes());
+            } else {
+                code.extend([0xc7, 0x85]);
+                code.extend((offset - 0x100).to_le_bytes());
+            }
+            code.extend(word.to_le_bytes());
+        }
+        code.push(0xc3);
+        code
+    }
+
+    #[test]
+    fn the_one_run_decodes_across_both_frame_registers_with_the_first_of_a_repeat_kept() {
+        let mut synthetic = pairs(20);
+        synthetic[7] = (0x103, 0x5a);
+        let table = FoldingTable::decode(&image(&stores(&synthetic, 12))).unwrap();
+        assert_eq!(table.letters.len(), 19);
+        assert_eq!(table.letters[&0x103], b'd');
+        assert_eq!(table.letters[&0x113], b't');
+        assert!(!table.letters.contains_key(&0x107));
+    }
+
+    #[test]
+    fn short_broken_ambiguous_or_misshapen_runs_are_withheld() {
+        let short = stores(&pairs(MIN_PAIRS as u32 - 1), 4);
+        let mut twice = stores(&pairs(20), 20);
+        twice.pop();
+        twice.extend(&stores(&pairs(20), 20)[4..]);
+        let mut gap = stores(&pairs(20), 20);
+        gap[4 + 10 * 11 + 3] += 4;
+        let mut ascii_key = pairs(20);
+        ascii_key[3].0 = 0x41;
+        let mut wide_letter = pairs(20);
+        wide_letter[3].1 = 0xe9;
+        for code in [
+            short,
+            twice,
+            gap,
+            stores(&ascii_key, 20),
+            stores(&wide_letter, 20),
+        ] {
+            assert!(FoldingTable::decode(&image(&code)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_run_off_its_function_instructions_is_withheld() {
+        let mut code = vec![0x48, 0xb8];
+        code.extend(&stores(&pairs(20), 20)[4..]);
+        assert!(FoldingTable::decode(&image(&code)).is_err());
+    }
+
+    #[test]
+    fn pairs_keep_the_game_insertion_rule_and_refuse_what_the_game_would_not_fold_to() {
+        let table = FoldingTable::from_pairs([(0xe9, 0x65), (0xe9, 0x45), (0x10ffff, 0x7e)]).unwrap();
+        assert_eq!(
+            table.letters,
+            BTreeMap::from([(0xe9, b'e'), (0x10ffff, b'~')])
+        );
+        for pair in [(0x7f, 0x41), (0xd800, 0x41), (0x110000, 0x41), (0xe9, 0x20), (0xe9, 0x100)] {
+            assert!(FoldingTable::from_pairs([pair]).is_err(), "{pair:x?}");
+        }
+    }
+}

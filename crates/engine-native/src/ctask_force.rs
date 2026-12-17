@@ -18,10 +18,12 @@ pub mod port_mission;
 pub const VTABLE_RVA: Rva = Rva(0x029d_f900);
 pub const SECONDARY_VTABLE_RVA: Rva = Rva(0x029d_fae0);
 pub const SECONDARY_BASE: usize = 0x10;
-#[cfg(feature = "layout-fixtures")]
+#[cfg(any(test, feature = "layout-fixtures"))]
 pub const DEFAULT_HANDLE_TYPE: u32 = 61;
 pub const FLEET: usize = 0x340;
 pub const SHIPS: usize = 0x348;
+#[cfg(test)]
+pub const SHIP_COUNT: usize = 0x354;
 pub const MISSION: usize = 0x374;
 pub const NAVAL_MISSION: usize = 0x360;
 pub const REPAIR_PARENT: usize = 0x4b0;
@@ -79,6 +81,11 @@ impl<M: Memory> Reader<'_, M> {
             return Err("task force parent differs from fleet roster");
         }
         Ok(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row(&self, pointer: usize, id: u64, fleet: u64) -> Result<Row, &'static str> {
+        self.row_with_province_cache(pointer, id, fleet, None)
     }
 
     pub(crate) fn row_with_province_cache(
@@ -355,6 +362,8 @@ pub struct MapMotionWalk {
 
 #[derive(Clone, Copy)]
 enum MissionRiskDemand {
+    #[cfg(test)]
+    Observed(Result<bool, &'static str>),
     OriginalCounter(Result<u8, &'static str>),
     OriginalCounterContributor(Result<u8, &'static str>, bool),
 }
@@ -367,6 +376,8 @@ impl MissionRiskDemand {
         count: &mut Option<Result<i32, &'static str>>,
     ) -> Result<bool, &'static str> {
         match self {
+            #[cfg(test)]
+            Self::Observed(demand) => demand,
             Self::OriginalCounterContributor(in_regions, _) => {
                 Self::OriginalCounter(in_regions).resolve(memory, pointer, count)
             }
@@ -509,6 +520,98 @@ impl<'a, M: Memory> MapMotionCollector<'a, M> {
         {
             self.error = Some(reason);
         }
+    }
+
+    #[cfg(test)]
+    pub fn borrow_mission_risk(
+        &mut self,
+        receiver: Result<(usize, u64), &'static str>,
+        demand: Result<bool, &'static str>,
+        guard: Result<(), &'static str>,
+    ) -> Result<MissionRiskInputs, &'static str> {
+        self.borrow_mission_contribution(receiver, demand, false, guard)
+    }
+
+    #[cfg(test)]
+    pub fn borrow_mission_contribution(
+        &mut self,
+        receiver: Result<(usize, u64), &'static str>,
+        demand: Result<bool, &'static str>,
+        contributor: bool,
+        guard: Result<(), &'static str>,
+    ) -> Result<MissionRiskInputs, &'static str> {
+        let (pointer, handle) = receiver?;
+        self.fresh.set_receiver(handle);
+        let hour = self
+            .fresh_hour
+            .ok_or("fresh task-force risk sample hour unavailable")?;
+        Ok(self
+            .fresh
+            .capture_mission_risk_union(pointer, hour, demand, guard, contributor))
+    }
+
+    #[cfg(test)]
+    pub fn visit_with_mission_risk(
+        &mut self,
+        pointer: usize,
+        id: u64,
+        demand: Result<bool, &'static str>,
+        guard: Result<(), &'static str>,
+    ) -> Result<MissionRiskInputs, &'static str> {
+        self.fresh.set_receiver(id);
+        if self.error.is_none() {
+            match self.read(
+                pointer,
+                id,
+                Some((MissionRiskDemand::Observed(demand), guard)),
+                &mut None,
+                &mut None,
+            ) {
+                Ok(Some(packet)) => return Ok(packet),
+                Ok(None) => {}
+                Err(reason) => self.error = Some(reason),
+            }
+        }
+        let hour = self
+            .fresh_hour
+            .ok_or("fresh task-force risk sample hour unavailable")?;
+        Ok(self
+            .fresh
+            .capture_mission_risk(pointer, hour, demand, guard))
+    }
+
+    #[cfg(test)]
+    pub fn visit_with_original_counter_risk(
+        &mut self,
+        pointer: usize,
+        id: u64,
+        in_regions: Result<u8, &'static str>,
+        guard: Result<(), &'static str>,
+    ) -> Result<MissionRiskInputs, &'static str> {
+        self.visit_with_original_counter_risk_observed(
+            pointer, id, in_regions, guard, &mut None, &mut None,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn visit_with_original_counter_risk_observed(
+        &mut self,
+        pointer: usize,
+        id: u64,
+        in_regions: Result<u8, &'static str>,
+        guard: Result<(), &'static str>,
+        count: &mut Option<Result<i32, &'static str>>,
+        logical_owner: &mut Option<Result<u32, &'static str>>,
+    ) -> Result<MissionRiskInputs, &'static str> {
+        self.visit_with_original_counter_contribution_observed(
+            pointer,
+            id,
+            in_regions,
+            false,
+            guard,
+            count,
+            logical_owner,
+        )
     }
 
     #[expect(
@@ -1092,3 +1195,9 @@ impl<'a, M: Memory> MissionCollector<'a, M> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(all(test, windows, target_env = "msvc", target_arch = "x86_64"))]
+mod bench;

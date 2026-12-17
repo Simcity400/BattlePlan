@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
+    engine_allocation::test_support::DeniedAllocator;
+
 pub mod battle_sounds;
 pub mod combat_sources;
 pub mod division_combat_inputs;

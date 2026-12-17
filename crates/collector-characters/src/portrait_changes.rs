@@ -549,6 +549,10 @@ pub fn withheld_captures() -> [u64; 2] {
         .map(|count| count.load(Ordering::Relaxed))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn pre_images_active() -> bool {
+    PRE_IMAGES.state.load(Ordering::SeqCst) == READING
+}
 
 fn note(sequence: Option<&AtomicU64>) {
     increment(&REVISION);
@@ -719,4 +723,209 @@ unsafe extern "system" fn insert(array: usize, at: i32, source: usize, count: i3
     let original: unsafe extern "system" fn(usize, i32, usize, i32) =
         unsafe { std::mem::transmute(ORIGINAL[5].load(Ordering::Acquire)) };
     timing.original(|| unsafe { original(array, at, source, count) })
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use engine_native_politics::portrait_cache::PreImages as _;
+
+    const ENTRY: usize = 0x100;
+
+    fn holder(base: usize, name: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 0x200];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        put(0, &((base + ENTRY) as u64).to_le_bytes());
+        put(8, &1_u32.to_le_bytes());
+        put(12, &1_u32.to_le_bytes());
+        put(ENTRY, &4_u32.to_le_bytes());
+        put(ENTRY + 8, &[1]);
+        put(ENTRY + 0x10, name);
+        put(ENTRY + 0x20, &(name.len() as u64).to_le_bytes());
+        put(ENTRY + 0x28, &15_u64.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn unwatched_holder_writers_leave_the_quiet_revision_still() {
+        let (watched, unwatched) = (0x7ff0_1234_5680, 0x7ff0_6543_2180);
+        let sequence = REVISIONS.sequence(watched, true).unwrap();
+        let revisions =
+            || [&REVISION, &WATCHED_REVISION, sequence].map(|value| value.load(Ordering::SeqCst));
+        let [any, quiet, own] = revisions();
+        note(REVISIONS.sequence(unwatched, false));
+        assert_eq!(revisions(), [any + 1, quiet, own]);
+        note(REVISIONS.sequence(watched, false));
+        assert_eq!(revisions(), [any + 2, quiet + 1, own + 1]);
+    }
+
+    #[test]
+    fn the_first_change_in_a_capture_logs_the_holder_as_it_was() {
+        const ARRAY: usize = 0x1000;
+        let bytes = holder(ARRAY, b"x.dds");
+        let mut changed = bytes.clone();
+        changed[ENTRY..ENTRY + 4].copy_from_slice(&9_u32.to_le_bytes());
+        let before = SliceMemory {
+            base: ARRAY,
+            bytes: &bytes,
+        };
+        let after = SliceMemory {
+            base: ARRAY,
+            bytes: &changed,
+        };
+        let store = PreImages::new(Duration::ZERO);
+        assert_eq!(store.log(ARRAY, &before), Log::Inactive);
+        assert!(store.begin());
+        assert_eq!(store.log(ARRAY, &before), Log::Full);
+        assert!(store.image(ARRAY).is_none());
+        store.end(true);
+        assert!(store.begin());
+        assert_eq!(store.log(ARRAY, &before), Log::Logged);
+        assert_eq!(store.log(ARRAY, &after), Log::Logged);
+        let reading = store.image(ARRAY).unwrap().unwrap();
+        let image = reading.image();
+        assert_eq!(image.header[..], bytes[..16]);
+        assert_eq!(image.entries().len(), 1);
+        assert_eq!(image.entries()[0].head[..], bytes[ENTRY..ENTRY + 16]);
+        assert_eq!(image.identity(0).unwrap(), b"x.dds");
+        drop(reading);
+        assert!(store.image(ARRAY + 8).is_none());
+        store.end(true);
+        assert!(store.image(ARRAY).is_none());
+        assert!(store.begin());
+        assert_eq!(store.log(ARRAY + 0x1000, &before), Log::Logged);
+        assert!(store.image(ARRAY + 0x1000).unwrap().is_err());
+        assert!(store.image(ARRAY).is_none());
+        store.end(false);
+        let patient = PreImages::new(Duration::from_secs(600));
+        assert!(patient.begin());
+        assert_eq!(patient.log(ARRAY, &before), Log::Full);
+        patient.end(true);
+        std::thread::scope(|threads| {
+            threads
+                .spawn(|| patient.before_change(ARRAY + 0x1000, &before))
+                .join()
+                .unwrap();
+            let begin = threads.spawn(|| patient.begin());
+            while patient.state.load(Ordering::SeqCst) != CLOSING {
+                std::thread::yield_now();
+            }
+            let late = threads.spawn(|| patient.before_change(ARRAY, &before));
+            assert!(!begin.is_finished());
+            assert!(!late.is_finished());
+            patient.in_flight.fetch_sub(1, Ordering::SeqCst);
+            assert!(begin.join().unwrap());
+            late.join().unwrap();
+        });
+        assert!(patient.image(ARRAY + 0x1000).is_none());
+        assert_eq!(
+            patient.image(ARRAY).unwrap().unwrap().image().header[..],
+            bytes[..16]
+        );
+        patient.in_flight.fetch_sub(1, Ordering::SeqCst);
+        patient.end(false);
+        store.in_flight.fetch_add(1, Ordering::SeqCst);
+        assert!(!store.begin());
+        assert!(store.image(ARRAY).unwrap().is_err());
+        assert!(store.image(ARRAY + 8).unwrap().is_err());
+        store.end(false);
+        assert!(store.image(ARRAY).is_none());
+        assert!(!store.begin());
+        store.end(false);
+        store.in_flight.fetch_sub(1, Ordering::SeqCst);
+        assert!(store.begin());
+        assert!(store.image(ARRAY).is_none());
+        store.end(false);
+        WRITING.set(1);
+        assert!(!store.begin());
+        store.end(false);
+        WRITING.set(0);
+    }
+
+    #[test]
+    fn a_held_pre_image_keeps_its_bytes_until_its_reader_returns() {
+        const FIRST: usize = 0x1000;
+        const SECOND: usize = 0x3000;
+        let (first, second) = (holder(FIRST, b"x.dds"), holder(SECOND, b"y.dds"));
+        let first = SliceMemory {
+            base: FIRST,
+            bytes: &first,
+        };
+        let second = SliceMemory {
+            base: SECOND,
+            bytes: &second,
+        };
+        let text = |store: &PreImages| unsafe { (*store.storage.get()).text.as_ptr() };
+        let store = PreImages::new(Duration::ZERO);
+        assert!(store.begin());
+        assert_eq!(store.log(FIRST, &first), Log::Full);
+        store.end(true);
+        assert!(store.begin());
+        assert_eq!(store.log(FIRST, &first), Log::Logged);
+        let reading = store.image(FIRST).unwrap().unwrap();
+        store.demand[TEXT].fetch_add(1, Ordering::SeqCst);
+        let held = text(&store);
+        store.end(true);
+        assert_eq!(text(&store), held);
+        assert!(!store.begin());
+        assert!(store.find(FIRST).is_some());
+        assert_eq!(store.log(SECOND, &second), Log::Inactive);
+        assert!(store.image(SECOND).unwrap().is_err());
+        assert!(store.image(FIRST).unwrap().is_err());
+        store.end(true);
+        assert_eq!(text(&store), held);
+        assert_eq!(reading.image().identity(0).unwrap(), b"x.dds");
+        drop(reading);
+        assert!(store.begin());
+        assert_eq!(store.log(SECOND, &second), Log::Logged);
+        assert_eq!(
+            store
+                .image(SECOND)
+                .unwrap()
+                .unwrap()
+                .image()
+                .identity(0)
+                .unwrap(),
+            b"y.dds"
+        );
+        store.end(true);
+        assert_ne!(text(&store), held);
+    }
+
+    #[test]
+    fn exact_watches_survive_collisions_and_refuse_overflow_without_aliasing() {
+        let revisions = Revisions::<4>::new();
+        assert!(revisions.sequence(0, true).is_none());
+        for address in [8, 16, 24, 32] {
+            assert!(revisions.sequence(address, false).is_none());
+            revisions
+                .sequence(address, true)
+                .unwrap()
+                .store(address as u64, Ordering::SeqCst);
+        }
+        assert!(revisions.sequence(40, true).is_none());
+        assert!(revisions.sequence(40, false).is_none());
+        for address in [8, 16, 24, 32] {
+            assert_eq!(
+                revisions
+                    .sequence(address, true)
+                    .unwrap()
+                    .load(Ordering::SeqCst),
+                address as u64
+            );
+        }
+        revisions
+            .sequence(8, false)
+            .unwrap()
+            .fetch_add(2, Ordering::SeqCst);
+        assert_eq!(
+            revisions.sequence(8, true).unwrap().load(Ordering::SeqCst),
+            10
+        );
+        assert_eq!(
+            revisions.sequence(16, true).unwrap().load(Ordering::SeqCst),
+            16
+        );
+    }
 }

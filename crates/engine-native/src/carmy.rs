@@ -19,6 +19,8 @@ pub const COUNTER_SUPPLY_STATUS: usize = 0x40;
 pub const INVALID_ORDERS: usize = 0x24e;
 pub const STRENGTH_FACTOR: usize = 0x468;
 pub const ORDERS_GROUP: usize = 0xc0;
+#[cfg(test)]
+pub const PRIMARY_ORDER: usize = 0xd8;
 pub const MOVEMENT_TARGET: usize = 0x1e8;
 pub const MOVEMENT_SOURCE: usize = 0x1f8;
 pub const MOVEMENT_NUMERATOR: usize = 0x240;
@@ -764,6 +766,34 @@ impl PresentationInputs {
     }
 }
 
+#[cfg(test)]
+pub struct MovementInputs {
+    shared: std::cell::RefCell<PresentationInputs>,
+}
+#[cfg(test)]
+impl MovementInputs {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            shared: std::cell::RefCell::new(PresentationInputs::new(capacity).unwrap()),
+        }
+    }
+    pub fn allocated_bytes(&self) -> usize {
+        self.shared.borrow().allocated_bytes()
+    }
+}
+
+#[cfg(test)]
+fn shared_presentation_read<T: engine_native_memory::memory::Raw>(
+    memory: &impl Memory,
+    inputs: Option<&MovementInputs>,
+    address: usize,
+) -> Option<T> {
+    match inputs {
+        Some(inputs) => inputs.shared.borrow_mut().read(memory, address).ok().flatten(),
+        None => read(memory, address),
+    }
+}
+
 fn presentation_global<T: engine_native_memory::memory::Raw>(
     memory: &impl Memory,
     base: usize,
@@ -1060,10 +1090,44 @@ pub use movement::{
     capture_movement_inputs_with_extra, project_movement,
 };
 
+#[cfg(test)]
+use movement::movement_route_prefixes;
+#[cfg(test)]
+pub use movement::{walk_movement, walk_movement_with_inputs};
+
 pub(crate) use cunit::FirstCombatMemo as MovementCombats;
 
 fn movement_seed_value<T>(value: Option<T>) -> Result<T, &'static str> {
     value.ok_or("division presentation field unreadable")
+}
+
+#[cfg(test)]
+fn movement_scalar_tail(memory: &impl Memory, army: usize) -> Result<(u8, u8), &'static str> {
+    use engine_native_memory::memory::RecordField;
+    const FIELDS: [RecordField; 2] = [
+        RecordField {
+            source_offset: RETREAT,
+            destination_offset: 0,
+            len: 1,
+        },
+        RecordField {
+            source_offset: STRATEGIC_REDEPLOYMENT,
+            destination_offset: 1,
+            len: 1,
+        },
+    ];
+    let mut bytes = [0; 2];
+    const LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+        engine_native_memory::memory::RecordLayout::new(&FIELDS, 2).expect("valid movement scalar layout");
+    if memory.copy_records(
+        engine_native_memory::memory::RecordSources::Pointers(&[army]),
+        &LAYOUT,
+        &mut bytes,
+    ) != FIELDS.len()
+    {
+        return Err("division presentation field unreadable");
+    }
+    Ok((bytes[0], bytes[1]))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1241,6 +1305,8 @@ pub struct StatusPacket {
     border_stats: Vec<Option<[i64; 3]>>,
     maxima: Vec<engine_native_parts::csub_unit_definition::DivisionMaxima>,
     maxima_index: Vec<usize>,
+    #[cfg(test)]
+    maxima_probes: std::sync::atomic::AtomicUsize,
     acclimatization: Option<Box<AcclimatizationBatch>>,
     countries: Vec<StatusCountryInputs>,
     country_index: Vec<usize>,
@@ -1335,6 +1401,8 @@ impl StatusPacket {
             border_stats: Vec::new(),
             maxima: Vec::new(),
             maxima_index: Vec::new(),
+            #[cfg(test)]
+            maxima_probes: std::sync::atomic::AtomicUsize::new(0),
             acclimatization: None,
             countries: Vec::new(),
             country_index: Vec::new(),
@@ -1397,6 +1465,8 @@ impl StatusPacket {
             border_stats: engine_allocation::filled(capacities.units, None)?,
             maxima: engine_allocation::vec(capacities.units)?,
             maxima_index: engine_allocation::filled(index_capacity, 0)?,
+            #[cfg(test)]
+            maxima_probes: std::sync::atomic::AtomicUsize::new(0),
             acclimatization: if capacities.units == 0 {
                 None
             } else {
@@ -1452,6 +1522,9 @@ impl StatusPacket {
         self.border_stats.fill(None);
         self.maxima.clear();
         self.maxima_index.fill(0);
+        #[cfg(test)]
+        self.maxima_probes
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.countries.clear();
         self.country_index.fill(0);
         self.groups.clear();
@@ -1628,6 +1701,9 @@ impl StatusPacket {
     }
 
     fn maxima_slot(&self, pointer: usize, key: impl Fn(usize) -> usize) -> usize {
+        #[cfg(test)]
+        self.maxima_probes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         status_pointer_slot(&self.maxima_index, pointer, key)
     }
 
@@ -3086,6 +3162,19 @@ impl AcclimatizationBatch {
     }
 }
 
+#[cfg(test)]
+fn acclimatization_winner(
+    memory: &impl Memory,
+    base: usize,
+    seed: &DivisionSeed,
+    gathered_first: Option<&[u8]>,
+) -> Result<AcclimatizationWinner, &'static str> {
+    let expected_vtable =
+        engine_sites::at(base, engine_native_parts::acclimatization_data::VTABLE_RVA)
+            .map(|p| p as u64);
+    acclimatization_winner_with_vtable(memory, expected_vtable, seed, gathered_first)
+}
+
 fn acclimatization_winner_with_vtable(
     memory: &impl Memory,
     expected_vtable: Option<u64>,
@@ -3302,6 +3391,188 @@ pub fn commander_entrenchment(
     )
 }
 
+#[cfg(test)]
+fn status_counter_scalars(
+    memory: &impl Memory,
+    army: usize,
+) -> Result<(i64, i64, i64, i64), &'static str> {
+    use engine_native_memory::memory::RecordField;
+    const FIELDS: [RecordField; 4] = [
+        RecordField {
+            source_offset: COUNTER_ATTRITION,
+            destination_offset: 0,
+            len: 8,
+        },
+        RecordField {
+            source_offset: ENTRENCHMENT,
+            destination_offset: 8,
+            len: 8,
+        },
+        RecordField {
+            source_offset: ENTRENCHMENT_CAP,
+            destination_offset: 16,
+            len: 8,
+        },
+        RecordField {
+            source_offset: COUNTER_SUPPLY_STATUS,
+            destination_offset: 24,
+            len: 8,
+        },
+    ];
+    let mut bytes = [0; 32];
+    if memory.copy_records(
+        engine_native_memory::memory::RecordSources::Pointers(&[army]),
+        &engine_native_memory::memory::RecordLayout::new(&FIELDS, bytes.len()).unwrap(),
+        &mut bytes,
+    ) != FIELDS.len()
+    {
+        return Err("division presentation field unreadable");
+    }
+    Ok((
+        i64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        i64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+        i64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+        i64::from_le_bytes(bytes[24..].try_into().unwrap()),
+    ))
+}
+
+#[cfg(test)]
+fn exercise_level(memory: &impl Memory, base: usize, army: usize) -> Result<i32, &'static str> {
+    let mut packet = StatusPacket::new(1).unwrap();
+    let inputs = packet.capture_level(memory, base, army, None)?;
+    packet.level(inputs)
+}
+
+#[cfg(test)]
+fn exercising(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    army: usize,
+    group: usize,
+    maximum_hp: i64,
+) -> Result<bool, &'static str> {
+    let mut packet = StatusPacket::new(1).unwrap();
+    if packet.training(memory, group)? == 0 {
+        return Ok(false);
+    }
+    let mut seeds = [DivisionSeed {
+        pointer: army,
+        ..DivisionSeed::default()
+    }];
+    capture_division_seeds(memory, &mut seeds);
+    packet.units.push(StatusUnitInputs {
+        group,
+        ..StatusUnitInputs::default()
+    });
+    packet
+        .maxima
+        .push(engine_native_parts::csub_unit_definition::DivisionMaxima {
+            strength: maximum_hp,
+            ..engine_native_parts::csub_unit_definition::DivisionMaxima::default()
+        });
+    let inputs = packet.capture_exercise(
+        memory,
+        base,
+        &seeds[0],
+        0,
+        None,
+        |_, raw| cgame_state::autonomous_country(memory, base, state, raw),
+        |_| Ok(maximum_hp),
+    )?;
+    packet.exercise(inputs, Some(maximum_hp))
+}
+
+#[cfg(test)]
+pub fn walk_status(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    sources: &[crate::cequipment_variant::pool::DivisionSource],
+    source_outcome: Outcome,
+    output: &mut [StatusRow],
+) -> Outcome {
+    let mut packet = StatusPacket::new(sources.len()).unwrap();
+    status_test_capture(
+        memory,
+        base,
+        state,
+        sources,
+        source_outcome,
+        output,
+        &mut packet,
+    )
+}
+
+#[cfg(test)]
+fn status_test_capture(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    sources: &[crate::cequipment_variant::pool::DivisionSource],
+    source_outcome: Outcome,
+    output: &mut [StatusRow],
+    packet: &mut StatusPacket,
+) -> Outcome {
+    let mut seeds: Vec<_> = sources
+        .iter()
+        .map(|source| DivisionSeed {
+            pointer: source.pointer,
+            division: source.division,
+            ..DivisionSeed::default()
+        })
+        .collect();
+    let count = seeds.len().min(output.len());
+    if !matches!(source_outcome, Outcome::Unavailable { .. }) {
+        capture_division_seeds(memory, &mut seeds[..count]);
+    }
+    let source_outcome = match source_outcome {
+        Outcome::Unavailable { reason } => Outcome::Unavailable { reason },
+        Outcome::Rows { len } if len == count => Outcome::Rows { len },
+        Outcome::Rows { len } => Outcome::Truncated {
+            len: count,
+            unread_rows: (len - count) as u32,
+        },
+        Outcome::Truncated { len, unread_rows } => Outcome::Truncated {
+            len: count,
+            unread_rows: unread_rows + (len - count) as u32,
+        },
+    };
+    packet.capture(
+        memory,
+        base,
+        state,
+        &seeds[..count],
+        source_outcome,
+    );
+    packet.project(output)
+}
+
+#[cfg(test)]
+pub fn walk_status_with_membership(
+    memory: &impl Memory,
+    base: usize,
+    state: usize,
+    sources: &[crate::cequipment_variant::pool::DivisionSource],
+    source_outcome: Outcome,
+    output: &mut [StatusRow],
+    membership: &mut MembershipPacket,
+) -> Outcome {
+    let mut packet = StatusPacket::new(sources.len()).unwrap();
+    std::mem::swap(&mut packet.membership, membership);
+    let outcome = status_test_capture(
+        memory,
+        base,
+        state,
+        sources,
+        source_outcome,
+        output,
+        &mut packet,
+    );
+    std::mem::swap(&mut packet.membership, membership);
+    outcome
+}
+
 struct Reader<'a, M> {
     memory: &'a M,
     base: usize,
@@ -3463,6 +3734,38 @@ impl<M: Memory> Reader<'_, M> {
         Ok(id)
     }
 
+    #[cfg(test)]
+    fn province_cached(
+        &self,
+        pointer: usize,
+        inputs: Option<&MovementInputs>,
+    ) -> Result<u32, &'static str> {
+        if pointer == 0 {
+            return Ok(0);
+        }
+        let expected =
+            engine_sites::at(self.base, cprovince::VTABLE_RVA).ok_or("module address overflow")?;
+        if shared_presentation_read::<u64>(self.memory, inputs, pointer) != Some(expected as u64) {
+            return Err("division province vtable mismatch");
+        }
+        let id = pointer
+            .checked_add(cprovince::ID)
+            .and_then(|p| shared_presentation_read::<u32>(self.memory, inputs, p))
+            .ok_or("division province id unreadable")?;
+        if id == 0 {
+            return Err("non-null division province has zero id");
+        }
+        let registered = self
+            .provinces
+            .element(id, 8)
+            .and_then(|p| shared_presentation_read::<u64>(self.memory, inputs, p))
+            .ok_or("division province slot unreadable or out of range")?;
+        if registered != pointer as u64 {
+            return Err("division province differs from registered slot");
+        }
+        Ok(id)
+    }
+
     fn template(&self, pointer: usize) -> Result<u64, &'static str> {
         template_handle(self.memory, self.base, pointer)
     }
@@ -3470,6 +3773,12 @@ impl<M: Memory> Reader<'_, M> {
 
 mod presentation_demand;
 pub use presentation_demand::{PresentationDemand, presentation_demand};
+
+#[cfg(test)]
+#[path = "carmy/border/tests.rs"]
+mod border_tests;
+#[cfg(test)]
+mod tests;
 
 pub use game_base::movement::army::{MovementSpeedInputs, NormalEdgeOperands, NormalSpeedOperands, PreparedNormalSpeed};
 

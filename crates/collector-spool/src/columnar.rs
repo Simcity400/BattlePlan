@@ -18,6 +18,8 @@ use std::{
 mod journal_thread;
 pub(crate) use journal_thread::JournalThread;
 use journal_thread::{Ending, Failure, Lane, Op};
+#[cfg(test)]
+mod tests;
 
 static FINISHED_COUNTERS: Mutex<Vec<Counters>> = Mutex::new(Vec::new());
 
@@ -33,6 +35,8 @@ pub(crate) fn finished_status() -> Vec<Value> {
 pub(crate) enum Columnar {
     Live(Box<Live>),
     Unopened,
+    #[cfg(test)]
+    Off,
 }
 
 pub(crate) struct Lanes<'a> {
@@ -195,6 +199,11 @@ impl Columnar {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn off() -> Self {
+        Self::Off
+    }
+
     pub(crate) fn prepare(
         &mut self,
         input: &FrameInput,
@@ -206,6 +215,8 @@ impl Columnar {
                 .map(Some)
                 .map_err(hour_failed),
             Self::Unopened => Err(invalid("The columnar recording could not be opened")),
+            #[cfg(test)]
+            Self::Off => Ok(None),
         }
     }
 
@@ -216,6 +227,8 @@ impl Columnar {
                 live.halt_reason()
             }
             Self::Unopened => Some("the columnar recording could not be opened"),
+            #[cfg(test)]
+            Self::Off => None,
         }
     }
 
@@ -287,6 +300,8 @@ impl Columnar {
                         .is_some()
             }),
             Self::Unopened => false,
+            #[cfg(test)]
+            Self::Off => true,
         }
     }
 
@@ -318,12 +333,21 @@ impl Columnar {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        if let Self::Live(live) = self {
+            live.thread.settle(&live.lane);
+        }
+    }
+
     pub(crate) fn status(&self) -> Option<Value> {
         match self {
             Self::Live(live) => Some(live.status()),
             Self::Unopened => {
                 Some(json!({"stopped": "the columnar recording could not be opened"}))
             }
+            #[cfg(test)]
+            Self::Off => None,
         }
     }
 }

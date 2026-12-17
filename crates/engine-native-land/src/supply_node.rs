@@ -690,3 +690,118 @@ fn validate_province(
     }
     Ok(p)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const PROVINCES: Array = Array {
+        data: 0x1000,
+        count: 2,
+    };
+    const SLOT: usize = 0x1008;
+    const POINTER: usize = 0x2000;
+
+    struct ProvinceMemory {
+        pointer: usize,
+        vtable: u64,
+        id: u32,
+        fail: Option<usize>,
+        reads: RefCell<Vec<(usize, usize)>>,
+    }
+
+    impl ProvinceMemory {
+        fn new() -> Self {
+            Self {
+                pointer: POINTER,
+                vtable: engine_native::cprovince::VTABLE_RVA.0 as u64,
+                id: 1,
+                fail: None,
+                reads: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Memory for ProvinceMemory {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            self.reads.borrow_mut().push((address, destination.len()));
+            if self.fail == Some(address) {
+                destination.fill(0xfe);
+                return false;
+            }
+            if address == SLOT {
+                destination.copy_from_slice(&(self.pointer as u64).to_le_bytes());
+            } else if address == self.pointer {
+                destination.copy_from_slice(&self.vtable.to_le_bytes());
+            } else if Some(address) == self.pointer.checked_add(engine_native::cprovince::ID) {
+                destination.copy_from_slice(&self.id.to_le_bytes());
+            } else {
+                panic!("unexpected province observation {address:#x}");
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn province_hints_preserve_fault_prefixes_and_vtable_before_id() {
+        let expected = [(SLOT, 8), (POINTER, 8), (POINTER + engine_native::cprovince::ID, 4)];
+        for (failed, &(address, _)) in expected.iter().enumerate() {
+            let mut memory = ProvinceMemory::new();
+            memory.fail = Some(address);
+            assert_eq!(
+                validate_province(&memory, 0, PROVINCES, 1),
+                Err(if failed == 0 {
+                    ProvinceCheck::SlotUnreadable
+                } else {
+                    ProvinceCheck::IdentityMismatch
+                })
+            );
+            assert_eq!(*memory.reads.borrow(), expected[..=failed]);
+        }
+        for (pointer, observed) in [(POINTER, 2), (usize::MAX - 8, 2), (usize::MAX - 7, 1)] {
+            let mut memory = ProvinceMemory::new();
+            memory.pointer = pointer;
+            memory.vtable = 0;
+            assert_eq!(
+                validate_province(&memory, 0, PROVINCES, 1),
+                Err(ProvinceCheck::IdentityMismatch)
+            );
+            assert_eq!(
+                *memory.reads.borrow(),
+                [(SLOT, 8), (pointer, 8)][..observed]
+            );
+        }
+        let mut memory = ProvinceMemory::new();
+        for province in [0, PROVINCES.count, u32::MAX] {
+            assert_eq!(
+                validate_province(&memory, 0, PROVINCES, province),
+                Err(ProvinceCheck::OutsideCensus)
+            );
+        }
+        assert!(memory.reads.borrow().is_empty());
+        memory.pointer = 0;
+        assert_eq!(
+            validate_province(&memory, 0, PROVINCES, 1),
+            Err(ProvinceCheck::SlotEmpty)
+        );
+        assert_eq!(*memory.reads.borrow(), [(SLOT, 8)]);
+    }
+
+    #[test]
+    fn repeated_province_authentication_keeps_every_observation_fresh() {
+        let mut memory = ProvinceMemory::new();
+        for _ in 0..2 {
+            assert_eq!(validate_province(&memory, 0, PROVINCES, 1), Ok(POINTER));
+        }
+        memory.id = 2;
+        assert_eq!(
+            validate_province(&memory, 0, PROVINCES, 1),
+            Err(ProvinceCheck::IdentityMismatch)
+        );
+        assert_eq!(
+            *memory.reads.borrow(),
+            [(SLOT, 8), (POINTER, 8), (POINTER + engine_native::cprovince::ID, 4)].repeat(3)
+        );
+    }
+}

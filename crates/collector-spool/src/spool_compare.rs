@@ -3,6 +3,8 @@ use replay_data::{
     BranchId, Hour, rows::RowCodec, rows::TableId, rows::TableRows, rows::TableSchema, rows::tables,
 };
 use replay_frame::{frame::FrameEncoder, frame::FrameInput, frame::TableInput, frame::TableView};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy)]
@@ -336,14 +338,53 @@ compared_tables!(
 );
 
 pub(crate) struct Counters {
+    #[cfg(test)]
+    tables: [[AtomicU64; 6]; TABLES.len()],
     dense_at: [AtomicI64; TABLES.len()],
 }
+
+#[cfg(test)]
+const EQUAL: usize = 0;
+#[cfg(test)]
+const CHANGES: usize = 1;
+#[cfg(test)]
+const KEPT: usize = 2;
+#[cfg(test)]
+const DENSE: usize = 3;
+#[cfg(test)]
+const DEFERRED: usize = 4;
 
 impl Default for Counters {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            tables: [const { [const { AtomicU64::new(0) }; 6] }; TABLES.len()],
             dense_at: [const { AtomicI64::new(i64::MIN) }; TABLES.len()],
         }
+    }
+}
+
+#[cfg(test)]
+impl Counters {
+    fn record(&self, index: usize, outcome: Outcome) {
+        let counter = match outcome {
+            Outcome::Skipped | Outcome::NoBaseline => return,
+            Outcome::Deferred => DEFERRED,
+            Outcome::Equal => EQUAL,
+            Outcome::Changes(_) => CHANGES,
+            Outcome::Kept => KEPT,
+            Outcome::Dense => DENSE,
+        };
+        self.tables[index][counter].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn load(&self, index: usize, counter: usize) -> u64 {
+        self.tables[index][counter].load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn decisions(&self, table: TableId) -> [u64; 5] {
+        let index = TABLES.iter().position(|listed| *listed == table).unwrap();
+        [EQUAL, CHANGES, KEPT, DENSE, DEFERRED].map(|counter| self.load(index, counter))
     }
 }
 
@@ -404,6 +445,8 @@ pub(crate) fn compare_frame(
                 &mut indices,
                 &counters.dense_at[index],
             );
+            #[cfg(test)]
+            counters.record(index, _outcome);
         }
     };
     let span =
@@ -522,4 +565,280 @@ fn compare<T: TableSchema>(
         rows: TableRows::from_rows::<T>(changed),
     };
     Outcome::Changes(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay_data::rows::StateRow;
+    use replay_frame::{frame::FrameDecoder, frame::Metrics};
+
+    fn state(id: u32, owner: u32) -> StateRow {
+        StateRow {
+            id,
+            owner,
+            controller: owner,
+            ..Default::default()
+        }
+    }
+
+    fn frame(hour: Hour, states: Vec<StateRow>) -> FrameInput {
+        let mut frame = FrameInput {
+            branch: 1,
+            hour,
+            tables: std::array::from_fn(|_| {
+                TableView::Unavailable {
+                    reason: "fixture table".into(),
+                }
+                .into()
+            }),
+            metrics: Metrics::default(),
+        };
+        frame.tables[TableId::ResourceOrigins.index()] =
+            TableView::Complete(TableRows::ResourceOrigins(
+                states
+                    .iter()
+                    .map(|state| replay_data::rows::ResourceOriginRow {
+                        state: state.id,
+                        country: state.owner,
+                        efficiency: i64::from(state.controller),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ))
+            .into();
+        frame.tables[TableId::TradeRoutes.index()] = TableView::Complete(TableRows::TradeRoutes(
+            states
+                .iter()
+                .map(|state| replay_data::rows::TradeRouteRow {
+                    country: state.id,
+                    class: 1,
+                    other: 1,
+                    kind: 2,
+                    source_state: Some(state.owner),
+                    destination_state: Some(state.controller),
+                    ..Default::default()
+                })
+                .collect(),
+        ))
+        .into();
+        frame.tables[TableId::States.index()] =
+            TableView::Complete(TableRows::States(states)).into();
+        frame
+    }
+
+    #[test]
+    fn compared_frames_encode_the_bytes_of_complete_frames() {
+        let pool = [
+            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+            unsafe { collector_workers::spool_helper::SpoolHelper::start(None) }.unwrap(),
+            // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
+            unsafe { collector_workers::spool_helper::SpoolHelper::start(None) }.unwrap(),
+        ];
+        for helpers in [0, 1, 2] {
+            let counters = Counters::default();
+            let mut compared = FrameEncoder::new();
+            let mut ordinary = FrameEncoder::new();
+            let mut decoder = FrameDecoder::new();
+            let mut rows = vec![state(1, 10), state(2, 20), state(3, 30)];
+            for hour in 0..11 {
+                match hour {
+                    2 => rows[1].owner = 21,
+                    3 => {
+                        rows[0].controller = 11;
+                        rows[2].manpower_available = 5;
+                    }
+                    5 => rows.push(state(4, 40)),
+                    6 => {
+                        rows.remove(0);
+                    }
+                    7 => rows.iter_mut().for_each(|row| row.owner += 1),
+                    9 => rows[0].owner += 1,
+                    _ => {}
+                }
+                let mut input = frame(hour, rows.clone());
+                compare_frame(
+                    &compared,
+                    Target {
+                        branch: 1,
+                        hour,
+                        restarting: hour == 10,
+                    },
+                    &mut input,
+                    (helpers != 0).then_some(collector_workers::spool_helper::Helpers {
+                        pool: &pool[..helpers],
+                        backlogged: hour % 2 == 0,
+                    }),
+                    &counters,
+                );
+                let states = &input.tables[TableId::States.index()];
+                match hour {
+                    0 | 5..=10 => assert!(
+                        matches!(states, TableInput::Sampled(TableView::Complete(_))),
+                        "{hour}"
+                    ),
+                    1 | 4 => assert!(matches!(states, TableInput::ComparedEqual(_)), "{hour}"),
+                    2 | 3 => {
+                        let TableInput::ComparedChanges { indices, rows, .. } = states else {
+                            panic!("{hour}: {states:?}");
+                        };
+                        assert_eq!(indices, &if hour == 2 { vec![1] } else { vec![0, 2] });
+                        assert_eq!(rows.len(), indices.len());
+                    }
+                    _ => unreachable!(),
+                }
+                let actual = compared.encode_input(input, hour == 10).unwrap();
+                let expected = ordinary
+                    .encode_input(frame(hour, rows.clone()), hour == 10)
+                    .unwrap();
+                assert_eq!(actual, expected, "hour {hour}");
+                let decoded = decoder.apply(&actual).unwrap();
+                assert_eq!(
+                    decoded.complete::<tables::States>().unwrap(),
+                    rows.as_slice()
+                );
+                let routes = decoded.complete::<tables::TradeRoutes>().unwrap();
+                assert_eq!(
+                    routes
+                        .iter()
+                        .map(|route| (route.source_state, route.destination_state))
+                        .collect::<Vec<_>>(),
+                    rows.iter()
+                        .map(|state| (Some(state.owner), Some(state.controller)))
+                        .collect::<Vec<_>>()
+                );
+            }
+            assert_eq!(counters.decisions(TableId::States), [2, 2, 2, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn shared_compared_and_failed_inputs_are_left_to_the_encoder() {
+        let counters = Counters::default();
+        let mut encoder = FrameEncoder::new();
+        let rows = vec![state(1, 10)];
+        encoder.encode_input(frame(0, rows.clone()), false).unwrap();
+        let shared =
+            TableInput::SharedComplete(std::sync::Arc::new(TableRows::States(rows.clone())));
+        let truncated = TableInput::Sampled(TableView::Truncated {
+            rows: TableRows::States(rows.clone()),
+            missing: 1,
+        });
+        for (index, other) in [shared, truncated].into_iter().enumerate() {
+            let mut input = frame(1, rows.clone());
+            input.tables[TableId::States.index()] = other.clone();
+            compare_frame(
+                &encoder,
+                Target {
+                    branch: 1,
+                    hour: 1,
+                    restarting: false,
+                },
+                &mut input,
+                None,
+                &counters,
+            );
+            assert_eq!(input.tables[TableId::States.index()], other, "{index}");
+        }
+        let mut input = frame(1, rows);
+        compare_frame(
+            &encoder,
+            Target {
+                branch: 2,
+                hour: 1,
+                restarting: false,
+            },
+            &mut input,
+            None,
+            &counters,
+        );
+        assert!(matches!(
+            input.tables[TableId::States.index()],
+            TableInput::Sampled(TableView::Complete(_))
+        ));
+        assert_eq!(counters.decisions(TableId::States), [0; 5]);
+    }
+
+    #[test]
+    fn comparison_without_changes_allocates_nothing() {
+        let counters = Counters::default();
+        let mut encoder = FrameEncoder::new();
+        let rows = vec![state(1, 10), state(2, 20)];
+        encoder.encode_input(frame(0, rows.clone()), false).unwrap();
+        let mut input = frame(1, rows);
+        collector_test_support::with_allocations_denied(|| {
+            compare_frame(
+                &encoder,
+                Target {
+                    branch: 1,
+                    hour: 1,
+                    restarting: false,
+                },
+                &mut input,
+                None,
+                &counters,
+            );
+        });
+        assert!(matches!(
+            input.tables[TableId::States.index()],
+            TableInput::ComparedEqual(_)
+        ));
+    }
+    #[test]
+    fn raid_dispatcher_comparison_changes_only_the_matching_memo_row() {
+        use replay_data::rows::{RaidPathDispatcher, RaidPathDistanceRow};
+        let mut compared = FrameEncoder::new();
+        let mut ordinary = FrameEncoder::new();
+        let mut decoder = FrameDecoder::new();
+        let counters = Counters::default();
+        for hour in 0..4 {
+            let rows: Vec<_> = [RaidPathDispatcher::Land, RaidPathDispatcher::Naval]
+                .into_iter()
+                .map(|dispatcher| RaidPathDistanceRow {
+                    dispatcher,
+                    source: 7,
+                    target: 9,
+                    distance: if dispatcher == RaidPathDispatcher::Land {
+                        900_000
+                    } else {
+                        500_000 + i64::from(hour / 2)
+                    },
+                    ok: 1,
+                })
+                .collect();
+            let mut input = frame(hour, Vec::new());
+            input.tables[TableId::RaidPathDistances.index()] =
+                TableView::Complete(TableRows::RaidPathDistances(rows.clone())).into();
+            let expected = ordinary.encode_input(input.clone(), false).unwrap();
+            compare_frame(
+                &compared,
+                Target {
+                    branch: 1,
+                    hour,
+                    restarting: false,
+                },
+                &mut input,
+                None,
+                &counters,
+            );
+            if hour == 2 {
+                let TableInput::ComparedChanges { indices, .. } =
+                    &input.tables[TableId::RaidPathDistances.index()]
+                else {
+                    panic!("naval-only delta");
+                };
+                assert_eq!(indices, &[1]);
+            }
+            let encoded = compared.encode_input(input, false).unwrap();
+            assert_eq!(encoded, expected);
+            assert_eq!(
+                decoder
+                    .apply(&encoded)
+                    .unwrap()
+                    .complete::<tables::RaidPathDistances>()
+                    .unwrap(),
+                rows
+            );
+        }
+    }
 }

@@ -57,6 +57,10 @@ impl CloseReceipt {
             *outcome = Some(result);
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pending() -> Self {
+        Self::default()
+    }
 }
 
 struct Job {
@@ -553,8 +557,31 @@ pub struct Unrestricted;
 
 impl Schedule for Unrestricted {}
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub struct FixtureSchedule(Option<Arc<std::sync::atomic::AtomicBool>>);
 
+#[cfg(any(test, feature = "test-support"))]
+impl FixtureSchedule {
+    pub(crate) fn new(lockstep: bool) -> Self {
+        Self(lockstep.then(|| Arc::new(std::sync::atomic::AtomicBool::new(false))))
+    }
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Schedule for FixtureSchedule {
+    fn take(&self, needs_turn: impl FnOnce() -> bool) -> bool {
+        self.0.as_ref().is_none_or(|turn| {
+            !needs_turn() || turn.swap(false, Ordering::Relaxed)
+        })
+    }
+
+    fn grant(&self, idle_with_jobs: impl FnOnce() -> bool) -> bool {
+        self.0.as_ref().is_some_and(|turn| {
+            idle_with_jobs() && !turn.swap(true, Ordering::Relaxed)
+        })
+    }
+}
 
 pub struct Writer<S: Schedule = Unrestricted> {
     schedule: S,
@@ -566,6 +593,12 @@ impl Writer {
         Self::start_scheduled(root, Unrestricted)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn start_with<B: SegmentBackend + 'static>(
+        create: impl FnMut(&CampaignId) -> io::Result<B> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_backend(create, Unrestricted)
+    }
 }
 
 impl<S: Schedule> Writer<S> {
@@ -754,6 +787,85 @@ impl<S: Schedule> Writer<S> {
         self.shared.changed.notify_all();
         completion
     }
+    #[cfg(test)]
+    pub(crate) fn test_budget(&self, budget: usize) {
+        let mut state = self.shared.lock();
+        state.diagnostics.budget = budget;
+    }
+    #[cfg(test)]
+    pub(crate) fn test_uncommitted_hours(&self) -> Vec<i32> {
+        self.shared
+            .lock()
+            .frames
+            .iter()
+            .map(|frame| frame.context.failed_hour.unwrap())
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_bytes(&self) -> usize {
+        self.shared.lock().diagnostics.bytes
+    }
+    #[cfg(test)]
+    pub(crate) fn test_backpressure_probe(&self) -> impl FnOnce() + Send + use<S> {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            let mut state = shared.lock();
+            while state.diagnostics.waiting == 0 {
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            assert!(state.diagnostics.bytes <= state.diagnostics.budget);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_storage_probe(
+        &self,
+        baseline: u64,
+    ) -> impl FnOnce() -> (usize, usize) + Send + use<S> {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            let mut state = shared.lock();
+            while state.diagnostics.waiting == 0 {
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            assert!(state.diagnostics.bytes <= state.diagnostics.budget);
+            assert!(state.diagnostics.deferred_bytes <= state.diagnostics.budget / 2);
+            assert_eq!(
+                state.pool.counter.as_ref().unwrap().load(Ordering::Relaxed),
+                baseline + state.diagnostics.owned_bytes as u64
+            );
+            (
+                state.diagnostics.deferred_bytes,
+                state.diagnostics.owned_bytes,
+            )
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_storage(&self) -> (usize, usize) {
+        let state = self.shared.lock();
+        (
+            state.diagnostics.deferred_bytes,
+            state.diagnostics.owned_bytes,
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn test_drain_probe(&self) -> impl FnOnce() + Send + use<S> {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            let mut state = shared.lock();
+            while state.drainers == 0 {
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+    }
 
     pub(crate) fn shutdown(&mut self) {
         self.shared.lock().stop = true;
@@ -795,6 +907,20 @@ impl<B: SegmentBackend, S: Schedule> Output<B, S> {
         match self {
             Self::Direct(_) => None,
             Self::Queued { last_ticket, .. } => *last_ticket,
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn committed_watermark(&self) -> Option<(u32, u64)> {
+        match self {
+            Self::Direct(spool) => spool.committed_watermark(),
+            Self::Queued {
+                shared, campaign, ..
+            } => shared
+                .lock()
+                .watermarks
+                .iter()
+                .find(|(id, _)| id == campaign)
+                .and_then(|(_, watermark)| *watermark),
         }
     }
     pub(crate) fn stage_frame(
@@ -1351,4 +1477,153 @@ fn same_context(left: Context, right: Context) -> bool {
 
 fn budget_for(current: usize, record: usize) -> usize {
     current.max(record.saturating_mul(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_close_defers_when_writer_is_busy_without_partially_submitting_context() {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            pipeline: OnceLock::new(),
+        });
+        let mut output: Output = Output::Queued {
+            schedule: Unrestricted,
+            shared: Arc::clone(&shared),
+            campaign: *b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6",
+            generation: 1,
+            open: true,
+            last_ticket: None,
+            last_close: None,
+        };
+        let guard = shared.lock();
+        assert_eq!(
+            output
+                .try_close_context(Vec::new(), false)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(guard);
+        shared.lock().diagnostics.bytes = MIN_BUDGET;
+        assert_eq!(
+            output
+                .try_close_context(Vec::new(), false)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(output.is_open());
+        assert!(shared.lock().jobs.is_empty());
+        shared.lock().diagnostics.bytes = 0;
+        let receipt = output.try_close_context(Vec::new(), false).unwrap();
+        assert!(!output.is_open());
+        assert!(receipt.result().is_none());
+        let mut state = shared.lock();
+        assert_eq!(state.jobs.len(), 1);
+        cancel_queued(&mut state, io::ErrorKind::Interrupted);
+        assert_eq!(receipt.result(), Some(Err(io::ErrorKind::Interrupted)));
+    }
+
+    #[test]
+    fn terminal_ranges_keep_each_context_when_a_campaign_returns_before_its_writes_finish() {
+        let a = *b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+        let b = *b"31b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+        let mut state = State::default();
+        state.watermarks = vec![(a, Some((2, 1024))), (b, None)];
+        for (index, (campaign, branch, load, hour)) in
+            [(a, 1, 7, 11), (b, 1, 8, 20), (a, 1, 7, 12), (a, 2, 9, 30)]
+                .into_iter()
+                .enumerate()
+        {
+            let context = Context {
+                campaign_id: Some(campaign),
+                branch: Some(branch),
+                load_signal: Some(load),
+                failed_hour: Some(hour),
+            };
+            if !state
+                .contexts
+                .iter()
+                .any(|saved| same_context(*saved, context))
+            {
+                state.contexts.push(context);
+            }
+            state.frames.push(FrameWitness {
+                ticket: index as u64 + 1,
+                context,
+            });
+        }
+        let ranges = Shared::outstanding(&state).collect::<Vec<_>>();
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(ranges[0].range.campaign_id, a);
+        assert_eq!(
+            (ranges[0].range.first_hour, ranges[0].range.last_hour),
+            (11, 12)
+        );
+        assert_eq!(ranges[0].committed_segment, Some(2));
+        assert_eq!(ranges[0].committed_bytes, 1024);
+        assert_eq!(ranges[1].range.campaign_id, b);
+        assert_eq!(
+            (ranges[1].committed_segment, ranges[1].committed_bytes),
+            (None, 0)
+        );
+        assert_eq!(ranges[2].range.branch, 2);
+        assert_eq!(
+            (ranges[2].range.first_hour, ranges[2].range.last_hour),
+            (30, 30)
+        );
+        state.frames.retain(|frame| frame.ticket != 1);
+        state.retire_contexts();
+        let ranges = Shared::outstanding(&state).collect::<Vec<_>>();
+        assert_eq!(ranges[0].range.campaign_id, a);
+        assert_eq!(
+            (ranges[0].range.first_hour, ranges[0].range.last_hour),
+            (12, 12)
+        );
+        assert_eq!(ranges[1].range.campaign_id, b);
+        state.frames.retain(|frame| frame.ticket != 3);
+        state.retire_contexts();
+        let ranges = Shared::outstanding(&state).collect::<Vec<_>>();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].range.campaign_id, b);
+        assert_eq!(ranges[1].range.branch, 2);
+    }
+
+    #[test]
+    fn a_lockstep_writer_runs_one_job_for_each_turn_a_waiting_thread_hands_it() {
+        let root = std::env::temp_dir().join(format!("hoi4-spool-lockstep-{}", std::process::id()));
+        let writer = Writer::start_scheduled(root.clone(), FixtureSchedule::new(true)).unwrap();
+        let first = writer
+            .output(*b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6")
+            .close_segment()
+            .unwrap();
+        let second = writer
+            .output(*b"31b7cc84-3028-4f65-8e0d-adf2f37ca1a6")
+            .close_segment()
+            .unwrap();
+        assert_eq!(writer.shared.lock().completed, 0, "nothing waited");
+        writer.shared.wait(first.ticket, &writer.schedule).unwrap();
+        {
+            let state = writer.shared.lock();
+            assert_eq!(state.completed, first.ticket);
+            assert_eq!(
+                state.jobs.len(),
+                1,
+                "the writer ran a job nothing handed it"
+            );
+        }
+        assert_eq!(first.result(), Some(Ok(())));
+        assert_eq!(second.result(), None);
+        writer.drain().unwrap();
+        assert_eq!(second.result(), Some(Ok(())));
+        drop(writer);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

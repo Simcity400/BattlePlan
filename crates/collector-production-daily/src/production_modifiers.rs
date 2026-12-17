@@ -617,3 +617,232 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::*;
+
+    pub fn part(countries: &[(u32, usize, usize)], context: native::Context) -> Part {
+        let lines: usize = countries.iter().map(|&(_, _, lines)| lines).sum();
+        let mut capacity = Capacities {
+            lines,
+            efficiencies: lines,
+            nodes: 1,
+            text: 1,
+            ..Default::default()
+        };
+        capacity.raise_for_countries(countries.len());
+        let mut part = Part::with_capacities(&capacity);
+        part.context = Some(if countries.is_empty() {
+            native::Context::default()
+        } else {
+            context
+        });
+        part.outcome = Outcome::Rows { len: lines };
+        let mut roots = Vec::new();
+        let mut line = 0;
+        for (index, &(country, accumulator, count)) in countries.iter().enumerate() {
+            part.countries.first[index] = native::Country {
+                country,
+                accumulator,
+                power_raw: i64::from(country),
+                slot: country,
+            };
+            for ordinal in 0..count {
+                part.lines.first[line] = native::Line {
+                    handle: (u64::from(country) << 8) | ordinal as u64,
+                    country,
+                    efficiencies: [line, 1],
+                    ..Default::default()
+                };
+                part.efficiencies.first[line] = -i64::from(country);
+                line += 1;
+            }
+            for key in native::KEYS {
+                roots.push(tree::Root {
+                    accumulator,
+                    key,
+                    nodes: [0, 1],
+                    failure: None,
+                });
+            }
+        }
+        roots.sort_by_key(|root| (root.accumulator, root.key));
+        part.roots.first[..roots.len()].copy_from_slice(&roots);
+        part.roots.len = roots.len();
+        part.requests.len = roots.len();
+        part.countries.len = countries.len();
+        part.lines.len = lines;
+        part.efficiencies.len = lines;
+        part.nodes.first[0] = tree::RawNode {
+            children: 0,
+            value: 7,
+            name: [0, 1],
+        };
+        part.nodes.len = 1;
+        part.text.first[0] = b'k';
+        part.text.len = 1;
+        part
+    }
+
+    pub fn failed(reason: &'static str) -> Part {
+        let mut part = Part::vacant();
+        part.outcome = Outcome::Unavailable { reason };
+        part
+    }
+
+    impl Captured {
+        pub fn whole(part: Part) -> Self {
+            Self::of(part)
+        }
+        pub fn captured_as(&mut self, part: Part) {
+            self.split = std::mem::replace(&mut self.prepared, 1);
+            self.provided = None;
+            self.first = part;
+        }
+        pub fn prepared_slots(&self) -> Vec<std::ops::Range<u32>> {
+            (0..self.split).map(|part| self.slots(part)).collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn countries_and_failed_arena_pressure_grow_off_hour() {
+        let mut capacity = Capacities::default();
+        capacity.raise_for_countries(6);
+        let mut captured = Captured::with_capacities(&capacity);
+        assert!(captured.first.countries.first.len() >= 5);
+        assert!(captured.first.requests.first.len() >= 5 * native::KEYS.len());
+        captured.first.efficiencies.required = captured.first.efficiencies.first.len() + 1;
+        captured.first.archetypes.required = captured.first.archetypes.first.len() + 1;
+        captured.grow(&mut capacity);
+        assert!(captured.first.efficiencies.first.len() >= captured.first.efficiencies.required);
+        assert!(captured.first.stack.first.len() >= captured.first.archetypes.required);
+    }
+    #[test]
+    fn failed_root_preserves_independent_native_sources_and_negative_factory_entries() {
+        use replay_data::rows::TableRows;
+        let mut capacity = Capacities {
+            lines: 1,
+            efficiencies: 2,
+            nodes: 1,
+            text: 3,
+            ..Default::default()
+        };
+        capacity.raise_for_countries(2);
+        let mut captured = Captured::with_capacities(&capacity);
+        captured.first.context = Some(native::Context::default());
+        captured.first.outcome = Outcome::Rows { len: 1 };
+        captured.first.countries.first[0] = native::Country {
+            country: 9,
+            accumulator: 123,
+            power_raw: -20,
+            slot: 1,
+        };
+        captured.first.countries.len = 1;
+        captured.first.lines.first[0] = native::Line {
+            handle: 22,
+            country: 9,
+            efficiencies: [0, 2],
+            conversion: true,
+            ..Default::default()
+        };
+        captured.first.lines.len = 1;
+        captured.first.efficiencies.first[..2].copy_from_slice(&[-123, 456]);
+        captured.first.efficiencies.len = 2;
+        captured.first.nodes.first[0] = tree::RawNode {
+            children: 0,
+            value: -7,
+            name: [0, 3],
+        };
+        captured.first.nodes.len = 1;
+        captured.first.text.first[..3].copy_from_slice(&[0xff, 0, b'k']);
+        captured.first.text.len = 3;
+        for (index, key) in native::KEYS.into_iter().enumerate() {
+            captured.first.roots.first[index] = tree::Root {
+                accumulator: 123,
+                key,
+                nodes: if index == 0 { [0, 0] } else { [0, 1] },
+                failure: if index == 0 {
+                    Some("synthetic root failure")
+                } else {
+                    None
+                },
+            };
+        }
+        captured.first.roots.len = native::KEYS.len();
+        let [countries, lines] = captured.tables();
+        let TableView::Complete(TableRows::CountryProductionModifiers(countries)) = countries
+        else {
+            panic!("missing country projection");
+        };
+        assert_eq!(countries[0].trees[0].failure, b"synthetic root failure");
+        assert_eq!(countries[0].trees[1].nodes[0].name, [0xff, 0, b'k']);
+        assert_eq!(countries[0].trees[1].nodes[0].value, -7);
+        let TableView::Complete(TableRows::ProductionLineModifiers(lines)) = lines else {
+            panic!("missing line projection");
+        };
+        assert_eq!(lines[0].factory_efficiencies, [-123, 456]);
+        assert_eq!(lines[0].converting, replay_data::rows::Recorded::Value(true));
+    }
+
+    #[test]
+    fn split_parts_publish_the_whole_capture_s_tables_in_slot_order() {
+        let countries = [(1, 900), (2, 100), (3, 500), (4, 300)];
+        let part_of = |countries: &[(u32, usize)]| {
+            test_support::part(
+                &countries
+                    .iter()
+                    .map(|&(id, at)| (id, at, 1))
+                    .collect::<Vec<_>>(),
+                native::Context::default(),
+            )
+        };
+        let whole = Captured::of(part_of(&countries));
+        let mut split = Captured::of(part_of(&countries[..2]));
+        split.extra[0] = Some(Box::new(part_of(&countries[2..])));
+        split.split = 2;
+        assert_eq!(split.outcomes(), whole.outcomes());
+        assert_eq!(split.tables(), whole.tables());
+        assert!(matches!(whole.tables()[0], TableView::Complete(_)));
+        split.extra[0]
+            .as_mut()
+            .unwrap()
+            .fail_capture(8, false, "slow acquisition failed");
+        let refused = Outcome::Unavailable {
+            reason: "slow acquisition failed",
+        };
+        assert_eq!(split.outcomes(), [refused; N]);
+        let mut seven = [0; MAX_PARTS - 1];
+        seven[0] = 7;
+        assert_eq!(split.next_starts((seven, 1)), (seven, 1));
+        let many: Vec<_> = (1..=20).map(|id| (id, 1_000 + id as usize)).collect();
+        let (starts, parts) = Captured::of(part_of(&many)).next_starts(([0; MAX_PARTS - 1], 0));
+        assert_eq!(parts, MAX_PARTS - 1);
+        assert!(starts[..parts].windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(starts[0] > 1 && starts[parts - 1] <= 20);
+        assert_eq!(whole.next_starts((seven, 1)), ([0; MAX_PARTS - 1], 0));
+
+        struct NoRead;
+        impl Memory for NoRead {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        let mut recycled = Captured::vacant();
+        let mut capacities = Capacities::default();
+        capacities.raise_for_countries(8);
+        recycled.grow(&mut capacities);
+        assert!(recycled.allocated_bytes() > (MAX_PARTS - 1) * size_of::<Part>());
+        recycled.release_daily();
+        assert_eq!(recycled.allocated_bytes(), (MAX_PARTS - 1) * size_of::<Part>());
+        recycled.grow(&mut capacities);
+        assert_eq!(recycled.allocated_bytes(), (MAX_PARTS - 1) * size_of::<Part>());
+        assert_eq!(
+            recycled.prepare_parts(&NoRead, 0, &[2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]),
+            MAX_PARTS
+        );
+    }
+}

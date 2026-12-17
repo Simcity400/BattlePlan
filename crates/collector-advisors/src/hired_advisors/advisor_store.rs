@@ -146,6 +146,10 @@ impl AdvisorStore {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> (Counts, Counts) {
+        (self.counts, self.token_counts)
+    }
 
     pub fn published(&self) -> [Option<u64>; 3] {
         [

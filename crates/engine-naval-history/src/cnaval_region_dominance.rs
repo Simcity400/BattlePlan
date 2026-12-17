@@ -189,3 +189,230 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("fixed span"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const ROOT: usize = 0x1000;
+    const REGION_OBJECT: usize = 0x1500;
+    const DOMINANCE: usize = 0x1800;
+    const ROWS: usize = 0x1900;
+
+    fn put32(bytes: &mut [u8], address: usize, value: u32) {
+        bytes[address - ROOT..address - ROOT + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put64(bytes: &mut [u8], address: usize, value: u64) {
+        bytes[address - ROOT..address - ROOT + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn array(bytes: &mut [u8], address: usize, data: usize, capacity: u32, count: u32) {
+        put64(bytes, address, data as u64);
+        put32(bytes, address + 8, capacity);
+        put32(bytes, address + 12, count);
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x1000];
+        array(
+            &mut bytes,
+            ROOT + cgame_state::STRATEGIC_REGIONS,
+            0x1400,
+            4,
+            4,
+        );
+        put64(&mut bytes, 0x1408, REGION_OBJECT as u64);
+        put64(
+            &mut bytes,
+            REGION_OBJECT,
+            cstrategic_region::VTABLE_RVA.0 as u64,
+        );
+        put64(
+            &mut bytes,
+            REGION_OBJECT + cstrategic_region::SECONDARY,
+            cstrategic_region::SECONDARY_VTABLE_RVA.0 as u64,
+        );
+        put32(
+            &mut bytes,
+            REGION_OBJECT + cstrategic_region::ID,
+            0x8765_4321,
+        );
+        put32(
+            &mut bytes,
+            REGION_OBJECT + cstrategic_region::RUNTIME_SLOT,
+            1,
+        );
+        put64(
+            &mut bytes,
+            REGION_OBJECT + cstrategic_region::NAVAL_DOMINANCE,
+            DOMINANCE as u64,
+        );
+        put64(&mut bytes, DOMINANCE, VTABLE_RVA.0 as u64);
+        put64(&mut bytes, DOMINANCE + REGION, REGION_OBJECT as u64);
+        array(&mut bytes, DOMINANCE + ENTRIES, ROWS, 7, 2);
+        for index in 0..2 {
+            let outer = ROWS + index * entry::STRIDE;
+            let object = outer + entry::VALUES;
+            let country = if index == 0 { u32::MAX } else { 1 };
+            put32(&mut bytes, outer + entry::COUNTRY_KEY, country);
+            put64(&mut bytes, object, values::VTABLE_RVA.0 as u64);
+            put32(&mut bytes, object + values::COUNTRY, country);
+            put64(&mut bytes, object + values::REGION, REGION_OBJECT as u64);
+            for (offset, value) in [
+                (values::CURRENT, i64::MIN + 1),
+                (values::BASE_TARGET, i64::MAX - 1),
+                (values::TARGET, 0x1_1234_5678),
+                (values::INDIVIDUAL_RATIO, -100_001),
+                (values::PREVIOUS, -0x1_1234_5678),
+                (values::DECLINE_FROM, 123_456_789),
+            ] {
+                put64(&mut bytes, object + offset, value as u64);
+            }
+        }
+        bytes
+    }
+
+    fn sample(bytes: &[u8], rows: &mut Vec<Row>) -> Outcome {
+        walk(&SliceMemory { base: ROOT, bytes }, 0, ROOT, rows)
+    }
+
+    #[test]
+    fn daily_cache_preserves_signed_qwords_and_distinct_authored_region_and_slot() {
+        let bytes = fixture();
+        let mut rows = vec![Row::default(); 2];
+        assert_eq!(sample(&bytes, &mut rows), Outcome::Rows { len: 2 });
+        engine_sites::with_postern_1_20_2(|| {
+            let mut moved = bytes.clone();
+            put64(&mut moved, REGION_OBJECT + 0xe8, 0);
+            put64(&mut moved, REGION_OBJECT + 0xf0, DOMINANCE as u64);
+            let mut current = Vec::new();
+            assert_eq!(sample(&moved, &mut current), Outcome::Rows { len: 2 });
+            assert_eq!(current, rows);
+        });
+        assert_eq!(
+            rows[0],
+            Row {
+                region: 0x8765_4321,
+                region_slot: 1,
+                country: u32::MAX,
+                current: i64::MIN + 1,
+                base_target: i64::MAX - 1,
+                target: 0x1_1234_5678,
+                individual_ratio: -100_001,
+                previous: -0x1_1234_5678,
+                decline_from: 123_456_789,
+            }
+        );
+        assert_eq!(rows[0].key(), 0x8765_4321_ffff_ffff);
+        assert_eq!(rows[1].country, 1);
+    }
+
+    #[test]
+    fn capacity_counts_remaining_regions_without_reading_uncaptured_values() {
+        let mut bytes = fixture();
+        let second_region = 0x1700;
+        let copy = bytes[REGION_OBJECT - ROOT..REGION_OBJECT - ROOT + 0xf0].to_vec();
+        bytes[second_region - ROOT..second_region - ROOT + 0xf0].copy_from_slice(&copy);
+        put64(&mut bytes, 0x1418, second_region as u64);
+        put32(&mut bytes, second_region + cstrategic_region::ID, 12);
+        put32(
+            &mut bytes,
+            second_region + cstrategic_region::RUNTIME_SLOT,
+            3,
+        );
+        put64(
+            &mut bytes,
+            second_region + cstrategic_region::NAVAL_DOMINANCE,
+            0x1b00,
+        );
+        put64(&mut bytes, 0x1b00, VTABLE_RVA.0 as u64);
+        put64(&mut bytes, 0x1b00 + REGION, second_region as u64);
+        array(&mut bytes, 0x1b00 + ENTRIES, 0x3000, 3, 3);
+        assert_eq!(
+            count(&SliceMemory { base: ROOT, bytes: &bytes }, 0, ROOT),
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 5
+            }
+        );
+        assert!(matches!(
+            sample(&bytes, &mut vec![Row::default(); 5]),
+            Outcome::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn missing_bytes_invalid_counts_and_wrong_native_owners_are_unavailable() {
+        let original = fixture();
+        for (address, value) in [
+            (DOMINANCE + REGION, 0_u64),
+            (ROWS + entry::VALUES, 0),
+            (ROWS + entry::VALUES + values::REGION, 0),
+        ] {
+            let mut bytes = original.clone();
+            put64(&mut bytes, address, value);
+            assert!(matches!(
+                sample(&bytes, &mut vec![Row::default(); 2]),
+                Outcome::Unavailable { .. }
+            ));
+        }
+        for (address, value) in [
+            (ROWS + entry::VALUES + values::COUNTRY, 0),
+            (REGION_OBJECT + cstrategic_region::RUNTIME_SLOT, 2),
+            (DOMINANCE + ENTRY_COUNT, u32::MAX),
+            (ROOT + cgame_state::STRATEGIC_REGIONS_COUNT, 0),
+        ] {
+            let mut bytes = original.clone();
+            put32(&mut bytes, address, value);
+            assert!(matches!(
+                sample(&bytes, &mut vec![Row::default(); 2]),
+                Outcome::Unavailable { .. }
+            ));
+        }
+        assert!(matches!(
+            sample(
+                &original[..ROWS - ROOT + 2 * entry::STRIDE - 1],
+                &mut vec![Row::default(); 2]
+            ),
+            Outcome::Unavailable { .. }
+        ));
+        let mut empty = original;
+        put32(&mut empty, DOMINANCE + ENTRY_COUNT, 0);
+        assert_eq!(sample(&empty, &mut Vec::new()), Outcome::Rows { len: 0 });
+    }
+
+    #[test]
+    fn growing_supremacy_captures_mod_populations_on_first_and_later_samples() {
+        let mut bytes = fixture();
+        let prototype = bytes[ROWS - ROOT..ROWS - ROOT + entry::STRIDE].to_vec();
+        let data = 0x10000;
+        let mut output = Vec::new();
+        for count in [5_000_u32, 12_000] {
+            bytes.resize(data - ROOT + count as usize * entry::STRIDE, 0);
+            array(&mut bytes, DOMINANCE + ENTRIES, data, count, count);
+            for index in 0..count as usize {
+                let at = data + index * entry::STRIDE;
+                bytes[at - ROOT..at - ROOT + entry::STRIDE].copy_from_slice(&prototype);
+                put32(&mut bytes, at + entry::COUNTRY_KEY, index as u32 + 1);
+                put32(
+                    &mut bytes,
+                    at + entry::VALUES + values::COUNTRY,
+                    index as u32 + 1,
+                );
+            }
+            let memory = SliceMemory {
+                base: ROOT,
+                bytes: &bytes,
+            };
+            assert_eq!(
+                walk(&memory, 0, ROOT, &mut output),
+                Outcome::Rows {
+                    len: count as usize
+                }
+            );
+            assert_eq!(output[count as usize - 1].country, count);
+        }
+    }
+}

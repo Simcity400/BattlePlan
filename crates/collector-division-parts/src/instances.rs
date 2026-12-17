@@ -7,4 +7,6 @@ fn instances<M: Memory + 'static>() {
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
+    #[cfg(feature = "test-support")]
+    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

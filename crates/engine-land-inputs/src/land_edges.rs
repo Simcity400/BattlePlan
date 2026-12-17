@@ -273,3 +273,7 @@ impl Hit {
         (kind == HIT).then_some(Self { combat, attacker, target, army, strength: strength as i64, withheld: withheld as u8 })
     }
 }
+
+#[cfg(test)]
+#[path = "land_edges_tests.rs"]
+mod tests;

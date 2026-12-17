@@ -43,3 +43,46 @@ pub fn read(
     };
     Ok(row)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn convoy_speed_comes_from_stored_variant_at_208() {
+        let mut bytes = [0_u8; 0x500];
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        put(&mut bytes, 0x80, VTABLE_RVA.0 as u64);
+        put(&mut bytes, 0x88, 0x9876);
+        put(&mut bytes, 0x98, 0x200);
+        put(
+            &mut bytes,
+            0x200,
+            engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+        );
+        put(&mut bytes, 0x408, 321_000);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(read(&memory, 0, 0x80, 0x9876, true).unwrap().speed, 321_000);
+        assert_eq!(read(&memory, 0, 0x80, 0x9876, false).unwrap().speed, 0);
+        put(&mut bytes, 0x200, 0);
+        assert_eq!(
+            read(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                0x80,
+                0x9876,
+                true
+            ),
+            Err("convoy ship variant identity mismatch")
+        );
+    }
+}

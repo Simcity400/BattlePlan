@@ -144,6 +144,15 @@ pub fn experience_damage(army: usize) -> (Notification<'static>, Notification<'s
 static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 static READS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static DIVISIONS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) static HISTORY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
+pub(crate) static MEMBERSHIP_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
+pub(crate) fn serial(lock: &'static std::sync::Mutex<()>) -> std::sync::MutexGuard<'static, ()> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub struct Watches {
     registry: WatchRegistry,
@@ -199,8 +208,32 @@ impl Watches {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(armies: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(armies);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches.experience.offer(armies);
+        watches.experience.boundary(false);
+        watches.experience.set_enabled(true);
+        watches.progression.offer(armies);
+        watches.progression.boundary(false);
+        watches.progression.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.registry.boundary(invalidate);
+        self.experience.boundary(invalidate);
+        self.progression.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 }
 
 pub trait Changes: Sync {
@@ -527,6 +560,163 @@ unsafe extern "system" fn refresh_country_names(
     WATCHES.refreshed_country_names(&memory, country);
     drop(running);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_division_demand_prepares_all_career_receivers_before_first_capture() {
+        let _serial = serial(&HISTORY_TEST);
+        let _operands = serial(&MEMBERSHIP_TEST);
+        unit_history_changes::patched(true);
+        unit_history_changes::forwarder(true);
+        experience_patched(true);
+        experience_forwarder(true);
+        WATCHES.progression.set_enabled(true);
+        demand_divisions(5_000);
+        boundary(true);
+        for index in 0..5_000 {
+            let army = 0x1000 + index * 0x1000;
+            for receiver in [
+                army,
+                army + engine_native_land::unit_history::OFFICER,
+                army + engine_native_land::unit_history::DIVISION_HISTORY,
+                0x1000_0000 + index * 0x1000,
+            ] {
+                assert!(unit_history_changes::sequence(receiver).is_some());
+            }
+            assert!(WATCHES.experience.sequence(army).is_some());
+            assert!(WATCHES.progression.sequence(army).is_some());
+        }
+        let receiver = 0x1000 + engine_native_land::unit_history::OFFICER;
+        let held = unit_history_changes::sequence(receiver).unwrap();
+        boundary(false);
+        assert_eq!(unit_history_changes::sequence(receiver), Some(held));
+        drop(unit_history_changes::notify(receiver));
+        assert_ne!(unit_history_changes::sequence(receiver), Some(held));
+        unit_history_changes::patched(false);
+        unit_history_changes::forwarder(false);
+        experience_patched(false);
+        experience_forwarder(false);
+        WATCHES.progression.set_enabled(false);
+    }
+
+    #[test]
+    fn experience_awards_carry_the_independent_template_conversion_certificate() {
+        let watches = Watches::enabled(2);
+        let mut held = watches.progression_sequence(0x1000).unwrap();
+        let other = watches.progression_sequence(0x2000).unwrap();
+        for site in [3, 4, 5, 0] {
+            drop(watches.notify(0x1000, site));
+            assert_eq!(watches.progression_sequence(0x1000), Some(held));
+        }
+        for site in [
+            6,
+            7,
+            engine_mutations::army_stat_mutations::EXPERIENCE_TEMPLATE_SITE,
+        ] {
+            let running = watches.notify(0x1000, site);
+            assert!(watches.progression_sequence(0x1000).is_none());
+            drop(running);
+            let next = watches.progression_sequence(0x1000).unwrap();
+            assert_ne!(next, held);
+            assert_eq!(watches.progression_sequence(0x2000), Some(other));
+            held = next;
+        }
+    }
+
+    #[test]
+    fn experience_writers_do_not_dirty_stat_operands_or_other_divisions() {
+        let watches = Watches::enabled(16);
+        let first = watches.experience_sequence(0x1000).unwrap();
+        let second = watches.experience_sequence(0x2000).unwrap();
+        let mut ignored = |_| {};
+        let epoch = watches.take(&mut ignored).unwrap();
+        assert!(watches.register(0x1000));
+        for site in [
+            engine_mutations::army_stat_mutations::EXPERIENCE_FIRST,
+            engine_mutations::army_stat_mutations::EXPERIENCE_TEMPLATE_SITE,
+        ] {
+            drop(watches.notify(0x1000, site));
+        }
+        assert_ne!(watches.experience_sequence(0x1000), Some(first));
+        assert_eq!(watches.experience_sequence(0x2000), Some(second));
+        let mut touched = Vec::new();
+        assert_eq!(
+            watches.take(&mut |receiver| touched.push(receiver)),
+            Some(epoch)
+        );
+        assert!(touched.is_empty());
+        let held = watches.experience_sequence(0x1000);
+        drop(watches.notify(0x1000, 0));
+        assert_eq!(watches.experience_sequence(0x1000), held);
+        watches.boundary(true);
+        assert_ne!(watches.experience_sequence(0x1000), held);
+    }
+
+    #[test]
+    fn the_writer_marks_only_its_registered_receiver() {
+        let watches = Watches::enabled(16);
+        let take = |watches: &Watches| {
+            let mut touched = Vec::new();
+            let epoch = Changes::take(watches, &mut |receiver| touched.push(receiver));
+            (epoch, touched)
+        };
+        let (epoch, _) = take(&watches);
+        assert!([0x1000, 0x2000].map(|army| Changes::register(&watches, army)) == [true; 2]);
+        drop(watches.notify(0x2000, 0));
+        drop(watches.notify(0x3000, 1));
+        assert_eq!(take(&watches), (epoch, vec![0x2000]));
+        assert_eq!(take(&watches), (epoch, vec![]));
+        assert_eq!(watches.calls.total(0), 1);
+        let running = watches.notify(0x1000, 0);
+        assert_eq!(take(&watches).0, None);
+        drop(running);
+        assert_eq!(take(&watches), (epoch, vec![0x1000]));
+        watches.boundary(true);
+        assert_ne!(take(&watches).0, epoch);
+    }
+
+    #[test]
+    fn the_country_name_refresh_marks_only_its_rosters_name_members() {
+        use engine_native::{carmy_combat_inputs::NAME_GROUP_MEMBER, ccountry::DIVISIONS};
+        const COUNTRY: usize = 0x100;
+        const ROSTER: usize = 0x800;
+        let armies = [0x1000_usize, 0, 0x2000];
+        let mut bytes = vec![0_u8; 0x3000];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        put(COUNTRY + DIVISIONS, &(ROSTER as u64).to_le_bytes());
+        put(COUNTRY + DIVISIONS + 8, &3_u32.to_le_bytes());
+        put(COUNTRY + DIVISIONS + 12, &3_u32.to_le_bytes());
+        for (index, army) in armies.iter().enumerate() {
+            put(ROSTER + index * 8, &(*army as u64).to_le_bytes());
+        }
+        put(0x1000 + NAME_GROUP_MEMBER, &0x9100_u64.to_le_bytes());
+        put(0x2000 + NAME_GROUP_MEMBER, &0x9200_u64.to_le_bytes());
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let watches = Watches::enabled(16);
+        let take = |watches: &Watches| {
+            let mut touched = Vec::new();
+            let epoch = Changes::take(watches, &mut |receiver| touched.push(receiver));
+            touched.sort_unstable();
+            (epoch, touched)
+        };
+        let (epoch, _) = take(&watches);
+        for receiver in [0x1000, 0x2000, 0x9100, 0x9200, 0x3000, 0x9300] {
+            assert!(Changes::register(&watches, receiver));
+        }
+        watches.refreshed_country_names(&memory, COUNTRY);
+        assert_eq!(take(&watches), (epoch, vec![0x9100, 0x9200]));
+        assert_eq!(watches.calls.total(REFRESH_COUNTRY_NAMES), 1);
+        watches.refreshed_country_names(&memory, 0x10_0000);
+        let (moved, _) = take(&watches);
+        assert!(moved.is_some() && moved != epoch);
+    }
 }
 
 macro_rules! experience_callback {

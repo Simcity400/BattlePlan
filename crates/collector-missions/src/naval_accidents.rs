@@ -188,3 +188,37 @@ impl Captured {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quiet_reports_and_failures_carry_without_polling() {
+        let mut held = Held::default();
+        held.refresh(Some((1, 2)), |records| {
+            records.push(native::Record {
+                damage: -7,
+                ..Default::default()
+            });
+            Ok(1)
+        })
+        .unwrap();
+        held.refresh(Some((1, 2)), |_| panic!("quiet reports polled"))
+            .unwrap();
+        assert_eq!(held.records[0].damage, -7);
+        assert_eq!(
+            held.refresh(Some((1, 3)), |_| Err("synthetic fault")),
+            Err("synthetic fault")
+        );
+        assert_eq!(
+            held.refresh(Some((1, 3)), |_| panic!("refused reports polled")),
+            Err("synthetic fault")
+        );
+        held.refresh(Some((2, 3)), |_| Ok(0)).unwrap();
+        assert_eq!(held.len, 0);
+        assert!(
+            held.refresh(None, |_| panic!("uncertified report scan"))
+                .is_err()
+        );
+    }
+}

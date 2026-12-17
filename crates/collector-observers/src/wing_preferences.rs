@@ -342,3 +342,199 @@ impl Drop for Hooks {
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    static SERIAL: Mutex<()> = Mutex::new(());
+    #[test]
+    fn complete_wing_hook_batch_admits_initial_preference_and_withdrawal_revokes_it() {
+        let _serial = SERIAL.lock().unwrap();
+        struct Byte;
+        impl Memory for Byte {
+            fn copy(&self, address: usize, out: &mut [u8]) -> bool {
+                assert_eq!((address, out.len()), (0x5000 + SETTING, 1));
+                out[0] = 255;
+                true
+            }
+        }
+        struct Quiet;
+        impl Memory for Quiet {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                panic!("uncertified or carried preference read native memory")
+            }
+        }
+        let previous = [
+            OWN.swap(true, Ordering::AcqRel),
+            PUBLICATION.load(Ordering::Acquire),
+            LIFETIME.load(Ordering::Acquire),
+        ];
+        publication_enabled(true);
+        let installed = engine_mutations::air_wing_equipment_mutations::MUTATIONS.len()
+            + engine_mutations::air_wing_equipment_mutations::MAP_MUTATIONS.len();
+        crate::wing_changes::publish_preference_lifetime(true, installed);
+        invalidate();
+        assert_eq!(read(&Byte, 0x5000, 100), Some(255));
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(read(&Quiet, 0x5000, 100), Some(255));
+        });
+        for missing in 0..installed {
+            crate::wing_changes::publish_preference_lifetime(true, missing);
+            assert_eq!(read(&Quiet, 0x5000, 100), None);
+        }
+        crate::wing_changes::publish_preference_lifetime(true, installed);
+        assert_eq!(read(&Byte, 0x5000, 100), Some(255));
+        crate::wing_changes::publish_preference_lifetime(false, installed);
+        assert_eq!(read(&Quiet, 0x5000, 100), None);
+        OWN.store(previous[0], Ordering::Release);
+        PUBLICATION.store(previous[1], Ordering::Release);
+        LIFETIME.store(previous[2], Ordering::Release);
+        refresh();
+    }
+    #[test]
+    fn quiet_preferences_read_nothing_and_address_or_epoch_reuse_requires_one_new_byte() {
+        struct Byte(u8);
+        impl Memory for Byte {
+            fn copy(&self, _: usize, bytes: &mut [u8]) -> bool {
+                if bytes.len() != 1 {
+                    return false;
+                }
+                bytes[0] = self.0;
+                true
+            }
+        }
+        struct Quiet;
+        impl Memory for Quiet {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                panic!("quiet carry read native memory")
+            }
+        }
+        let mut cache = Cache::default();
+        assert_eq!(cache.read(&Byte(255), 0x1000, 69, 1), Some(255));
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(cache.read(&Quiet, 0x1000, 69, 1), Some(255))
+        });
+        assert_eq!(cache.read(&Byte(2), 0x1000, 70, 1), Some(2));
+        assert_eq!(cache.read(&Byte(3), 0x1000, 70, 2), Some(3));
+        collector_test_support::with_allocations_denied(|| {
+            cache.retire_identity(70);
+            assert!(!cache.values.contains_key(&0x1000));
+            assert!(!cache.identities.contains_key(&70));
+        });
+        let wing_fields = engine_native_memory::memory::SliceMemory {
+            base: 0x1000 + wing::COUNTRY_OVERRIDE,
+            bytes: &[42, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3],
+        };
+        assert_eq!(cache.read(&wing_fields, 0x1000, 70, 2), Some(1));
+        engine_sites::with_postern_1_20_2(|| {
+            assert_eq!(cache.read(&wing_fields, 0x1000, 70, 3), Some(3));
+            assert_eq!(cache.read(&Quiet, 0x1000, 70, 3), Some(3));
+        });
+        struct Refused;
+        impl Memory for Refused {
+            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+                false
+            }
+        }
+        assert_eq!(cache.read(&Refused, 0x2000, 80, 2), None);
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(cache.read(&Quiet, 0x2000, 80, 2), None)
+        });
+    }
+    #[test]
+    fn unrelated_base_sites_need_no_arguments_or_preference_scope() {
+        let _serial = SERIAL.lock().unwrap();
+        let previous = AVAILABLE.swap(true, Ordering::AcqRel);
+        let epoch = EPOCH.load(Ordering::Acquire);
+        let revision = REVISION.load(Ordering::Acquire);
+        let active = ACTIVE.load(Ordering::Acquire);
+        collector_test_support::with_allocations_denied(|| {
+            for site in [0, 1, 2, 3, 5, 8, 9] {
+                assert!(base_site(site, &[]).is_none());
+            }
+        });
+        assert_eq!(EPOCH.load(Ordering::Acquire), epoch);
+        assert_eq!(REVISION.load(Ordering::Acquire), revision);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), active);
+        AVAILABLE.store(previous, Ordering::Release);
+    }
+
+    #[test]
+    fn split_late_write_publication_and_unwind_cannot_reuse_an_intermediate_setting() {
+        let _serial = SERIAL.lock().unwrap();
+        struct Byte(u8);
+        impl Memory for Byte {
+            fn copy(&self, _: usize, out: &mut [u8]) -> bool {
+                out.fill(self.0);
+                true
+            }
+        }
+        let previous = AVAILABLE.swap(true, Ordering::AcqRel);
+        invalidate();
+        assert_eq!(read(&Byte(1), 0x3000, 90), Some(1));
+        let split = base_site(7, &[1, 2, 3, 4]).unwrap();
+        let publication = base_site(4, &[1, 0x3000, 0]).unwrap();
+        publication.finish(0);
+        assert_eq!(read(&Byte(2), 0x3000, 90), None);
+        split.finish(0x3000);
+        assert_eq!(read(&Byte(2), 0x3000, 90), Some(2));
+        let epoch = EPOCH.load(Ordering::Acquire);
+        let _ = std::panic::catch_unwind(|| {
+            let _scope = Scope::begin(false);
+            panic!("synthetic unwinding original");
+        });
+        assert_ne!(EPOCH.load(Ordering::Acquire), epoch);
+        assert_eq!(read(&Byte(3), 0x3000, 90), Some(3));
+        let destruction = destruction(0x3000).unwrap();
+        assert!(
+            !CACHE
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .values
+                .contains_key(&0x3000)
+        );
+        destruction.finish(0);
+        AVAILABLE.store(previous, Ordering::Release);
+    }
+    #[test]
+    fn deployment_preserves_all_eight_arguments_and_return_value() {
+        let _serial = SERIAL.lock().unwrap();
+        unsafe extern "system-unwind" fn original(
+            a: usize,
+            b: usize,
+            c: usize,
+            d: usize,
+            e: usize,
+            f: usize,
+            g: usize,
+            h: usize,
+        ) -> usize {
+            assert_eq!([a, b, c, d, e, f, g, h], [11, 22, 33, 44, 55, 66, 77, 88]);
+            99
+        }
+        let old = ORIGINAL[0].swap(original as *const () as usize, Ordering::AcqRel);
+        assert_eq!(unsafe { deploy(11, 22, 33, 44, 55, 66, 77, 88) }, 99);
+        ORIGINAL[0].store(old, Ordering::Release);
+    }
+
+    #[test]
+    fn quiet_token_tracks_availability_active_scopes_and_revisions() {
+        let _serial = SERIAL.lock().unwrap();
+        let previous = AVAILABLE.swap(false, Ordering::AcqRel);
+        assert_eq!(quiet_token(), None);
+        AVAILABLE.store(true, Ordering::Release);
+        let before = quiet_token().unwrap();
+        assert_eq!(quiet_token(), Some(before));
+        let scope = Scope::begin(false);
+        assert_eq!(quiet_token(), None);
+        scope.finish(0);
+        let after_scope = quiet_token().unwrap();
+        assert_ne!(after_scope, before);
+        invalidate();
+        let after_invalidate = quiet_token().unwrap();
+        assert_ne!(after_invalidate, after_scope);
+        AVAILABLE.store(previous, Ordering::Release);
+    }
+}

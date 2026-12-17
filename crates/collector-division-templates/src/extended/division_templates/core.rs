@@ -496,3 +496,139 @@ impl Store {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template_changes::Watches;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    type Stamp = (u64, u64);
+
+    const DEPLOYMENT: usize = 0x8400;
+    const OTHER: usize = 0x9900;
+
+    struct Stamped {
+        watches: Watches,
+        dependencies: [AtomicU64; 2],
+    }
+
+    impl Changes for Stamped {
+        fn quiet(&self) -> Option<Stamp> {
+            self.watches.quiet()
+        }
+        fn sequence(&self, pointer: usize) -> Option<Stamp> {
+            self.watches.sequence(pointer)
+        }
+        fn deployment_reset_sequence(&self, status: usize) -> Option<Stamp> {
+            let slot = [DEPLOYMENT, OTHER].iter().position(|&at| at == status)?;
+            Some((1, self.dependencies[slot].load(Relaxed)))
+        }
+    }
+
+    fn certificate(changes: &Stamped, row: &native::IconRow) -> Option<Certificate> {
+        Some([
+            changes.sequence(row.pointer)?,
+            changes.sequence(row.owner as usize)?,
+            changes.deployment_reset_sequence(DEPLOYMENT)?,
+        ])
+    }
+
+    #[test]
+    fn held_rows_carry_only_under_their_own_stamps_and_object() {
+        let changes = Stamped {
+            watches: Watches::enabled(8),
+            dependencies: [AtomicU64::new(0), AtomicU64::new(0)],
+        };
+        let names = b"Alphakey";
+        let row = native::IconRow {
+            template: (7_u64 << 32) | u64::from(native::REFERENCE_TYPE),
+            pointer: 0x5000,
+            owner: 1,
+            display_name: Some(native::DisplayName {
+                literal: native::Span { start: 0, len: 5 },
+                fallback_key: None,
+            }),
+            name_key: Some(native::Span { start: 5, len: 3 }),
+            ..Default::default()
+        };
+        let mut store = Store::default();
+        store.remember(
+            &changes,
+            certificate(&changes, &row),
+            Some(DEPLOYMENT),
+            &row,
+            &[],
+            &[],
+            &[],
+            names,
+        );
+        store.remember_speed(row.template, Some(&[155]), &changes);
+        let carried = |store: &mut Store, changes: &Stamped, pointer: usize, owner: u32| {
+            store.begin();
+            let current = certificate(changes, &row);
+            store.carry(row.template, pointer, owner, current)
+        };
+        assert!(carried(&mut store, &changes, row.pointer, row.owner));
+        let core = store.held(row.template).unwrap();
+        let display = core.row.display_name.unwrap();
+        assert_eq!(
+            &core.names[display.literal.start..][..display.literal.len],
+            b"Alpha"
+        );
+        let key = core.row.name_key.unwrap();
+        assert_eq!(&core.names[key.start..][..key.len], b"key");
+        assert_eq!(store.speed(row.template), Some([155].as_slice()));
+        changes.dependencies[1].fetch_add(1, Relaxed);
+        assert!(carried(&mut store, &changes, row.pointer, row.owner));
+        assert!(!carried(&mut store, &changes, 0x6000, row.owner));
+        assert!(!carried(&mut store, &changes, row.pointer, 2));
+        assert!(store.held(row.template).is_none() && store.speed(row.template).is_none());
+        drop(changes.watches.notify(row.owner as usize, 29));
+        assert!(!carried(&mut store, &changes, row.pointer, row.owner));
+        store.begin();
+        assert!(!store.carry(row.template, row.pointer, row.owner, None));
+        changes.dependencies[0].fetch_add(1, Relaxed);
+        assert!(!carried(&mut store, &changes, row.pointer, row.owner));
+        let before = certificate(&changes, &row);
+        drop(changes.watches.notify(row.pointer, 0));
+        store.remember(
+            &changes,
+            before,
+            Some(DEPLOYMENT),
+            &row,
+            &[],
+            &[],
+            &[],
+            names,
+        );
+        assert!(!carried(&mut store, &changes, row.pointer, row.owner));
+        store.remember(
+            &changes,
+            certificate(&changes, &row),
+            Some(DEPLOYMENT),
+            &row,
+            &[],
+            &[],
+            &[],
+            names,
+        );
+        assert!(carried(&mut store, &changes, row.pointer, row.owner));
+        store.begin();
+        let unnamed = native::IconRow {
+            name_key: None,
+            ..row
+        };
+        store.remember(
+            &changes,
+            certificate(&changes, &row),
+            Some(DEPLOYMENT),
+            &unnamed,
+            &[],
+            &[],
+            &[],
+            names,
+        );
+        assert!(store.entries.is_empty() && store.payload_bytes == 0);
+    }
+}

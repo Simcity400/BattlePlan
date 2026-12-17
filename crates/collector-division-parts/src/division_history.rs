@@ -1143,3 +1143,530 @@ fn project(
         ..Default::default()
     }))
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::army_stat_changes::{HISTORY_TEST, serial};
+    use engine_native::carmy;
+    use engine_native_memory::cgame_date;
+    use engine_native_land::unit_history as native;
+    use replay_data::rows::{TableRows, tables};
+    use std::cell::Cell;
+    struct World {
+        bytes: Vec<u8>,
+        reads: Cell<usize>,
+        blocked: Cell<Option<(usize, usize)>>,
+    }
+    impl Memory for World {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            if self.blocked.get().is_some_and(|(start, end)| {
+                address < end && address.saturating_add(output.len()) > start
+            }) {
+                return false;
+            }
+            let Some(bytes) = address
+                .checked_add(output.len())
+                .and_then(|end| self.bytes.get(address..end))
+            else {
+                return false;
+            };
+            output.copy_from_slice(bytes);
+            true
+        }
+    }
+    fn put(bytes: &mut [u8], at: usize, value: impl AsRef<[u8]>) {
+        let value = value.as_ref();
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
+    fn seed(army: usize, division: u64) -> DivisionSeed {
+        DivisionSeed {
+            pointer: army,
+            division,
+            handle: Some(division),
+            class: Some(0),
+            primary_vtable: Some(carmy::VTABLE_RVA.0 as u64),
+            secondary_vtable: Some(carmy::SECONDARY_VTABLE_RVA.0 as u64),
+            ..Default::default()
+        }
+    }
+    fn root(bytes: &mut [u8], army: usize, store: usize, entries: usize) {
+        let history = army + native::DIVISION_HISTORY;
+        put(
+            bytes,
+            history,
+            (native::HISTORY_VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            bytes,
+            history + native::UNIT_BACKLINK,
+            (army as u64).to_le_bytes(),
+        );
+        put(
+            bytes,
+            history + native::MEDAL_STORE,
+            (store as u64).to_le_bytes(),
+        );
+        put(
+            bytes,
+            store,
+            (native::STORE_VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            bytes,
+            history + native::HISTORY_ENTRIES,
+            (entries as u64).to_le_bytes(),
+        );
+        put(
+            bytes,
+            history + native::HISTORY_ENTRIES + 8,
+            2_i32.to_le_bytes(),
+        );
+        put(
+            bytes,
+            history + native::HISTORY_ENTRIES + 12,
+            2_i32.to_le_bytes(),
+        );
+        put(bytes, entries, 0x7000_u64.to_le_bytes());
+        put(bytes, entries + 8, 0x7000_u64.to_le_bytes());
+    }
+    #[test]
+    fn experience_history_carries_on_one_read_each_and_refreshes_only_the_writer_dirty_division() {
+        let _serial = serial(&HISTORY_TEST);
+        for owned in [false, true] {
+            let begin = |store: &mut Store| {
+                if owned {
+                    store.begin_owned(2)
+                } else {
+                    store.begin(2)
+                }
+                .unwrap();
+            };
+            changes::patched(true);
+            changes::forwarder(true);
+            changes::demand(2);
+            changes::presize();
+            changes::boundary(false);
+            let mut world = World {
+                bytes: vec![0; 0x9000],
+                reads: Cell::new(0),
+                blocked: Cell::new(None),
+            };
+            root(&mut world.bytes, 0x1000, 0x4000, 0x6000);
+            root(&mut world.bytes, 0x2000, 0x5000, 0x6100);
+            let entry = 0x7000;
+            put(
+                &mut world.bytes,
+                entry,
+                (native::ENTRY_VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            for text in [8, 0x28] {
+                put(&mut world.bytes, entry + text + 24, 15_u64.to_le_bytes());
+            }
+            put(
+                &mut world.bytes,
+                entry + 0x50,
+                (cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(
+                &mut world.bytes,
+                entry + 0x60,
+                (cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(&mut world.bytes, entry + 0x138, 100_000_i64.to_le_bytes());
+            let seeds = [seed(0x2000, 2), seed(0x1000, 1)];
+            let mut store = Store::default();
+            let mut order = crate::division_experience::Order::default();
+            begin(&mut store);
+            for (index, seed) in seeds.iter().enumerate() {
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(index, seed, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store.observe_prepared(&world, 0, seed, prepared, None).unwrap();
+            }
+            let first = store.finish().unwrap();
+            let first_rows = first.complete::<tables::DivisionHistory>().unwrap();
+            let TableRows::DivisionHistory(rows) = &first_rows else {
+                panic!()
+            };
+            assert_eq!(rows.len(), 6);
+            assert_eq!(rows[2].ordinal, 1);
+            assert_eq!(rows[0].available, 1);
+            world.reads.set(0);
+            begin(&mut store);
+            for (index, seed) in seeds.iter().enumerate() {
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(index, seed, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store.observe_prepared(&world, 0, seed, prepared, None).unwrap();
+            }
+            let quiet = store.finish().unwrap();
+            assert!(Arc::ptr_eq(&first, &quiet));
+            assert_eq!(world.reads.get(), 2);
+            assert_eq!(
+                order.rebuilds(),
+                0,
+                "stable unsorted census needs no locator rebuild"
+            );
+            assert_eq!(
+                store
+                    .held
+                    .iter()
+                    .map(|held| held.division)
+                    .collect::<Vec<_>>(),
+                [2, 1]
+            );
+            put(
+                &mut world.bytes,
+                0x4000 + native::AWARD_AMOUNT,
+                8_i32.to_le_bytes(),
+            );
+            drop(changes::notify(0x4000));
+            begin(&mut store);
+            for (index, seed) in seeds.iter().enumerate() {
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(index, seed, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store.observe_prepared(&world, 0, seed, prepared, None).unwrap();
+            }
+            let changed = store.finish().unwrap();
+            let changed_rows = changed.complete::<tables::DivisionHistory>().unwrap();
+            let TableRows::DivisionHistory(next) = &changed_rows else {
+                panic!()
+            };
+            assert_eq!(next[0].amount, 8);
+            assert!(Arc::ptr_eq(&rows[1], &next[1]));
+            assert!(Arc::ptr_eq(&rows[3], &next[3]));
+            let appended = world.bytes[entry..entry + 0x148].to_vec();
+            put(&mut world.bytes, 0x7200, &appended);
+            put(&mut world.bytes, 0x7400, &appended);
+            put(&mut world.bytes, 0x6000, 0x7400u64.to_le_bytes());
+            put(&mut world.bytes, 0x6010, 0x7200u64.to_le_bytes());
+            put(
+                &mut world.bytes,
+                0x1000 + native::DIVISION_HISTORY + native::HISTORY_ENTRIES + 8,
+                3u32.to_le_bytes(),
+            );
+            put(
+                &mut world.bytes,
+                0x1000 + native::DIVISION_HISTORY + native::HISTORY_ENTRIES + 12,
+                3u32.to_le_bytes(),
+            );
+            world.blocked.set(Some((0x7400, 0x7400 + 0x148)));
+            drop(changes::notify(0x1000 + native::DIVISION_HISTORY));
+            begin(&mut store);
+            for (index, seed) in seeds.iter().enumerate() {
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(index, seed, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store.observe_prepared(&world, 0, seed, prepared, None).unwrap();
+            }
+            let appended = store.finish().unwrap();
+            assert_eq!(appended.changed.len(), 1);
+            assert_eq!(appended.ranges.len(), 1);
+            let TableRows::DivisionHistory(appended_rows) =
+                appended.complete::<tables::DivisionHistory>().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(appended_rows[0].available, 1);
+            assert_eq!(appended_rows[3].ordinal, 2);
+            assert!(Arc::ptr_eq(&rows[1], &appended_rows[1]));
+            let history = 0x1000 + native::DIVISION_HISTORY;
+            world.blocked.set(Some((history, history + 8)));
+            drop(changes::notify(history));
+            begin(&mut store);
+            for (index, seed) in seeds.iter().enumerate() {
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(index, seed, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store.observe_prepared(&world, 0, seed, prepared, None).unwrap();
+            }
+            let refused = store.finish().unwrap();
+            let refused_rows = refused.complete::<tables::DivisionHistory>().unwrap();
+            let TableRows::DivisionHistory(rows) = &refused_rows else {
+                panic!()
+            };
+            assert_eq!(rows[0].available, 0);
+            assert!(!rows[0].reason.is_empty());
+            assert_eq!(rows[1].division, 2);
+            world.reads.set(0);
+            begin(&mut store);
+            for (index, seed) in seeds.iter().enumerate() {
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(index, seed, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store.observe_prepared(&world, 0, seed, prepared, None).unwrap();
+            }
+            assert!(Arc::ptr_eq(&refused, &store.finish().unwrap()));
+            assert_eq!(world.reads.get(), 1);
+            changes::patched(false);
+            changes::forwarder(false);
+        }
+    }
+    #[test]
+    fn a_latest_career_entry_grown_in_place_is_recorded_alone_and_beside_an_append() {
+        let _serial = serial(&HISTORY_TEST);
+        for owned in [false, true] {
+            changes::patched(true);
+            changes::forwarder(true);
+            changes::demand(1);
+            changes::presize();
+            changes::boundary(false);
+            let mut world = World {
+                bytes: vec![0; 0x9000],
+                reads: Cell::new(0),
+                blocked: Cell::new(None),
+            };
+            let army = 0x1000;
+            let history = army + native::DIVISION_HISTORY;
+            root(&mut world.bytes, army, 0x4000, 0x6000);
+            put(
+                &mut world.bytes,
+                history + native::HISTORY_ENTRIES + 8,
+                4_u32.to_le_bytes(),
+            );
+            let (earlier, latest, appended) = (0x7000, 0x7200, 0x7400);
+            for at in [earlier, latest, appended] {
+                put(
+                    &mut world.bytes,
+                    at,
+                    (native::ENTRY_VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                for text in [8, 0x28] {
+                    put(&mut world.bytes, at + text + 24, 15_u64.to_le_bytes());
+                }
+                put(
+                    &mut world.bytes,
+                    at + 0x50,
+                    (cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                put(
+                    &mut world.bytes,
+                    at + 0x60,
+                    (cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+                );
+                put(&mut world.bytes, at + 0x138, 100_000_i64.to_le_bytes());
+            }
+            put(&mut world.bytes, 0x6008, (latest as u64).to_le_bytes());
+            let provinces = 0x7800;
+            for (index, (province, id)) in [(0x8000, 9263_u32), (0x8100, 362), (0x8200, 7)]
+                .into_iter()
+                .enumerate()
+            {
+                put(
+                    &mut world.bytes,
+                    province + engine_native::cprovince::ID,
+                    id.to_le_bytes(),
+                );
+                put(
+                    &mut world.bytes,
+                    provinces + index * 8,
+                    (province as u64).to_le_bytes(),
+                );
+            }
+            put(
+                &mut world.bytes,
+                latest + 0x120,
+                (provinces as u64).to_le_bytes(),
+            );
+            put(&mut world.bytes, latest + 0x128, 4_u32.to_le_bytes());
+            let grow = |world: &mut World, count: u32| {
+                put(&mut world.bytes, latest + 0x12c, count.to_le_bytes());
+            };
+            grow(&mut world, 1);
+            let division = seed(army, 1);
+            let mut store = Store::default();
+            let mut order = crate::division_experience::Order::default();
+            let mut hour = |store: &mut Store, world: &World| {
+                if owned {
+                    store.begin_owned(1).unwrap();
+                } else {
+                    store.begin(1).unwrap();
+                }
+                let prepared = owned
+                    .then(|| store.prefetch_certificates(0, &division, &mut order))
+                    .flatten()
+                    .map(|(certs, _)| certs);
+                store
+                    .observe_prepared(world, 0, &division, prepared, None)
+                    .unwrap();
+                let snapshot = store.finish().unwrap();
+                let TableRows::DivisionHistory(rows) =
+                    snapshot.complete::<tables::DivisionHistory>().unwrap()
+                else {
+                    panic!()
+                };
+                let careers: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.list == DivisionHistoryRow::CAREER)
+                    .cloned()
+                    .collect();
+                (snapshot, careers)
+            };
+            let (_, first) = hour(&mut store, &world);
+            assert_eq!(
+                first
+                    .iter()
+                    .map(|row| row.provinces.clone())
+                    .collect::<Vec<_>>(),
+                [vec![], vec![9263]]
+            );
+            grow(&mut world, 2);
+            world.blocked.set(Some((earlier, earlier + 0x148)));
+            let (grown, careers) = hour(&mut store, &world);
+            assert_eq!(careers[1].provinces, [9263, 362]);
+            assert!(Arc::ptr_eq(&first[0], &careers[0]));
+            assert_eq!(grown.changed.len(), 1);
+            world.reads.set(0);
+            let (quiet, _) = hour(&mut store, &world);
+            assert!(Arc::ptr_eq(&grown, &quiet));
+            assert_eq!(world.reads.get(), 1);
+            grow(&mut world, 3);
+            put(&mut world.bytes, 0x6010, (appended as u64).to_le_bytes());
+            put(
+                &mut world.bytes,
+                history + native::HISTORY_ENTRIES + 12,
+                3_u32.to_le_bytes(),
+            );
+            drop(changes::notify(history));
+            let (both, careers) = hour(&mut store, &world);
+            assert_eq!(
+                careers
+                    .iter()
+                    .map(|row| (row.ordinal, row.provinces.clone()))
+                    .collect::<Vec<_>>(),
+                [(0, vec![]), (1, vec![9263, 362, 7]), (2, vec![])]
+            );
+            assert!(Arc::ptr_eq(&first[0], &careers[0]));
+            assert_eq!(both.changed.len(), 2);
+            changes::patched(false);
+            changes::forwarder(false);
+        }
+    }
+    #[test]
+    fn a_shifted_census_finds_each_held_history_through_one_index() {
+        const COUNT: u64 = 30_000;
+        let held = |division: u64| Held {
+            division,
+            army: division as usize * 0x100,
+            history: None,
+            history_slot: usize::MAX,
+            medals_slot: usize::MAX,
+            store: 0,
+            medals: None,
+            counts: [0; 2],
+            latest: None,
+            available: false,
+            edit_epoch: None,
+        };
+        let mut store = Store::default();
+        store.held = (1..=COUNT).map(held).collect();
+        store.baseline = crate::division_experience::next_baseline();
+        let mut order = crate::division_experience::Order::default();
+        for index in 1..=COUNT as usize {
+            let division = index as u64;
+            let found = store.prefetch_held(index, &seed(index * 0x100, division), &mut order);
+            assert_eq!(found.map(|held| held.division), Some(division));
+        }
+        assert!(
+            store
+                .prefetch_held(0, &seed(0x100, COUNT + 1), &mut order)
+                .is_none()
+        );
+        assert_eq!(order.rebuilds(), 1);
+        let mut unchanged = crate::division_experience::Order::default();
+        for (index, held) in store.held.iter().enumerate() {
+            let census = seed(held.army, held.division);
+            assert!(
+                store
+                    .prefetch_held(index, &census, &mut unchanged)
+                    .is_some()
+            );
+        }
+        assert_eq!(unchanged.rebuilds(), 0);
+        store.baseline = crate::division_experience::next_baseline();
+        assert!(
+            store
+                .prefetch_held(0, &seed(0x200, 2), &mut order)
+                .is_some()
+        );
+        assert_eq!(order.rebuilds(), 2);
+    }
+    #[test]
+    fn an_uncertified_entry_edit_rereads_every_history_holding_the_entry() {
+        let _serial = serial(&HISTORY_TEST);
+        changes::patched(true);
+        changes::forwarder(true);
+        changes::demand(2);
+        changes::presize();
+        changes::boundary(false);
+        let mut world = World {
+            bytes: vec![0; 0x9000],
+            reads: Cell::new(0),
+            blocked: Cell::new(None),
+        };
+        root(&mut world.bytes, 0x1000, 0x4000, 0x6000);
+        root(&mut world.bytes, 0x2000, 0x5000, 0x6100);
+        let entry = 0x7000;
+        put(
+            &mut world.bytes,
+            entry,
+            (native::ENTRY_VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        for text in [8, 0x28] {
+            put(&mut world.bytes, entry + text + 24, 15_u64.to_le_bytes());
+        }
+        put(
+            &mut world.bytes,
+            entry + 0x50,
+            (cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(
+            &mut world.bytes,
+            entry + 0x60,
+            (cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(&mut world.bytes, entry + 0x138, 100_000_i64.to_le_bytes());
+        let seeds = [seed(0x2000, 2), seed(0x1000, 1)];
+        let observe = |store: &mut Store, world: &World| {
+            for seed in &seeds {
+                store.observe(world, 0, seed).unwrap();
+            }
+            store.finish().unwrap()
+        };
+        let mut store = Store::default();
+        store.begin(2).unwrap();
+        observe(&mut store, &world);
+        put(&mut world.bytes, entry + 0x138, 200_000_i64.to_le_bytes());
+        drop(changes::notify(0x4000));
+        drop(changes::notify_edit(entry));
+        let running = changes::notify_edit(0);
+        store.begin(2).unwrap();
+        drop(running);
+        let TableRows::DivisionHistory(rows) = observe(&mut store, &world)
+            .complete::<tables::DivisionHistory>()
+            .unwrap()
+        else {
+            panic!()
+        };
+        let careers: Vec<_> = rows
+            .iter()
+            .filter(|row| row.list == DivisionHistoryRow::CAREER)
+            .map(|row| (row.division, row.multiplier))
+            .collect();
+        assert_eq!(
+            careers,
+            [(1, 200_000), (1, 200_000), (2, 200_000), (2, 200_000)]
+        );
+        changes::take_edits(|_| {});
+        changes::patched(false);
+        changes::forwarder(false);
+    }
+}

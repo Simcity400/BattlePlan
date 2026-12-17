@@ -589,3 +589,6 @@ fn capture_buffer(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

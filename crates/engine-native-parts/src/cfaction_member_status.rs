@@ -241,6 +241,9 @@ pub fn read_into(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests;
+
 pub const PROJECTION_FACTORS: [Rva; 7] = [
     Rva(0x33e4be0),
     Rva(0x33e4cf0),

@@ -330,3 +330,123 @@ fn read_tokens(
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ccountry::synthetic::World;
+
+    struct Fixture {
+        world: World,
+        statuses: [usize; 2],
+        modules: Vec<usize>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut world = World::new(0, 2, 0x1600);
+            let statuses = [1, 2].map(|slot| {
+                let status = world.alloc(0x300);
+                world.u64(status, VTABLE_RVA.0 as u64);
+                world.u64(status + COUNTRY, world.object(slot) as u64);
+                world.u64(world.object(slot) + ccountry::PRODUCTION_STATUS, status as u64);
+                status
+            });
+            let modules = (0..4)
+                .map(|index| {
+                    let module = world.alloc(0x20);
+                    world.u64(module, cequipment_module::VTABLE_RVA.0 as u64);
+                    world.u32(module + 8, 0x4000 + index);
+                    module
+                })
+                .collect();
+            Self { world, statuses, modules }
+        }
+
+        fn grant(&mut self, slot: usize, offset: usize, modules: &[usize]) {
+            let data = self.world.alloc(modules.len().max(1) * 8);
+            for (index, module) in modules.iter().enumerate() {
+                self.world.u64(data + index * 8, self.modules[*module] as u64);
+            }
+            self.world.array(self.statuses[slot] + offset, data, modules.len() as u32);
+        }
+
+        fn refresh(&self, memo: &mut Memo) -> Result<bool, &'static str> {
+            memo.refresh(&self.world.memory(), 0, self.world.game_state())
+        }
+    }
+
+    fn tokens(memo: &Memo) -> Vec<(u32, Vec<u32>, Vec<u32>)> {
+        memo.countries()
+            .map(|unlocks| (unlocks.country, unlocks.unlocked.clone(), unlocks.newest.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn unlocked_modules_read_as_tokens_and_reread_only_when_a_header_moves() {
+        let mut fixture = Fixture::new();
+        fixture.grant(0, UNLOCKED, &[0, 1, 2]);
+        fixture.grant(0, NEWEST, &[2]);
+        let mut memo = Memo::default();
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        assert_eq!(
+            tokens(&memo),
+            [(1, vec![0x4000, 0x4001, 0x4002], vec![0x4002]), (2, vec![], vec![])]
+        );
+        assert_eq!(fixture.refresh(&mut memo), Ok(false));
+        fixture.world.u32(fixture.modules[2] + 8, 0x9999);
+        assert_eq!(fixture.refresh(&mut memo), Ok(false), "held tokens are reused while both headers stay");
+        assert_eq!(tokens(&memo)[0].1[2], 0x4002);
+        fixture.grant(1, UNLOCKED, &[3]);
+        fixture.grant(1, NEWEST, &[3]);
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        assert_eq!(tokens(&memo)[0].1[2], 0x4002, "an unmoved country keeps its held tokens");
+        assert_eq!(tokens(&memo)[1], (2, vec![0x4003], vec![0x4003]));
+        memo.forget();
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        assert_eq!(tokens(&memo)[0].1[2], 0x9999);
+    }
+
+    #[test]
+    fn a_wrong_layout_or_foreign_object_refuses_the_read_by_name_and_forgets_the_memo() {
+        let mut fixture = Fixture::new();
+        fixture.grant(0, UNLOCKED, &[0, 1]);
+        fixture.grant(0, NEWEST, &[1]);
+        let mut memo = Memo::default();
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        fixture.grant(0, NEWEST, &[3]);
+        assert_eq!(fixture.refresh(&mut memo), Err("a newest equipment module is not unlocked"));
+        assert_eq!(memo.countries().len(), 0);
+        fixture.grant(0, UNLOCKED, &[0, 1, 1]);
+        fixture.grant(0, NEWEST, &[1]);
+        assert_eq!(fixture.refresh(&mut memo), Err("unlocked equipment modules repeat a module"));
+        fixture.grant(0, UNLOCKED, &[0, 1]);
+        fixture.world.u64(fixture.modules[0], 0x1234);
+        assert_eq!(fixture.refresh(&mut memo), Err("equipment module vtable mismatch"));
+        fixture.world.u64(fixture.modules[0], cequipment_module::VTABLE_RVA.0 as u64);
+        fixture.world.u64(fixture.statuses[1] + COUNTRY, fixture.world.object(1) as u64);
+        assert_eq!(fixture.refresh(&mut memo), Err("production status country mismatch"));
+        fixture.world.u64(fixture.statuses[1] + COUNTRY, fixture.world.object(2) as u64);
+        engine_sites::with_synthetic_withheld(cequipment_module::VTABLE_RVA, || {
+            assert_eq!(fixture.refresh(&mut memo), Err("equipment module vtable withheld"));
+        });
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+    }
+
+    #[test]
+    fn a_country_that_leaves_or_returns_changes_the_table() {
+        let mut fixture = Fixture::new();
+        let mut memo = Memo::default();
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        let header = fixture.world.game_state() + crate::cgame_state::COUNTRIES - ccountry::synthetic::START;
+        let table = u64::from_le_bytes(fixture.world.bytes[header..header + 8].try_into().unwrap()) as usize;
+        let second = table + 2 * 8;
+        fixture.world.u64(second, 0);
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        assert_eq!(tokens(&memo).len(), 1);
+        assert_eq!(fixture.refresh(&mut memo), Ok(false));
+        fixture.world.u64(second, fixture.world.object(2) as u64);
+        assert_eq!(fixture.refresh(&mut memo), Ok(true));
+        assert_eq!(tokens(&memo).len(), 2);
+    }
+}

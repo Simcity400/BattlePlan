@@ -186,3 +186,62 @@ pub fn read_edge_buffer(
     };
     Ok((row, required))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_memo_retains_original_edges_and_clears_each_walk() {
+        let mut memo = Memo::try_with_scratch().unwrap();
+        memo.begin();
+        for province in 1..=65_u32 {
+            let (cached, admit) = memo.find(3, province);
+            assert!(cached.is_none());
+            let row = Row {
+                from: 3,
+                start: province as usize,
+                len: 3,
+                ..Row::default()
+            };
+            memo.insert(admit, 3, province, row).unwrap();
+            assert_eq!(memo.find(3, province).0, Some(row));
+        }
+        let bytes = memo.allocated_bytes();
+        memo.begin();
+        assert!(memo.find(3, 65).0.is_none());
+        assert_eq!(memo.allocated_bytes(), bytes);
+        assert_eq!(Memo::default().find(3, 1), (None, false));
+        assert_eq!(Memo::default().allocated_bytes(), 0);
+    }
+
+    #[test]
+    fn parent_memo_retains_observations_and_reauthenticates_each_walk() {
+        let mut bytes = [0; 1024];
+        bytes[..8].copy_from_slice(&0x1100_u64.to_le_bytes());
+        bytes[12..16].copy_from_slice(&7_u32.to_le_bytes());
+        bytes[16] = 4;
+        bytes[0x100 + 12 * OUTER_STRIDE + 4] = 255;
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        let outer = Map::read(&memory, 0x1000, OUTER_STRIDE, 4).unwrap();
+        let mut memo = InnerMemo::try_with_scratch().unwrap();
+        for parent in 1..=65 {
+            assert!(memo.resolve(&memory, &outer, parent).unwrap().is_none());
+        }
+        assert_eq!(memo.parents.len(), 65);
+        let bytes = memo.allocated_bytes();
+        memo.begin();
+        assert!(memo.parents.is_empty());
+        assert!(memo.parent.is_none());
+        assert!(memo.empty_identity.is_none());
+        assert!(memo.resolve(&memory, &outer, 1).unwrap().is_none());
+        assert_eq!(memo.parents.len(), 1);
+        assert_eq!(memo.allocated_bytes(), bytes);
+        let mut vacant = InnerMemo::default();
+        assert!(vacant.resolve(&memory, &outer, 1).unwrap().is_none());
+        assert_eq!(vacant.allocated_bytes(), 0);
+    }
+}

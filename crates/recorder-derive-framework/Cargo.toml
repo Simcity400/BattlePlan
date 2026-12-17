@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [features]
+test-support = []
 memory-labels = ["engine-allocation/memory-labels"]
 
 [dependencies]

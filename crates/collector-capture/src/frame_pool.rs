@@ -167,6 +167,8 @@ pub struct FramePool {
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
     returned_wait: AtomicU32,
+    #[cfg(test)]
+    wait_started: Option<std::sync::mpsc::Sender<()>>,
     decode: Fifo,
     ready: Fifo,
 }
@@ -227,6 +229,8 @@ impl FramePool {
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
             returned_wait: AtomicU32::new(0),
+            #[cfg(test)]
+            wait_started: None,
             decode: Fifo::new(DECODE),
             ready: Fifo::new(READY),
         }
@@ -501,6 +505,10 @@ impl FramePool {
     }
 
     pub(crate) fn wait_for_free(&self, max_wait: std::time::Duration) -> bool {
+        #[cfg(test)]
+        if let Some(wait_started) = &self.wait_started {
+            let _ = wait_started.send(());
+        }
         let deadline = std::time::Instant::now() + max_wait;
         loop {
             let observed = self.returned_wait.load(Ordering::Acquire);
@@ -679,6 +687,15 @@ impl FramePool {
         self.surplus_after_for(steady, SURPLUS_STREAK)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ripen_surplus(&self) {
+        self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn surplus_after(&self, threshold: u32) -> bool {
+        self.surplus_after_for(STEADY, threshold)
+    }
 
     fn surplus_after_for(&self, steady: usize, threshold: u32) -> bool {
         let live = self.live();
@@ -812,6 +829,11 @@ impl FramePool {
         self.pop_from(&self.decode)
     }
 
+    #[cfg(test)]
+    pub(crate) fn decode_len(&self) -> usize {
+        self.decode.len.load(Ordering::Acquire)
+    }
+
     pub(crate) fn push_ready(&self, index: usize) {
         self.enqueue(&self.ready, index);
     }
@@ -908,3 +930,6 @@ impl Drop for FramePool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

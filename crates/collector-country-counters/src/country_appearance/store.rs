@@ -265,3 +265,6 @@ fn hold(held: &mut HeldCountry, country: Country, fresh: &Fresh<'_>) -> bool {
     }
     stored.is_some()
 }
+
+#[cfg(test)]
+mod tests;

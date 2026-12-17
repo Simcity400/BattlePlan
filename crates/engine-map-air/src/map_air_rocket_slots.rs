@@ -267,3 +267,187 @@ fn require_vtable(
         Err("rocket object vtable unreadable or invalid")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const MODULE: usize = 0x1000;
+    const BASE: usize = 0x2000;
+    const STATE: usize = 0x3000;
+    const STATUS: usize = STATE + cstate::BUILDING_STATUS;
+    const BUILDINGS: usize = 0x4000;
+    const OTHER: usize = 0x5000;
+    const ROCKET: usize = 0x6000;
+    const OTHER_TEMPLATE: usize = 0x7000;
+    const ROCKET_TEMPLATE: usize = 0x8000;
+    const PRIMARY: usize = 0x9000;
+    const SECONDARY: usize = 0xa000;
+
+    fn put<T: IntoBytes>(bytes: &mut [u8], at: usize, value: T) {
+        let value = value.into_bytes();
+        bytes[at..at + value.len()].copy_from_slice(&value);
+    }
+
+    trait IntoBytes {
+        fn into_bytes(self) -> Vec<u8>;
+    }
+    impl IntoBytes for u64 {
+        fn into_bytes(self) -> Vec<u8> {
+            self.to_le_bytes().to_vec()
+        }
+    }
+    impl IntoBytes for u32 {
+        fn into_bytes(self) -> Vec<u8> {
+            self.to_le_bytes().to_vec()
+        }
+    }
+    impl IntoBytes for i32 {
+        fn into_bytes(self) -> Vec<u8> {
+            self.to_le_bytes().to_vec()
+        }
+    }
+    impl IntoBytes for i16 {
+        fn into_bytes(self) -> Vec<u8> {
+            self.to_le_bytes().to_vec()
+        }
+    }
+    impl IntoBytes for u8 {
+        fn into_bytes(self) -> Vec<u8> {
+            vec![self]
+        }
+    }
+
+    fn array(bytes: &mut [u8], at: usize, data: usize, count: u32) {
+        put(bytes, at, data as u64);
+        put(bytes, at + 8, count);
+        put(bytes, at + 12, count);
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x12000];
+        put(&mut bytes, BASE, (MODULE + engine_native_parts::cair_base_layout::VTABLE_RVA.0) as u64);
+        put(
+            &mut bytes,
+            BASE + engine_native_parts::cair_base_layout::HANDLE,
+            ((9_u64) << 32) | u64::from(engine_native_parts::cair_base_layout::TYPE),
+        );
+        put(&mut bytes, BASE + cair_base::KIND, 1_i32);
+        put(&mut bytes, BASE + cair_base::STATE, STATE as u64);
+        put(&mut bytes, STATE, (MODULE + cstate::VTABLE_RVA.0) as u64);
+        put(&mut bytes, STATE + cstate::ID, 25_u32);
+        put(
+            &mut bytes,
+            STATUS,
+            (MODULE + cbuilding_status::VTABLE_RVA.0) as u64,
+        );
+        put(&mut bytes, STATUS + cbuilding_status::ID, 25_u32);
+        put(
+            &mut bytes,
+            STATUS + cbuilding_status::FLAGS,
+            cbuilding_status::STATE_FLAG,
+        );
+        array(
+            &mut bytes,
+            STATUS + cbuilding_status::ACTIVE_BUILDINGS,
+            BUILDINGS,
+            2,
+        );
+        put(&mut bytes, BUILDINGS, OTHER as u64);
+        put(&mut bytes, BUILDINGS + 8, ROCKET as u64);
+        for (building, template, token, weight) in [
+            (OTHER, OTHER_TEMPLATE, 19_u32, 0_i32),
+            (ROCKET, ROCKET_TEMPLATE, 29_u32, 1_i32),
+        ] {
+            put(
+                &mut bytes,
+                building,
+                (MODULE + cbuilding::VTABLE_RVA.0) as u64,
+            );
+            put(&mut bytes, building + cbuilding::TYPE_ID, token);
+            put(
+                &mut bytes,
+                building + cbuilding::BUILDING_STATUS,
+                STATUS as u64,
+            );
+            put(&mut bytes, building + cbuilding::TEMPLATE, template as u64);
+            put(
+                &mut bytes,
+                template,
+                (MODULE + BUILDING_TEMPLATE_VTABLE_RVA.0) as u64,
+            );
+            put(&mut bytes, template + cbuilding_template::TYPE_ID, token);
+            put(&mut bytes, template + MISSILE_SLOT_WEIGHT, weight);
+        }
+        put(&mut bytes, ROCKET + cbuilding::LEVEL, 2_i16);
+        array(&mut bytes, ROCKET + PRIMARY_CONTRIBUTIONS, PRIMARY, 3);
+        for (i, node, flag, level) in [
+            (0, 0xb000, 1_u8, 4_i16),
+            (1, 0xb100, 0_u8, 7_i16),
+            (2, 0xb200, 1_u8, 3_i16),
+        ] {
+            put(&mut bytes, PRIMARY + 8 * i, node as u64);
+            put(&mut bytes, node + CONTRIBUTION_FLAG, flag);
+            put(&mut bytes, node + CONTRIBUTION_LEVEL, level);
+        }
+        array(&mut bytes, ROCKET + SECONDARY_CONTRIBUTIONS, SECONDARY, 2);
+        for (i, node, flag, level) in [(0, 0xb300, 0_u8, 3_i16), (1, 0xb400, 1_u8, 100_i16)] {
+            put(&mut bytes, SECONDARY + 8 * i, node as u64);
+            put(&mut bytes, node + CONTRIBUTION_FLAG, flag);
+            put(&mut bytes, node + CONTRIBUTION_LEVEL, level);
+        }
+        bytes
+    }
+
+    fn slots(bytes: &[u8]) -> Result<Option<i16>, &'static str> {
+        state_rocket_slots(&SliceMemory { base: 0, bytes }, MODULE, BASE)
+    }
+
+    #[test]
+    fn first_qualifying_state_building_uses_native_aggregate() {
+        let bytes = fixture();
+        assert_eq!(slots(&bytes), Ok(Some(16)));
+    }
+
+    #[test]
+    fn aggregate_uses_signed_maxima_and_wrapping_low_word() {
+        let mut bytes = fixture();
+        put(&mut bytes, ROCKET + cbuilding::LEVEL, i16::MAX);
+        put(&mut bytes, 0xb100 + CONTRIBUTION_LEVEL, -4_i16);
+        assert_eq!(slots(&bytes), Ok(Some(i16::MIN + 6)));
+    }
+
+    #[test]
+    fn host_base_has_no_state_operand_and_unqualified_state_is_zero() {
+        let mut bytes = fixture();
+        put(&mut bytes, BASE + cair_base::STATE, 0_u64);
+        put(&mut bytes, BASE + engine_native_parts::cair_base_layout::HOST_REFERENCE, 123_u64);
+        assert_eq!(slots(&bytes), Ok(None));
+        put(&mut bytes, BASE + cair_base::STATE, STATE as u64);
+        put(&mut bytes, ROCKET_TEMPLATE + MISSILE_SLOT_WEIGHT, 0_i32);
+        assert_eq!(slots(&bytes), Ok(Some(0)));
+    }
+
+    #[test]
+    fn invalid_graph_and_short_contribution_fail_closed() {
+        let mut bytes = fixture();
+        put(&mut bytes, ROCKET + cbuilding::BUILDING_STATUS, 0_u64);
+        assert_eq!(
+            slots(&bytes),
+            Err("rocket building belongs to another status")
+        );
+        let mut bytes = fixture();
+        put(&mut bytes, SECONDARY, 0_u64);
+        assert_eq!(
+            slots(&bytes),
+            Err("rocket contribution vector contains null")
+        );
+        let mut bytes = fixture();
+        array(&mut bytes, ROCKET + SECONDARY_CONTRIBUTIONS, 0x12000, 1);
+        assert_eq!(
+            slots(&bytes),
+            Err("rocket secondary contribution pointer unreadable")
+        );
+    }
+}

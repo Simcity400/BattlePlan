@@ -572,3 +572,6 @@ fn append_planes(
     }
     Ok(fits)
 }
+
+#[cfg(test)]
+mod tests;

@@ -279,6 +279,10 @@ impl Tap {
         self.hook.name = name;
         self
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, String> {
+        self.hook.set_enabled(enabled)
+    }
     pub fn publication_hook(&mut self) -> &mut Hook {
         &mut self.hook
     }
@@ -313,8 +317,14 @@ fn table(code: *mut c_void) -> *const IMAGE_RUNTIME_FUNCTION_ENTRY {
     unsafe { code.cast::<u8>().add(TABLE_OFFSET).cast() }
 }
 fn unregister(code: *mut c_void) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if FAIL_UNREGISTER.with(|fail| fail.replace(false)) {
+        return false;
+    }
     unsafe { RtlDeleteFunctionTable(table(code)) }
 }
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! { static FAIL_UNREGISTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 fn entry(begin: usize, end: usize, unwind: usize) -> IMAGE_RUNTIME_FUNCTION_ENTRY {
     IMAGE_RUNTIME_FUNCTION_ENTRY {
@@ -707,3 +717,7 @@ fn flight_instruction(code: &mut Vec<u8>, modrm: u8) {
     code.extend([0xf0, 0x48, 0xff, modrm]);
     code.extend(displacement.to_le_bytes());
 }
+
+#[cfg(test)]
+#[path = "tap/tests.rs"]
+mod tests;

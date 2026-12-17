@@ -832,3 +832,945 @@ fn carry(
     scratch.return_reads(reads);
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const MEMORY: usize = 0x1000_0000;
+    const BASE: usize = MEMORY + 0x100 - COMBAT_DELAY_RVA.0;
+    const GAME: usize = MEMORY + 0x1000;
+    const HOUR: i32 = 43_800_000 + 8 * 1_000 + 3;
+
+    struct World {
+        bytes: Vec<u8>,
+        region_list: usize,
+        region_objects: usize,
+        airs: usize,
+        stride: usize,
+    }
+
+    impl World {
+        fn new(countries: usize, regions: usize) -> Self {
+            let slots = countries + 1;
+            let countries_at = 0x3000;
+            let links_at = countries_at + slots * 8;
+            let air_at = links_at + slots * 4;
+            let region_list = air_at + slots * 8;
+            let region_objects = region_list + regions * 8;
+            let airs = region_objects + regions * 0x200;
+            let stride = 0x200 + regions * STRIDE;
+            let mut world = Self {
+                bytes: vec![0; airs + countries * stride + 32],
+                region_list,
+                region_objects,
+                airs,
+                stride,
+            };
+            world.put32(0x100, 4);
+            world.header(0x1000 + cgame_state::COUNTRIES, countries_at, slots);
+            world.header(0x1000 + cgame_state::COUNTRY_LINKS, links_at, slots);
+            world.put(0x1000 + cgame_state::STRATEGIC_AIR_MANAGER, MEMORY + 0x2000);
+            world.put(0x2000, BASE + engine_native_air::cstrategic_air_manager::VTABLE_RVA.0);
+            world.header(
+                0x2000 + engine_native_air::cstrategic_air_manager::COUNTRY_AIR,
+                air_at,
+                slots,
+            );
+            world.header(
+                0x1000 + cgame_state::STRATEGIC_REGIONS,
+                region_list,
+                regions,
+            );
+            for slot in 1..regions {
+                let region = world.region(slot);
+                world.put(region_list + slot * 8, MEMORY + region);
+                world.put(region, BASE + cstrategic_region::VTABLE_RVA.0);
+                world.put32(region + cstrategic_region::PROVINCES_COUNT, 1);
+                world.put32(region + cstrategic_region::ID, 1_000 + slot as u32);
+                world.put32(region + cstrategic_region::RUNTIME_SLOT, slot as u32);
+                world.put32(region + cstrategic_region::AIR_PHASE, slot as u32 % 8);
+            }
+            let sentinel = airs + countries * stride;
+            world.put(sentinel, MEMORY + sentinel);
+            world.put(sentinel + 8, MEMORY + sentinel);
+            world.put(sentinel + 16, MEMORY + sentinel);
+            world.bytes[sentinel + 25] = 1;
+            for slot in 1..slots {
+                let air = world.air(slot);
+                world.put(countries_at + slot * 8, MEMORY + air - 0x20);
+                world.put32(links_at + slot * 4, slot as u32);
+                world.put(air - 0x20, BASE + engine_native::ccountry::VTABLE_RVA.0);
+                world.put(air - 0x20 + engine_native::ccountry::ID, slot);
+                world.put(air_at + slot * 8, MEMORY + air);
+                world.put(air, BASE + cstrategic_air::VTABLE_RVA.0);
+                world.put(air + cstrategic_air::COUNTRY, slot);
+                world.header(air + SCORES, air + 0x1e0, regions);
+                for region in 0..regions {
+                    let entry = air + 0x1e0 + region * STRIDE;
+                    world.put(entry + 0x50, MEMORY + sentinel);
+                    world.put(entry + 0x60, MEMORY + sentinel);
+                }
+            }
+            world
+        }
+
+        fn put(&mut self, at: usize, value: usize) {
+            self.bytes[at..at + 8].copy_from_slice(&(value as u64).to_le_bytes());
+        }
+
+        fn put32(&mut self, at: usize, value: u32) {
+            self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+
+        fn header(&mut self, at: usize, data: usize, count: usize) {
+            self.put(at, MEMORY + data);
+            self.put(at + 8, count << 32 | count);
+        }
+
+        fn air(&self, country: usize) -> usize {
+            self.airs + (country - 1) * self.stride + 0x20
+        }
+
+        fn region(&self, slot: usize) -> usize {
+            self.region_objects + slot * 0x200
+        }
+
+        fn pair(&mut self, country: usize, slot: usize, friendly: i64, enemy: i64) {
+            let data = u64::from_le_bytes(
+                self.bytes[self.air(country) + SCORES..][..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let at = data - MEMORY + slot * STRIDE;
+            self.bytes[at..at + 8].copy_from_slice(&friendly.to_le_bytes());
+            self.bytes[at + 8..at + 16].copy_from_slice(&enemy.to_le_bytes());
+        }
+
+        fn impact(&mut self, country: usize, slot: usize, impact: i64) {
+            let data = u64::from_le_bytes(
+                self.bytes[self.air(country) + SCORES..][..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let at = data - MEMORY + slot * STRIDE + IMPACT;
+            self.bytes[at..at + 8].copy_from_slice(&impact.to_le_bytes());
+        }
+
+        fn spotting_scale(&mut self, country: usize, slot: usize, value: i64) {
+            let data = u64::from_le_bytes(
+                self.bytes[self.air(country) + SCORES..][..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let at = data - MEMORY + slot * STRIDE + AIR_SPOTTING_SCALE;
+            self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+
+        fn mission_counts(&mut self, country: usize, slot: usize, counts: [u16; 2]) {
+            let data = u64::from_le_bytes(
+                self.bytes[self.air(country) + SCORES..][..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let at = data - MEMORY + slot * STRIDE + FRIENDLY_MISSIONS;
+            self.bytes[at..at + 2].copy_from_slice(&counts[0].to_le_bytes());
+            self.bytes[at + 2..at + 4].copy_from_slice(&counts[1].to_le_bytes());
+        }
+
+        fn entry(&self, country: usize, slot: usize) -> usize {
+            let data = u64::from_le_bytes(
+                self.bytes[self.air(country) + SCORES..][..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            data - MEMORY + slot * STRIDE
+        }
+
+        fn coverage(&mut self, country: usize, slot: usize, value: i64) {
+            let at = self.entry(country, slot) + 0x10;
+            self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+
+        fn contributions(
+            &mut self,
+            country: usize,
+            slot: usize,
+            side: usize,
+            entries: &[(u32, i64)],
+        ) {
+            let head = self.bytes.len();
+            let nodes = head + 0x30;
+            self.bytes.resize(nodes + entries.len() * 0x30, 0);
+            let root = self.subtree(entries, 0, entries.len(), nodes, head, head);
+            let last = entries.len().saturating_sub(1);
+            let (left, right) = if entries.is_empty() {
+                (head, head)
+            } else {
+                (nodes, nodes + last * 0x30)
+            };
+            self.put(head, MEMORY + left);
+            self.put(head + 8, MEMORY + root);
+            self.put(head + 0x10, MEMORY + right);
+            self.bytes[head + 0x19] = 1;
+            let at = self.entry(country, slot) + 0x50 + side * 16;
+            self.put(at, MEMORY + head);
+            self.put(at + 8, entries.len());
+        }
+
+        fn subtree(
+            &mut self,
+            entries: &[(u32, i64)],
+            first: usize,
+            end: usize,
+            nodes: usize,
+            parent: usize,
+            head: usize,
+        ) -> usize {
+            if first == end {
+                return head;
+            }
+            let middle = (first + end) / 2;
+            let at = nodes + middle * 0x30;
+            let left = self.subtree(entries, first, middle, nodes, at, head);
+            let right = self.subtree(entries, middle + 1, end, nodes, at, head);
+            self.put(at, MEMORY + left);
+            self.put(at + 8, MEMORY + parent);
+            self.put(at + 0x10, MEMORY + right);
+            self.put32(at + 0x20, entries[middle].0);
+            self.bytes[at + 0x28..at + 0x30].copy_from_slice(&entries[middle].1.to_le_bytes());
+            at
+        }
+
+        fn walk(&self, hour: i32, held: &mut Held, output: &mut Vec<Row>) -> Walk {
+            let memory = SliceMemory {
+                base: MEMORY,
+                bytes: &self.bytes,
+            };
+            walk(&memory, BASE, GAME, hour, held, output)
+        }
+    }
+
+    fn held(regions: usize, countries: usize, rows: usize) -> Held {
+        let mut held = Held::default();
+        held.grow(regions, countries, rows).unwrap();
+        held
+    }
+
+    fn pairs(walk: &Walk, rows: &[Row]) -> Vec<(u32, u32, i64, i64)> {
+        rows[..walk.outcome.len()]
+            .iter()
+            .map(|row| (row.country, row.region, row.friendly, row.enemy))
+            .collect()
+    }
+
+    #[test]
+    fn menus_are_read_at_their_phase_and_an_unchanged_menu_keeps_its_allocation() {
+        let mut world = World::new(1, 12);
+        world.pair(1, 3, 5, 0);
+        world.coverage(1, 3, 70);
+        world.contributions(1, 3, 0, &[(2, 10), (5, 20), (9, 30)]);
+        world.pair(1, 4, 1, 0);
+        let empty = world.entry(1, 4) + 0x60;
+        world.put(empty, MEMORY + 0x0fff_0000);
+        let mut held = held(12, 1, 16);
+        held.certify(Some(1));
+        let mut rows = Vec::new();
+        let menu = |walk: &Walk, rows: &[Row], slot: u32| {
+            rows[..walk.outcome.len()]
+                .iter()
+                .find(|row| row.slot == slot)
+                .and_then(|row| row.menu.clone())
+        };
+        let full = world.walk(HOUR - 1, &mut held, &mut rows);
+        assert!(full.full);
+        let read = menu(&full, &rows, 3).unwrap();
+        assert_eq!(read.coverage, 70);
+        assert_eq!(
+            read.contributions[0]
+                .iter()
+                .map(|row| (row.country, row.amount))
+                .collect::<Vec<_>>(),
+            [(2, 10), (5, 20), (9, 30)]
+        );
+        assert!(read.contributions[1].is_empty());
+        let zero = menu(&full, &rows, 4).unwrap();
+        assert!(zero.is_zero());
+        assert!(held.allocated_bytes() >= read.allocated_bytes());
+
+        let same = world.walk(HOUR, &mut held, &mut rows);
+        assert!(!same.full);
+        assert!(Arc::ptr_eq(&menu(&same, &rows, 3).unwrap(), &read));
+        assert!(Arc::ptr_eq(&menu(&same, &rows, 4).unwrap(), &zero));
+
+        world.contributions(1, 3, 0, &[(2, 10), (5, 25)]);
+        world.coverage(1, 4, 8);
+        let next = world.walk(HOUR + 1, &mut held, &mut rows);
+        assert!(Arc::ptr_eq(&menu(&next, &rows, 3).unwrap(), &read));
+        assert_eq!(menu(&next, &rows, 4).unwrap().coverage, 8);
+        for hour in HOUR + 2..HOUR + 8 {
+            assert!(!world.walk(hour, &mut held, &mut rows).full);
+        }
+        let phase = world.walk(HOUR + 8, &mut held, &mut rows);
+        let changed = menu(&phase, &rows, 3).unwrap();
+        assert!(!Arc::ptr_eq(&changed, &read));
+        assert_eq!(
+            changed.contributions[0]
+                .iter()
+                .map(|row| (row.country, row.amount))
+                .collect::<Vec<_>>(),
+            [(2, 10), (5, 25)]
+        );
+
+        let at = world.entry(1, 3) + 0x50;
+        let head =
+            u64::from_le_bytes(world.bytes[at..at + 8].try_into().unwrap()) as usize - MEMORY;
+        let root = u64::from_le_bytes(world.bytes[head + 8..head + 16].try_into().unwrap())
+            as usize
+            - MEMORY;
+        world.put(root + 8, MEMORY + root);
+        for hour in HOUR + 9..HOUR + 16 {
+            world.walk(hour, &mut held, &mut rows);
+        }
+        let broken = world.walk(HOUR + 16, &mut held, &mut rows);
+        let row = rows[..broken.outcome.len()]
+            .iter()
+            .find(|row| row.slot == 3)
+            .unwrap();
+        assert_eq!((row.friendly, row.menu.clone()), (5, None));
+    }
+
+    #[test]
+    fn zero_weight_mission_counters_are_kept_and_carried_until_their_region_phase() {
+        let mut world = World::new(1, 17);
+        let mut held = held(17, 1, 17);
+        held.certify(Some(1));
+        let mut output = vec![Row::default(); 17];
+        world.mission_counts(1, 5, [65535, 3]);
+        let first = world.walk(HOUR, &mut held, &mut output);
+        assert!(first.full);
+        let row = output[..first.outcome.len()]
+            .iter()
+            .find(|row| row.slot == 5)
+            .unwrap();
+        assert_eq!(
+            (
+                row.friendly,
+                row.enemy,
+                row.friendly_missions,
+                row.enemy_missions
+            ),
+            (0, 0, 65535, 3)
+        );
+        world.mission_counts(1, 5, [7, 8]);
+        let repeated = world.walk(HOUR + 1, &mut held, &mut output);
+        assert!(!repeated.full);
+        assert_eq!(
+            output[..repeated.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 5)
+                .unwrap()
+                .friendly_missions,
+            65535
+        );
+        let next = world.walk(HOUR + 2, &mut held, &mut output);
+        assert!(!next.full);
+        let row = output[..next.outcome.len()]
+            .iter()
+            .find(|row| row.slot == 5)
+            .unwrap();
+        assert_eq!((row.friendly_missions, row.enemy_missions), (7, 8));
+        world.mission_counts(1, 5, [0, 0]);
+        let cleared = world.walk(HOUR + 10, &mut held, &mut output);
+        assert!(!output[..cleared.outcome.len()].iter().any(|r| r.slot == 5));
+    }
+
+    #[test]
+    fn scale_only_regions_are_sparse_and_carry_until_the_same_native_phase() {
+        let mut world = World::new(1, 17);
+        let mut held = held(17, 1, 17);
+        held.certify(Some(1));
+        let mut output = vec![Row::default(); 17];
+        world.spotting_scale(1, 5, -7);
+        let first = world.walk(HOUR, &mut held, &mut output);
+        assert_eq!(
+            output[..first.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 5)
+                .unwrap()
+                .air_spotting_scale,
+            Some(-7)
+        );
+        world.spotting_scale(1, 5, 100_000);
+        let next = world.walk(HOUR + 1, &mut held, &mut output);
+        assert!(!next.full);
+        assert_eq!(
+            output[..next.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 5)
+                .unwrap()
+                .air_spotting_scale,
+            Some(-7)
+        );
+        let changed = world.walk(HOUR + 2, &mut held, &mut output);
+        assert_eq!(
+            output[..changed.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 5)
+                .unwrap()
+                .air_spotting_scale,
+            Some(100_000)
+        );
+        world.spotting_scale(1, 5, 0);
+        let cleared = world.walk(HOUR + 10, &mut held, &mut output);
+        assert!(!output[..cleared.outcome.len()].iter().any(|r| r.slot == 5));
+    }
+
+    #[test]
+    fn a_failed_optional_scale_preserves_scores_and_is_not_retried_off_phase() {
+        struct Fault<'a> {
+            memory: SliceMemory<'a>,
+            at: usize,
+            attempts: std::cell::Cell<usize>,
+        }
+        impl Memory for Fault<'_> {
+            fn copy(&self, at: usize, to: &mut [u8]) -> bool {
+                if (at..at.saturating_add(to.len())).contains(&self.at) {
+                    self.attempts.set(self.attempts.get() + 1);
+                    return false;
+                }
+                self.memory.copy(at, to)
+            }
+        }
+        let mut world = World::new(1, 17);
+        world.pair(1, 5, 42, 7);
+        let data = u64::from_le_bytes(
+            world.bytes[world.air(1) + SCORES..][..8]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let memory = Fault {
+            memory: SliceMemory {
+                base: MEMORY,
+                bytes: &world.bytes,
+            },
+            at: data + 5 * STRIDE + AIR_SPOTTING_SCALE,
+            attempts: Default::default(),
+        };
+        let mut held = held(17, 1, 17);
+        held.certify(Some(1));
+        let mut output = vec![Row::default(); 17];
+        let first = walk(&memory, BASE, GAME, HOUR, &mut held, &mut output);
+        assert!(matches!(first.outcome, Outcome::Rows { .. }));
+        let row = output[..first.outcome.len()]
+            .iter()
+            .find(|r| r.slot == 5)
+            .unwrap();
+        assert_eq!(
+            (row.friendly, row.enemy, row.air_spotting_scale),
+            (42, 7, None)
+        );
+        assert_eq!(memory.attempts.get(), 2);
+        let next = walk(&memory, BASE, GAME, HOUR + 1, &mut held, &mut output);
+        assert!(!next.full);
+        assert_eq!(
+            output[..next.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 5)
+                .unwrap()
+                .air_spotting_scale,
+            None
+        );
+        assert_eq!(memory.attempts.get(), 2);
+
+        world.spotting_scale(1, 5, 3);
+        struct OneShot<'a> {
+            memory: SliceMemory<'a>,
+            at: usize,
+            attempts: std::cell::Cell<usize>,
+        }
+        impl Memory for OneShot<'_> {
+            fn copy(&self, at: usize, to: &mut [u8]) -> bool {
+                if (at..at.saturating_add(to.len())).contains(&self.at) {
+                    self.attempts.set(self.attempts.get() + 1);
+                    if self.attempts.get() == 1 {
+                        return false;
+                    }
+                }
+                self.memory.copy(at, to)
+            }
+        }
+        let memory = OneShot {
+            memory: SliceMemory {
+                base: MEMORY,
+                bytes: &world.bytes,
+            },
+            at: data + 5 * STRIDE + AIR_SPOTTING_SCALE,
+            attempts: Default::default(),
+        };
+        let mut fresh = super::tests::held(17, 1, 17);
+        fresh.certify(Some(1));
+        let recovered = walk(&memory, BASE, GAME, HOUR, &mut fresh, &mut output);
+        assert_eq!(
+            output[..recovered.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 5)
+                .unwrap()
+                .air_spotting_scale,
+            Some(3)
+        );
+        assert_eq!(memory.attempts.get(), 2);
+
+        let zero_scale_fault = Fault {
+            memory: SliceMemory {
+                base: MEMORY,
+                bytes: &world.bytes,
+            },
+            at: data + 4 * STRIDE + AIR_SPOTTING_SCALE,
+            attempts: Default::default(),
+        };
+        let mut zero_held = super::tests::held(17, 1, 17);
+        zero_held.certify(Some(1));
+        let full_zero = walk(&zero_scale_fault, BASE, GAME, HOUR, &mut zero_held, &mut output);
+        assert!(matches!(full_zero.outcome, Outcome::Rows { .. }));
+        let row = output[..full_zero.outcome.len()]
+            .iter()
+            .find(|r| r.slot == 4)
+            .expect("zero non-final row with unreadable scale must be preserved");
+        assert_eq!((row.friendly, row.enemy, row.air_spotting_scale), (0, 0, None));
+        let carry_zero = walk(
+            &zero_scale_fault,
+            BASE,
+            GAME,
+            HOUR + 1,
+            &mut zero_held,
+            &mut output,
+        );
+        assert!(!carry_zero.full);
+        let row = output[..carry_zero.outcome.len()]
+            .iter()
+            .find(|r| r.slot == 4)
+            .expect("carried zero non-final row with unreadable scale must be preserved");
+        assert_eq!((row.friendly, row.enemy, row.air_spotting_scale), (0, 0, None));
+        assert_eq!(zero_scale_fault.attempts.get(), 4);
+
+        world.spotting_scale(1, 7, 11);
+        struct TwoOneShots<'a> {
+            memory: SliceMemory<'a>,
+            first: usize,
+            second: usize,
+            first_attempts: std::cell::Cell<usize>,
+            second_attempts: std::cell::Cell<usize>,
+        }
+        impl Memory for TwoOneShots<'_> {
+            fn copy(&self, at: usize, to: &mut [u8]) -> bool {
+                let range = at..at.saturating_add(to.len());
+                if range.contains(&self.first) {
+                    let count = self.first_attempts.get() + 1;
+                    self.first_attempts.set(count);
+                    if count == 1 {
+                        return false;
+                    }
+                }
+                if range.contains(&self.second) {
+                    let count = self.second_attempts.get() + 1;
+                    self.second_attempts.set(count);
+                    if count == 1 {
+                        return false;
+                    }
+                }
+                self.memory.copy(at, to)
+            }
+        }
+        let two = TwoOneShots {
+            memory: SliceMemory {
+                base: MEMORY,
+                bytes: &world.bytes,
+            },
+            first: data + 5 * STRIDE,
+            second: data + 7 * STRIDE + AIR_SPOTTING_SCALE,
+            first_attempts: Default::default(),
+            second_attempts: Default::default(),
+        };
+        let mut two_held = super::tests::held(17, 1, 17);
+        two_held.certify(Some(1));
+        let both = walk(&two, BASE, GAME, HOUR, &mut two_held, &mut output);
+        assert_eq!(
+            output[..both.outcome.len()]
+                .iter()
+                .find(|r| r.slot == 7)
+                .unwrap()
+                .air_spotting_scale,
+            Some(11)
+        );
+        assert_eq!(two.second_attempts.get(), 2);
+    }
+
+    #[test]
+    fn region_and_score_pair_faults_retry_once_without_rereading_completed_rows() {
+        struct CountedFault<'a> {
+            memory: SliceMemory<'a>,
+            fault: usize,
+            once: bool,
+            spent: std::cell::Cell<bool>,
+            reads: std::cell::RefCell<std::collections::HashMap<usize, usize>>,
+        }
+        impl<'a> CountedFault<'a> {
+            fn new(bytes: &'a [u8], fault: usize, once: bool) -> Self {
+                Self {
+                    memory: SliceMemory {
+                        base: MEMORY,
+                        bytes,
+                    },
+                    fault,
+                    once,
+                    spent: std::cell::Cell::new(false),
+                    reads: std::cell::RefCell::new(std::collections::HashMap::new()),
+                }
+            }
+            fn reads_at(&self, address: usize) -> usize {
+                self.reads.borrow().get(&address).copied().unwrap_or(0)
+            }
+        }
+        impl Memory for CountedFault<'_> {
+            fn copy(&self, at: usize, to: &mut [u8]) -> bool {
+                {
+                    let mut reads = self.reads.borrow_mut();
+                    for offset in 0..to.len() {
+                        *reads.entry(at + offset).or_insert(0) += 1;
+                    }
+                }
+                if at <= self.fault
+                    && self.fault < at.saturating_add(to.len())
+                    && (!self.once || !self.spent.get())
+                {
+                    if self.once {
+                        self.spent.set(true);
+                    }
+                    to.fill(0xff);
+                    return false;
+                }
+                self.memory.copy(at, to)
+            }
+        }
+
+        let mut world = World::new(1, 20);
+        world.pair(1, 3, 5, 1);
+        world.pair(1, 5, 9, 2);
+        world.pair(1, 11, 7, 3);
+
+        let region_kept = MEMORY + world.region(1) + cstrategic_region::AIR_PHASE;
+        let region_fault = MEMORY + world.region(3) + cstrategic_region::AIR_PHASE;
+        for once in [true, false] {
+            let memory = CountedFault::new(&world.bytes, region_fault, once);
+            let mut held = held(20, 1, 20);
+            held.certify(Some(1));
+            let mut output = vec![Row::default(); 20];
+            let walked = walk(&memory, BASE, GAME, HOUR, &mut held, &mut output);
+            if once {
+                assert!(matches!(walked.outcome, Outcome::Rows { .. }));
+                assert!(pairs(&walked, &output).contains(&(1, 1_003, 5, 1)));
+            } else {
+                assert_eq!(
+                    walked.outcome,
+                    Outcome::Unavailable {
+                        reason: "raid air region unreadable"
+                    }
+                );
+            }
+            assert_eq!(memory.reads_at(region_kept), 1);
+            assert_eq!(memory.reads_at(region_fault), 2);
+        }
+
+        let bad_vtable = world.region(1);
+        world.bytes[bad_vtable] ^= 1;
+        let memory = CountedFault::new(&world.bytes, region_fault, false);
+        let mut state = held(20, 1, 20);
+        state.certify(Some(1));
+        let mut output = vec![Row::default(); 20];
+        let walked = walk(&memory, BASE, GAME, HOUR, &mut state, &mut output);
+        assert_eq!(
+            walked.outcome,
+            Outcome::Unavailable {
+                reason: "raid air region unreadable"
+            }
+        );
+        assert_eq!(memory.reads_at(MEMORY + bad_vtable), 1);
+        assert_eq!(memory.reads_at(region_fault), 2);
+        world.bytes[bad_vtable] ^= 1;
+
+        let pair_kept = MEMORY + world.entry(1, 3);
+        let pair_fault = MEMORY + world.entry(1, 5);
+        for once in [true, false] {
+            let memory = CountedFault::new(&world.bytes, pair_fault, once);
+            let mut held = held(20, 1, 20);
+            held.certify(Some(1));
+            let mut output = vec![Row::default(); 20];
+            let walked = walk(&memory, BASE, GAME, HOUR, &mut held, &mut output);
+            if once {
+                assert!(walked.full);
+                assert!(matches!(walked.outcome, Outcome::Rows { .. }));
+                assert!(pairs(&walked, &output).contains(&(1, 1_005, 9, 2)));
+            } else {
+                assert_eq!(
+                    walked.outcome,
+                    Outcome::Unavailable {
+                        reason: "raid air score pair unreadable"
+                    }
+                );
+            }
+            assert_eq!(memory.reads_at(pair_kept), 1);
+            assert_eq!(memory.reads_at(pair_fault), 2);
+        }
+
+        let carry_kept = MEMORY + world.entry(1, 3);
+        let carry_fault = MEMORY + world.entry(1, 11);
+        for once in [true, false] {
+            let mut held = held(20, 1, 20);
+            held.certify(Some(1));
+            let mut output = vec![Row::default(); 20];
+            assert!(world.walk(HOUR - 1, &mut held, &mut output).full);
+            world.pair(1, 3, 15, 4);
+            world.pair(1, 11, 17, 6);
+            let memory = CountedFault::new(&world.bytes, carry_fault, once);
+            let walked = walk(&memory, BASE, GAME, HOUR, &mut held, &mut output);
+            if once {
+                assert!(!walked.full);
+                assert!(matches!(walked.outcome, Outcome::Rows { .. }));
+                let got = pairs(&walked, &output);
+                assert!(got.contains(&(1, 1_003, 15, 4)));
+                assert!(got.contains(&(1, 1_011, 17, 6)));
+            } else {
+                assert_eq!(
+                    walked.outcome,
+                    Outcome::Unavailable {
+                        reason: "raid air score pair unreadable"
+                    }
+                );
+            }
+            assert_eq!(memory.reads_at(carry_kept), 1);
+            assert_eq!(memory.reads_at(carry_fault), 2);
+        }
+    }
+
+    #[test]
+    fn failed_growth_reports_allocation_failure() {
+        let mut held = Held::default();
+        held.grow(2, 2, 2).unwrap();
+        let pointer = held.regions.as_ptr();
+        assert_eq!(
+            held.grow(usize::MAX, 2, 2).unwrap_err().kind(),
+            std::io::ErrorKind::OutOfMemory
+        );
+        assert_eq!(held.regions.as_ptr(), pointer);
+    }
+
+    #[test]
+    fn the_movement_impact_is_read_and_carried_with_its_pair() {
+        let mut world = World::new(1, 20);
+        world.pair(1, 5, 5, 7);
+        world.impact(1, 5, -40_000);
+        let mut held = held(20, 1, 16);
+        let mut rows = Vec::new();
+        let impacts = |walk: &Walk, rows: &[Row]| {
+            rows[..walk.outcome.len()]
+                .iter()
+                .map(|row| (row.region, row.impact))
+                .collect::<Vec<_>>()
+        };
+        let first = world.walk(HOUR - 1, &mut held, &mut rows);
+        assert_eq!(impacts(&first, &rows), [(1_005, -40_000), (1_019, 0)]);
+        world.impact(1, 5, -1);
+        let next = world.walk(HOUR, &mut held, &mut rows);
+        assert!(!next.full);
+        assert_eq!(impacts(&next, &rows), [(1_005, -40_000), (1_019, 0)]);
+    }
+
+    #[test]
+    fn phase_hours_reread_only_the_slots_the_game_rewrote() {
+        let mut world = World::new(3, 20);
+        world.pair(1, 3, 5, 0);
+        world.pair(2, 12, 0, -7);
+        let mut held = held(20, 3, 16);
+        let mut rows = Vec::new();
+        let first = world.walk(HOUR - 1, &mut held, &mut rows);
+        assert!(first.full);
+        assert_eq!((first.regions, first.countries), (20, 3));
+        assert_eq!(
+            pairs(&first, &rows),
+            [
+                (1, 1_003, 5, 0),
+                (1, 1_019, 0, 0),
+                (2, 1_012, 0, -7),
+                (2, 1_019, 0, 0),
+                (3, 1_019, 0, 0),
+            ]
+        );
+        world.pair(1, 3, 6, 0);
+        world.pair(1, 5, 9, 9);
+        world.pair(2, 11, 1, 2);
+        world.pair(3, 19, i64::MIN, i64::MAX);
+        let next = world.walk(HOUR, &mut held, &mut rows);
+        assert!(!next.full);
+        assert_eq!(
+            pairs(&next, &rows),
+            [
+                (1, 1_003, 6, 0),
+                (1, 1_019, 0, 0),
+                (2, 1_011, 1, 2),
+                (2, 1_012, 0, -7),
+                (2, 1_019, 0, 0),
+                (3, 1_019, i64::MIN, i64::MAX),
+            ]
+        );
+        world.pair(1, 3, 0, 0);
+        world.pair(3, 19, 0, 0);
+        world.pair(1, 4, 1, 1);
+        let walked = world.walk(HOUR + 1, &mut held, &mut rows);
+        let got = pairs(&walked, &rows);
+        assert!(got.contains(&(1, 1_004, 1, 1)) && got.contains(&(1, 1_003, 6, 0)));
+        assert!(!got.contains(&(1, 1_005, 9, 9)) && got.contains(&(3, 1_019, i64::MIN, i64::MAX)));
+        for hour in HOUR + 2..=HOUR + 8 {
+            assert!(!world.walk(hour, &mut held, &mut rows).full);
+        }
+        let walked = world.walk(HOUR + 9, &mut held, &mut rows);
+        assert!(!walked.full);
+        assert_eq!(
+            pairs(&walked, &rows),
+            [
+                (1, 1_004, 1, 1),
+                (1, 1_005, 9, 9),
+                (1, 1_019, 0, 0),
+                (2, 1_011, 1, 2),
+                (2, 1_012, 0, -7),
+                (2, 1_019, 0, 0),
+                (3, 1_019, 0, 0),
+            ]
+        );
+        assert!(world.walk(HOUR + 11, &mut held, &mut rows).full);
+    }
+
+    #[test]
+    fn each_changed_premise_rereads_what_it_cannot_carry() {
+        let mut world = World::new(2, 12);
+        let mut held = held(12, 2, 16);
+        let mut rows = Vec::new();
+        assert!(world.walk(HOUR - 1, &mut held, &mut rows).full);
+        assert!(!world.walk(HOUR, &mut held, &mut rows).full);
+        world.put32(0x100, 3);
+        assert!(world.walk(HOUR + 1, &mut held, &mut rows).full);
+        world.put32(0x100, 4);
+        assert!(world.walk(HOUR + 2, &mut held, &mut rows).full);
+        let region = world.region(7);
+        world.put32(region + cstrategic_region::AIR_PHASE, 6);
+        assert!(world.walk(HOUR + 3, &mut held, &mut rows).full);
+        assert!(!world.walk(HOUR + 4, &mut held, &mut rows).full);
+        world.pair(1, 6, 3, 0);
+        world.pair(2, 6, 4, 0);
+        let air = world.air(1);
+        let old = air + 0x1e0;
+        let moved = world.bytes.len();
+        world.bytes.extend_from_within(old..old + 12 * STRIDE);
+        world.header(air + SCORES, moved, 12);
+        let walked = world.walk(HOUR + 5, &mut held, &mut rows);
+        assert!(!walked.full);
+        let got = pairs(&walked, &rows);
+        assert!(got.contains(&(1, 1_006, 3, 0)) && !got.contains(&(2, 1_006, 4, 0)));
+    }
+
+    #[test]
+    fn an_in_place_reset_or_a_new_raw_id_rereads_the_carried_pairs() {
+        let mut world = World::new(2, 12);
+        world.pair(1, 5, 9, 9);
+        let mut held = held(12, 2, 16);
+        let mut rows = Vec::new();
+        held.certify(Some(1));
+        assert!(world.walk(HOUR - 1, &mut held, &mut rows).full);
+        world.pair(1, 5, 0, 0);
+        held.certify(Some(1));
+        let carried = world.walk(HOUR, &mut held, &mut rows);
+        assert!(!carried.full);
+        assert!(pairs(&carried, &rows).contains(&(1, 1_005, 9, 9)));
+        held.certify(Some(2));
+        let reread = world.walk(HOUR + 1, &mut held, &mut rows);
+        assert!(reread.full);
+        assert!(!pairs(&reread, &rows).contains(&(1, 1_005, 9, 9)));
+        for (hour, token, full) in [
+            (HOUR + 2, None, true),
+            (HOUR + 3, None, true),
+            (HOUR + 4, Some(2), true),
+            (HOUR + 5, Some(2), false),
+        ] {
+            held.certify(token);
+            assert_eq!(world.walk(hour, &mut held, &mut rows).full, full, "{hour}");
+        }
+        const LINKS: usize = 0x3000 + 3 * 8;
+        let links = world.bytes.len();
+        world.bytes.extend_from_within(LINKS..LINKS + 3 * 4);
+        world.bytes.extend_from_slice(&1_u32.to_le_bytes());
+        world.header(0x1000 + cgame_state::COUNTRY_LINKS, links, 4);
+        world.pair(1, 6, 4, 4);
+        world.pair(2, 6, 5, 5);
+        let air = world.air(1);
+        world.put(air + cstrategic_air::COUNTRY, 3);
+        held.certify(Some(2));
+        let walked = world.walk(HOUR + 6, &mut held, &mut rows);
+        assert!(!walked.full);
+        let got = pairs(&walked, &rows);
+        assert!(got.contains(&(3, 1_006, 4, 4)) && !got.contains(&(2, 1_006, 5, 5)));
+    }
+
+    #[test]
+    fn held_tables_smaller_than_the_game_grow_and_bad_rosters_leave_nothing_to_carry() {
+        let mut world = World::new(2, 10);
+        world.pair(1, 2, 1, 1);
+        let mut rows = Vec::new();
+        let mut held = held(9, 1, 0);
+        let walked = world.walk(HOUR, &mut held, &mut rows);
+        assert_eq!((walked.regions, walked.countries), (10, 2));
+        assert_eq!(walked.outcome, Outcome::Rows { len: 3 });
+        assert_eq!(
+            pairs(&walked, &rows),
+            [(1, 1_002, 1, 1), (1, 1_009, 0, 0), (2, 1_009, 0, 0)]
+        );
+        assert!(!world.walk(HOUR + 1, &mut held, &mut rows).full);
+        let region = world.region(4);
+        world.put32(region + cstrategic_region::RUNTIME_SLOT, 5);
+        assert_eq!(
+            world.walk(HOUR + 2, &mut held, &mut rows).outcome,
+            Outcome::Unavailable {
+                reason: "raid air region runtime slot differs from roster"
+            }
+        );
+        world.put32(region + cstrategic_region::RUNTIME_SLOT, 4);
+        world.bytes[region] ^= 1;
+        assert_eq!(
+            world.walk(HOUR + 3, &mut held, &mut rows).outcome,
+            Outcome::Unavailable {
+                reason: "raid air region vtable mismatch"
+            }
+        );
+        world.bytes[region] ^= 1;
+        let pointer = world.region_list + 4 * 8;
+        world.put(pointer, 0);
+        assert_eq!(
+            world.walk(HOUR + 4, &mut held, &mut rows).outcome,
+            Outcome::Unavailable {
+                reason: "raid air region pointer null"
+            }
+        );
+        world.put(pointer, MEMORY + region);
+        world.put32(0x100, 0);
+        assert_eq!(
+            world.walk(HOUR + 5, &mut held, &mut rows).outcome,
+            Outcome::Unavailable {
+                reason: "air combat delay define has no phase period"
+            }
+        );
+        world.put32(0x100, 4);
+        assert!(world.walk(HOUR + 6, &mut held, &mut rows).full);
+        assert!(!world.walk(HOUR + 7, &mut held, &mut rows).full);
+    }
+
+}

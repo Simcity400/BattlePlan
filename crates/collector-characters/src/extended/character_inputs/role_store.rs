@@ -126,6 +126,14 @@ impl LeaderChanges for LeaderObserver {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl LeaderChanges for collector_observers::unit_leader_changes::Watches {
+    fn certificate(&self, leader: usize) -> Option<[(u64, u64); 2]> {
+        use collector_observers::unit_leader_changes::Changes;
+        let sequence = self.sequence(leader)?;
+        Some([sequence; 2])
+    }
+}
 
 #[derive(Clone, Debug)]
 struct HeldOperative {
@@ -318,6 +326,10 @@ impl RoleStore {
         collector_observers::character_changes::record_operatives(counts.carried, counts.read);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn operative_counts(&self) -> OperativeCounts {
+        self.operatives.counts
+    }
 
     pub fn content(&self) -> u64 {
         self.content
@@ -327,6 +339,10 @@ impl RoleStore {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
 
     fn begin(&mut self, scope: (usize, usize), token: Option<(u64, u64)>) -> bool {
         let same_scope = !std::mem::take(&mut self.forgotten) && self.scope == scope;

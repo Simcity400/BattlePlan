@@ -413,3 +413,181 @@ impl<R: Copy + Default> Drop for Reservation<'_, R> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_order_publication_frees_only_a_released_prefix() {
+        let lane = SharedLane::<u64>::new(2, 1).unwrap();
+        let first = lane.try_reserve().unwrap();
+        let second = lane.try_reserve().unwrap();
+        assert!(lane.try_reserve().is_none());
+        assert_eq!(lane.rejected(), 1);
+        assert!(lane.required_entries() >= 3);
+        second.publish(7);
+        assert_eq!(lane.published(|&r| r).unwrap(), vec![(7, 1)]);
+        lane.release(1);
+        lane.advance(lane.rejected());
+        assert!(lane.try_reserve().is_none());
+        first.publish(9);
+        assert_eq!(lane.published(|&r| r).unwrap(), vec![(9, 0)]);
+        lane.release(0);
+        lane.advance(lane.rejected());
+        let third = lane.try_reserve().unwrap();
+        drop(third);
+        assert!(lane.published(|&r| r).unwrap().is_empty());
+        lane.advance(lane.rejected());
+        assert!(lane.try_reserve().is_some());
+    }
+
+    fn write(reservation: &mut Reservation<'_, u64>, value: u64) {
+        let len = reservation.stride();
+        let bytes = unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), len) };
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = (value as u8).wrapping_add(at as u8);
+        }
+    }
+
+    #[test]
+    fn a_burst_past_the_ring_keeps_every_record_in_order_without_moving_the_ring() {
+        let lane = SharedLane::<u64>::new(4, 3).unwrap();
+        let ring = lane.byte_pointer(0);
+        let burst = 4 * lane.len() as u64 + 3;
+        for value in 0..burst {
+            let mut reservation = lane.reserve().unwrap();
+            write(&mut reservation, value);
+            reservation.publish(value);
+        }
+        let mut long = lane.reserve_bytes(9).unwrap();
+        assert_eq!(long.stride(), 9);
+        write(&mut long, burst);
+        long.publish(burst);
+        assert_eq!(lane.byte_pointer(0), ring);
+        assert_eq!(lane.rejected(), 0);
+        assert_eq!(lane.pending(), burst as usize + 1);
+        assert!(lane.required_entries() >= burst as usize);
+        assert!(!lane.is_drained());
+        let published = lane.published(|&r| r).unwrap();
+        assert_eq!(
+            published
+                .iter()
+                .map(|&(order, _)| order)
+                .collect::<Vec<_>>(),
+            (0..=burst).collect::<Vec<_>>()
+        );
+        for &(order, index) in &published {
+            let (record, bytes) = lane.record(index);
+            assert_eq!(record, order);
+            assert_eq!(bytes.len(), if order == burst { 9 } else { 3 });
+            assert!(
+                bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &byte)| byte == (order as u8).wrapping_add(at as u8))
+            );
+        }
+        let (_, kept) = published[published.len() - 2];
+        for &(_, index) in &published {
+            if index != kept {
+                lane.release(index);
+            }
+        }
+        lane.advance(lane.rejected());
+        assert_eq!(lane.published(|&r| r).unwrap(), vec![(burst - 1, kept)]);
+        assert_eq!(lane.pending(), 1);
+        lane.release(kept);
+        lane.advance(lane.rejected());
+        assert!(lane.is_drained());
+        assert_eq!(lane.allocated_bytes(), 4 * size_of::<Slot<u64>>() + 12);
+        assert!(lane.published(|&r| r).unwrap().is_empty());
+    }
+
+    #[test]
+    fn records_of_one_order_keep_their_publication_order_across_ring_and_spill() {
+        let lane = SharedLane::<(u64, u64)>::new(2, 0).unwrap();
+        let mut next = 0;
+        let mut publish = |lane: &SharedLane<(u64, u64)>| {
+            lane.reserve().unwrap().publish((7, next));
+            next += 1;
+        };
+        for _ in 0..5 {
+            publish(&lane);
+        }
+        let published = lane.published(|&(order, _)| order).unwrap();
+        for &(_, index) in &published[..2] {
+            lane.release(index);
+        }
+        lane.advance(lane.rejected());
+        for _ in 0..3 {
+            publish(&lane);
+        }
+        let order: Vec<_> = lane
+            .published(|&(order, _)| order)
+            .unwrap()
+            .into_iter()
+            .map(|(_, index)| lane.record(index).0.1)
+            .collect();
+        assert_eq!(order, (2..8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn producers_on_many_threads_past_the_ring_lose_nothing_and_never_wait_for_the_consumer() {
+        let lane = SharedLane::<u64>::new(8, 0).unwrap();
+        let threads = 4_u64;
+        let each = 2_000_u64;
+        std::thread::scope(|scope| {
+            let taken = lane.taken.lock().unwrap();
+            let producers: Vec<_> = (0..threads)
+                .map(|thread| {
+                    let lane = &lane;
+                    scope.spawn(move || {
+                        for at in 0..each {
+                            lane.reserve().unwrap().publish(thread * each + at);
+                        }
+                    })
+                })
+                .collect();
+            for producer in producers {
+                producer.join().unwrap();
+            }
+            drop(taken);
+        });
+        let published = lane.published(|&r| r).unwrap();
+        assert_eq!(
+            published
+                .iter()
+                .map(|&(order, _)| order)
+                .collect::<Vec<_>>(),
+            (0..threads * each).collect::<Vec<_>>()
+        );
+        assert_eq!(lane.rejected(), 0);
+    }
+
+    #[test]
+    fn only_a_refused_allocation_refuses_and_an_abandoned_spill_is_freed() {
+        let lane = SharedLane::<u64>::new(2, 4).unwrap();
+        for value in 0..2 {
+            lane.reserve().unwrap().publish(value);
+        }
+        let abandoned = lane.reserve().unwrap();
+        assert_eq!(lane.pending(), 3);
+        drop(abandoned);
+        assert_eq!(lane.pending(), 2);
+        assert!(collector_test_support::with_allocations_denied(|| lane.reserve()).is_none());
+        assert!(
+            collector_test_support::with_allocations_denied(|| lane.reserve_bytes(5)).is_none()
+        );
+        assert_eq!(lane.rejected(), 2);
+        assert!(lane.required_entries() >= 4);
+        let published = lane.published(|&r| r).unwrap();
+        assert_eq!(published, vec![(0, 0), (1, 1)]);
+        for (_, index) in published {
+            lane.release(index);
+        }
+        lane.advance(lane.rejected());
+        assert!(lane.is_drained());
+        assert!(lane.reserve().is_some());
+    }
+}

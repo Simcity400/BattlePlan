@@ -211,6 +211,10 @@ impl Table {
             }
         }
     }
+    #[cfg(test)]
+    fn claimed(&self) -> usize {
+        self.claimed.load(Ordering::Relaxed)
+    }
 }
 
 struct Store {
@@ -328,6 +332,32 @@ impl Store {
             self.lanes.open();
         }
     }
+    #[cfg(test)]
+    fn add(&self, owner: native::Owner, branch: usize, amount: i64) -> Result<(), &'static str> {
+        self.table
+            .as_ref()
+            .ok_or("experience gain storage not prepared")?
+            .add(owner, branch, amount)
+    }
+    #[cfg(test)]
+    fn table_is_empty(&self) -> bool {
+        self.table.as_ref().is_none_or(|table| table.claimed() == 0)
+    }
+    #[cfg(test)]
+    fn snapshot(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        rows: &mut Vec<CountryExperienceGainRow>,
+    ) -> Result<usize, &'static str> {
+        self.snapshot_buffer(
+            memory,
+            base,
+            state,
+            engine_native_memory::walk::Buffer::Growing(rows),
+        )
+    }
     fn snapshot_buffer(
         &mut self,
         memory: &impl Memory,
@@ -404,6 +434,23 @@ impl Store {
         Ok(len)
     }
 
+    #[cfg(test)]
+    fn snapshot_interval(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        rows: &mut Vec<CountryExperienceGainRow>,
+        refused: bool,
+    ) -> Result<usize, &'static str> {
+        self.snapshot_interval_buffer(
+            memory,
+            base,
+            state,
+            engine_native_memory::walk::Buffer::Growing(rows),
+            refused,
+        )
+    }
     fn snapshot_interval_buffer(
         &mut self,
         memory: &impl Memory,
@@ -671,5 +718,764 @@ impl Drop for Hooks {
         if !self.publication_attempted {
             release(self.store);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_intelligence::country_memory::Cache;
+    use engine_native_memory::memory::SliceMemory;
+
+    fn owner(pointer: usize, country: u32) -> native::Owner {
+        native::Owner { pointer, country }
+    }
+    fn clock(hour: i32) -> Clock {
+        Clock {
+            game_state: 0,
+            hour,
+            play_time: 0,
+            play_session_started_at: 1,
+            seed: 0,
+            campaign_id: Default::default(),
+            speed: 0,
+            tick_busy: 0,
+            start: None,
+        }
+    }
+
+    const STATUSES: usize = 0x8000;
+    const AMOUNTS: usize = 0x9000;
+    const COUNTRIES: usize = 0x10000;
+    const STRIDE: usize = 0x1600;
+    fn native_fixture(slots: usize, amounts: &[i64]) -> Vec<u8> {
+        use engine_events::ccountry_experience_status as status;
+        use engine_native::cgame_state;
+        const POINTERS: usize = 0x1000;
+        const LINKS: usize = 0x4000;
+        let mut bytes = vec![0; COUNTRIES + slots * STRIDE];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        for (offset, pointer) in [
+            (cgame_state::COUNTRIES, POINTERS),
+            (cgame_state::COUNTRY_LINKS, LINKS),
+        ] {
+            put(offset, &(pointer as u64).to_le_bytes());
+            put(offset + 8, &(slots as i32).to_le_bytes());
+            put(offset + 12, &(slots as i32).to_le_bytes());
+        }
+        for slot in 1..slots {
+            let country = COUNTRIES + slot * STRIDE;
+            let status = STATUSES + slot * 16;
+            put(POINTERS + slot * 8, &(country as u64).to_le_bytes());
+            put(LINKS + slot * 4, &(slot as u32).to_le_bytes());
+            put(country, &(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(country + 8, &(slot as u32).to_le_bytes());
+            put(country + 12, &(slot as u32 * 7).to_le_bytes());
+            put(
+                country + ccountry::EXPERIENCE_STATUS,
+                &(status as u64).to_le_bytes(),
+            );
+            put(status, &(status::VTABLE_RVA.0 as u64).to_le_bytes());
+            put(status + 8, &(country as u64).to_le_bytes());
+        }
+        for (index, amount) in amounts.iter().enumerate() {
+            put(AMOUNTS + index * 8, &amount.to_le_bytes());
+        }
+        bytes
+    }
+    fn registers(slot: usize, amount: usize) -> Registers {
+        let amount = AMOUNTS + amount * 8;
+        Registers {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: amount,
+            rsi: amount,
+            rbp: 0,
+            rbx: STATUSES + slot * 16,
+            rdx: 0,
+            rcx: 0,
+            rax: 0,
+            flags: 0,
+        }
+    }
+    fn award(
+        lanes: &Lanes,
+        memory: &impl Memory,
+        slot: usize,
+        amount: usize,
+        site: usize,
+    ) -> Result<(), &'static str> {
+        lanes.active.fetch_add(1, Ordering::SeqCst);
+        let result = lanes.record(memory, 0, &registers(slot, amount), site);
+        lanes.active.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    #[test]
+    fn concurrent_native_writers_sum_exactly_without_refusal_or_store_lock() {
+        static LANES: Lanes = Lanes::new();
+        static LOCAL_STORE: Mutex<Option<Store>> = Mutex::new(None);
+        const SLOTS: usize = 17;
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 40;
+        let amounts = [1_i64, 32_768, 5, 0, -9, 77_777, 3];
+        let bytes = native_fixture(SLOTS, &amounts);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut cache = Cache::try_with_capacity(Cache::cells_for_countries(SLOTS, 0)).unwrap();
+        let mut rows = vec![CountryExperienceGainRow::default(); SLOTS];
+        let mut store = Store::on(&LANES);
+        store.prepare(SLOTS).unwrap();
+        store.boundary(clock(10));
+        assert_eq!(
+            store.snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, false),
+            Ok(SLOTS - 1)
+        );
+        store.boundary(clock(11));
+        *LOCAL_STORE.lock().unwrap() = Some(store);
+        {
+            let _held = LOCAL_STORE.lock().unwrap();
+            LANES.active.fetch_add(1, Ordering::SeqCst);
+            let start = std::sync::Barrier::new(THREADS);
+            let refused = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for thread in 0..THREADS {
+                    let (start, memory, refused) = (&start, &memory, &refused);
+                    scope.spawn(move || {
+                        start.wait();
+                        for round in 0..ROUNDS {
+                            for slot in 1..SLOTS {
+                                for site in 0..native::SITES.len() {
+                                    let amount = (thread + round + slot + site) % amounts.len();
+                                    if award(&LANES, memory, slot, amount, site).is_err() {
+                                        refused.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            LANES.active.fetch_sub(1, Ordering::SeqCst);
+            assert_eq!(refused.load(Ordering::Relaxed), 0);
+            assert!(!LANES.poisoned.load(Ordering::SeqCst));
+        }
+        let mut guard = LOCAL_STORE.lock().unwrap();
+        let store = guard.as_mut().unwrap();
+        assert_eq!(
+            store.snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, false),
+            Ok(SLOTS - 1)
+        );
+        for slot in 1..SLOTS {
+            let mut expected = [0_i64; 3];
+            for thread in 0..THREADS {
+                for round in 0..ROUNDS {
+                    for (site, source) in native::SITES.iter().enumerate() {
+                        let amount = amounts[(thread + round + slot + site) % amounts.len()];
+                        expected[source.branch] += amount.max(0);
+                    }
+                }
+            }
+            let row = &rows[slot - 1];
+            assert_eq!(
+                (row.country, row.instance, row.complete),
+                (slot as u32, slot as u32 * 7, 1)
+            );
+            assert_eq!([row.army_raw, row.navy_raw, row.air_raw], expected);
+        }
+        assert!(store.table_is_empty());
+        drop(guard);
+        release(&LOCAL_STORE);
+        assert!(LANES.table.load(Ordering::SeqCst).is_null());
+    }
+
+    #[test]
+    fn racing_claims_for_shared_and_replaced_owners_converge_on_one_slot_each() {
+        let owners = [
+            owner(0x1000, 1),
+            owner(0x1000, 2),
+            owner(0x2000, 1),
+            owner(0x3000, u32::MAX),
+        ];
+        const THREADS: usize = 8;
+        const ADDS: usize = 32;
+        let table = Table::new(Table::slots_for(owners.len()).unwrap()).unwrap();
+        assert_eq!(table.slots.len(), 8);
+        for _ in 0..200 {
+            let start = std::sync::Barrier::new(THREADS);
+            std::thread::scope(|scope| {
+                for thread in 0..THREADS {
+                    let (table, start, owners) = (&table, &start, &owners);
+                    scope.spawn(move || {
+                        start.wait();
+                        for add in 0..ADDS {
+                            for (index, owner) in owners.iter().enumerate() {
+                                let amount = (thread * ADDS + add + 1) as i64;
+                                table
+                                    .add(*owner, (thread + add + index) % 3, amount)
+                                    .unwrap();
+                            }
+                        }
+                    });
+                }
+            });
+            for (index, owner) in owners.iter().enumerate() {
+                let mut expected = [0_i64; 3];
+                for thread in 0..THREADS {
+                    for add in 0..ADDS {
+                        expected[(thread + add + index) % 3] += (thread * ADDS + add + 1) as i64;
+                    }
+                }
+                assert_eq!(table.get(*owner), expected);
+            }
+            assert_eq!(table.claimed(), owners.len());
+            table.clear();
+            assert!(owners.iter().all(|owner| table.get(*owner) == [0; 3]));
+        }
+    }
+
+    #[test]
+    fn hourly_gate_keeps_interval_order_and_refuses_only_awards_racing_it() {
+        static LANES: Lanes = Lanes::new();
+        const SLOTS: usize = 3;
+        let bytes = native_fixture(SLOTS, &[5]);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut cache = Cache::try_with_capacity(Cache::cells_for_countries(SLOTS, 0)).unwrap();
+        let mut rows = vec![CountryExperienceGainRow::default(); SLOTS];
+        let mut store = Store::on(&LANES);
+        store.prepare(SLOTS).unwrap();
+        let mut drain = |store: &mut Store, refused: bool| {
+            let result =
+                store.snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, refused);
+            (
+                result,
+                [0, 1].map(|row| (rows[row].complete, rows[row].army_raw)),
+            )
+        };
+        store.boundary(clock(10));
+        assert_eq!(drain(&mut store, false).0, Ok(2));
+        store.boundary(clock(11));
+        award(&LANES, &memory, 1, 0, 0).unwrap();
+        assert_eq!(drain(&mut store, false), (Ok(2), [(1, 5), (1, 0)]));
+        store.boundary(clock(12));
+        award(&LANES, &memory, 2, 0, 3).unwrap();
+        assert_eq!(drain(&mut store, false), (Ok(2), [(1, 0), (1, 5)]));
+        store.boundary(clock(13));
+        award(&LANES, &memory, 1, 0, 0).unwrap();
+        LANES.active.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            drain(&mut store, false).0,
+            Err("experience gain writer active at drain")
+        );
+        assert!(store.discard && !store.table_is_empty());
+        award(&LANES, &memory, 2, 0, 0).unwrap();
+        LANES.active.fetch_sub(1, Ordering::SeqCst);
+        store.boundary(clock(14));
+        assert_eq!(drain(&mut store, true), (Ok(2), [(0, 0), (0, 0)]));
+        store.boundary(clock(15));
+        award(&LANES, &memory, 1, 0, 0).unwrap();
+        assert_eq!(drain(&mut store, false), (Ok(2), [(1, 5), (1, 0)]));
+        store.boundary(clock(16));
+        assert!(LANES.close());
+        assert_eq!(
+            award(&LANES, &memory, 2, 0, 0),
+            Err("experience gain writer overlaps drain")
+        );
+        LANES.open();
+        assert!(store.table_is_empty());
+        LANES.poisoned.store(true, Ordering::SeqCst);
+        assert_eq!(
+            drain(&mut store, false).0,
+            Err("experience gain writer overlaps drain")
+        );
+        LANES.poisoned.store(false, Ordering::SeqCst);
+        award(&LANES, &memory, 1, 0, 0).unwrap();
+        LANES.active.fetch_add(1, Ordering::SeqCst);
+        let mut reloaded = clock(17);
+        reloaded.play_session_started_at += 1;
+        store.boundary(reloaded);
+        assert!(store.partial && store.discard && !store.table_is_empty());
+        LANES.active.fetch_sub(1, Ordering::SeqCst);
+        assert_eq!(drain(&mut store, false), (Ok(2), [(0, 0), (0, 0)]));
+        assert!(store.table_is_empty() && !store.discard);
+        assert!(!LANES.closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn store_capacity_follows_growth_reset_adoption_bootstrap_and_proven_quiet_release() {
+        use crate::raw_memory::{Capacity, Charge, Tracker, vector_bytes};
+        static LOCAL: Tracker = Tracker::new();
+        static LANES: Lanes = Lanes::new();
+        static LOCAL_STORE: Mutex<Option<Store>> = Mutex::new(None);
+        let expected = |store: &Store| Capacity {
+            auxiliary_vectors: vector_bytes(&store.owners) + store.table_bytes(),
+            ..Default::default()
+        };
+        let published = |store: &Store| {
+            std::ptr::eq(
+                LANES.table.load(Ordering::SeqCst),
+                &raw const **store.table.as_ref().unwrap(),
+            )
+        };
+        let mut store = Store {
+            charge: Charge::empty_on(&LOCAL),
+            ..Store::on(&LANES)
+        };
+        store.prepare(1500).unwrap();
+        let initial = expected(&store);
+        assert_eq!(LOCAL.snapshot().current, initial);
+        assert!(published(&store));
+        store.add(owner(1, 2), 0, 9).unwrap();
+        store.prepare(5000).unwrap();
+        let retained = expected(&store);
+        assert!(retained.auxiliary_vectors > initial.auxiliary_vectors);
+        assert_eq!(LOCAL.snapshot().current, retained);
+        assert_eq!(store.table.as_ref().unwrap().slots.len(), 4096);
+        assert!(published(&store));
+        assert!(LANES.close());
+        store.reset();
+        LANES.open();
+        assert!(published(&store) && store.table_is_empty());
+        assert_eq!(store.table.as_ref().unwrap().slots.len(), 16384);
+        assert!(store.offered.is_none() && store.retired.is_some());
+        assert_eq!(expected(&store), retained);
+        assert_eq!(LOCAL.snapshot().current, retained);
+        for pointer in 1..=5000 {
+            store.add(owner(pointer, 0), 1, 1).unwrap();
+        }
+        store.prepare(5000).unwrap();
+        assert!(store.retired.is_none());
+        let settled = expected(&store);
+        assert!(settled.auxiliary_vectors < retained.auxiliary_vectors);
+        assert_eq!(LOCAL.snapshot().current, settled);
+        *LOCAL_STORE.lock().unwrap() = Some(store);
+        drop(Hooks {
+            taps: Vec::new(),
+            store: &LOCAL_STORE,
+            publication_attempted: true,
+        });
+        assert!(LOCAL_STORE.lock().unwrap().is_some());
+        assert!(!LANES.table.load(Ordering::SeqCst).is_null());
+        assert_eq!(LOCAL.snapshot().current, settled);
+        let mut hooks = Hooks {
+            taps: Vec::new(),
+            store: &LOCAL_STORE,
+            publication_attempted: true,
+        };
+        hooks.release_after_quiet();
+        assert!(LOCAL_STORE.lock().unwrap().is_none());
+        assert!(LANES.table.load(Ordering::SeqCst).is_null());
+        assert_eq!(LOCAL.snapshot().current, Capacity::default());
+        drop(hooks);
+        let mut store = Store {
+            charge: Charge::empty_on(&LOCAL),
+            ..Store::on(&LANES)
+        };
+        store.prepare(5000).unwrap();
+        *LOCAL_STORE.lock().unwrap() = Some(store);
+        drop(Hooks {
+            taps: Vec::new(),
+            store: &LOCAL_STORE,
+            publication_attempted: false,
+        });
+        assert!(LOCAL_STORE.lock().unwrap().is_none());
+        assert!(LANES.table.load(Ordering::SeqCst).is_null());
+        assert_eq!(LOCAL.snapshot().current, Capacity::default());
+        assert!(LOCAL.snapshot().peak_total_lower_bound > 0);
+    }
+    #[test]
+    fn gain_preserves_awards_that_the_bank_or_daily_counter_would_cap() {
+        let table = Table::new(Table::slots_for(1).unwrap()).unwrap();
+        for amount in [9, -8, 0, 7] {
+            table.add(owner(1, 2), 0, amount).unwrap();
+        }
+        assert_eq!(table.get(owner(1, 2)), [16, 0, 0]);
+        assert_eq!(
+            table.add(owner(1, 2), 0, i64::MAX),
+            Err("experience hourly gain overflow")
+        );
+        assert!(table.add(owner(1, 2), 0, 1).is_err());
+    }
+
+    #[test]
+    fn live_country_count_presizes_all_distinct_owners() {
+        let table = Table::new(Table::slots_for(20).unwrap()).unwrap();
+        for pointer in 1..=20 {
+            table
+                .add(owner(pointer, pointer as u32), 2, pointer as i64)
+                .unwrap();
+        }
+        assert_eq!(table.claimed(), 20);
+        assert!(
+            (1..=20)
+                .all(|pointer| table.get(owner(pointer, pointer as u32)) == [0, 0, pointer as i64])
+        );
+        let slots = table.slots.len();
+        for pointer in 21..=slots {
+            table.add(owner(pointer, 0), 0, 1).unwrap();
+        }
+        for refused in [owner(slots + 1, 0), owner(1, 2)] {
+            assert_eq!(
+                table.add(refused, 0, 1),
+                Err("experience gain country storage overflow")
+            );
+        }
+        assert_eq!(table.add(owner(1, 2), 0, 0), Ok(()));
+        table.clear();
+        assert_eq!(table.claimed(), 0);
+        assert!(table.slots.iter().all(|slot| {
+            slot.pointer.load(Ordering::Relaxed) == 0
+                && slot.country.load(Ordering::Relaxed) == VACANT_COUNTRY
+                && slot
+                    .gains
+                    .iter()
+                    .all(|gain| gain.load(Ordering::Relaxed) == 0)
+        }));
+        let empty = Table::new(0).unwrap();
+        assert_eq!(
+            empty.add(owner(1, 1), 0, 1),
+            Err("experience gain country storage overflow")
+        );
+        assert_eq!(empty.get(owner(1, 1)), [0; 3]);
+    }
+
+    #[test]
+    fn hourly_census_covers_zero_and_all_countries_but_not_births_or_replacements() {
+        use engine_native::cgame_state;
+        static LANES: Lanes = Lanes::new();
+        const COUNT: usize = 21;
+        const LAST: usize = COUNT - 1;
+        const POINTERS: usize = 0x1000;
+        const LINKS: usize = 0xb000;
+        const COUNTRIES: usize = 0x15000;
+        let mut bytes = vec![0; COUNTRIES + COUNT * 32];
+        for (offset, pointer, count) in [
+            (cgame_state::COUNTRIES, POINTERS, COUNT),
+            (cgame_state::COUNTRY_LINKS, LINKS, 10002),
+        ] {
+            bytes[offset..offset + 8].copy_from_slice(&(pointer as u64).to_le_bytes());
+            bytes[offset + 8..offset + 12].copy_from_slice(&(count as i32).to_le_bytes());
+            bytes[offset + 12..offset + 16].copy_from_slice(&(count as i32).to_le_bytes());
+        }
+        for slot in 1..COUNT {
+            let pointer = COUNTRIES + slot * 32;
+            bytes[POINTERS + slot * 8..POINTERS + slot * 8 + 8]
+                .copy_from_slice(&(pointer as u64).to_le_bytes());
+            bytes[LINKS + slot * 4..LINKS + slot * 4 + 4]
+                .copy_from_slice(&(slot as u32).to_le_bytes());
+            bytes[pointer..pointer + 8]
+                .copy_from_slice(&(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
+            bytes[pointer + 8..pointer + 12].copy_from_slice(&(slot as u32).to_le_bytes());
+            bytes[pointer + 12..pointer + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        let last = COUNTRIES + LAST * 32;
+        bytes[last + 8..last + 12].copy_from_slice(&10001_u32.to_le_bytes());
+        bytes[LINKS + 10001 * 4..LINKS + 10002 * 4].copy_from_slice(&(LAST as u32).to_le_bytes());
+        let mut cache = Cache::try_with_capacity(Cache::cells_for_countries(COUNT, 0)).unwrap();
+        let mut growing_store = Store::default();
+        let mut growing_rows = Vec::new();
+        let initial_memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                growing_store
+                    .snapshot_buffer(
+                        &cache.prepare(&initial_memory, 0, 0),
+                        0,
+                        0,
+                        engine_native_memory::walk::Buffer::Growing(&mut growing_rows)
+                    )
+                    .unwrap(),
+                LAST
+            );
+            assert_eq!(growing_rows[LAST - 1].country, 10001);
+            growing_rows.truncate(1);
+            growing_store.owners.truncate(1);
+        }
+        let mut store = Store {
+            owners: vec![None; COUNT],
+            partial: true,
+            ..Store::on(&LANES)
+        };
+        store.prepare_table(COUNT).unwrap();
+        let mut rows = vec![CountryExperienceGainRow::default(); COUNT];
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            store
+                .snapshot(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows)
+                .unwrap(),
+            LAST
+        );
+        assert!(rows[..LAST].iter().all(|row| row.complete == 0));
+        store.partial = false;
+        store
+            .add(
+                native::Owner {
+                    pointer: last,
+                    country: 10001,
+                },
+                0,
+                9,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .snapshot(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows)
+                .unwrap(),
+            LAST
+        );
+        assert!(rows[..LAST].iter().all(|row| row.complete == 1));
+        assert_eq!(
+            (rows[LAST - 1].country, rows[LAST - 1].army_raw),
+            (10001, 9)
+        );
+        assert!(rows[..LAST - 1].iter().all(|row| row.army_raw == 0));
+        bytes[POINTERS + 7 * 8..POINTERS + 8 * 8].fill(0);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            store
+                .snapshot(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows)
+                .unwrap(),
+            LAST - 1
+        );
+        assert!(rows[..LAST - 1].iter().all(|row| row.complete == 1));
+        bytes[POINTERS + 7 * 8..POINTERS + 8 * 8]
+            .copy_from_slice(&((COUNTRIES + 7 * 32) as u64).to_le_bytes());
+        bytes[last + 8..last + 12].copy_from_slice(&10000_u32.to_le_bytes());
+        bytes[LINKS + 10000 * 4..LINKS + 10001 * 4].copy_from_slice(&(LAST as u32).to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        store
+            .snapshot(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows)
+            .unwrap();
+        assert_eq!((rows[6].complete, rows[LAST - 1].complete), (0, 0));
+        store
+            .snapshot(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows)
+            .unwrap();
+        assert_eq!((rows[6].complete, rows[LAST - 1].complete), (1, 1));
+        let short = SliceMemory {
+            base: 0,
+            bytes: &bytes[..last + 15],
+        };
+        assert_eq!(
+            store.snapshot(&cache.prepare(&short, 0, 0), 0, 0, &mut rows),
+            Err("experience gain country surrender target unreadable")
+        );
+
+        let mut clock = Clock {
+            game_state: 0,
+            hour: 10,
+            play_time: 0,
+            play_session_started_at: 1,
+            seed: 0,
+            campaign_id: Default::default(),
+            speed: 0,
+            tick_busy: 0,
+            start: None,
+        };
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        store.boundary(clock);
+        store
+            .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, false)
+            .unwrap();
+        clock.hour += 1;
+        store.boundary(clock);
+        let owner = native::Owner {
+            pointer: last,
+            country: 10000,
+        };
+        store.add(owner, 0, 99).unwrap();
+        store
+            .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, true)
+            .unwrap();
+        assert!(
+            rows[..LAST]
+                .iter()
+                .all(|row| row.complete == 0 && row.army_raw == 0)
+        );
+        clock.hour += 1;
+        store.boundary(clock);
+        store.add(owner, 0, 7).unwrap();
+        store
+            .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, false)
+            .unwrap();
+        assert!(rows[..LAST].iter().all(|row| row.complete == 1));
+        assert_eq!(rows[LAST - 1].army_raw, 7);
+        assert!(store.table_is_empty());
+        clock.hour += 1;
+        store.boundary(clock);
+        store.add(owner, 0, 8).unwrap();
+        assert_eq!(
+            store.snapshot_interval(&cache.prepare(&short, 0, 0), 0, 0, &mut rows, true,),
+            Err("experience gain country surrender target unreadable")
+        );
+        assert!(store.table_is_empty());
+        clock.hour += 1;
+        store.boundary(clock);
+        store
+            .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, true)
+            .unwrap();
+        assert!(rows[..LAST].iter().all(|row| row.complete == 0));
+        clock.hour += 1;
+        store.boundary(clock);
+        store
+            .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, true)
+            .unwrap();
+        clock.hour += 1;
+        store.boundary(clock);
+        store
+            .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, &mut rows, false)
+            .unwrap();
+        assert!(
+            rows[..LAST]
+                .iter()
+                .all(|row| row.complete == 1 && row.army_raw == 0)
+        );
+        clock.play_session_started_at += 1;
+        store.add(owner, 0, 9).unwrap();
+        store.boundary(clock);
+        assert!(store.partial && store.table_is_empty());
+        assert!(store.owners.iter().all(Option::is_none));
+    }
+    #[test]
+    fn surrender_changes_keep_all_awards_and_dynamic_link_reuse_reseeds() {
+        static LANES: Lanes = Lanes::new();
+        let mut bytes = native_fixture(3, &[9, 7]);
+        let mut store = Store::on(&LANES);
+        store.prepare(3).unwrap();
+        let mut cache = Cache::try_with_capacity(Cache::cells_for_countries(3, 0)).unwrap();
+        let mut rows = vec![CountryExperienceGainRow::default(); 3];
+        let sample = |store: &mut Store,
+                      cache: &mut Cache,
+                      bytes: &[u8],
+                      rows: &mut Vec<CountryExperienceGainRow>| {
+            let memory = SliceMemory { base: 0, bytes };
+            store
+                .snapshot_interval(&cache.prepare(&memory, 0, 0), 0, 0, rows, false)
+                .unwrap();
+        };
+        store.boundary(clock(10));
+        sample(&mut store, &mut cache, &bytes, &mut rows);
+        store.boundary(clock(11));
+        award(
+            &LANES,
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            1,
+            0,
+            0,
+        )
+        .unwrap();
+        let country = COUNTRIES + STRIDE;
+        bytes[country + ccountry::SURRENDER_TARGET..country + ccountry::SURRENDER_TARGET + 4]
+            .copy_from_slice(&99_u32.to_le_bytes());
+        award(
+            &LANES,
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            1,
+            1,
+            0,
+        )
+        .unwrap();
+        sample(&mut store, &mut cache, &bytes, &mut rows);
+        assert_eq!(
+            (
+                rows[0].country,
+                rows[0].instance,
+                rows[0].complete,
+                rows[0].army_raw
+            ),
+            (1, 99, 1, 16)
+        );
+        store.boundary(clock(12));
+        award(
+            &LANES,
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            1,
+            0,
+            0,
+        )
+        .unwrap();
+        bytes[country + ccountry::ID..country + ccountry::ID + 4]
+            .copy_from_slice(&3_u32.to_le_bytes());
+        bytes[engine_native::cgame_state::COUNTRY_LINKS + 8
+            ..engine_native::cgame_state::COUNTRY_LINKS + 16]
+            .copy_from_slice(&[4_u32.to_le_bytes(), 4_u32.to_le_bytes()].concat());
+        bytes[0x4000 + 12..0x4000 + 16].copy_from_slice(&1_u32.to_le_bytes());
+        award(
+            &LANES,
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            1,
+            1,
+            0,
+        )
+        .unwrap();
+        sample(&mut store, &mut cache, &bytes, &mut rows);
+        assert_eq!(
+            (
+                rows[0].country,
+                rows[0].instance,
+                rows[0].complete,
+                rows[0].army_raw
+            ),
+            (3, 99, 0, 7)
+        );
+        store.boundary(clock(13));
+        award(
+            &LANES,
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            1,
+            0,
+            0,
+        )
+        .unwrap();
+        sample(&mut store, &mut cache, &bytes, &mut rows);
+        assert_eq!(
+            (
+                rows[0].country,
+                rows[0].instance,
+                rows[0].complete,
+                rows[0].army_raw
+            ),
+            (3, 99, 1, 9)
+        );
     }
 }

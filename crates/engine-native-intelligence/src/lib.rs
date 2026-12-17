@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
+    engine_allocation::test_support::DeniedAllocator;
+
 pub mod agency_upgrade_branch;
 pub mod agency_upgrade_branch_database;
 pub mod agency_upgrade_levels;

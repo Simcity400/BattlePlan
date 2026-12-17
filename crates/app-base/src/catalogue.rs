@@ -133,7 +133,7 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
     let single = matches!(spec.kind, views::OptionKind::Row(_));
     Some(match chosen.as_slice() {
         [] if single => choices.choose.to_owned(),
-        [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
+        [] if choices.every.is_none() && let Some(n) = shown.filter(|&n| n > 0) => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
         [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
         keys => format!("{} {many}", keys.len()),

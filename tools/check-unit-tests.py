@@ -4,7 +4,8 @@ usage: python tools/check-unit-tests.py [--root DIR]
 
 The product is checked end to end: the tests in crates/app-shell/tests drive the real app and
 command line. Unit tests live only in the collector and engine crates, whose game-memory readers
-no end-to-end test can reach without the game. Anywhere else this fails, by file and line, on:
+no end-to-end test can reach without the game (crates/test-unify is the generated crate that gives
+their test builds one feature set). Anywhere else this fails, by file and line, on:
 
   a test, bench or test-only item in Rust source (`#[test]`, `#[cfg(test)]`, `cfg!(test)`,
   `#[bench]`, `proptest!`);
@@ -21,7 +22,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-KEEPS_UNIT_TESTS = ("collector", "engine")
+KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify")
 END_TO_END = "app-shell"
 TEST_CODE = re.compile(r"#\[(?:[a-z_]+::)*test\]|#\[bench\]|\bcfg(?:_attr)?!?\([^\n]*?(?<![\w\"-])test(?![\w-])|\bproptest!\s*[{(]")
 MESSAGE = "unit tests live only in the collector and engine crates; test this through crates/app-shell/tests, or delete it"

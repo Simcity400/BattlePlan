@@ -490,3 +490,26 @@ impl Hooks {
         self.hooks.iter().flat_map(Hook::executable_ranges)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reconciliation_preserves_the_owning_array_in_its_fifth_stack_argument() {
+        unsafe extern "system-unwind" fn original(
+            a: usize,
+            b: usize,
+            c: usize,
+            d: usize,
+            e: usize,
+        ) -> usize {
+            a ^ b ^ c ^ d ^ e
+        }
+        let previous = ORIGINAL[0].swap(original as *const () as usize, Ordering::AcqRel);
+        assert_eq!(unsafe { reconcile(1, 2, 4, 8, 16) }, 31);
+        collector_test_support::with_allocations_denied(|| {
+            assert_eq!(unsafe { reconcile(1, 2, 4, 8, 16) }, 31)
+        });
+        ORIGINAL[0].store(previous, Ordering::Release);
+    }
+}

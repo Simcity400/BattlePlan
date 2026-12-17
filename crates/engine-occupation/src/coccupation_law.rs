@@ -111,3 +111,40 @@ impl<'a> Names<'a> {
         Ok(Some(start))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn literal_law_bytes_are_preserved_and_capacity_omits_whole_tokens() {
+        let mut bytes = [0; 0x60];
+        bytes[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[NAME..NAME + 4].copy_from_slice(&[b'l', 0, 255, b'w']);
+        bytes[NAME + 16..NAME + 24].copy_from_slice(&4_u64.to_le_bytes());
+        bytes[NAME + 24..NAME + 32].copy_from_slice(&15_u64.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        let token = literal(&memory, 0, 0x1000).unwrap();
+        let mut arena = Vec::new();
+        let mut names = Names::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut arena));
+        assert_eq!(names.copy(&memory, token, true), Ok(Some(0)));
+        assert_eq!((names.len, names.required), (4, 4));
+        assert_eq!(arena[..4], [b'l', 0, 255, b'w']);
+        bytes[NAME + 4] = 1;
+        assert!(
+            literal(
+                &SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes
+                },
+                0,
+                0x1000
+            )
+            .is_err()
+        );
+    }
+}

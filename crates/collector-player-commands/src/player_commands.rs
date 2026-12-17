@@ -1182,6 +1182,12 @@ impl Drain {
         self.take_live_into(live, final_drain, out)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn take_live(&mut self, live: &Live, final_drain: bool) -> io::Result<Vec<Drained>> {
+        let mut out = Vec::new();
+        self.take_live_into(live, final_drain, &mut out)?;
+        Ok(out)
+    }
 
     fn take_live_into(
         &mut self,
@@ -1815,3 +1821,1800 @@ impl Drop for Hooks {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    fn live() -> Live {
+        Live {
+            base: 0,
+            capture: 1,
+            sample_roster: |_, _| {},
+            kinds: Vec::new(),
+            catalog: Vec::new(),
+            inputs: native::Inputs::default(),
+            events: UnsafeCell::new(SharedLane::new(8, 0).unwrap()),
+            metadata: UnsafeCell::new(SharedLane::new(4, 8).unwrap()),
+            producer: UnsafeCell::new(Producer {
+                paused: false,
+                speed: 0,
+                pending: None,
+                hour: 0,
+                world: 1,
+                session: 1,
+                state: 1,
+                active: true,
+                dirty: false,
+                roster: (0, 0),
+                players: vec![CachedPlayer::default(); 2],
+                previous_players: vec![CachedPlayer::default(); 2],
+                next_actor: 1,
+                next_order: 2,
+            }),
+            occupied: AtomicBool::new(false),
+            version: AtomicU64::new(0),
+            closed_qpc: AtomicU64::new(110),
+            closed_order: AtomicU64::new(1),
+            closed_world: AtomicU64::new(1),
+            failed: AtomicU64::new(0),
+            failed_qpc: AtomicU64::new(0),
+            coverage_uncertain: AtomicBool::new(false),
+            coverage_uncertain_until: AtomicU64::new(0),
+            transition_epoch: AtomicU64::new(0),
+            first_failure: FirstReason::new(),
+            capacity_demand: AtomicUsize::new(2),
+            name_demand: AtomicUsize::new(0),
+        }
+    }
+
+    struct Fixture(BTreeMap<usize, Vec<u8>>);
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            let Some((&start, bytes)) = self.0.range(..=address).next_back() else {
+                return false;
+            };
+            let offset = address - start;
+            let Some(source) = bytes.get(offset..offset + output.len()) else {
+                return false;
+            };
+            output.copy_from_slice(source);
+            true
+        }
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let mut state = vec![0; 0x800];
+            let campaign = *b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+            state[cgame_state::CAMPAIGN_ID..cgame_state::CAMPAIGN_ID + 8]
+                .copy_from_slice(&0x4000_u64.to_le_bytes());
+            state[cgame_state::CAMPAIGN_ID + 16..cgame_state::CAMPAIGN_ID + 24]
+                .copy_from_slice(&36_u64.to_le_bytes());
+            state[cgame_state::CAMPAIGN_ID + 24..cgame_state::CAMPAIGN_ID + 32]
+                .copy_from_slice(&47_u64.to_le_bytes());
+            state[cgame_state::CURRENT_HOUR..cgame_state::CURRENT_HOUR + 4]
+                .copy_from_slice(&10_i32.to_le_bytes());
+            let mut text = campaign.to_vec();
+            text.push(0);
+            Self(BTreeMap::from([
+                (native::IDLER_RVA.0, 0x5000_u64.to_le_bytes().to_vec()),
+                (
+                    0x5000,
+                    (native::IN_GAME_IDLER_VTABLE_RVA.0 as u64)
+                        .to_le_bytes()
+                        .to_vec(),
+                ),
+                (0x5000 + native::IDLER_PAUSED, vec![1]),
+                (0x1000 + native::SESSION_STATE, 2_i32.to_le_bytes().to_vec()),
+                (0x2000, state),
+                (0x4000, text),
+                (
+                    cgame_state::SINGLETON_RVA.0,
+                    0x2000_u64.to_le_bytes().to_vec(),
+                ),
+                (
+                    cgame_state::PLAY_SESSION_STARTED_AT_RVA.0,
+                    5_i64.to_le_bytes().to_vec(),
+                ),
+            ]))
+        }
+    }
+
+    fn attempt_mode(
+        live: &Live,
+        memory: &Fixture,
+        world: u64,
+        time: u64,
+        order: u64,
+    ) -> Result<(), &'static str> {
+        let producer = unsafe { &mut *live.producer.get() };
+        let result = live.mode(memory, producer, world, 0x1000, time, order).map(|_| ());
+        if let Err(reason) = result {
+            live.fail(reason);
+        }
+        live.closed_qpc.store(time, Ordering::Relaxed);
+        live.closed_order.store(order, Ordering::Relaxed);
+        live.closed_world.store(
+            if producer.active { producer.world } else { 0 },
+            Ordering::Relaxed,
+        );
+        result
+    }
+
+    #[cfg(test)]
+    fn accepted_fixture(category: Option<Category>) -> (Live, Fixture) {
+        let mut live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        if let Some(category) = category {
+            live.kinds.push(Descriptor {
+                vtable: 0x8000,
+                id: 1,
+                category,
+                target: Target::Unknown,
+                roster: false,
+                remove_player: false,
+                clock: None,
+            });
+        }
+        let mut memory = Fixture::new();
+        memory.0.insert(0x6000, 0x7000_u64.to_le_bytes().to_vec());
+        memory.0.insert(0x7000, 0x8000_u64.to_le_bytes().to_vec());
+        (live, memory)
+    }
+
+    #[cfg(test)]
+    struct LoadingMemory<'a> {
+        fixture: &'a Fixture,
+        headers: std::cell::Cell<usize>,
+    }
+
+    #[cfg(test)]
+    impl Memory for LoadingMemory<'_> {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            assert!(address == native::IDLER_RVA.0 || matches!(address, 0x5000 | 0x6000 | 0x7000));
+            assert_eq!(output.len(), 8);
+            if address == 0x7000 {
+                self.headers.set(self.headers.get() + 1);
+            }
+            self.fixture.copy(address, output)
+        }
+    }
+
+    #[cfg(test)]
+    fn attempt_observe(
+        live: &Live,
+        memory: &impl Memory,
+        site: usize,
+        world: u64,
+        time: u64,
+    ) -> Result<(), &'static str> {
+        let mut registers: Registers = unsafe { std::mem::zeroed() };
+        registers.rcx = 0x1000;
+        registers.r14 = 0x1000;
+        registers.rsi = if site == 1 { 0x6000 } else { 0x1000 };
+        registers.rdi = 0x7000;
+        let result = live.observe_at(memory, &registers, site, world, time, |_| {});
+        if let Err(reason) = result {
+            live.fail(reason);
+            live.failed_qpc.store(time, Ordering::Relaxed);
+            let producer = unsafe { &*live.producer.get() };
+            live.closed_qpc.store(time, Ordering::Relaxed);
+            live.closed_order
+                .store(producer.next_order - 1, Ordering::Relaxed);
+            live.closed_world.store(
+                if producer.active { producer.world } else { 0 },
+                Ordering::Relaxed,
+            );
+        }
+        result
+    }
+
+    #[test]
+    fn pause_site_accepts_the_span_of_each_verified_build_only() {
+        let code = |instructions: &[u8]| {
+            let mut code = [0x90; 16];
+            code[..instructions.len()].copy_from_slice(instructions);
+            code
+        };
+        let pause = &native::SITES[5];
+        let call = [0xff, 0x90, 0xa0, 0, 0, 0];
+        let r12 = code(&[[0x49, 0x8b, 0x04, 0x24, 0x49, 0x8b, 0xcc].as_slice(), &call].concat());
+        let r15 = code(&[[0x49, 0x8b, 0x07, 0x49, 0x8b, 0xcf].as_slice(), &call].concat());
+        assert!(verified_span(pause, &r12), "1.20.2.0 keeps the idler in r12");
+        assert!(verified_span(pause, &r15), "1.20.2.1 keeps the idler in r15");
+        assert!(!verified_span(&native::SITES[6], &r15));
+        assert!(!verified_span(pause, &code(&[0x49, 0x8b, 0x07, 0x90, 0x90])));
+    }
+
+    #[test]
+    fn accepted_captured_or_unknown_commands_before_play_report_one_named_loss() {
+        for site in [1, 2] {
+            for category in [Some(Category::Army), None] {
+                for world in [0, 1] {
+                    let (live, mut memory) = accepted_fixture(category);
+                    memory.0.remove(&native::IDLER_RVA.0);
+                    let loading = LoadingMemory {
+                        fixture: &memory,
+                        headers: std::cell::Cell::new(0),
+                    };
+                    let reason = "command accepted before the game is in play";
+                    assert_eq!(
+                        attempt_observe(&live, &loading, site, world, 90),
+                        Err(reason)
+                    );
+                    assert_eq!(loading.headers.get(), 1);
+                    assert_eq!(live.failed.load(Ordering::Acquire), 1);
+                    assert_eq!((live.metadata().pending(), live.events().pending()), (0, 0));
+                    let mut drain = Drain::default();
+                    assert!(drain.take_live(&live, false).unwrap().is_empty());
+                    attempt_mode(&live, &Fixture::new(), 1, 100, 3).unwrap();
+                    live.closed_qpc.store(110, Ordering::Relaxed);
+                    let groups = drain.take_live(&live, false).unwrap();
+                    assert_eq!(groups.len(), 1);
+                    assert_eq!(groups[0].lost, 1);
+                    assert!(groups[0].batch.spans.iter().all(|span| !span.complete));
+                    live.closed_qpc.store(120, Ordering::Relaxed);
+                    let groups = drain.take_live(&live, true).unwrap();
+                    assert_eq!(groups[0].lost, 0);
+                    assert!(groups[0].batch.spans.iter().all(|span| span.complete));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loading_nonaccepted_sites_and_excluded_categories_remain_quiet() {
+        for category in [Category::System, Category::Session, Category::Automatic] {
+            for absent in [false, true] {
+                let (live, mut memory) = accepted_fixture(Some(category));
+                if absent {
+                    memory.0.remove(&native::IDLER_RVA.0);
+                } else {
+                    memory.0.insert(0x5000, 1_u64.to_le_bytes().to_vec());
+                }
+                let loading = LoadingMemory {
+                    fixture: &memory,
+                    headers: std::cell::Cell::new(0),
+                };
+                for site in 0..native::SITES.len() {
+                    attempt_observe(&live, &loading, site, 1, 90 + site as u64).unwrap();
+                }
+                assert_eq!(loading.headers.get(), 2);
+                assert_eq!(live.failed.load(Ordering::Acquire), 0);
+                assert_eq!((live.metadata().pending(), live.events().pending()), (0, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn accepted_command_after_idler_disappears_invalidates_coverage_across_reactivation() {
+        for drain_between in [false, true] {
+            let (live, mut memory) = accepted_fixture(Some(Category::Army));
+            attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+            memory.0.remove(&native::IDLER_RVA.0);
+            assert_eq!(
+                attempt_observe(&live, &memory, 2, 1, 105),
+                Err("command accepted before the game is in play")
+            );
+            assert!(!unsafe { (*live.producer.get()).active });
+            let mut drain = Drain::default();
+            let mut groups = if drain_between {
+                drain.take_live(&live, false).unwrap()
+            } else {
+                Vec::new()
+            };
+            attempt_mode(&live, &Fixture::new(), 1, 110, 3).unwrap();
+            live.closed_qpc.store(115, Ordering::Relaxed);
+            groups.extend(drain.take_live(&live, false).unwrap());
+            assert_eq!(groups.iter().map(|group| group.lost).sum::<u64>(), 1);
+            let spans: Vec<_> = groups.iter().flat_map(|group| &group.batch.spans).collect();
+            assert_eq!(spans.len(), 2);
+            assert_eq!((spans[0].from_qpc, spans[0].to_qpc), (100, 105));
+            assert_eq!((spans[1].from_qpc, spans[1].to_qpc), (110, 115));
+            assert!(spans.iter().all(|span| !span.complete));
+            live.closed_qpc.store(120, Ordering::Relaxed);
+            let groups = drain.take_live(&live, true).unwrap();
+            assert_eq!(groups[0].lost, 0);
+            assert!(groups[0].batch.spans.iter().all(|span| span.complete));
+        }
+    }
+
+    #[cfg(test)]
+    fn command_session() -> replay_data::identity::SessionStart {
+        use replay_data::identity::*;
+        SessionStart {
+            id: 1,
+            process_id: 1,
+            process_start_time: 1,
+            qpc_frequency: 1,
+            sample_boundary: SampleBoundary::EndOfHour,
+            capture_mode: CaptureMode::Full,
+            identity: Identity {
+                game_version: "synthetic".into(),
+                exe_hash: [1; 32],
+                exe_size: 1,
+                vanilla_hash: [2; 32],
+                dlc: Vec::new(),
+                mods: Vec::new(),
+                coverage_policy: 1,
+                language: "synthetic".into(),
+                recorder_version: "synthetic".into(),
+                collector_hash: [3; 32],
+                verification: Verification::Verified {
+                    launcher: Default::default(),
+                    memory: Default::default(),
+                },
+            },
+        }
+    }
+
+    #[cfg(test)]
+    fn command_control(mut group: Drained, ordinal: u64) -> replay_recording::control::ControlRecord {
+        use replay_recording::command_packet::{Packet, Phase};
+        use replay_recording::control::ControlRecord;
+        use replay_capture_spool::spool::{Record, decode_record, encode_record};
+        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+        if ordinal == 0 {
+            group.batch.kinds = vec![Kind {
+                id: 1,
+                token: 1,
+                name: "synthetic command".into(),
+                category: Category::Army,
+            }];
+        }
+        let mut packet = Packet::pack(
+            1,
+            group.capture,
+            group.world,
+            ordinal,
+            group.from,
+            group.to,
+            group.lost,
+            &group.batch,
+        )
+        .unwrap();
+        if ordinal == 0 {
+            let context = group.context.unwrap();
+            packet.phase = Some(Phase {
+                start: BranchStart {
+                    id: 1,
+                    session: 1,
+                    loaded_hour: None,
+                    first_hour: context.hour,
+                    parent: Parentage::Unknown,
+                    reason: BranchReason::SessionStart,
+                },
+                campaign: context.campaign,
+                qpc: context.qpc,
+                hour: context.hour,
+                load_signal: context.load_signal,
+            });
+            packet.phase.as_ref().unwrap().validate().unwrap();
+        }
+        let record = Record::Control(ControlRecord::PlayerCommands { session: 1, packet: Box::new(packet) });
+        let Record::Control(control) = decode_record(&encode_record(&record).unwrap()).unwrap()
+        else {
+            panic!("command control changed record kind");
+        };
+        control
+    }
+
+    #[test]
+    fn refusal_after_draining_phase_closure_reaches_a_loss_only_packet() {
+        for site in [1, 2] {
+            let (live, mut memory) = accepted_fixture(Some(Category::Army));
+            memory.0.insert(0x5000 + native::IDLER_PAUSED, vec![0]);
+            attempt_mode(&live, &memory, 7, 100, 1).unwrap();
+            live.metadata()
+                .reserve()
+                .unwrap()
+                .publish(Metadata::Actor(ActorEntry {
+                    order: 1,
+                    world: 7,
+                    actor: 1,
+                    player: 4,
+                    country: 3,
+                    since_qpc: 100,
+                    at_qpc: 100,
+                    ..Default::default()
+                }));
+            for entry in [
+                Entry {
+                    order: 1,
+                    world: 7,
+                    qpc: 100,
+                    code: 4,
+                    ..Default::default()
+                },
+                Entry {
+                    order: 1,
+                    world: 7,
+                    qpc: 102,
+                    hour: 10,
+                    actor: 1,
+                    player: 4,
+                    country: 3,
+                    target_present: true,
+                    kind: 1,
+                    origin: 1,
+                    ..Default::default()
+                },
+            ] {
+                live.publish(entry).unwrap();
+            }
+            let producer = unsafe { &mut *live.producer.get() };
+            producer.players[0] = CachedPlayer {
+                actor: 1,
+                seen: true,
+                ..Default::default()
+            };
+            memory.0.remove(&native::IDLER_RVA.0);
+            attempt_mode(&live, &memory, 7, 105, 2).unwrap();
+            let mut drain = Drain::default();
+            let mut groups = drain.take_live(&live, false).unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].batch.departures, vec![(1, 105)]);
+            assert!(drain.windows[&7].is_none());
+            let mut controls = vec![command_control(groups.remove(0), 0)];
+            let session = command_session();
+            let before =
+                replay_capture_spool::commands::analyze(std::slice::from_ref(&session), &controls, 1).unwrap();
+            assert_eq!(before.lost_observations, 0);
+            assert_eq!(before.players.len(), 1);
+            assert!(before.players[0].coverage_complete);
+            assert!(before.players[0].apm.is_some());
+            live.closed_qpc.store(108, Ordering::Relaxed);
+            assert!(drain.take_live(&live, false).unwrap().is_empty());
+            assert_eq!(
+                attempt_observe(&live, &memory, site, 0, 110),
+                Err("command accepted before the game is in play")
+            );
+            assert_eq!((live.metadata().pending(), live.events().pending()), (0, 0));
+            assert_eq!(live.closed_world.load(Ordering::Relaxed), 0);
+            let mut groups = drain.take_live(&live, true).unwrap();
+            assert_eq!(groups.len(), 1);
+            let group = groups.remove(0);
+            assert_eq!(
+                (group.world, group.from, group.to, group.lost),
+                (7, 105, 110, 1)
+            );
+            let context = group.context.unwrap();
+            assert_eq!(
+                (context.qpc, context.hour, context.load_signal),
+                (100, 10, 5)
+            );
+            assert_eq!(group.batch, Batch::default());
+            let control = command_control(group, 1);
+            let replay_recording::control::ControlRecord::PlayerCommands { packet, .. } = &control else {
+                unreachable!();
+            };
+            assert!(packet.phase.is_none());
+            assert_eq!(packet.unpack().unwrap(), Batch::default());
+            controls.push(control);
+            let after =
+                replay_capture_spool::commands::index(std::slice::from_ref(&session), &controls, 1).unwrap();
+            assert_eq!(after.analysis.lost_observations, 1);
+            assert_eq!(after.analysis.players[0].confirmed_orders, 1);
+            assert!(!after.analysis.players[0].coverage_complete);
+            assert!(after.analysis.players[0].observed_minutes.is_none());
+            assert!(after.analysis.players[0].apm.is_none());
+            assert_eq!(after.timelines.len(), 1);
+            assert!(!after.timelines[0].complete);
+            assert_eq!(after.timelines[0].spans.len(), 1);
+            assert!(drain.take_live(&live, true).unwrap().is_empty());
+            assert_eq!(drain.failure, 1);
+        }
+    }
+
+    #[test]
+    fn refusals_without_an_emitted_world_stay_pending_until_activation() {
+        for watermark in [false, true] {
+            let (live, mut memory) = accepted_fixture(Some(Category::Army));
+            live.closed_qpc.store(0, Ordering::Relaxed);
+            live.closed_world.store(0, Ordering::Relaxed);
+            let mut drain = Drain::default();
+            assert!(drain.take_live(&live, true).unwrap().is_empty());
+            memory.0.remove(&native::IDLER_RVA.0);
+            assert_eq!(
+                attempt_observe(&live, &memory, 2, 0, 90),
+                Err("command accepted before the game is in play")
+            );
+            if !watermark {
+                live.closed_qpc.store(0, Ordering::Relaxed);
+            }
+            assert!(drain.take_live(&live, false).unwrap().is_empty());
+            assert!(drain.take_live(&live, true).unwrap().is_empty());
+            assert_eq!(drain.failure, 0);
+            assert_eq!(drain.last_world, 0);
+            attempt_mode(&live, &Fixture::new(), 1, 100, 3).unwrap();
+            live.closed_qpc.store(110, Ordering::Relaxed);
+            let mut groups = drain.take_live(&live, false).unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].lost, 1);
+            assert!(groups[0].batch.spans.iter().all(|span| !span.complete));
+            let mut controls = vec![command_control(groups.remove(0), 0)];
+            live.closed_qpc.store(120, Ordering::Relaxed);
+            let mut groups = drain.take_live(&live, true).unwrap();
+            assert_eq!(groups[0].lost, 0);
+            controls.push(command_control(groups.remove(0), 1));
+            let index = replay_capture_spool::commands::index(&[command_session()], &controls, 1).unwrap();
+            assert_eq!(index.analysis.lost_observations, 1);
+            assert!(!index.timelines[0].complete);
+            assert_eq!(drain.failure, 1);
+        }
+    }
+
+    pub fn reactivated_world() -> Vec<Drained> {
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        let mut memory = Fixture::new();
+        attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+        live.publish(Entry {
+            order: 1,
+            world: 1,
+            qpc: 102,
+            hour: 10,
+            paused: true,
+            ..Default::default()
+        })
+        .unwrap();
+        memory.0.remove(&native::IDLER_RVA.0);
+        attempt_mode(&live, &memory, 1, 105, 2).unwrap();
+        memory
+            .0
+            .insert(native::IDLER_RVA.0, 0x5000_u64.to_le_bytes().to_vec());
+        memory.0.get_mut(&0x2000).unwrap()
+            [cgame_state::CURRENT_HOUR..cgame_state::CURRENT_HOUR + 4]
+            .copy_from_slice(&12_i32.to_le_bytes());
+        memory.0.insert(
+            cgame_state::PLAY_SESSION_STARTED_AT_RVA.0,
+            6_i64.to_le_bytes().to_vec(),
+        );
+        attempt_mode(&live, &memory, 1, 110, 3).unwrap();
+        live.publish(Entry {
+            order: 3,
+            world: 1,
+            qpc: 112,
+            hour: 12,
+            paused: true,
+            ..Default::default()
+        })
+        .unwrap();
+        live.closed_qpc.store(115, Ordering::Relaxed);
+        let mut drain = Drain::default();
+        let groups = drain.take_live(&live, false).unwrap();
+        live.closed_qpc.store(120, Ordering::Relaxed);
+        let continued = drain.take_live(&live, false).unwrap();
+        let context = continued[0].context.unwrap();
+        assert_eq!(
+            (context.qpc, context.hour, context.load_signal),
+            (100, 10, 5)
+        );
+        attempt_mode(&live, &memory, 2, 125, 4).unwrap();
+        let next = drain.take_live(&live, true).unwrap();
+        let context = next
+            .iter()
+            .find(|group| group.world == 2)
+            .unwrap()
+            .context
+            .unwrap();
+        assert_eq!(
+            (context.qpc, context.hour, context.load_signal),
+            (125, 12, 6)
+        );
+        groups
+    }
+
+    #[test]
+    fn same_world_reactivation_preserves_the_first_context() {
+        let groups = reactivated_world();
+        assert_eq!(groups.len(), 1);
+        let context = groups[0].context.unwrap();
+        assert_eq!(
+            (context.qpc, context.hour, context.load_signal),
+            (100, 10, 5)
+        );
+        assert_eq!(groups[0].lost, 0);
+        assert_eq!(
+            groups[0]
+                .batch
+                .events
+                .iter()
+                .map(|event| event.hour)
+                .collect::<Vec<_>>(),
+            vec![10, 12]
+        );
+        assert_eq!(
+            groups[0]
+                .batch
+                .spans
+                .iter()
+                .map(|span| span.hour)
+                .collect::<Vec<_>>(),
+            vec![10, 12]
+        );
+        assert!(groups[0].batch.spans.iter().all(|span| span.complete));
+    }
+
+    #[test]
+    fn loading_idlers_leave_activation_lanes_and_coverage_untouched() {
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        for variant in 0..4 {
+            let mut memory = Fixture::new();
+            if variant == 0 {
+                memory.0.remove(&(0x1000 + native::SESSION_STATE));
+            }
+            match variant {
+                0 => {
+                    memory.0.remove(&native::IDLER_RVA.0);
+                }
+                1 => {
+                    memory
+                        .0
+                        .insert(native::IDLER_RVA.0, 0_u64.to_le_bytes().to_vec());
+                }
+                2 => {
+                    memory.0.insert(0x5000, 1_u64.to_le_bytes().to_vec());
+                }
+                _ => {
+                    memory.0.remove(&0x5000);
+                }
+            }
+            for order in 1..=8 {
+                attempt_mode(&live, &memory, 1, 90, order).unwrap();
+                assert!(!unsafe { (*live.producer.get()).active });
+                assert_eq!((live.metadata().pending(), live.events().pending()), (0, 0));
+                assert_eq!(
+                    (live.metadata().rejected(), live.events().rejected()),
+                    (0, 0)
+                );
+                assert_eq!(
+                    (
+                        live.metadata().required_entries(),
+                        live.events().required_entries()
+                    ),
+                    (0, 0)
+                );
+                assert_eq!(live.failed.load(Ordering::Acquire), 0);
+            }
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 9).unwrap();
+        assert!(unsafe { (*live.producer.get()).active });
+        assert_eq!((live.metadata().pending(), live.events().pending()), (1, 1));
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let groups = Drain::default().take_live(&live, true).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lost, 0);
+        assert!(groups[0].context.is_some());
+        assert_eq!(groups[0].batch.spans.len(), 1);
+        assert_eq!(
+            (
+                groups[0].batch.spans[0].from_qpc,
+                groups[0].batch.spans[0].to_qpc
+            ),
+            (100, 110)
+        );
+        assert!(groups[0].batch.spans[0].complete);
+    }
+
+    #[test]
+    fn invalid_in_game_pause_state_refuses_once_without_publishing_activation() {
+        for pause in [Some(2), None] {
+            let live = live();
+            unsafe {
+                (*live.producer.get()).active = false;
+            }
+            let mut memory = Fixture::new();
+            if let Some(pause) = pause {
+                memory.0.insert(0x5000 + native::IDLER_PAUSED, vec![pause]);
+            } else {
+                memory.0.remove(&(0x5000 + native::IDLER_PAUSED));
+            }
+            assert_eq!(
+                attempt_mode(&live, &memory, 1, 100, 1),
+                Err("command pause state unreadable")
+            );
+            assert_eq!((live.metadata().pending(), live.events().pending()), (0, 0));
+            assert!(
+                live.metadata()
+                    .published(Metadata::order)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                live.events()
+                    .published(|entry| entry.order)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(!unsafe { (*live.producer.get()).active });
+            assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        }
+    }
+
+    #[test]
+    fn activation_past_full_lanes_publishes_both_and_a_refused_allocation_neither() {
+        for metadata_full in [false, true] {
+            for denied in [false, true] {
+                let live = live();
+                unsafe {
+                    (*live.producer.get()).active = false;
+                }
+                if metadata_full {
+                    for _ in 0..live.metadata().len() {
+                        live.metadata()
+                            .reserve()
+                            .unwrap()
+                            .publish(Metadata::default());
+                    }
+                } else {
+                    for _ in 0..live.events().len() {
+                        live.publish(Entry::default()).unwrap();
+                    }
+                }
+                let metadata = live.metadata().published(Metadata::order).unwrap().len();
+                let events = live.events().published(|entry| entry.order).unwrap().len();
+                let fixture = Fixture::new();
+                let attempt = || attempt_mode(&live, &fixture, 1, 100, 1);
+                if denied {
+                    let reason = if metadata_full {
+                        WORLD_CONTEXT_ALLOCATION
+                    } else {
+                        EVENT_ALLOCATION
+                    };
+                    assert_eq!(
+                        collector_test_support::with_allocations_denied(attempt),
+                        Err(reason)
+                    );
+                    assert_eq!(
+                        live.metadata().published(Metadata::order).unwrap().len(),
+                        metadata
+                    );
+                    assert_eq!(
+                        live.events().published(|entry| entry.order).unwrap().len(),
+                        events
+                    );
+                    assert_eq!(
+                        (live.metadata().rejected(), live.events().rejected()),
+                        if metadata_full { (1, 0) } else { (0, 1) }
+                    );
+                    assert!(!unsafe { (*live.producer.get()).active });
+                    assert_eq!(live.failed.load(Ordering::Acquire), 1);
+                    assert_eq!(
+                        serde_json::to_value(live.status()).unwrap(),
+                        serde_json::json!({"lost": 1, "first_loss": reason})
+                    );
+                } else {
+                    attempt().unwrap();
+                    let metadata_after = live.metadata().published(Metadata::order).unwrap();
+                    let events_after = live.events().published(|entry| entry.order).unwrap();
+                    assert_eq!(
+                        (metadata_after.len(), events_after.len()),
+                        (metadata + 1, events + 1)
+                    );
+                    assert!(matches!(
+                        live.metadata().record(metadata_after.last().unwrap().1).0,
+                        Metadata::World {
+                            order: 1,
+                            world: 1,
+                            ..
+                        }
+                    ));
+                    assert_eq!(
+                        live.events().record(events_after.last().unwrap().1).0.code,
+                        1
+                    );
+                    assert_eq!(
+                        (live.metadata().rejected(), live.events().rejected()),
+                        (0, 0)
+                    );
+                    assert!(unsafe { (*live.producer.get()).active });
+                    assert_eq!(live.failed.load(Ordering::Acquire), 0);
+                }
+                if metadata_full {
+                    assert!(live.metadata().required_entries() > live.metadata().len());
+                } else {
+                    assert!(live.events().required_entries() > live.events().len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_burst_past_the_prepared_lane_keeps_every_command_in_order() {
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let burst = 4 * live.events().len() as u32 + 3;
+        for sequence in 0..burst {
+            live.publish(Entry {
+                order: 2 + u64::from(sequence),
+                world: 1,
+                qpc: 101 + u64::from(sequence),
+                hour: 10,
+                player: 4,
+                sequence,
+                kind: 1,
+                origin: 1,
+                ..Entry::default()
+            })
+            .unwrap();
+        }
+        live.closed_order
+            .store(1 + u64::from(burst), Ordering::Relaxed);
+        live.closed_qpc.store(200, Ordering::Relaxed);
+        let groups = Drain::default().take_live(&live, true).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lost, 0);
+        assert_eq!(
+            groups[0]
+                .batch
+                .events
+                .iter()
+                .map(|event| (event.sequence, event.qpc))
+                .collect::<Vec<_>>(),
+            (0..burst)
+                .map(|sequence| (sequence, 101 + u64::from(sequence)))
+                .collect::<Vec<_>>()
+        );
+        assert!(groups[0].batch.spans.iter().all(|span| span.complete));
+        assert_eq!(live.events().rejected(), 0);
+        assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        assert!(live.events().len() > burst as usize);
+    }
+
+    #[test]
+    fn a_roster_past_the_prepared_lanes_and_tables_commits_every_player_whole() {
+        use engine_native_memory::msvc_string;
+        use engine_native_politics::chuman;
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        let mut memory = Fixture::new();
+        let humans = 0x10_0000_usize;
+        let count = 12;
+        let texts: Vec<(String, String)> = (0..count)
+            .map(|index| {
+                if index == 0 {
+                    ("same".to_owned(), "same".to_owned())
+                } else if index % 2 == 0 {
+                    (format!("u{index}"), format!("p{index}"))
+                } else {
+                    (
+                        format!("account-name-{index:02}"),
+                        format!("player-{index:02}"),
+                    )
+                }
+            })
+            .collect();
+        let mut block = vec![0_u8; count * engine_native_parts::chuman_layout::STRIDE];
+        const PLATFORM_USER: usize = 0x20;
+        for (index, (platform_user, name)) in texts.iter().enumerate() {
+            let human = &mut block[index * engine_native_parts::chuman_layout::STRIDE..][..engine_native_parts::chuman_layout::STRIDE];
+            human[..8].copy_from_slice(&(engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes());
+            human[chuman::PLAYER_KEY..][..4].copy_from_slice(&(index as i32 + 1).to_le_bytes());
+            for (at, text) in [(PLATFORM_USER, platform_user), (chuman::NAME, name)] {
+                let string = &mut human[at..][..msvc_string::STRIDE];
+                string[..text.len()].copy_from_slice(text.as_bytes());
+                string[msvc_string::LENGTH..][..8]
+                    .copy_from_slice(&(text.len() as u64).to_le_bytes());
+                string[msvc_string::CAPACITY..][..8]
+                    .copy_from_slice(&msvc_string::INLINE_CAPACITY.to_le_bytes());
+            }
+        }
+        memory.0.insert(humans, block);
+        let set_roster = |memory: &mut Fixture, rows: u32| {
+            let header = &mut memory.0.get_mut(&0x2000).unwrap()[cgame_state::PLAYER_RECORDS..];
+            header[..8].copy_from_slice(&(humans as u64).to_le_bytes());
+            header[8..12].copy_from_slice(&(count as u32).to_le_bytes());
+            header[12..16].copy_from_slice(&rows.to_le_bytes());
+        };
+        set_roster(&mut memory, count as u32);
+        attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+        assert!(live.metadata().len() < count && live.metadata().stride() < 16);
+        let producer = unsafe { &mut *live.producer.get() };
+        assert!(producer.players.len() < 2 * count);
+        live.roster(&memory, producer, 2, 101).unwrap();
+        live.closed_order.store(2, Ordering::Relaxed);
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let mut drain = Drain::default();
+        let groups = drain.take_live(&live, false).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lost, 0);
+        assert_eq!(
+            groups[0]
+                .batch
+                .actors
+                .iter()
+                .map(|actor| (actor.player, actor.name.clone()))
+                .collect::<Vec<_>>(),
+            texts
+                .iter()
+                .enumerate()
+                .map(|(index, (account, name))| (index as i32 + 1, if account == name { Vec::new() } else { name.clone().into_bytes() }))
+                .collect::<Vec<_>>()
+        );
+        let producer = unsafe { &mut *live.producer.get() };
+        let departures: Vec<_> = producer
+            .players
+            .iter()
+            .filter(|player| player.actor != 0 && player.seen)
+            .map(|player| (player.actor, 115))
+            .collect();
+        assert_eq!(departures.len(), count);
+        set_roster(&mut memory, 0);
+        live.roster(&memory, producer, 3, 115).unwrap();
+        live.closed_order.store(3, Ordering::Relaxed);
+        live.closed_qpc.store(120, Ordering::Relaxed);
+        let groups = drain.take_live(&live, true).unwrap();
+        assert_eq!(groups[0].batch.departures, departures);
+        assert_eq!(groups[0].lost, 0);
+        assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        assert_eq!(
+            (live.metadata().rejected(), live.events().rejected()),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn losing_the_in_game_idler_closes_the_phase_and_retires_players() {
+        for absent in [false, true] {
+            let live = live();
+            unsafe {
+                (*live.producer.get()).active = false;
+            }
+            let mut memory = Fixture::new();
+            attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+            let players = 4 * live.events().len() as u64;
+            {
+                let producer = unsafe { &mut *live.producer.get() };
+                producer.players = (1..=players)
+                    .map(|actor| CachedPlayer {
+                        actor,
+                        seen: true,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            if absent {
+                memory.0.remove(&native::IDLER_RVA.0);
+            } else {
+                memory.0.insert(0x5000, 1_u64.to_le_bytes().to_vec());
+            }
+            memory.0.remove(&(0x1000 + native::SESSION_STATE));
+            attempt_mode(&live, &memory, 1, 105, 2).unwrap();
+            attempt_mode(&live, &memory, 1, 110, 3).unwrap();
+            assert!(!unsafe { (*live.producer.get()).active });
+            let groups = Drain::default().take_live(&live, true).unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].lost, 0);
+            assert_eq!(
+                groups[0].batch.departures,
+                (1..=players).map(|actor| (actor, 105)).collect::<Vec<_>>()
+            );
+            assert_eq!(groups[0].batch.spans.len(), 1);
+            assert_eq!(groups[0].batch.spans[0].to_qpc, 105);
+            assert!(groups[0].batch.spans[0].complete);
+            assert!(groups[0].batch.events.is_empty());
+            assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn two_worlds_charge_refusals_once_and_both_lose_complete_coverage() {
+        for leave in [false, true] {
+            let live = live();
+            unsafe {
+                (*live.producer.get()).active = false;
+            }
+            let memory = Fixture::new();
+            attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+            attempt_mode(&live, &memory, 2, 105, 2).unwrap();
+            for _ in 0..3 {
+                live.fail(OVERLAP);
+            }
+            live.failed_qpc.store(107, Ordering::Relaxed);
+            if leave {
+                attempt_mode(&live, &memory, 0, 108, 3).unwrap();
+            }
+            live.closed_qpc.store(110, Ordering::Relaxed);
+            let mut drain = Drain::default();
+            let groups = drain.take_live(&live, false).unwrap();
+            assert_eq!(groups.len(), 2);
+            assert_eq!(groups.iter().map(|group| group.lost).sum::<u64>(), 3);
+            assert_eq!(
+                (
+                    groups[0].world,
+                    groups[0].lost,
+                    groups[1].world,
+                    groups[1].lost
+                ),
+                (1, 0, 2, 3)
+            );
+            for group in &groups {
+                assert!(group.context.is_some());
+                assert!(!group.batch.spans.is_empty());
+                assert!(group.batch.spans.iter().all(|span| !span.complete));
+            }
+            live.closed_qpc.store(120, Ordering::Relaxed);
+            let groups = drain.take_live(&live, true).unwrap();
+            assert_eq!(groups.iter().map(|group| group.lost).sum::<u64>(), 0);
+            assert!(
+                groups
+                    .iter()
+                    .flat_map(|group| &group.batch.spans)
+                    .all(|span| span.complete)
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_roster_transaction_cannot_publish_partial_identities() {
+        let live = live();
+        live.metadata()
+            .reserve()
+            .unwrap()
+            .publish(Metadata::Actor(ActorEntry {
+                order: 1,
+                world: 1,
+                actor: 1,
+                since_qpc: 100,
+                ..Default::default()
+            }));
+        live.publish(Entry {
+            order: 1,
+            world: 1,
+            qpc: 100,
+            code: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut drain = Drain::default();
+        let groups = drain.take_live(&live, false).unwrap();
+        assert!(groups[0].batch.actors.is_empty());
+        assert!(drain.known_actors.is_empty());
+        assert!(live.metadata().is_drained());
+    }
+
+    #[test]
+    fn a_pause_or_speed_change_is_joined_only_to_the_one_fitting_command_beside_it() {
+        use classes::Step;
+        let mut live = live();
+        live.producer.get_mut().active = false;
+        for (vtable, id, control, step) in [
+            (0x8000, 1, Control::Pause, Step::Any),
+            (0x8100, 2, Control::Speed, Step::Up),
+            (0x8200, 3, Control::Speed, Step::Down),
+        ] {
+            live.kinds.push(Descriptor {
+                vtable,
+                id,
+                category: Category::Session,
+                target: Target::Unknown,
+                roster: false,
+                remove_player: false,
+                clock: Some(Clock { control, step }),
+            });
+        }
+        let mut memory = Fixture::new();
+        attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+        let mut at = |site: usize, time: u64, command: Option<u64>, paused: bool, speed: i32| {
+            memory.0.insert(0x5000 + native::IDLER_PAUSED, vec![u8::from(paused)]);
+            let state = memory.0.get_mut(&0x2000).unwrap();
+            state[cgame_state::SPEED..cgame_state::SPEED + 4].copy_from_slice(&speed.to_le_bytes());
+            let mut envelope = [0; 36];
+            envelope[..8].copy_from_slice(&command.unwrap_or(0x8000).to_le_bytes());
+            envelope[12..16].copy_from_slice(&4_i32.to_le_bytes());
+            memory.0.insert(0x7000, envelope.to_vec());
+            attempt_observe(&live, &memory, site, 1, time).unwrap();
+        };
+        at(2, 110, Some(0x8000), false, 0);
+        at(2, 120, Some(0x8100), false, 0);
+        at(4, 130, None, false, 1);
+        at(2, 140, Some(0x8100), false, 1);
+        at(4, 150, None, false, 1);
+        at(4, 160, None, false, 2);
+        at(2, 170, Some(0x8200), false, 3);
+        at(2, 180, Some(0x8000), false, 3);
+        at(2, 190, Some(0x8000), true, 3);
+        live.closed_qpc.store(200, Ordering::Relaxed);
+        let groups = Drain::default().take_live(&live, true).unwrap();
+        let batch = &groups[0].batch;
+        assert!(batch.events.is_empty(), "pause and speed commands never count as orders");
+        assert_eq!(
+            batch.clock.iter().map(|a| (a.qpc, a.control, a.player, a.kind)).collect::<Vec<_>>(),
+            [(110, Control::Pause, 4, 1), (130, Control::Speed, 4, 2)],
+            "joined in the command's own observation and the next; a stale, unfitting or contested command joins none"
+        );
+        assert_eq!(
+            batch.spans.iter().map(|s| (s.from_qpc, s.paused, s.speed)).collect::<Vec<_>>(),
+            [(100, true, Some(0)), (110, false, Some(0)), (130, false, Some(1)), (160, false, Some(2)), (170, false, Some(3)), (190, true, Some(3))]
+        );
+    }
+
+    #[test]
+    fn paused_phase_context_and_commands_drain_before_any_hourly_snapshot() {
+        let live = live();
+        let producer = unsafe { &mut *live.producer.get() };
+        producer.active = false;
+        let memory = Fixture::new();
+        live.mode(&memory, producer, 1, 0x1000, 100, 1).unwrap();
+        assert!(producer.active);
+        live.publish(Entry {
+            order: 1,
+            world: 1,
+            qpc: 105,
+            hour: 10,
+            paused: true,
+            ..Entry::default()
+        })
+        .unwrap();
+        let mut drain = Drain::default();
+        let groups = drain.take_live(&live, true).unwrap();
+        let context = groups[0].context.unwrap();
+        assert_eq!(context.campaign, *b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6");
+        assert_eq!((context.hour, context.load_signal), (10, 5));
+        assert_eq!(groups[0].batch.events.len(), 1);
+        assert_eq!(groups[0].batch.events[0].qpc, 105);
+        assert!(groups[0].batch.spans[0].complete);
+        assert!(groups[0].batch.spans[0].paused);
+        assert!(groups[0].batch.events[0].paused);
+    }
+
+    #[test]
+    fn committed_roster_and_zero_action_coverage_survive_handoff() {
+        let live = live();
+        live.metadata()
+            .reserve()
+            .unwrap()
+            .publish(Metadata::Actor(ActorEntry {
+                order: 1,
+                world: 1,
+                actor: 1,
+                player: 4,
+                country: 3,
+                since_qpc: 100,
+                ..Default::default()
+            }));
+        for code in [1, 4] {
+            live.publish(Entry {
+                order: 1,
+                world: 1,
+                qpc: 100,
+                code,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let mut drain = Drain::default();
+        let groups = drain.take_live(&live, false).unwrap();
+        assert_eq!(groups[0].batch.actors.len(), 1);
+        assert_eq!(
+            groups[0].batch.spans,
+            vec![Span {
+                paused: false,
+                hour: 0,
+                from_qpc: 100,
+                to_qpc: 110,
+                complete: true,
+                speed: Some(0),
+            }]
+        );
+        assert!(live.events().is_drained());
+        live.closed_qpc.store(120, Ordering::Relaxed);
+        let groups = drain.take_live(&live, true).unwrap();
+        assert!(groups[0].batch.actors.is_empty());
+        assert_eq!(groups[0].batch.spans[0].from_qpc, 110);
+        assert!(groups[0].batch.spans[0].complete);
+    }
+
+    #[test]
+    fn failure_after_watermark_invalidates_the_interval_that_contains_it() {
+        let live = live();
+        live.publish(Entry {
+            order: 1,
+            world: 1,
+            qpc: 100,
+            code: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        live.failed_qpc.store(125, Ordering::Relaxed);
+        live.failed.store(1, Ordering::Release);
+        let mut drain = Drain::default();
+        let groups = drain.take_live(&live, false).unwrap();
+        assert_eq!(groups[0].lost, 1);
+        live.closed_qpc.store(130, Ordering::Relaxed);
+        let groups = drain.take_live(&live, false).unwrap();
+        assert_eq!(groups[0].lost, 0);
+        assert!(!groups[0].batch.spans[0].complete);
+        live.closed_qpc.store(140, Ordering::Relaxed);
+        assert!(drain.take_live(&live, true).unwrap()[0].batch.spans[0].complete);
+    }
+
+    #[cfg(test)]
+    fn make_test_hooks(code: &collector_hooks::hook::TestCode, live: &Live) -> (Hooks, usize) {
+        unsafe extern "system" fn target() -> usize {
+            7
+        }
+        let (site, sentinel) = code.stub(0, target as *const () as usize);
+        let tap = unsafe { Tap::new(site, observe, 0, sentinel) }.unwrap();
+        (
+            Hooks {
+                taps: vec![tap],
+                live: std::ptr::from_ref(live),
+                owns_live: false,
+                publication_attempted: false,
+                was_enabled: false,
+                transition_open: false,
+            },
+            site,
+        )
+    }
+
+    #[cfg(test)]
+    fn build_actor_update_burst_live() -> (Live, Vec<(i32, u32, Vec<u8>)>, u32) {
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let initial_actors = [
+            (1_u64, 1_i32, 1_u32, b"alpha-name".as_slice()),
+            (2_u64, 2_i32, 2_u32, b"bravo-name".as_slice()),
+            (3_u64, 3_i32, 3_u32, b"charlie-name".as_slice()),
+        ];
+        let publish_actor = |order: u64, actor: u64, player: i32, country: u32, name: &[u8]| {
+            let mut reservation = live.metadata().reserve_bytes(name.len()).unwrap();
+            let bytes = unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), name.len()) };
+            bytes.copy_from_slice(name);
+            reservation.publish(Metadata::Actor(ActorEntry {
+                order,
+                world: 1,
+                actor,
+                player,
+                country,
+                since_qpc: 101,
+                at_qpc: 100 + order,
+                name_len: name.len(),
+                tag_len: 0,
+            }));
+        };
+        for &(actor, player, country, name) in &initial_actors {
+            publish_actor(2, actor, player, country, name);
+        }
+        live.publish(Entry {
+            order: 2,
+            world: 1,
+            qpc: 101,
+            code: 4,
+            ..Entry::default()
+        })
+        .unwrap();
+        publish_actor(3, 1, 1, 9, b"alpha-renamed");
+        live.publish(Entry {
+            order: 3,
+            world: 1,
+            qpc: 102,
+            code: 4,
+            ..Entry::default()
+        })
+        .unwrap();
+        live.publish(Entry {
+            order: 4,
+            world: 1,
+            qpc: 103,
+            hour: 10,
+            paused: false,
+            code: 5,
+            ..Entry::default()
+        })
+        .unwrap();
+        let expected_actors = vec![
+            (1, 1, b"alpha-name".to_vec()),
+            (2, 2, b"bravo-name".to_vec()),
+            (3, 3, b"charlie-name".to_vec()),
+            (1, 9, b"alpha-renamed".to_vec()),
+        ];
+        let burst = 2 * live.events().len() as u32 + 3;
+        for sequence in 0..burst {
+            live.publish(Entry {
+                order: 5 + u64::from(sequence),
+                world: 1,
+                qpc: 104 + u64::from(sequence),
+                hour: 10,
+                actor: 1,
+                player: 1,
+                sequence,
+                kind: 1,
+                origin: 1,
+                ..Entry::default()
+            })
+            .unwrap();
+        }
+        live.closed_order
+            .store(4 + u64::from(burst), Ordering::Relaxed);
+        live.closed_qpc.store(200, Ordering::Relaxed);
+        (live, expected_actors, burst)
+    }
+
+    #[test]
+    fn failed_lane_grow_and_metadata_copy_never_drop_drained_commands_or_actors() {
+        let (baseline_live, _, _) = build_actor_update_burst_live();
+        let mut baseline_drain = Drain::default();
+        let total_attempts = {
+            let _guard = collector_test_support::NullGuard::new(usize::MAX);
+            baseline_drain.take_live(&baseline_live, false).unwrap();
+            collector_test_support::ATTEMPTS.load(Ordering::Relaxed)
+        };
+        assert!(total_attempts > 0);
+        let mut saw_grow_denial = false;
+        for ordinal in 1..=total_attempts {
+            let (live, expected_actors, burst) = build_actor_update_burst_live();
+            let initial_events_len = live.events().len();
+            let mut drain = Drain::default();
+            let first = {
+                let _deny = collector_test_support::NullGuard::new(ordinal);
+                drain.take_live(&live, false)
+            };
+            if first.is_ok() && live.events().len() == initial_events_len {
+                saw_grow_denial = true;
+            }
+            let mut groups = first.unwrap_or_default();
+            live.closed_qpc.store(210, Ordering::Relaxed);
+            groups.extend(drain.take_live(&live, true).unwrap());
+            let actors: Vec<_> = groups
+                .iter()
+                .flat_map(|group| &group.batch.actors)
+                .map(|actor| {
+                    (
+                        actor.player,
+                        actor.country,
+                        actor.name.clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actors, expected_actors,
+                "lost or duplicated actor when allocation ordinal {ordinal} failed"
+            );
+            let events: Vec<_> = groups
+                .iter()
+                .flat_map(|group| &group.batch.events)
+                .map(|event| (event.sequence, event.qpc))
+                .collect();
+            let expected_events: Vec<_> = (0..burst)
+                .map(|sequence| (sequence, 104 + u64::from(sequence)))
+                .collect();
+            assert_eq!(
+                events, expected_events,
+                "lost or duplicated commands when allocation ordinal {ordinal} failed"
+            );
+            assert!(
+                live.events().len() > burst as usize,
+                "lane did not expand on retry after allocation ordinal {ordinal} failed"
+            );
+        }
+        assert!(saw_grow_denial);
+    }
+
+    #[test]
+    fn reenabling_enabled_taps_is_idempotent_without_closing_admission() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        let (mut hooks, _) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        assert!(ENABLED.load(Ordering::Acquire));
+        collector_hooks::hook::fail_flushes(1);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        assert!(ENABLED.load(Ordering::Acquire));
+        collector_hooks::hook::fail_flushes(0);
+        {
+            let mut round = collector_hooks::hook::shared::Round::collect_attach().unwrap();
+            collector_hooks::hook::publication::select_family(Some("player_commands"));
+            // SAFETY: The fixture owns the taps and keeps them live through publication.
+            assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+            assert!(ENABLED.load(Ordering::Acquire));
+            round.publish();
+            assert!(ENABLED.load(Ordering::Acquire));
+            collector_hooks::hook::publication::select_family(Some("player_commands"));
+            // SAFETY: The fixture owns the taps and keeps them live through publication.
+            assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+            assert!(ENABLED.load(Ordering::Acquire));
+            collector_hooks::hook::publication::select_family(None);
+        }
+        assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn refused_disable_keeps_admission_open_and_real_disable_reenable_records_loss() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let mut drain = Drain::default();
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let first = drain.take_live(&live, false).unwrap();
+        assert_eq!(first[0].lost, 0);
+        assert!(first[0].batch.spans.iter().all(|span| span.complete));
+        let (mut hooks, _) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        assert!(ENABLED.load(Ordering::Acquire));
+        assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        collector_hooks::hook::fail_flushes(1);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert!(unsafe { hooks.set_enabled(false) }.is_err());
+        assert!(ENABLED.load(Ordering::Acquire));
+        assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+        assert_eq!(live.failed.load(Ordering::Acquire), 0);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        assert!(ENABLED.load(Ordering::Acquire));
+        assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        let loss_qpc = live.failed_qpc.load(Ordering::Relaxed);
+        live.closed_qpc
+            .store(loss_qpc.max(120) + 10, Ordering::Relaxed);
+        let after = drain.take_live(&live, false).unwrap();
+        assert_eq!(after[0].lost, 1);
+        assert!(after[0].batch.spans.iter().all(|span| !span.complete));
+        collector_hooks::hook::fail_flushes(2);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert!(unsafe { hooks.set_enabled(false) }.is_err());
+        assert!(ENABLED.load(Ordering::Acquire));
+        assert_eq!(live.failed.load(Ordering::Acquire), 2);
+        let rollback_qpc = live.failed_qpc.load(Ordering::Relaxed);
+        let t1 = rollback_qpc.max(loss_qpc + 20) + 10;
+        live.closed_qpc.store(t1, Ordering::Relaxed);
+        let uncertain_one = drain.take_live(&live, false).unwrap();
+        assert_eq!(uncertain_one[0].lost, 1);
+        assert!(
+            uncertain_one[0]
+                .batch
+                .spans
+                .iter()
+                .all(|span| !span.complete)
+        );
+        let t2 = t1 + 10;
+        live.closed_qpc.store(t2, Ordering::Relaxed);
+        let uncertain_two = drain.take_live(&live, false).unwrap();
+        assert!(
+            uncertain_two[0]
+                .batch
+                .spans
+                .iter()
+                .all(|span| !span.complete)
+        );
+        let t3 = t2 + 10;
+        live.closed_qpc.store(t3, Ordering::Relaxed);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+        let detached = drain.take_live(&live, true).unwrap();
+        assert!(detached[0].batch.spans.iter().all(|span| !span.complete));
+    }
+
+    #[test]
+    fn detected_tap_mismatch_records_loss_and_blocks_idempotent_fast_path() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let mut drain = Drain::default();
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let _ = drain.take_live(&live, false).unwrap();
+        let (mut hooks, site) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        assert!(ENABLED.load(Ordering::Acquire));
+        let saved = unsafe { std::ptr::read(site as *const u8) };
+        unsafe { std::ptr::write(site as *mut u8, saved ^ 0xff) };
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        let result = unsafe { hooks.set_enabled(false) };
+        assert!(result.is_err());
+        assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert!(unsafe { hooks.set_enabled(true) }.is_err());
+        assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        let mismatch_qpc = live.failed_qpc.load(Ordering::Relaxed);
+        let t1 = mismatch_qpc.max(120) + 10;
+        live.closed_qpc.store(t1, Ordering::Relaxed);
+        let d1 = drain.take_live(&live, false).unwrap();
+        assert!(d1[0].batch.spans.iter().all(|span| !span.complete));
+        let t2 = t1 + 10;
+        live.closed_qpc.store(t2, Ordering::Relaxed);
+        let d2 = drain.take_live(&live, false).unwrap();
+        assert!(d2[0].batch.spans.iter().all(|span| !span.complete));
+        unsafe { std::ptr::write(site as *mut u8, saved) };
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn batched_restore_defers_drain_until_report_records_refusal() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let mut drain = Drain::default();
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let initial = drain.take_live(&live, false).unwrap();
+        assert!(initial[0].batch.spans.iter().all(|span| span.complete));
+        let (mut hooks, _) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        let _scratch = collector_hooks::hook::restoration::Scratch::prepare(4)
+            .unwrap()
+            .enter();
+        {
+            let mut batch = collector_hooks::hook::restoration::Batch::collect().unwrap();
+            // SAFETY: The fixture owns the taps and keeps them live through publication.
+            assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(false));
+            collector_hooks::hook::fail_flushes(2);
+            assert_eq!(batch.publish(), 0);
+            live.closed_qpc.store(120, Ordering::Relaxed);
+            let between = drain.take_live(&live, false).unwrap();
+            assert!(between.is_empty());
+            // SAFETY: The fixture owns the taps and keeps them live through publication.
+            assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(false));
+        }
+        let reported_qpc = live.failed_qpc.load(Ordering::Relaxed);
+        live.closed_qpc
+            .store(reported_qpc.max(120) + 10, Ordering::Relaxed);
+        let after = drain.take_live(&live, false).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].lost, 1);
+        assert!(after[0].batch.spans.iter().all(|span| !span.complete));
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn verified_rollback_closes_prior_coverage_uncertainty() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let mut drain = Drain::default();
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let initial = drain.take_live(&live, false).unwrap();
+        assert!(initial[0].batch.spans.iter().all(|span| span.complete));
+        let (mut hooks, _) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        collector_hooks::hook::fail_flushes(2);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert!(unsafe { hooks.set_enabled(false) }.is_err());
+        assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        let t1 = live.failed_qpc.load(Ordering::Relaxed).max(120) + 10;
+        live.closed_qpc.store(t1, Ordering::Relaxed);
+        let uncertain = drain.take_live(&live, false).unwrap();
+        assert_eq!(uncertain[0].lost, 1);
+        assert!(uncertain[0].batch.spans.iter().all(|span| !span.complete));
+        collector_hooks::hook::fail_flushes(1);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert!(unsafe { hooks.set_enabled(false) }.is_err());
+        assert!(ENABLED.load(Ordering::Acquire));
+        assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        let closed_until = live.coverage_uncertain_until.load(Ordering::Acquire);
+        let t2 = closed_until.max(t1) + 10;
+        live.closed_qpc.store(t2, Ordering::Relaxed);
+        let straddling = drain.take_live(&live, false).unwrap();
+        assert!(straddling[0].batch.spans.iter().all(|span| !span.complete));
+        let t3 = t2 + 10;
+        live.closed_qpc.store(t3, Ordering::Relaxed);
+        let healthy = drain.take_live(&live, false).unwrap();
+        assert_eq!(healthy[0].lost, 0);
+        assert!(healthy[0].batch.spans.iter().all(|span| span.complete));
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn batched_restore_other_family_rollback_preserves_command_byte_mismatch() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        unsafe extern "system" fn other_target() -> usize {
+            11
+        }
+        unsafe extern "system" fn other_callback() -> usize {
+            13
+        }
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let mut drain = Drain::default();
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let initial = drain.take_live(&live, false).unwrap();
+        assert!(initial[0].batch.spans.iter().all(|span| span.complete));
+        let (mut hooks, site) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        let (other_site, other_bytes) = code.stub(64, other_target as *const () as usize);
+        let mut other =
+            unsafe { Hook::new(other_site, other_callback as *const () as usize, other_bytes) }
+                .unwrap();
+        assert_eq!(other.set_enabled(true), Ok(true));
+        let saved = unsafe { std::ptr::read(site as *const u8) };
+        unsafe { std::ptr::write(site as *mut u8, saved ^ 0xff) };
+        {
+            let _scratch = collector_hooks::hook::restoration::Scratch::prepare(8)
+                .unwrap()
+                .enter();
+            {
+                let mut batch = collector_hooks::hook::restoration::Batch::collect().unwrap();
+                // SAFETY: The fixture owns the taps and keeps them live through publication.
+                assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(false));
+                assert_eq!(other.set_enabled(false), Ok(false));
+                collector_hooks::hook::fail_flushes(1);
+                assert_eq!(batch.publish(), 0);
+                // SAFETY: The fixture owns the taps and keeps them live through publication.
+                assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(false));
+                assert_eq!(other.set_enabled(false), Ok(false));
+            }
+        }
+        assert_eq!(live.failed.load(Ordering::Acquire), 1);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert!(unsafe { hooks.set_enabled(true) }.is_err());
+        let t1 = live.failed_qpc.load(Ordering::Relaxed).max(120) + 10;
+        live.closed_qpc.store(t1, Ordering::Relaxed);
+        let after = drain.take_live(&live, false).unwrap();
+        assert_eq!(after[0].lost, 1);
+        assert!(after[0].batch.spans.iter().all(|span| !span.complete));
+        unsafe { std::ptr::write(site as *mut u8, saved) };
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert_eq!(other.set_enabled(false), Ok(true));
+    }
+
+    #[test]
+    fn shared_attach_disable_defers_drain_until_report_records_refusal() {
+        let _guard = collector_hooks::hook::FAMILY_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                collector_hooks::hook::fail_flushes(0);
+                collector_hooks::hook::publication::select_family(None);
+                ENABLED.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
+        let code = collector_hooks::hook::TestCode::new();
+        let live = live();
+        unsafe {
+            (*live.producer.get()).active = false;
+        }
+        attempt_mode(&live, &Fixture::new(), 1, 100, 1).unwrap();
+        let mut drain = Drain::default();
+        live.closed_qpc.store(110, Ordering::Relaxed);
+        let initial = drain.take_live(&live, false).unwrap();
+        assert!(initial[0].batch.spans.iter().all(|span| span.complete));
+        let (mut hooks, _) = make_test_hooks(&code, &live);
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(true) }, Ok(true));
+        {
+            let mut round = collector_hooks::hook::shared::Round::collect_attach().unwrap();
+            collector_hooks::hook::publication::select_family(Some("player_commands"));
+            // SAFETY: The fixture owns the taps and keeps them live through publication.
+            assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+            collector_hooks::hook::fail_flushes(2);
+            round.publish();
+            live.closed_qpc.store(120, Ordering::Relaxed);
+            let between = drain.take_live(&live, false).unwrap();
+            assert!(between.is_empty());
+            collector_hooks::hook::publication::select_family(Some("player_commands"));
+            // SAFETY: The fixture owns the taps and keeps them live through publication.
+            assert!(unsafe { hooks.set_enabled(false) }.is_err());
+            collector_hooks::hook::publication::select_family(None);
+        }
+        let reported_qpc = live.failed_qpc.load(Ordering::Relaxed);
+        live.closed_qpc
+            .store(reported_qpc.max(120) + 10, Ordering::Relaxed);
+        let after = drain.take_live(&live, false).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].lost, 1);
+        assert!(after[0].batch.spans.iter().all(|span| !span.complete));
+        // SAFETY: The fixture owns the taps and keeps them live through publication.
+        assert_eq!(unsafe { hooks.set_enabled(false) }, Ok(true));
+        assert!(!ENABLED.load(Ordering::Acquire));
+    }
+}

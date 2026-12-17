@@ -149,3 +149,97 @@ pub fn capture(
     unsafe { crate::advisor_pool_changes::record(Table::HiredAdvisors, &counts, None) };
     walk
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(country: u32, ordinal: u32, character: u32, idea: usize) -> Row {
+        Row {
+            country,
+            ordinal,
+            character,
+            idea_start: idea,
+            idea_len: 4,
+            slot_start: 0,
+            slot_len: 0,
+        }
+    }
+
+    struct Fake {
+        pools: std::sync::atomic::AtomicU64,
+    }
+    impl Domains for Fake {
+        fn pools(&self) -> Option<(u64, u64)> {
+            Some((1, self.pools.load(std::sync::atomic::Ordering::Relaxed)))
+        }
+        fn characters(&self) -> Option<(u64, u64)> {
+            Some((1, 0))
+        }
+        fn roster(&self) -> Option<(u64, u64)> {
+            Some((1, 0))
+        }
+    }
+
+    #[test]
+    fn an_unreadable_census_holds_nothing_and_walks_every_hour() {
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let domains = Fake { pools: 0.into() };
+        let mut held = Appointed::default();
+        let (mut rows, mut bytes) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            let walk = capture(
+                &memory, 0, 0x1000, &mut held, &domains, &mut rows, &mut bytes,
+            );
+            assert!(matches!(walk.outcome, Outcome::Unavailable { .. }));
+            assert!(held.key.is_none() && held.published().is_none());
+        }
+    }
+
+    fn empty_world() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 0x2000];
+        let mut header = |at: usize, data: usize, count: u32| {
+            bytes[at..at + 8].copy_from_slice(&(0x1000 + data as u64).to_le_bytes());
+            bytes[at + 8..at + 12].copy_from_slice(&count.to_le_bytes());
+            bytes[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
+        };
+        header(engine_native::cgame_state::COUNTRIES, 0x1000, 2);
+        header(engine_native::cgame_state::COUNTRY_LINKS, 0x1100, 1);
+        bytes
+    }
+
+    #[test]
+    fn a_quiet_hour_publishes_the_held_walk_and_a_moved_token_walks() {
+        let world = empty_world();
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &world,
+        };
+        let domains = Fake { pools: 0.into() };
+        let mut held = Appointed::default();
+        let (mut rows, mut bytes) = (Vec::new(), Vec::new());
+        let mut hour = |held: &mut Appointed| {
+            capture(&memory, 0, 0x1000, held, &domains, &mut rows, &mut bytes).outcome
+        };
+        assert_eq!(hour(&mut held), Outcome::Rows { len: 0 });
+        assert!(held.key.is_some());
+        let first = held.published().unwrap();
+        held.rows.push(row(7, 0, 70, 0));
+        held.bytes.extend_from_slice(b"idea");
+        assert_eq!(hour(&mut held), Outcome::Rows { len: 1 });
+        assert_eq!(hour(&mut held), Outcome::Rows { len: 1 });
+        assert_eq!(held.published(), Some(first));
+        domains
+            .pools
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(hour(&mut held), Outcome::Rows { len: 0 });
+        assert!(held.rows.is_empty() && held.key.is_some());
+        assert!(
+            held.published()
+                .is_some_and(|generation| generation != first)
+        );
+    }
+}

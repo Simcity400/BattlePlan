@@ -58,3 +58,40 @@ impl SlotSet {
         self.spilled = false;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn never() -> Result<bool, ()> {
+        panic!("direct slots never use the fallback")
+    }
+
+    #[test]
+    fn detects_repeats_among_many_slots_and_clears_between_owners() {
+        let mut set = Box::new(SlotSet::new());
+        for slot in (1..=20_000).rev() {
+            assert_eq!(set.insert(slot, never), Ok(false));
+        }
+        for slot in 1..=20_000 {
+            assert_eq!(set.insert(slot, never), Ok(true));
+        }
+        set.clear();
+        assert!(set.bits.iter().all(|word| *word == 0));
+        for slot in [7, 64, 65_535] {
+            assert_eq!(set.insert(slot, never), Ok(false));
+        }
+        assert_eq!(set.insert(64, never), Ok(true));
+        set.clear();
+        assert!(set.bits.iter().all(|word| *word == 0));
+        assert!(!set.spilled && set.marked_len == 0);
+    }
+
+    #[test]
+    fn slots_beyond_the_bitmap_use_the_callers_exact_check() {
+        let mut set = SlotSet::new();
+        assert_eq!(set.insert(DIRECT, || Ok::<_, ()>(false)), Ok(false));
+        assert_eq!(set.insert(u32::MAX, || Ok::<_, ()>(true)), Ok(true));
+        assert_eq!(set.insert(DIRECT + 1, || Err("fault")), Err("fault"));
+    }
+}

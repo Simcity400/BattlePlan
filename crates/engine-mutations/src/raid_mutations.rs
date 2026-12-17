@@ -738,6 +738,13 @@ pub fn country(memory: &impl engine_native_memory::Memory, resources: usize) -> 
         .filter(|&raw| raw != 0)
 }
 
+#[cfg(test)]
+pub const FIRST_SITE: usize = 12;
+#[cfg(test)]
+pub const FIRST_CLAIM_SITE: usize = 25;
+#[cfg(test)]
+pub const FIRST_STRATEGIC_LOCATION_SITE: usize = 27;
+
 pub fn site_country(
     memory: &impl engine_native_memory::Memory,
     receiver: Receiver,
@@ -817,4 +824,341 @@ pub fn pool_capacity_in(
             .ok()?
             .checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    struct Daily(Vec<u8>);
+    impl Daily {
+        const AT: usize = 0x1000_0000;
+        const GAME: usize = Self::AT + 0x100;
+        const LINKS: usize = Self::AT + 0x800;
+        const AIR: usize = Self::AT + 0x1000;
+        const BASES: usize = Self::AT + 0x1100;
+        const PAIRS: usize = Self::AT + 0x5000;
+        const VECTORS: usize = Self::AT + 0x5100;
+        fn base(index: usize) -> usize {
+            Self::AT + 0x2000 + index * 0x1000
+        }
+        fn container(base: usize, slot: usize) -> usize {
+            Self::AT + 0x8000 + base * 0x400 + slot * 0x100
+        }
+        fn entries(base: usize) -> usize {
+            Self::AT + 0x6000 + base * 0x100
+        }
+        fn put(&mut self, address: usize, bytes: &[u8]) {
+            self.0[address - Self::AT..][..bytes.len()].copy_from_slice(bytes);
+        }
+        fn word(&mut self, address: usize, value: u64) {
+            self.put(address, &value.to_le_bytes());
+        }
+        fn array(&mut self, address: usize, data: usize, count: u32) {
+            self.word(address, data as u64);
+            self.put(address + 8, &count.to_le_bytes());
+            self.put(address + 12, &count.to_le_bytes());
+        }
+        fn capacity(&mut self, base: usize, slot: usize, value: i64) {
+            self.put(
+                Self::container(base, slot) + engine_native_air::ccountry_air_container::CAPACITY_RAW,
+                &value.to_le_bytes(),
+            );
+        }
+        fn new() -> Self {
+            let mut f = Self(vec![0; 0xa000]);
+            f.word(Self::AT, Self::GAME as u64);
+            f.array(
+                Self::GAME + engine_native::cgame_state::COUNTRY_LINKS,
+                Self::LINKS,
+                4,
+            );
+            for raw in 1..4_u32 {
+                f.put(Self::LINKS + raw as usize * 4, &raw.to_le_bytes());
+            }
+            f.array(Self::AIR + 0x10, Self::BASES, 2);
+            f.put(
+                Self::AIR + engine_native_air::cstrategic_air::COUNTRY,
+                &1_u32.to_le_bytes(),
+            );
+            f.word(Self::PAIRS, Self::VECTORS as u64);
+            for index in 0..2 {
+                let base = Self::base(index);
+                f.word(Self::BASES + index * 8, base as u64);
+                let containers = base + 0x100;
+                f.array(base + engine_native_air::cair_base::COUNTRY_CONTAINERS, containers, 4);
+                for slot in 1..4 {
+                    f.word(containers + slot * 8, Self::container(index, slot) as u64);
+                    f.capacity(index, slot, 100_000);
+                }
+                f.array(Self::VECTORS + index * 0x18, Self::entries(index), 2);
+                for (entry, raw) in [2_u32, 3].into_iter().enumerate() {
+                    let at = Self::entries(index) + entry * 16;
+                    f.put(at, &raw.to_le_bytes());
+                    f.put(at + 8, &100_000_i64.to_le_bytes());
+                }
+            }
+            f.word(Self::base(1) + engine_native_air::cair_base::STATE, 0x77);
+            f
+        }
+        fn unchanged(&self) -> Option<u64> {
+            let memory = SliceMemory {
+                base: Self::AT,
+                bytes: &self.0,
+            };
+            daily_unchanged(
+                &memory,
+                Self::AT - engine_native::cgame_state::SINGLETON_RVA.0,
+                Self::AIR,
+                Self::PAIRS,
+            )
+        }
+    }
+
+    #[test]
+    fn a_daily_pass_is_certified_only_when_every_store_is_unchanged() {
+        assert_eq!(Daily::new().unchanged(), Some(4));
+        let mut changed = Daily::new();
+        changed.capacity(1, 3, 99_999);
+        assert_eq!(changed.unchanged(), None);
+        let mut missing = Daily::new();
+        missing.word(Daily::base(0) + 0x100 + 2 * 8, 0);
+        assert_eq!(missing.unchanged(), None);
+        let mut withdrawn = Daily::new();
+        withdrawn.capacity(1, 1, 0);
+        assert_eq!(withdrawn.unchanged(), None);
+        let mut host = Daily::new();
+        host.capacity(0, 1, 0);
+        assert_eq!(host.unchanged(), Some(4));
+        let mut torn = Daily::new();
+        torn.word(Daily::VECTORS + 0x18, 0x7000_0000);
+        assert_eq!(torn.unchanged(), None);
+
+        let mut empty = Daily::new();
+        empty.array(Daily::AIR + 0x10, Daily::BASES, 0);
+        assert_eq!(empty.unchanged(), Some(0));
+
+        let mut empty_entries_with_state = Daily::new();
+        empty_entries_with_state.array(Daily::VECTORS + 0x18, Daily::entries(1), 0);
+        assert_eq!(empty_entries_with_state.unchanged(), Some(2));
+        empty_entries_with_state.capacity(1, 1, 0);
+        assert_eq!(empty_entries_with_state.unchanged(), None);
+    }
+
+    #[test]
+    fn route_writers_name_the_country_holding_the_route() {
+        let base = 0x1000;
+        let mut bytes = vec![0_u8; 0x800];
+        let route = 0x100;
+        bytes[route + crate::resource_map::ROUTE_LINKS[0]..][..4]
+            .copy_from_slice(&9_u32.to_le_bytes());
+        bytes[route + crate::resource_map::ROUTE_LINKS[1]..][..4]
+            .copy_from_slice(&5_u32.to_le_bytes());
+        let link = 0x300;
+        bytes[link..][..4].copy_from_slice(&7_u32.to_le_bytes());
+        let origin = 0x400;
+        bytes[origin + ORIGIN_OWNER..][..4].copy_from_slice(&11_u32.to_le_bytes());
+        bytes[origin
+            + crate::cresource_origin::DELIVERY_ROUTE
+            + crate::resource_map::ROUTE_LINKS[0]..][..4]
+            .copy_from_slice(&9_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            route_country(&memory, Receiver::Route, base + route, 0),
+            Ok(Some(9))
+        );
+        assert_eq!(
+            route_country(&memory, Receiver::RouteSender, 0, base + link),
+            Ok(Some(7))
+        );
+        assert_eq!(
+            route_country(&memory, Receiver::RouteSender, 0, base + 0x380),
+            Ok(None)
+        );
+        assert_eq!(
+            route_country(&memory, Receiver::Route, 0x10, 0),
+            Err(Unreadable)
+        );
+        assert_eq!(
+            route_country(&memory, Receiver::EveryRoute, base + route, base + link),
+            Err(Unreadable)
+        );
+        assert_eq!(
+            route_country(&memory, Receiver::OriginRoute, base + origin, 0),
+            Ok(Some(11))
+        );
+        assert_eq!(origin_route_kind(&memory, base + origin), Some(0));
+        assert_eq!(origin_route_kind(&memory, usize::MAX), None);
+        for (site, receiver) in &MUTATIONS[FIRST_ROUTE_SITE..] {
+            assert!(
+                matches!(
+                    receiver,
+                    Receiver::Route
+                        | Receiver::RouteSender
+                        | Receiver::OriginRoute
+                        | Receiver::EveryRoute
+                ),
+                "{}",
+                site.name
+            );
+        }
+    }
+
+    #[test]
+    fn receivers_name_their_state_or_country() {
+        let base = 0x1000;
+        let mut bytes = vec![0_u8; 0x2000];
+        let state = 0x400;
+        bytes[state + engine_native::cstate::ID..][..4].copy_from_slice(&42_u32.to_le_bytes());
+        let origin = 0x100;
+        bytes[origin + crate::cresource_origin::STATE..][..8]
+            .copy_from_slice(&((base + state) as u64).to_le_bytes());
+        let resources = 0x1800;
+        bytes[resources + crate::ccountry_resources::OWNER..][..4]
+            .copy_from_slice(&7_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base,
+            bytes: &bytes,
+        };
+        let at = |offset: usize| base + offset;
+        assert_eq!(
+            super::state(&memory, Receiver::State, at(state), 0),
+            Ok(Some(42))
+        );
+        assert_eq!(
+            super::state(
+                &memory,
+                Receiver::StatePool,
+                at(state) + engine_native::cstate::RESOURCE_POOL,
+                0
+            ),
+            Ok(Some(42))
+        );
+        assert_eq!(
+            super::state(&memory, Receiver::OriginState, 0, at(state)),
+            Ok(Some(42))
+        );
+        assert_eq!(super::state(&memory, Receiver::OriginState, 0, 0), Ok(None));
+        assert_eq!(
+            super::state(&memory, Receiver::Origin, at(origin), 0),
+            Ok(Some(42))
+        );
+        assert_eq!(
+            super::state(&memory, Receiver::Origin, at(0x200), 0),
+            Ok(None)
+        );
+        assert_eq!(
+            super::state(&memory, Receiver::Origin, 0x10, 0),
+            Err(Unreadable)
+        );
+        assert_eq!(
+            super::state(&memory, Receiver::State, at(0x600), 0),
+            Err(Unreadable)
+        );
+        assert_eq!(super::country(&memory, at(resources)), Some(7));
+        assert_eq!(super::country(&memory, at(0x600)), None);
+    }
+
+    #[test]
+    fn site_list_receivers_name_their_country() {
+        let base = 0x1000;
+        let mut bytes = vec![0_u8; 0x400];
+        bytes[0x100 + engine_native_air::cstrategic_air::COUNTRY..][..4].copy_from_slice(&9_u32.to_le_bytes());
+        bytes[0x300..0x304].copy_from_slice(&5_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base,
+            bytes: &bytes,
+        };
+        let at = |offset: usize| base + offset;
+        let name = |receiver, first, second, third| {
+            super::site_country(&memory, receiver, first, second, third)
+        };
+        assert_eq!(name(Receiver::StrategicAir, at(0x100), 0, 0), Ok(Some(9)));
+        assert_eq!(name(Receiver::CountryTag, 0, at(0x300), 0), Ok(Some(5)));
+        assert_eq!(name(Receiver::PoolCapacity, 0, 0, at(0x300)), Ok(Some(5)));
+        assert_eq!(name(Receiver::StrategicAir, at(0x200), 0, 0), Ok(None));
+        assert_eq!(name(Receiver::CountryTag, 0, 0x10, 0), Err(Unreadable));
+        assert!(MUTATIONS[..FIRST_SITE].iter().all(|(_, receiver)| matches!(
+            receiver,
+            Receiver::State
+                | Receiver::StatePool
+                | Receiver::OriginState
+                | Receiver::Origin
+                | Receiver::CountryResources
+        )));
+        assert!(
+            MUTATIONS[FIRST_SITE..FIRST_CLAIM_SITE]
+                .iter()
+                .all(|(_, receiver)| matches!(
+                    receiver,
+                    Receiver::StrategicAir
+                        | Receiver::CountryTag
+                        | Receiver::EveryCountry
+                        | Receiver::PoolCapacity
+                ))
+        );
+        assert!(
+            MUTATIONS[FIRST_CLAIM_SITE..FIRST_STRATEGIC_LOCATION_SITE]
+                .iter()
+                .all(|(_, receiver)| *receiver == Receiver::State)
+        );
+        assert_eq!(
+            MUTATIONS[FIRST_STRATEGIC_LOCATION_SITE..FIRST_ROUTE_SITE]
+                .iter()
+                .map(|(_, receiver)| *receiver)
+                .collect::<Vec<_>>(),
+            [Receiver::State, Receiver::Province]
+        );
+    }
+
+    #[test]
+    fn the_pool_capacity_is_the_tag_slots_container_word() {
+        let module = 0x1000;
+        let base = module + engine_native::cgame_state::SINGLETON_RVA.0;
+        let mut bytes = vec![0_u8; 0x2000];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        let array = |data: usize, count: u32| {
+            let mut header = [0_u8; 16];
+            header[..8].copy_from_slice(&((base + data) as u64).to_le_bytes());
+            header[8..12].copy_from_slice(&count.to_le_bytes());
+            header[12..].copy_from_slice(&count.to_le_bytes());
+            header
+        };
+        put(0, &((base + 0x100) as u64).to_le_bytes());
+        put(0x100 + engine_native::cgame_state::COUNTRY_LINKS, &array(0x800, 8));
+        put(0x800 + 7 * 4, &2_u32.to_le_bytes());
+        put(
+            0x1000 + engine_native_air::cair_base::COUNTRY_CONTAINERS,
+            &array(0x1100, 4),
+        );
+        put(0x1100 + 2 * 8, &((base + 0x1200) as u64).to_le_bytes());
+        put(
+            0x1200 + engine_native_air::ccountry_air_container::CAPACITY_RAW,
+            &50_000_i64.to_le_bytes(),
+        );
+        put(0x1800, &7_u32.to_le_bytes());
+        put(0x1804, &3_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base,
+            bytes: &bytes,
+        };
+        let capacity = |tag| super::pool_capacity(&memory, module, base + 0x1000, tag);
+        assert_eq!(capacity(base + 0x1800), Some(50_000));
+        assert_eq!(capacity(base + 0x1804), None);
+        assert_eq!(capacity(0x10), None);
+
+        let links = engine_native_memory::cpdx_array::Array::from_header(array(0x800, 8), 4);
+        let containers =
+            engine_native_memory::cpdx_array::Array::from_header(array(0x1100, 4), 8).unwrap();
+        assert_eq!(pool_capacity_in(&memory, containers, links, 7), Some(50_000));
+        let without_container = SliceMemory {
+            base,
+            bytes: &bytes[..0x1200],
+        };
+        assert_eq!(pool_capacity_in(&without_container, containers, links, 7), None);
+    }
 }

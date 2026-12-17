@@ -257,3 +257,120 @@ pub fn province_state(
     let id = read(memory, state + cstate::ID).ok_or("attrition state identity unreadable")?;
     Ok(Some((id, state)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::cequipment_variant;
+    use engine_native_memory::memory::SliceMemory;
+    #[test]
+    fn zero_quantity_does_not_touch_a_variant_and_negative_quantity_is_held() {
+        let mut bytes = vec![0u8; 0x2000];
+        let army = 0x100;
+        let pool = army + carmy::EQUIPMENT_POOL;
+        let entries = 0x900;
+        let variant = 0x1000;
+        let put = |bytes: &mut [u8], at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes())
+        };
+        put(
+            &mut bytes,
+            pool,
+            cequipment_variant_pool::VTABLE_RVA.0 as u64,
+        );
+        put(
+            &mut bytes,
+            pool + cequipment_variant_pool::ITEMS,
+            entries as u64,
+        );
+        bytes[pool + cequipment_variant_pool::COUNT..pool + cequipment_variant_pool::COUNT + 4]
+            .copy_from_slice(&2u32.to_le_bytes());
+        bytes[pool + cequipment_variant_pool::CAPACITY
+            ..pool + cequipment_variant_pool::CAPACITY + 4]
+            .copy_from_slice(&2u32.to_le_bytes());
+        put(&mut bytes, entries, u64::MAX);
+        put(&mut bytes, entries + 16, variant as u64);
+        put(&mut bytes, entries + 24, (-2i64) as u64);
+        put(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(
+            &mut bytes,
+            variant + 8,
+            (19u64 << 32) | cequipment_variant::REFERENCE_TYPE as u64,
+        );
+        let seed = DivisionSeed {
+            pointer: army,
+            ..Default::default()
+        };
+        let mut seen = Vec::new();
+        assert_eq!(
+            held_variants(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                &seed,
+                |row| {
+                    seen.push(row);
+                    Ok(())
+                }
+            ),
+            Ok(2)
+        );
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].source_ordinal, 1);
+        assert_eq!(seen[0].amount_raw, -2);
+        put(&mut bytes, variant + 0x3a8, 0x1800);
+        put(&mut bytes, variant + 0x3b0, (1_u64 << 32) | 1);
+        put(&mut bytes, 0x1800, 42);
+        engine_sites::with_postern_1_20_2(|| {
+            let memory = SliceMemory { base: 0, bytes: &bytes };
+            let count = terrain(&memory, 0, variant, seen[0].variant_handle, |index, value| {
+                assert_eq!((index, value), (0, 42));
+                Ok(())
+            });
+            assert_eq!(count, Ok(1));
+        });
+    }
+
+    #[test]
+    fn route_ids_resolve_through_the_province_roster() {
+        let mut bytes = vec![0u8; 0x2000];
+        let (state, roster, ids, province) = (0x100, 0x800, 0x900, 0x1000);
+        let header = |data: usize, count: u32| {
+            let mut header = [0u8; 16];
+            header[..8].copy_from_slice(&(data as u64).to_le_bytes());
+            header[8..12].copy_from_slice(&count.to_le_bytes());
+            header[12..].copy_from_slice(&count.to_le_bytes());
+            header
+        };
+        let at = state + cgame_state::PROVINCES;
+        bytes[at..at + 16].copy_from_slice(&header(roster, 8));
+        bytes[roster + 7 * 8..roster + 8 * 8].copy_from_slice(&(province as u64).to_le_bytes());
+        bytes[ids..ids + 8].copy_from_slice(&(7u64 | (3 << 32)).to_le_bytes());
+        bytes[province + cprovince::ID..province + cprovince::ID + 4]
+            .copy_from_slice(&7u32.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut seed = DivisionSeed {
+            ordinary_route: Some(header(ids, 2)),
+            location: Some(0x1800),
+            ..Default::default()
+        };
+        assert_eq!(selected_province(&memory, state, &seed), Ok(province));
+        bytes[province + cprovince::ID] = 8;
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            selected_province(&memory, state, &seed),
+            Err("attrition route province identity mismatch")
+        );
+        seed.ordinary_route = Some(header(ids, 0));
+        assert_eq!(selected_province(&memory, state, &seed), Ok(0x1800));
+    }
+
+}

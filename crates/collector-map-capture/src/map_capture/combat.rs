@@ -175,3 +175,6 @@ impl MapCaptured {
         request.progress
     }
 }
+
+#[cfg(test)]
+mod tests;

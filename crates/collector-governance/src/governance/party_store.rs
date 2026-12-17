@@ -235,7 +235,15 @@ impl PartyStore {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> [Counts; 2] {
+        self.counts
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quiet_counts(&self) -> crate::political_status_changes::Counts {
+        self.quiet.counts()
+    }
 
     pub(super) fn quiet(&self) -> Option<&QuietWalk> {
         (!self.forgotten).then_some(&self.quiet)

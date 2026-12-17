@@ -59,3 +59,32 @@ fn bounded_registry(outcome: Outcome, capacity: usize) -> Outcome {
         outcome
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_false_counts_are_rejected_and_incomplete_censuses_remain_incomplete() {
+        assert!(matches!(
+            bounded_registry(Outcome::Rows { len: 3 }, 2),
+            Outcome::Unavailable { .. }
+        ));
+        assert!(matches!(
+            bounded_registry(
+                Outcome::Truncated {
+                    len: 0,
+                    unread_rows: 0
+                },
+                2
+            ),
+            Outcome::Unavailable { .. }
+        ));
+        let empty = bounded_registry(Outcome::Rows { len: 0 }, 0);
+        assert_eq!(empty, Outcome::Rows { len: 0 });
+        let truncated = Outcome::Truncated {
+            len: 1,
+            unread_rows: 9,
+        };
+        assert_eq!(bounded_registry(truncated, 1), truncated);
+    }
+}

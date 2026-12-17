@@ -150,3 +150,223 @@ fn field<T: engine_native_memory::memory::Raw>(
         .and_then(|address| read(memory, address))
         .ok_or("garrison equipment operand unreadable")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    const START: usize = 0x1000;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at - START..at - START + value.len()].copy_from_slice(value);
+    }
+    fn header(bytes: &mut [u8], at: usize, pointer: usize, count: usize) {
+        put(bytes, at, &(pointer as u64).to_le_bytes());
+        put(bytes, at + 8, &(count as i32).to_le_bytes());
+        put(bytes, at + 12, &(count as i32).to_le_bytes());
+    }
+    fn fixture(count: usize) -> (Vec<u8>, usize, usize) {
+        let required = 0x2000;
+        let allocated = required + count * 16;
+        let equipment = allocated + count * 24 + 0x100;
+        let mut bytes = vec![0; equipment + 0x600 - START];
+        put(
+            &mut bytes,
+            START + super::super::REQUIRED_EQUIPMENT,
+            &(garrison_equipment_pool::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        header(
+            &mut bytes,
+            START + super::super::REQUIRED_EQUIPMENT + 8,
+            required,
+            count,
+        );
+        put(
+            &mut bytes,
+            START + super::super::LOCAL_EQUIPMENT,
+            &(pool::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        header(
+            &mut bytes,
+            START + super::super::LOCAL_EQUIPMENT + 8,
+            allocated,
+            count,
+        );
+        put(
+            &mut bytes,
+            equipment,
+            &(ty::VTABLE_RVA.0 as u64).to_le_bytes(),
+        );
+        put(&mut bytes, equipment + ty::TOKEN, &700_u32.to_le_bytes());
+        put(&mut bytes, equipment + ty::ACTIVE, &[2]);
+        put(
+            &mut bytes,
+            equipment + ty::ARCHETYPE,
+            &(equipment as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            equipment + ty::ARCHETYPE_ID,
+            &(-2_i32).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            equipment + ty::BUILD_COST_IC,
+            &200_003_i64.to_le_bytes(),
+        );
+        for ordinal in 0..count {
+            put(
+                &mut bytes,
+                required + ordinal * 16,
+                &(equipment as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                required + ordinal * 16 + 8,
+                &(100_000 + ordinal as i64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                allocated + ordinal * 24,
+                &(equipment as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                allocated + ordinal * 24 + 16,
+                &(50_000 + ordinal as i64).to_le_bytes(),
+            );
+        }
+        (bytes, required, equipment)
+    }
+
+    #[test]
+    fn initial_equipment_arena_keeps_all_mod_sized_requirements() {
+        let (bytes, _, _) = fixture(5000);
+        let memory = SliceMemory {
+            base: START,
+            bytes: &bytes,
+        };
+        let mut rows = Vec::new();
+        let mut arena = Arena::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut rows));
+        assert_eq!(arena.capture(&memory, 0, START), Ok(Some((0, 5000))));
+        assert_eq!(arena.len, 5000);
+        assert_eq!(arena.required, 5000);
+        assert_eq!(arena.rows[4999].required_raw, 104999);
+        assert_eq!(Arena::new_buffer(engine_native_memory::walk::Buffer::Count).capture(&memory, 0, START), Ok(None));
+    }
+
+    #[test]
+    fn empty_inactive_and_partial_reads_never_fabricate_operands() {
+        let (mut bytes, _, equipment) = fixture(1);
+        put(&mut bytes, equipment + ty::ACTIVE, &[0]);
+        let mut output = vec![Row::default(); 1];
+        let mut arena = Arena::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut output));
+        assert_eq!(
+            arena.capture(
+                &SliceMemory {
+                    base: START,
+                    bytes: &bytes
+                },
+                0,
+                START
+            ),
+            Ok(Some((0, 1)))
+        );
+        assert_eq!(arena.rows[0].required_lookup_raw, 0);
+        assert_eq!(arena.rows[0].required_raw, 100_000);
+        let mut arena = Arena::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut output));
+        assert!(
+            arena
+                .capture(
+                    &SliceMemory {
+                        base: START,
+                        bytes: &bytes[..equipment + ty::BUILD_COST_IC + 7 - START]
+                    },
+                    0,
+                    START
+                )
+                .is_err()
+        );
+        assert_eq!(arena.len, 0);
+        let (bytes, _, _) = fixture(0);
+        assert_eq!(
+            Arena::new_buffer(engine_native_memory::walk::Buffer::Count).capture(
+                &SliceMemory {
+                    base: START,
+                    bytes: &bytes[..super::super::REQUIRED_EQUIPMENT + 24]
+                },
+                0,
+                START
+            ),
+            Ok(Some((0, 0)))
+        );
+    }
+
+    #[test]
+    fn required_lookup_uses_pointer_identity_and_the_entrys_own_stat_weight() {
+        let (mut bytes, required, equipment) = fixture(2);
+        let clone = equipment + 0x600;
+        let archetype = clone + 0x600;
+        bytes.resize(archetype + 0x600 - START, 0);
+        for (pointer, token) in [(clone, 701_u32), (archetype, 702)] {
+            put(
+                &mut bytes,
+                pointer,
+                &(ty::VTABLE_RVA.0 as u64).to_le_bytes(),
+            );
+            put(&mut bytes, pointer + ty::TOKEN, &token.to_le_bytes());
+            put(&mut bytes, pointer + ty::ACTIVE, &[1]);
+            put(
+                &mut bytes,
+                pointer + ty::ARCHETYPE_ID,
+                &(-2_i32).to_le_bytes(),
+            );
+        }
+        put(
+            &mut bytes,
+            clone + ty::ARCHETYPE,
+            &(archetype as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            clone + ty::BUILD_COST_IC,
+            &300_007_i64.to_le_bytes(),
+        );
+        put(&mut bytes, required + 16, &(clone as u64).to_le_bytes());
+        let mut output = vec![Row::default(); 2];
+        let mut arena = Arena::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut output));
+        assert_eq!(
+            arena.capture(
+                &SliceMemory {
+                    base: START,
+                    bytes: &bytes
+                },
+                0,
+                START
+            ),
+            Ok(Some((0, 2)))
+        );
+        assert_eq!(arena.rows[1].required_lookup_raw, 0);
+        assert_eq!(arena.rows[1].allocated_raw, 50_000);
+        assert_eq!(arena.rows[1].weight_raw, 300_007);
+        put(
+            &mut bytes,
+            clone + ty::ARCHETYPE,
+            &(equipment as u64).to_le_bytes(),
+        );
+        let mut arena = Arena::new_buffer(engine_native_memory::walk::Buffer::Growing(&mut output));
+        assert_eq!(
+            arena.capture(
+                &SliceMemory {
+                    base: START,
+                    bytes: &bytes
+                },
+                0,
+                START
+            ),
+            Ok(Some((0, 2)))
+        );
+        assert_eq!(arena.rows[1].required_lookup_raw, 100_000);
+        assert_eq!(arena.rows[1].required_raw, 100_001);
+    }
+}

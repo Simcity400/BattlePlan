@@ -247,3 +247,105 @@ fn failure(output: &mut Vec<u8>, reason: &'static str) -> Result<(), &'static st
     output.extend_from_slice(reason.as_bytes());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use replay_data::rows::TableRows;
+
+    #[test]
+    fn unreadable_census_is_unavailable_and_rows_keep_each_group_apart() {
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let mut capture = Captured::with_capacities(&Capacities { rows: 1 });
+        capture.capture(&memory, 0, 0, 0, true);
+        assert!(matches!(capture.tables()[0], TableView::Unavailable { .. }));
+        capture.reset();
+        let group = |base: i32| native::FactoryGroup {
+            levels: base,
+            total_raw: i64::from(base) * 100_000 + 1,
+            controlled_raw: i64::MIN,
+            owned_raw: i64::MAX,
+            damaged_raw: -1,
+            used: base + 1,
+            unavailable: base + 2,
+            from_subjects: base + 3,
+            to_overlord: base + 4,
+            from_others: base + 5,
+            to_others: base + 6,
+        };
+        capture.rows.rows[0] = native::FactoryRow {
+            country: 17,
+            military: group(10),
+            naval: group(20),
+            civilian: group(30),
+            civilian_license_exports: 41,
+            civilian_trade_exports: 42,
+            consumer_goods: 43,
+            special_projects: 44,
+            license_imports: 45,
+            trade_imports: 46,
+            contract_payments: i32::MIN,
+        };
+        capture.rows.outcome = Outcome::Rows { len: 1 };
+        let sinks = CivilianFactorySinks {
+            projects_failure: b"modifier breakdown null node or ancestor cycle".to_vec(),
+            construction: vec![ConstructionFactoryUse { kind: 0, building_type: 7, repairing: true, factories: 15 }],
+            ..Default::default()
+        };
+        capture.sinks[0] = sinks.clone();
+        let [TableView::Complete(TableRows::CountryFactories(rows))] = capture.tables() else {
+            panic!("complete");
+        };
+        let row = &rows[0];
+        assert_eq!(row.country, 17);
+        assert_eq!(
+            [row.military_levels, row.naval_levels, row.civilian_levels],
+            [10, 20, 30]
+        );
+        assert_eq!(row.naval_total_raw, 2_000_001);
+        assert_eq!(row.civilian_controlled_raw, i64::MIN);
+        assert_eq!(row.military_owned_raw, i64::MAX);
+        assert_eq!(row.naval_to_others, 26);
+        assert_eq!(row.civilian_used, 31);
+        assert_eq!(
+            [row.civilian_license_exports, row.civilian_trade_exports],
+            [41, 42]
+        );
+        assert_eq!(
+            [
+                row.consumer_goods,
+                row.special_projects,
+                row.license_imports,
+                row.trade_imports,
+                row.contract_payments
+            ],
+            [43, 44, 45, 46, i32::MIN]
+        );
+        assert_eq!(row.sinks, sinks);
+    }
+
+    #[test]
+    fn a_skipped_hour_reads_nothing_and_a_failed_job_keeps_its_reason() {
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let mut capture = Captured::with_capacities(&Capacities { rows: 1 });
+        capture.fail_capture(5, false, "slow acquisition failed");
+        assert_eq!(
+            capture.outcomes()[0],
+            Outcome::Unavailable {
+                reason: "slow acquisition failed"
+            }
+        );
+        capture.capture(&memory, 0, 0, 7, false);
+        assert!(matches!(
+            capture.outcomes()[0],
+            Outcome::Unavailable { reason } if reason != SKIPPED_REASON
+        ));
+    }
+}

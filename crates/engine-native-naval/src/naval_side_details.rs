@@ -256,3 +256,231 @@ pub(crate) fn details(
         )?,
     })
 }
+
+#[cfg(test)]
+mod damage_source_tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    #[test]
+    fn ordered_source_map_keeps_native_occurrences_and_refuses_short_list() {
+        let mut bytes = vec![0; 0x700];
+        let put64 = |bytes: &mut Vec<u8>, at: usize, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        };
+        let side = 0x100;
+        let sentinel = 0x500;
+        let first = 0x540;
+        let second = 0x580;
+        put64(&mut bytes, side + 0x2b0, sentinel as u64);
+        put64(&mut bytes, side + 0x2b8, 2);
+        put64(&mut bytes, sentinel, first as u64);
+        put64(&mut bytes, first, second as u64);
+        put64(&mut bytes, second, sentinel as u64);
+        put64(&mut bytes, first + 8, sentinel as u64);
+        put64(&mut bytes, second + 8, first as u64);
+        bytes[first + 0x10..first + 0x14].copy_from_slice(&17_u32.to_le_bytes());
+        bytes[second + 0x10..second + 0x14].copy_from_slice(&13_u32.to_le_bytes());
+        put64(&mut bytes, first + 0x18, 3000);
+        put64(&mut bytes, second + 0x18, 2000);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut output = vec![(0, 0); 2];
+        let (mut used, mut required) = (0, 0);
+        assert_eq!(
+            damage_by_type(
+                &memory,
+                side,
+                engine_native_memory::walk::Buffer::Growing(&mut output),
+                &mut used,
+                &mut required
+            ),
+            Ok([0, 2])
+        );
+        assert_eq!(output, [(17, 3000), (13, 2000)]);
+        assert_eq!(damage_source_demand(&memory, side), Ok(2));
+        put64(&mut bytes, first, sentinel as u64);
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        (used, required) = (0, 0);
+        assert_eq!(
+            damage_by_type(
+                &memory,
+                side,
+                engine_native_memory::walk::Buffer::Growing(&mut output),
+                &mut used,
+                &mut required
+            ),
+            Err("naval damage source list ended early")
+        );
+        assert_eq!(
+            damage_source_demand(&memory, side),
+            Err("naval damage source list ended early")
+        );
+    }
+
+    #[test]
+    fn damage_source_hint_drops_a_changed_map_size() {
+        struct Torn(std::cell::Cell<usize>);
+        impl Memory for Torn {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let value = match address {
+                    0x3b0 | 0x500 => 0x500_u64,
+                    0x3b8 => {
+                        let count = self.0.get();
+                        self.0.set(count + 1);
+                        u64::from(count != 0)
+                    }
+                    _ => return false,
+                };
+                output.copy_from_slice(&value.to_le_bytes());
+                true
+            }
+        }
+        assert_eq!(
+            damage_source_demand(&Torn(std::cell::Cell::new(0)), 0x100),
+            Err("naval damage source header changed")
+        );
+    }
+
+    #[test]
+    fn damage_source_hint_stops_a_cycle_with_an_untrusted_large_count() {
+        struct Cycle;
+        impl Memory for Cycle {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let value = match address {
+                    0x3b0 | 0x548 => 0x500_u64,
+                    0x3b8 => u64::MAX,
+                    0x500 | 0x540 => 0x540,
+                    _ => return false,
+                };
+                output.copy_from_slice(&value.to_le_bytes());
+                true
+            }
+        }
+        assert_eq!(
+            damage_source_demand(&Cycle, 0x100),
+            Err("naval damage source predecessor mismatch")
+        );
+    }
+    #[test]
+    fn original_side_headers_grow_country_and_mod_sized_unit_and_damage_arenas() {
+        const SIDE: usize = 0x100;
+        const SENTINEL: usize = 0x500;
+        const FORCE: usize = 0x600;
+        const NODES: usize = 0x1000;
+        const POINTERS: usize = 0x10_0000;
+        let (mut damage, mut handles) = (Vec::new(), Vec::new());
+        for count in [15_usize, 50, 82] {
+            let mut bytes = vec![0; POINTERS + count * 8];
+            let put = |bytes: &mut [u8], at: usize, value: u64| {
+                bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            };
+            put(&mut bytes, SIDE + 0x2b0, SENTINEL as u64);
+            put(&mut bytes, SIDE + 0x2b8, count as u64);
+            put(&mut bytes, SENTINEL, NODES as u64);
+            put(&mut bytes, SIDE + UNITS, POINTERS as u64);
+            put(
+                &mut bytes,
+                SIDE + UNITS + 8,
+                ((count as u64) << 32) | count as u64,
+            );
+            put(&mut bytes, FORCE, engine_native::ctask_force::VTABLE_RVA.0 as u64);
+            put(
+                &mut bytes,
+                FORCE + engine_native::ctask_force::SECONDARY_BASE,
+                engine_native::ctask_force::SECONDARY_VTABLE_RVA.0 as u64,
+            );
+            put(
+                &mut bytes,
+                FORCE + engine_native::ctask_force::SECONDARY_BASE + 8,
+                0xfeed_beef_0000_0046,
+            );
+            for index in 0..count {
+                let node = NODES + index * 0x20;
+                put(
+                    &mut bytes,
+                    node,
+                    if index + 1 < count {
+                        (node + 0x20) as u64
+                    } else {
+                        SENTINEL as u64
+                    },
+                );
+                put(
+                    &mut bytes,
+                    node + 8,
+                    if index == 0 {
+                        SENTINEL as u64
+                    } else {
+                        (node - 0x20) as u64
+                    },
+                );
+                bytes[node + 0x10..node + 0x14].copy_from_slice(&(index as u32).to_le_bytes());
+                put(&mut bytes, node + 0x18, -(index as i64) as u64);
+                put(&mut bytes, POINTERS + index * 8, FORCE as u64);
+            }
+            let memory = SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            };
+            assert_eq!(
+                damage_by_type(
+                    &memory,
+                    SIDE,
+                    engine_native_memory::walk::Buffer::Growing(&mut damage),
+                    &mut 0,
+                    &mut 0
+                ),
+                Ok([0, count])
+            );
+            assert!(
+                damage[..count]
+                    .iter()
+                    .enumerate()
+                    .all(|(index, &row)| row == (index as u32, -(index as i64)))
+            );
+            let side = Side {
+                pointer: SIDE,
+                scalars: Ok((0, 0)),
+            };
+            assert_eq!(
+                units(
+                    &memory,
+                    0,
+                    &side,
+                    engine_native_memory::walk::Buffer::Growing(&mut handles),
+                    &mut 0,
+                    &mut 0
+                ),
+                Ok([0, count])
+            );
+            assert_eq!(&handles[..count], vec![0xfeed_beef_0000_0046; count]);
+            assert!(
+                damage_by_type(
+                    &memory,
+                    SIDE,
+                    engine_native_memory::walk::Buffer::Count,
+                    &mut 0,
+                    &mut 0
+                )
+                .is_err()
+            );
+            assert!(
+                units(
+                    &memory,
+                    0,
+                    &side,
+                    engine_native_memory::walk::Buffer::Count,
+                    &mut 0,
+                    &mut 0
+                )
+                .is_err()
+            );
+        }
+    }
+}

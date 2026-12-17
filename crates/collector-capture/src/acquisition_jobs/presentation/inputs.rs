@@ -6,6 +6,12 @@ pub(crate) struct PresentationInputs {
     executor: Weak<collector_workers::acquisition::Pool<Job, Report>>,
     calibration: Arc<SharedCalibration>,
     state: Mutex<State>,
+    #[cfg(test)]
+    before_store: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    before_submit: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    before_failure: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 #[derive(Default)]
 struct State {
@@ -41,6 +47,12 @@ impl PresentationInputs {
                 closed: true,
                 ..Default::default()
             }),
+            #[cfg(test)]
+            before_store: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            before_submit: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            before_failure: std::sync::OnceLock::new(),
         }
     }
     pub(crate) fn arm(
@@ -127,6 +139,10 @@ impl collector_workers::acquisition::Publication for PresentationInputs {
     fn failed(&self) {
         let _ready = ReadyOnDrop(&self.executor);
         let _failure = FailureOnDrop(&self.state);
+        #[cfg(test)]
+        if let Some(hook) = self.before_failure.get() {
+            hook();
+        }
     }
     fn published(&self) {
         let _ready = ReadyOnDrop(&self.executor);
@@ -195,6 +211,10 @@ impl PresentationInputs {
             return false;
         }
         if let Some(store) = &state.store {
+            #[cfg(test)]
+            if let Some(hook) = self.before_store.get() {
+                hook();
+            }
             request.army_stats = store.take();
             if let Some(store) = request.army_stats.as_deref_mut() {
                 store
@@ -223,6 +243,10 @@ impl PresentationInputs {
             request: &mut state.request,
             job: Some(job),
         };
+        #[cfg(test)]
+        if let Some(hook) = self.before_submit.get() {
+            hook();
+        }
         let pending = submit_retained(&executor, &self.calibration, &mut submission.job);
         let wake = !pending.parked;
         state.pending = Some(pending);
@@ -243,6 +267,9 @@ impl Drop for RetainedSubmission<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) struct ClosedInputs<'a>(MutexGuard<'a, State>);
 impl ClosedInputs<'_> {

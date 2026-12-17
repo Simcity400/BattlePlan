@@ -111,6 +111,15 @@ fn tokens(
     }
     Ok(())
 }
+#[cfg(test)]
+pub fn capture_policies(
+    memory: &impl Memory,
+    base: usize,
+    status: usize,
+    output: &mut Vec<Policy>,
+) -> Result<(), &'static str> {
+    capture_policies_selected(memory, base, status, output, true)
+}
 
 pub fn capture_policies_selected(
     memory: &impl Memory,
@@ -422,3 +431,5 @@ pub fn capture_selected(
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests;

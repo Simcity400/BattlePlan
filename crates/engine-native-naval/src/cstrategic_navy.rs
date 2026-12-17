@@ -219,6 +219,15 @@ pub fn count_access_modes(memory: &impl Memory, base: usize, game_state: usize) 
     access_modes_buffer(memory, base, game_state, Buffer::Count)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn access_modes(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    output: &mut Vec<AccessRow>,
+) -> Outcome {
+    access_modes_buffer(memory, base, game_state, Buffer::Growing(output))
+}
 
 pub fn access_modes_buffer(
     memory: &impl Memory,
@@ -339,3 +348,113 @@ pub fn access_modes_buffer(
     })();
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+    use engine_native::cgame_state;
+    use crate::cstrategic_navy_manager as manager;
+    use engine_native_memory::memory::SliceMemory;
+
+    const GS: usize = 0x1000;
+    const COUNTRIES: [usize; 2] = [0x4000, 0x5000];
+    const MANAGER: usize = 0x6000;
+    const NAVIES: [usize; 2] = [0x7000, 0x7400];
+
+    fn p32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn p64(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn header(bytes: &mut [u8], at: usize, data: usize, count: u32) {
+        p64(bytes, at, data as u64);
+        p32(bytes, at + 8, count);
+        p32(bytes, at + 12, count);
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 0x10000];
+        header(&mut bytes, GS + cgame_state::COUNTRIES, 0x3000, 4);
+        p64(&mut bytes, 0x3000, u64::MAX);
+        for (slot, country) in COUNTRIES.iter().enumerate() {
+            p64(&mut bytes, 0x3008 + slot * 8, *country as u64);
+            p64(&mut bytes, *country, ccountry::VTABLE_RVA.0 as u64);
+            p32(&mut bytes, country + ccountry::ID, slot as u32 + 1);
+        }
+        header(&mut bytes, GS + cgame_state::COUNTRY_LINKS, 0x3100, 4);
+        for (index, value) in [0_u32, 1, 2, 3].into_iter().enumerate() {
+            p32(&mut bytes, 0x3100 + index * 4, value);
+        }
+        p64(
+            &mut bytes,
+            GS + cgame_state::STRATEGIC_NAVY_MANAGER,
+            MANAGER as u64,
+        );
+        p64(&mut bytes, MANAGER, manager::VTABLE_RVA.0 as u64);
+        header(&mut bytes, MANAGER + manager::NAVIES, 0x6100, 4);
+        for (slot, navy) in NAVIES.iter().enumerate() {
+            p64(&mut bytes, 0x6108 + slot * 8, *navy as u64);
+            p64(&mut bytes, *navy, VTABLE_RVA.0 as u64);
+            p64(&mut bytes, navy + SECONDARY, SECONDARY_VTABLE_RVA.0 as u64);
+            p32(&mut bytes, navy + OWNER, slot as u32 + 1);
+        }
+        header(&mut bytes, NAVIES[0] + ACCESS_MODES, 0x8000, 700);
+        bytes[0x8000 + 18] = 1;
+        bytes[0x8000 + 699] = 2;
+        header(&mut bytes, NAVIES[1] + ACCESS_MODES, 0x8400, 0);
+        bytes
+    }
+
+    fn run(bytes: &[u8], output: &mut Vec<AccessRow>) -> Outcome {
+        access_modes(&SliceMemory { base: 0, bytes }, 0, GS, output)
+    }
+
+    #[test]
+    fn only_nonzero_modes_become_rows_keyed_by_region_id() {
+        let bytes = fixture();
+        let mut rows = vec![AccessRow::default(); 4];
+        assert_eq!(run(&bytes, &mut rows), Outcome::Rows { len: 2 });
+        assert_eq!(
+            rows[..2],
+            [
+                AccessRow {
+                    country: 1,
+                    region: 18,
+                    mode: 1
+                },
+                AccessRow {
+                    country: 1,
+                    region: 699,
+                    mode: 2
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_navy_failing_its_identity_fails_instead_of_dropping_modes() {
+        for (at, value) in [(NAVIES[1], 0_u64), (0x6118, 0x7800)] {
+            let mut bytes = fixture();
+            p64(&mut bytes, at, value);
+            let mut rows = vec![AccessRow::default(); 4];
+            assert_eq!(
+                run(&bytes, &mut rows),
+                Outcome::Unavailable {
+                    reason: "navy identity mismatch"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_navy_is_recorded_as_its_slots_country() {
+        let mut bytes = fixture();
+        p32(&mut bytes, NAVIES[0] + OWNER, 2);
+        p32(&mut bytes, NAVIES[1] + OWNER, 1);
+        let mut rows = vec![AccessRow::default(); 4];
+        assert_eq!(run(&bytes, &mut rows), Outcome::Rows { len: 2 });
+        assert_eq!(rows[..2].iter().map(|row| row.country).collect::<Vec<_>>(), [1, 1]);
+    }
+}
+

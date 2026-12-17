@@ -1000,3 +1000,6 @@ impl Sorties {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2521,3 +2521,6 @@ fn overrides_of(
     need(&mut required.override_rows, *demand);
     Ok((rows <= output.len()).then_some(rows))
 }
+
+#[cfg(test)]
+mod tests;

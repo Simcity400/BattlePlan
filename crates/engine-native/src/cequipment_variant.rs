@@ -27,6 +27,8 @@ pub const ID: usize = 0x0c;
 pub const EQUIPMENT_TOKEN: usize = 0x18;
 pub const CREATOR_LINK: usize = 0x1c;
 pub const ORIGIN_LINK: usize = 0x20;
+#[cfg(any(test, feature = "test-support"))]
+pub const APPEND_VARIANT_NAME: usize = 0x24;
 pub const DISPLAY_NAME: usize = 0x28;
 pub const VARIANT_NAME: usize = 0x48;
 pub const UPGRADES: usize = 0x68;
@@ -694,6 +696,16 @@ pub trait StatWitness {
 }
 
 impl StatWitness for () {}
+
+#[cfg(test)]
+struct TestQuietWitness;
+
+#[cfg(test)]
+impl StatWitness for TestQuietWitness {
+    fn quiet(&self) -> Result<QuietToken, &'static str> {
+        Ok(QuietToken::new(0, 0))
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct StatAccumulator {
@@ -1999,6 +2011,23 @@ fn read_organisation_verified(
     Ok(())
 }
 
+#[cfg(test)]
+pub fn walk_stats(
+    memory: &impl Memory,
+    base: usize,
+    variants: &[RegistryRow],
+    output: &mut Vec<StatsRow>,
+) -> Outcome {
+    walk_stats_carried(
+        memory,
+        base,
+        variants,
+        output,
+        &mut (),
+        &mut TestQuietWitness,
+    )
+}
+
 pub fn walk_stats_carried(
     memory: &impl Memory,
     base: usize,
@@ -2587,3 +2616,6 @@ impl Literal {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

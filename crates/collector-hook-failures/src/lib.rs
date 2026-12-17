@@ -935,3 +935,45 @@ pub fn install_failed(
     refuse(patches, family, "publication", cause)
 }
 
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
+    collector_test_support::FailingAllocator;
+
+#[cfg(test)]
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;
+
+#[cfg(feature = "test-support")]
+pub fn reset_failures_for_test() {
+    for flag in &FAILED {
+        flag.store(false, Ordering::Release);
+    }
+    ANY.store(false, Ordering::Release);
+    FAILURES.lock().unwrap().clear();
+    *PENDING.lock().unwrap() = std::array::from_fn(|_| None);
+    *TERMINAL.lock().unwrap() = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unlocated_world_lifetime_hook_refuses_essential_admission() {
+        fn patches() -> Vec<Patch> {
+            vec![Patch {
+                family: Family::WorldLifetime.name(),
+                name: "reset".into(),
+                rva: engine_sites::Rva(0),
+                len: None,
+            }]
+        }
+
+        build_gate::record(true, None);
+        let error = admit_essential(0, patches, |message| message.leak()).unwrap_err();
+        assert!(error.starts_with("world_lifetime/reset: "));
+        assert!(failed(Family::WorldLifetime));
+    }
+}

@@ -15,6 +15,8 @@ pub struct Skip {
 }
 
 impl Skip {
+    #[cfg(any(test, feature = "test-support"))]
+    pub const NEVER: Self = Self { enabled: false };
 
     pub fn current() -> Self {
         Self {

@@ -313,3 +313,6 @@ pub fn variant_speed(
     }
     sum.speed()
 }
+
+#[cfg(test)]
+mod tests;

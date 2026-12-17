@@ -1,10 +1,16 @@
 use engine_allocation::{copy_vec, owned_vec, reserve, reserve_exact};
 pub mod advisors;
 mod carry;
+#[cfg(test)]
+mod carry_tests;
 pub mod census;
+#[cfg(test)]
+mod census_tests;
 mod daily_experience;
 mod leader_carry;
 mod leaders;
+#[cfg(test)]
+mod leaders_tests;
 mod quiet;
 
 use collector_memory::read_accounting;
@@ -333,6 +339,37 @@ impl Captured {
         std::array::from_fn(|index| family_active[index] && !self.raw_active[index])
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        hour: i32,
+        force_full: bool,
+    ) -> [u64; N] {
+        let typed_active = self.begin_capture(hour, force_full);
+        let mut ticks = [0; N];
+        for mask in PART_MASKS {
+            let typed_active = std::array::from_fn(|index| typed_active[index] && mask[index]);
+            if typed_active.iter().any(|&active| active) {
+                let slot = anchor(typed_active);
+                let _reads = read_accounting::table(TABLES[slot]);
+                let begin = qpc();
+                let result = walk_family(
+                    memory,
+                    base,
+                    game_state,
+                    self.family().select(typed_active),
+                    None,
+                    None,
+                );
+                self.install_family(typed_active, result);
+                ticks[slot] = elapsed(begin);
+            }
+        }
+        ticks
+    }
 
     pub fn capture_growing(
         &mut self,
@@ -382,6 +419,18 @@ impl Captured {
             self.units.rows.outcome,
             self.traits.rows.outcome,
             self.training_outcome,
+        ]
+    }
+
+    #[cfg(test)]
+    pub fn tables(&self) -> [TableView; N] {
+        [
+            self.characters_table(),
+            self.leaders_table(),
+            self.advisors_table(),
+            self.units_table(),
+            self.traits_table(),
+            self.training_table(),
         ]
     }
 
@@ -642,6 +691,11 @@ impl Captured {
             _ => Outcome::Rows { len: output.len() },
         };
         table::<tables::UnitLeaderTraitExperience, _>(outcome, &output, Clone::clone)
+    }
+
+    #[cfg(test)]
+    fn units_table(&self) -> TableView {
+        view::<tables::UnitLeaders, _>(&self.units, leader_ranges_valid, leader_row)
     }
 
     fn units_input(&self, projection: Option<&mut Projection<'_>>) -> TableInput {
@@ -1383,6 +1437,26 @@ impl Family<'_> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn walk_family<M: Memory>(
+    memory: &M,
+    base: usize,
+    game_state: usize,
+    family: Family<'_>,
+    owned_traits: Option<&TraitCapture>,
+    templates: Option<&TemplateCache>,
+) -> [ReadResult; N] {
+    walk_family_carrying(
+        memory,
+        base,
+        game_state,
+        family,
+        owned_traits,
+        templates,
+        None,
+        None,
+    )
+}
 
 fn walk_family_carrying<M: Memory>(
     memory: &M,
@@ -2262,6 +2336,11 @@ fn copy_characters_inner(
 }
 
 impl Captured {
+    #[cfg(any(test, feature = "test-support"))]
+    fn install_family(&mut self, active: [bool; N], results: [ReadResult; N]) {
+        self.active = std::array::from_fn(|index| self.active[index] || active[index]);
+        self.install_carried_family(active, results, false);
+    }
 
     fn install_carried_family(
         &mut self,
@@ -2355,6 +2434,36 @@ impl Captured {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_characters_capture(&mut self, active: [bool; N], reason: &'static str) {
+        self.active = active;
+        self.training_outcome = Outcome::Unavailable {
+            reason: if active[5] {
+                reason
+            } else {
+                replay_data::cadence::SKIPPED_REASON
+            },
+        };
+        macro_rules! fail {
+            ($($field:ident = $index:literal),+ $(,)?) => {$(
+                self.$field.rows.outcome = Outcome::Unavailable {
+                    reason: if active[$index] { reason } else { replay_data::cadence::SKIPPED_REASON },
+                };
+                self.$field.bytes.len = 0;
+                if !active[$index] {
+                    self.$field.bytes.required = 0;
+                }
+            )+};
+        }
+        fail!(
+            characters = 0,
+            leaders = 1,
+            advisors = 2,
+            units = 3,
+            traits = 4
+        );
+        self.raw_active = [false; N];
+    }
 
     pub fn remember_templates(&mut self, job: &mut CharactersJob) {
         job.unit_carry.rebuild_with(
@@ -2732,6 +2841,33 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_globals() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    census::forget_live();
+    demand::forget_live();
+    advisors::forget_live();
+    daily_experience::STORE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .forget();
+    guard
+}
 
+#[cfg(test)]
+mod character_target_hint_tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod characters_test_kit;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+mod shadow_fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub use shadow_fixture::character_shadow_fixture;
+
+#[cfg(test)]
+mod shadow_tests;

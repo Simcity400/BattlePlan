@@ -31,6 +31,8 @@ pub const TIMED_TRAIT_DATA: usize = 0xde0;
 pub const TIMED_TRAIT_STRIDE: usize = 0x10;
 
 pub const TRAIT_EXPERIENCE_DATA: usize = 0xdf8;
+#[cfg(any(test, feature = "test-support"))]
+pub const TRAIT_EXPERIENCE_COUNT: usize = 0xe04;
 pub const TRAIT_EXPERIENCE_FACTORS: usize = 0xe10;
 pub const SKILL: usize = 0xe60;
 pub const EXPERIENCE: usize = 0xe68;
@@ -545,6 +547,13 @@ pub struct TraitRow {
     pub token_len: usize,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
+pub struct TraitExperienceRow {
+    pub trait_row: TraitRow,
+    pub experience: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraitWalk {
     pub outcome: Outcome,
@@ -702,6 +711,30 @@ fn visit_training(
         );
     }
     Ok(array.count as usize)
+}
+
+#[cfg(test)]
+pub fn walk_trait_experience(
+    memory: &impl Memory,
+    base: usize,
+    pointer: usize,
+    leader_id: u32,
+    output: &mut [TraitExperienceRow],
+    arena: &mut [u8],
+) -> TraitWalk {
+    walk_definitions(
+        memory,
+        base,
+        pointer,
+        leader_id,
+        TRAIT_EXPERIENCE_DATA,
+        engine_native_memory::walk::Buffer::Exact(output),
+        engine_native_memory::walk::Buffer::Exact(arena),
+        |trait_row, experience| TraitExperienceRow {
+            trait_row,
+            experience,
+        },
+    )
 }
 
 #[expect(
@@ -988,8 +1021,14 @@ fn literal_metadata(pointer: usize, header: [u8; 32]) -> Result<Literal, &'stati
     })
 }
 
+#[cfg(test)]
+mod tests;
+
 pub const COUNTRY: usize = 0x120;
 pub const PORTRAIT_STRINGS: [usize; 3] = [0xc0, 0xe0, 0x100];
+#[cfg(test)]
+#[path = "cunit_leader/hq_portrait_tests.rs"]
+mod hq_portrait_tests;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PortraitRow<T = engine_native_memory::msvc_string::Text<256>> {
     pub leader: u64,
@@ -1178,6 +1217,22 @@ impl<T: engine_native_memory::capture_text::Value> PortraitTagMemo<T> {
         }
         Some(cell)
     }
+}
+
+#[cfg(test)]
+pub fn walk_portrait_paths(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    sources: &[(u64, usize)],
+    output: &mut Vec<PortraitPathRow<engine_native_memory::capture_text::Owned>>,
+) -> Outcome {
+    let mut memo = PortraitTagMemo {
+        required: 256,
+        ..Default::default()
+    };
+    memo.grow().unwrap();
+    walk_portrait_paths_memo(memory, base, game_state, sources, output, &mut memo)
 }
 
 pub fn walk_portrait_paths_memo(

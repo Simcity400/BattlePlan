@@ -391,3 +391,127 @@ impl Default for Held {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fact(kind: u64, root: u64, item: u64, values: [u64; 5]) -> event::Fact {
+        event::Fact {
+            kind,
+            root,
+            item,
+            values,
+        }
+    }
+    #[test]
+    fn combat_log_projection_carries_unchanged_own_month_and_replaces_an_enemy_pool_by_empty() {
+        let mut store = Store::default();
+        let mut held = Held::new();
+        held.apply(
+            &mut store,
+            fact(event::GROUP, 1, 0, [7, 53 | 10 << 32, 0, 0, 0]),
+        )
+        .unwrap();
+        let own = fact(event::MONTH, 1, 100, [0, 0, 60_000_001, 0, 0]);
+        held.apply(&mut store, own).unwrap();
+        let before = held.snapshot();
+        let edits = held.edits;
+        held.apply(&mut store, own).unwrap();
+        let after = held.snapshot();
+        assert_eq!(held.edits, edits);
+        for index in [1, 6] {
+            assert!(Arc::ptr_eq(
+                before[index].as_ref().unwrap(),
+                after[index].as_ref().unwrap()
+            ));
+        }
+        let enemy = fact(event::MONTH, 1, 101, [5, 0, 60_000_001, 1, 0]);
+        held.apply(&mut store, enemy).unwrap();
+        held.apply(
+            &mut store,
+            fact(
+                event::ENEMY_EQUIPMENT,
+                1,
+                101,
+                [0, 7 << 32 | 70, i64::MIN as u64, 0, 0],
+            ),
+        )
+        .unwrap();
+        let before = held.snapshot();
+        held.apply(&mut store, enemy).unwrap();
+        let after = held.snapshot();
+        assert!(Arc::ptr_eq(
+            before[1].as_ref().unwrap(),
+            after[1].as_ref().unwrap()
+        ));
+        assert!(!Arc::ptr_eq(
+            before[6].as_ref().unwrap(),
+            after[6].as_ref().unwrap()
+        ));
+        assert_eq!(after[6].as_ref().unwrap().len(), 0);
+    }
+    #[test]
+    fn combat_log_projection_rekeys_only_pruned_collection_and_manager_swap_member() {
+        let mut store = Store::default();
+        let mut held = Held::new();
+        for (root, group, ordinal) in [(1, 10, 0), (2, 11, 1)] {
+            held.apply(
+                &mut store,
+                fact(event::GROUP, root, 0, [7, 53 | group << 32, ordinal, 0, 0]),
+            )
+            .unwrap();
+        }
+        held.apply(
+            &mut store,
+            fact(event::MONTH, 1, 100, [0, 0, 60_000_001, 0, 0]),
+        )
+        .unwrap();
+        held.apply(
+            &mut store,
+            fact(event::MONTH, 1, 101, [0, 0, 60_000_721, 0, 0]),
+        )
+        .unwrap();
+        held.apply(
+            &mut store,
+            fact(event::PREFIX_REMOVED, 1, 0, [1, 0, 0, 0, 0]),
+        )
+        .unwrap();
+        assert_eq!(store.groups[&1].indices[&(0, 101)], 0);
+        let views = held.snapshot();
+        let TableRows::CombatLogMonths(months) = &**views[1].as_ref().unwrap() else {
+            panic!()
+        };
+        assert_eq!(months.len(), 1);
+        assert_eq!((months[0].ordinal, months[0].date), (0, 60_000_721));
+        held.apply(&mut store, fact(event::GROUP_REMOVED, 1, 0, [0; 5]))
+            .unwrap();
+        let views = held.snapshot();
+        let TableRows::CombatLogGroups(groups) = &**views[0].as_ref().unwrap() else {
+            panic!()
+        };
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].group, groups[0].ordinal), (53 | 11 << 32, 0));
+        assert_eq!(views[1].as_ref().unwrap().len(), 0);
+    }
+    #[test]
+    fn combat_log_projection_removes_freed_slot_payload_before_reusing_its_identity() {
+        let mut held = Held::new();
+        let mut battle = native::Battle {
+            ref_count: 1,
+            ..Default::default()
+        };
+        battle.attacker.countries = vec![11, 12];
+        held.battle(4, &battle, true);
+        battle.ref_count = 0;
+        held.battle(4, &battle, false);
+        battle.ref_count = 1;
+        battle.attacker.countries = vec![13];
+        held.battle(4, &battle, true);
+        let views = held.snapshot();
+        let TableRows::CombatLogBattleCountries(countries) = &**views[10].as_ref().unwrap() else {
+            panic!()
+        };
+        assert_eq!(countries.len(), 1);
+        assert_eq!(countries[0].country, 13);
+    }
+}

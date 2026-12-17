@@ -628,3 +628,179 @@ impl Reference {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct NoRead;
+    impl Memory for NoRead {
+        fn copy(&self, _: usize, _: &mut [u8]) -> bool {
+            panic!("derived source state read native memory")
+        }
+    }
+    #[test]
+    fn allied_daily_clear_derives_empty_after_last_sharing_group_and_cancels_replacement() {
+        let mut owner = Owner::default();
+        owner.allied = Dense {
+            count: 5000,
+            entries: vec![native::DenseEntry {
+                ordinal: 4999,
+                values: [1, 2, 3, 4],
+            }],
+        };
+        owner.cryptology = owner.allied.clone();
+        owner
+            .apply(Event {
+                kind: ALLIED_REPLACE,
+                ..Default::default()
+            })
+            .unwrap();
+        crate::test_support::with_allocations_denied(|| {
+            assert_eq!(
+                owner
+                    .apply(Event {
+                        kind: ALLIED_CLEAR,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                Changed::contributions(true)
+            );
+            assert!(!owner.acquire(&NoRead).unwrap().any());
+            assert!(
+                !owner
+                    .apply(Event {
+                        kind: ALLIED_CLEAR,
+                        ..Default::default()
+                    })
+                    .unwrap()
+                    .any()
+            );
+        });
+        assert_eq!(owner.allied, Dense::default());
+        assert_eq!(owner.cryptology.count, 5000);
+        let mut contributions = Vec::new();
+        owner.contribution_rows(&mut contributions).unwrap();
+        let allied: Vec<_> = contributions.iter().filter(|row| row.kind == 0).collect();
+        assert_eq!(allied.len(), 1);
+        assert_eq!((allied[0].ordinal, allied[0].target), (u32::MAX, 0));
+    }
+    #[test]
+    fn intel_sources_reset_reacquires_replaced_token_manager_and_final_held_references() {
+        let mut world = engine_native::ccountry::synthetic::World::new(0, 0, 0x200);
+        let country = world.alloc(
+            (engine_native::ccountry::OPERATION_TOKEN_MANAGER + 8)
+                .max(engine_native::ccountry::RADARS_POOL + native::RADAR_REFERENCE + 24)
+                .max(engine_native::ccountry::INTEL_TABLE + 8),
+        );
+        let root = world.alloc(engine_native_intelligence::ccountry_intel::SIZE);
+        world.u64(country + engine_native::ccountry::INTEL_TABLE, root as u64);
+        let token = world.alloc(
+            (native::TOKEN_REFERENCE + 24)
+                .max(engine_intelligence::ccountry_operation_token_manager::COUNTRY + 8),
+        );
+        let radar = country + engine_native::ccountry::RADARS_POOL;
+        world.u64(radar, engine_native_parts::cradars_pool::VTABLE_RVA.0 as u64);
+        world.u64(
+            country + engine_native::ccountry::OPERATION_TOKEN_MANAGER,
+            token as u64,
+        );
+        world.u64(
+            token,
+            engine_intelligence::ccountry_operation_token_manager::VTABLE_RVA.0 as u64,
+        );
+        world.u64(
+            token + engine_intelligence::ccountry_operation_token_manager::COUNTRY,
+            country as u64,
+        );
+        for (index, reference) in [
+            root + native::CHEAT_REFERENCE,
+            radar + native::RADAR_REFERENCE,
+            token + native::TOKEN_REFERENCE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            world.u64(reference, native::REFERENCE_VTABLE.0 as u64);
+            world.u32(reference + 8, 17);
+            world.u32(reference + 16, index as u32 + 19);
+        }
+        let mut owner = Owner::default();
+        owner.seed = Seed {
+            owner: 17,
+            root,
+            country,
+        };
+        owner.references[2].address = 1;
+        owner
+            .apply(Event {
+                kind: RESET,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            owner.acquire(&world.memory()).unwrap(),
+            Changed::sources(true)
+        );
+        assert_eq!(owner.references[2].address, token + native::TOKEN_REFERENCE);
+        assert_eq!(
+            owner.references.map(|reference| reference.value.id),
+            [19, 20, 21]
+        );
+        assert!(!owner.acquire(&NoRead).unwrap().any());
+    }
+    #[test]
+    fn intel_sources_ordered_mutations_derive_and_dirty_merge_respects_later_clear() {
+        let mut owner = Owner::default();
+        owner.statics.push(StaticPool::default());
+        owner.dynamics.push(DynamicPool::default());
+        owner.accumulators.push(false);
+        let event = |kind, source, target, values| Event {
+            kind,
+            source,
+            target,
+            values,
+            ..Default::default()
+        };
+        assert_eq!(
+            owner.apply(event(STATIC_CREATE, 7, 0, [0; 4])).unwrap(),
+            Changed::sources(true)
+        );
+        assert_eq!(
+            owner.apply(event(STATIC_SET, 7, -9, [1, 2, 3, 4])).unwrap(),
+            Changed::sources(true)
+        );
+        assert!(!owner.apply(event(STATIC_SET, 7, -9, [1, 2, 3, 4])).unwrap().any());
+        owner.apply(event(STATIC_CREATE, 8, 0, [0; 4])).unwrap();
+        owner.apply(event(STATIC_REMOVE, 7, 0, [0; 4])).unwrap();
+        owner.apply(event(STATIC_PRUNE, 0, 0, [0; 4])).unwrap();
+        assert_eq!(owner.statics[0].sources.len(), 1);
+        assert_eq!(owner.statics[0].sources[0].id, 8);
+        assert_eq!(
+            owner
+                .apply(event(DYNAMIC_ADD, 0, -3, [4, -9, 0, 1]))
+                .unwrap(),
+            Changed::contributions(true)
+        );
+        assert_eq!(owner.dynamics[0].values[0].values, [4, 0, 0, 1]);
+        owner.apply(event(DYNAMIC_AGGREGATE, 0, 0, [0; 4])).unwrap();
+        assert!(owner.accumulators[0]);
+        owner
+            .apply(event(DYNAMIC_DECAY, 0, 0, [1, 50_000, 0, 0]))
+            .unwrap();
+        owner.apply(event(DYNAMIC_CLEAR, 0, 0, [0; 4])).unwrap();
+        assert!(!owner.acquire(&NoRead).unwrap().any());
+        assert!(owner.dynamics[0].accumulators.is_empty());
+        assert!(!owner.apply(event(DYNAMIC_AGGREGATE, 0, 0, [0; 4])).unwrap().any());
+        assert!(!owner.acquire(&NoRead).unwrap().any());
+        owner.contributions[1] = vec![vec![Lanes {
+            target: -1,
+            values: [0; 4],
+        }]];
+        assert_eq!(
+            owner.apply(event(PRIOR_ROTATE, 0, 0, [0; 4])).unwrap(),
+            Changed::contributions(true)
+        );
+        assert_eq!(owner.contributions[2], owner.contributions[1]);
+        assert!(!owner.acquire(&NoRead).unwrap().any());
+    }
+}

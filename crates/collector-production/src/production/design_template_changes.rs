@@ -204,3 +204,31 @@ impl Drop for Hooks {
         INSTALL.store(false, Ordering::Release);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn template_writer_receivers_authenticate_primary_owner_for_both_array_argument_positions() {
+        let mut bytes = vec![0; 0x1000];
+        bytes[..8].copy_from_slice(&(cproduction_status::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[cproduction_status::COUNTRY..cproduction_status::COUNTRY + 8]
+            .copy_from_slice(&0x1800_u64.to_le_bytes());
+        bytes[0x800..0x808].copy_from_slice(&(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[0x808..0x80c].copy_from_slice(&5_000_u32.to_le_bytes());
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        assert_eq!(owner(&memory, 0, Receiver::Status, 0x1000, 0), Some(5_000));
+        assert_eq!(
+            owner(&memory, 0, Receiver::FirstArray, 0x1000 + RECORDS, 0),
+            Some(5_000)
+        );
+        assert_eq!(
+            owner(&memory, 0, Receiver::SecondArray, 0, 0x1000 + RECORDS),
+            Some(5_000)
+        );
+        assert_eq!(owner(&memory, 0, Receiver::SecondArray, 0, 0), None);
+    }
+}

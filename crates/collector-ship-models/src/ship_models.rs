@@ -113,6 +113,8 @@ impl<M: Memory> Memory for ModifierMemory<'_, M> {
 }
 use replay_data::{rows::ShipModelRow, rows::TableId, rows::tables};
 use replay_frame::frame::TableInput;
+#[cfg(any(test, feature = "test-support"))]
+use replay_frame::frame::TableView;
 
 pub const N: usize = 1;
 pub const TABLES: [TableId; N] = [TableId::ShipModels];
@@ -233,8 +235,35 @@ struct Variant {
     next_same_ptr: usize,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Default, Debug)]
+struct CarryCost {
+    searches: usize,
+    cold_ship_bytes: usize,
+    cold_organisation_bytes: usize,
+    cold_terms_bytes: usize,
+    variant_compares: usize,
+    terms_compares: usize,
+    row_clones: usize,
+}
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static CARRY_COST: std::cell::Cell<CarryCost> = const { std::cell::Cell::new(CarryCost {
+        searches: 0, cold_ship_bytes: 0, cold_organisation_bytes: 0,
+        cold_terms_bytes: 0, variant_compares: 0,
+        terms_compares: 0, row_clones: 0,
+    }) };
+}
 
+#[cfg(any(test, feature = "test-support"))]
+fn carry_cost(update: impl FnOnce(&mut CarryCost)) {
+    CARRY_COST.with(|cost| {
+        let mut current = cost.get();
+        update(&mut current);
+        cost.set(current);
+    });
+}
 
 #[derive(Default)]
 struct ShipStore {
@@ -267,6 +296,8 @@ impl ShipStore {
         {
             position
         } else {
+            #[cfg(any(test, feature = "test-support"))]
+            carry_cost(|cost| cost.searches += 1);
             let at = self
                 .index
                 .binary_search_by_key(&pointer, |&(held, _)| held)
@@ -406,6 +437,8 @@ impl ShipStore {
                 Some(unchanged) => unchanged,
                 None if self.certified(changes, variant_quiet, old, counts) => true,
                 None => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    carry_cost(|cost| cost.variant_compares += 1);
                     counts.variants_read += 1;
                     let unchanged =
                         fields.held_variant_unchanged(memory, &self.variants[old].fields);
@@ -475,6 +508,8 @@ impl ShipStore {
 
     fn terms_identity(&mut self, task: usize, terms: &Terms) -> u64 {
         if let Some((kept, identity)) = self.task(task).and_then(|task| task.terms) {
+            #[cfg(any(test, feature = "test-support"))]
+            carry_cost(|cost| cost.terms_compares += 1);
             if kept == *terms {
                 return identity;
             }
@@ -830,7 +865,12 @@ struct Shared {
 
 type SharedSlots = [std::sync::Mutex<Option<Shared>>; MAX_PARTS];
 
+#[cfg(not(test))]
 static SHARED: SharedSlots = [const { std::sync::Mutex::new(None) }; MAX_PARTS];
+#[cfg(test)]
+thread_local! {
+    static SHARED: SharedSlots = const { [const { std::sync::Mutex::new(None) }; MAX_PARTS] };
+}
 
 fn shared_slot<R>(range: usize, visit: impl FnOnce(&mut Option<Shared>) -> R) -> R {
     let with = |slots: &SharedSlots| {
@@ -840,7 +880,10 @@ fn shared_slot<R>(range: usize, visit: impl FnOnce(&mut Option<Shared>) -> R) ->
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
     };
+    #[cfg(not(test))]
     return with(&SHARED);
+    #[cfg(test)]
+    SHARED.with(with)
 }
 
 static SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1816,6 +1859,10 @@ impl Captured {
             let Some(own) = held.organisation else {
                 return false;
             };
+            #[cfg(any(test, feature = "test-support"))]
+            carry_cost(|cost| {
+                cost.cold_organisation_bytes += std::mem::size_of::<cship::OrganisationOperands>()
+            });
             let read = ModifierMemory {
                 inner: memory,
                 arena: &self.modifiers,
@@ -1840,6 +1887,8 @@ impl Captured {
                 }
             };
             if let Some((_, kept)) = &held.row {
+                #[cfg(any(test, feature = "test-support"))]
+                carry_cost(|cost| cost.cold_terms_bytes += std::mem::size_of::<Terms>());
                 let bits = terms.0.differences(&kept.0);
                 for (bit, count) in carrying.counts.terms_changed.iter_mut().take(7).enumerate() {
                     *count += u64::from(bits >> bit & 1);
@@ -1893,6 +1942,8 @@ impl Captured {
             self.row_versions[len] = next_version;
             self.record_kept(source.roster_ordinal);
         } else {
+            #[cfg(any(test, feature = "test-support"))]
+            carry_cost(|cost| cost.row_clones += 1);
             let mut row = held.row.as_ref().expect("a carried row").0.clone();
             row.roster_ordinal = source.roster_ordinal;
             if let Some(organisation) = organisation {
@@ -1988,6 +2039,8 @@ impl Captured {
         let taken = taken.map(|(hot, mut held)| {
             held.slots = observation.map_or(hot.slots, |(_, slots)| slots);
             held.row_version = hot.row_version;
+            #[cfg(any(test, feature = "test-support"))]
+            carry_cost(|cost| cost.cold_ship_bytes += std::mem::size_of::<cship::HeldShip>());
             held
         });
         let (mut carry, mut stale) = match taken {
@@ -2189,6 +2242,8 @@ impl Captured {
                 self.row_versions[len] = next_version;
                 self.record_kept(row.roster_ordinal);
             } else {
+                #[cfg(any(test, feature = "test-support"))]
+                carry_cost(|cost| cost.row_clones += 1);
                 let mut carried = held.row.as_ref().expect("a carried row").0.clone();
                 carried.roster_ordinal = row.roster_ordinal;
                 if let Some(kind) = air_capacity {
@@ -2260,6 +2315,8 @@ impl Captured {
             .terms
             .filter(|&(task, _)| task == read.task_force())
             .map(|(_, terms)| {
+                #[cfg(any(test, feature = "test-support"))]
+                carry_cost(|cost| cost.row_clones += 1);
                 (self.rows.rows[self.len - 1].clone(), terms)
             });
         let matched_previous = carry
@@ -2429,6 +2486,8 @@ impl Captured {
                 let (mut row, selected) = match kept {
                     Some(kept) => {
                         debug_assert!(model_carry_complete(kept));
+                        #[cfg(any(test, feature = "test-support"))]
+                        carry_cost(|cost| cost.row_clones += 1);
                         (
                             cship::ModelRow {
                                 roster_ordinal: source.roster_ordinal,
@@ -3071,6 +3130,8 @@ impl Captured {
             let needs_copy =
                 self.row_versions[i] != hot.row_version || self.rows.rows[i].ship != hot.ship;
             if needs_copy {
+                #[cfg(any(test, feature = "test-support"))]
+                carry_cost(|cost| cost.row_clones += 1);
                 let mut row = self.store.held[i]
                     .as_deref()
                     .and_then(|held| held.row.as_ref())
@@ -3161,6 +3222,8 @@ impl Captured {
             revalidated: false,
             last_modifier_guard: None,
         });
+        #[cfg(any(test, feature = "test-support"))]
+        CARRY_COST.set(CarryCost::default());
         let quiet_args = {
             let c = carrying.borrow();
             c.variant_quiet.map(|vq| (c.quiet, vq))
@@ -3321,6 +3384,23 @@ impl Captured {
         report
     }
 
+    #[cfg(test)]
+    fn capture_with(
+        &mut self,
+        mut visit: impl FnMut(&mut Self, Seed),
+        finish: impl FnOnce(&mut Self),
+    ) -> CaptureReport {
+        let mut unit = ();
+        self.capture_with_pregather_keeping(
+            &mut unit,
+            false,
+            false,
+            |_, _| {},
+            |this, _, seed| visit(this, seed),
+            finish,
+        )
+    }
+
     fn capture_with_pregather_keeping<C>(
         &mut self,
         ctx: &mut C,
@@ -3378,6 +3458,13 @@ impl Captured {
     }
     pub fn has_terminal_failure(&self) -> bool {
         self.terminal_failure.is_some()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tables(&self) -> [TableView; N] {
+        self.table_inputs(None).map(|input| match input {
+            TableInput::Sampled(view) => view,
+            _ => unreachable!("projection disabled"),
+        })
     }
     pub fn table_inputs(&self, projection: Option<&mut Projection<'_>>) -> [TableInput; N] {
         [held_input::<tables::ShipModels>(
@@ -3502,8 +3589,15 @@ impl Captured {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static MODEL_CARRY_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 fn model_carry_enabled() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    return !MODEL_CARRY_OFF.get();
+    #[cfg(not(any(test, feature = "test-support")))]
     true
 }
 
@@ -3544,6 +3638,12 @@ fn hull_variant_inputs(value: cship::HullVariantInputs) -> replay_data::rows::Hu
         organisation_marker: value.organisation_marker,
     }
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod acquisition_tests;
 
 fn naval_power_certificate() -> Option<(u64, u64, u64)> {
     let world = collector_lifetime::world_lifetime::token()?;

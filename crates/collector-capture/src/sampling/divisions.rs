@@ -23,6 +23,17 @@ impl DivisionsJob {
             ..Self::default()
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new() -> Self {
+        let census = collector_divisions::division_census::Census::new();
+        let mut job = Self {
+            details: crate::division_detail::OwnedDetails::new(census.source_requirement()),
+            census,
+            ..Self::default()
+        };
+        job.update_capacity_charge();
+        job
+    }
     pub fn clear(&mut self) {
         self.census.clear();
         if !self.context.details_active {
@@ -60,6 +71,10 @@ impl DivisionsJob {
                     + collector_primitives::raw_memory::vector_bytes(&self.source_packet),
                 ..Default::default()
             });
+    }
+    #[cfg(test)]
+    pub(super) fn source_outcome(&self) -> Outcome {
+        self.census.outcome()
     }
     pub(super) fn supply_sources(
         &mut self,
@@ -216,6 +231,16 @@ fn divisions_copy_report(payload: &DivisionsJob) -> DivisionsCopyReport {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn copy_divisions_core_refresh(
+    memory: &impl engine_native_memory::Memory,
+    ctx: DivisionsCopyContext,
+    payload: &mut DivisionsJob,
+) -> DivisionsCopyReport {
+    copy_divisions_core_pass(payload, memory, ctx, true);
+    divisions_copy_report(payload)
+}
+
 pub(crate) fn copy_divisions_core_without_details(
     memory: &impl engine_native_memory::Memory,
     ctx: DivisionsCopyContext,
@@ -225,6 +250,19 @@ pub(crate) fn copy_divisions_core_without_details(
     divisions_copy_report(payload)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+/// # Safety
+/// Run only in an isolated fixture that owns the collector's process-wide read accounting. No live
+/// attachment may consume the fixture's Divisions verdicts.
+pub unsafe fn copy_divisions_refresh(
+    memory: &impl engine_native_memory::Memory,
+    ctx: DivisionsCopyContext,
+    payload: &mut DivisionsJob,
+) -> DivisionsCopyReport {
+    copy_divisions_inputs_pass(payload, memory, ctx);
+    copy_divisions_core_pass(payload, memory, ctx, true);
+    divisions_copy_report(payload)
+}
 
 pub(super) fn fail_divisions_capture(
     frame: &mut Captured,
@@ -258,3 +296,5 @@ pub fn decode_divisions_payload(
         job.update_capacity_charge();
     }
 }
+#[cfg(any(test, feature = "test-support"))]
+pub mod divisions_test_kit;

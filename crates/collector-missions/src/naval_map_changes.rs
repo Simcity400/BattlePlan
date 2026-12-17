@@ -166,10 +166,18 @@ pub fn accident_token(navy: usize) -> Option<(u64, u64)> {
 pub fn ledger_quiet() -> Option<(u64, u64)> {
     LEDGERS.quiet()
 }
+#[cfg(not(test))]
 pub fn ledger_token(navy: usize) -> Option<(u64, u64)> {
     LEDGERS.sequence(navy)
 }
 
+#[cfg(feature = "test-support")]
+pub fn ledger_observation_fixture(navies: usize) -> impl Fn(usize) {
+    LEDGERS.offer(navies);
+    LEDGERS.boundary(false);
+    LEDGERS.set_enabled(true);
+    |navy| drop(LEDGERS.notify(navy))
+}
 
 pub fn active() -> usize {
     MINES
@@ -335,6 +343,18 @@ impl Drop for Hooks {
     }
 }
 
+#[cfg(test)]
+pub fn patch_sites() -> Vec<(&'static str, Rva)> {
+    mines::WRITERS
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 5)
+        .map(|(_, site)| site)
+        .chain(report_sites())
+        .chain(LEDGER_WRITERS.iter().map(|site| (site.name, site.rva)))
+        .collect()
+}
+
 /// # Safety
 /// The arguments are ones the selected site's published original accepts with its ABI, and
 /// every object they reach stays valid for the reads its site makes; one the original destroys
@@ -446,3 +466,60 @@ detour!(accident_expire, reports, 9);
 detour!(mine_report, reports, 10);
 detour!(register_mission, ledger, 0);
 detour!(unregister_mission, ledger, 1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mine_slices_and_accidents_have_independent_lifetimes() {
+        let mines = WatchRegistry::new();
+        let reports = WatchRegistry::new();
+        for registry in [&mines, &reports] {
+            registry.offer(100);
+            registry.boundary(false);
+            registry.set_enabled(true);
+        }
+        let navy = 0x12000;
+        let life = mines.sequence(life_key(navy));
+        let slices = [0, 1].map(|part| mines.sequence(slice_key(navy, part)));
+        let accident = reports.sequence(navy);
+        drop(mines.notify(slice_key(navy, 0)));
+        assert_ne!(mines.sequence(slice_key(navy, 0)), slices[0]);
+        assert_eq!(mines.sequence(slice_key(navy, 1)), slices[1]);
+        assert_eq!(mines.sequence(life_key(navy)), life);
+        assert_eq!(reports.sequence(navy), accident);
+        let active = mines.notify(life_key(navy));
+        assert!(mines.quiet().is_none());
+        drop(active);
+        assert_ne!(mines.sequence(life_key(navy)), life);
+    }
+    #[test]
+    fn a_ledger_write_moves_only_its_navys_certificate_across_the_write() {
+        let ledgers = WatchRegistry::retaining();
+        ledgers.offer(64);
+        ledgers.boundary(false);
+        ledgers.set_enabled(true);
+        let (navy, other) = (0x7_1000, 0x7_2000);
+        let held = ledgers.sequence(navy).unwrap();
+        let unrelated = ledgers.sequence(other).unwrap();
+        for _ in 0..LEDGER_SITES {
+            let before = ledgers.sequence(navy).unwrap();
+            let written = ledger_write(&ledgers, navy, || {
+                assert!(ledgers.sequence(navy).is_none());
+                navy ^ 0x30
+            });
+            assert_eq!(written, navy ^ 0x30);
+            assert_ne!(ledgers.sequence(navy), Some(before));
+        }
+        assert_ne!(ledgers.sequence(navy), Some(held));
+        assert_eq!(ledgers.sequence(other), Some(unrelated));
+    }
+    #[test]
+    fn only_the_persistent_loader_normalizes_its_secondary_receiver() {
+        for index in 3..6 {
+            assert_eq!(lifecycle_receiver(index, 0x1000), 0x1000);
+        }
+        assert_eq!(lifecycle_receiver(6, 0x1008), 0x1000);
+        assert_eq!(lifecycle_receiver(6, 0), 0);
+    }
+}

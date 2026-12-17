@@ -79,6 +79,14 @@ pub fn home_allocated_bytes(home: &PartsHome) -> usize {
         .map_or(0, cprovince::GeometryPacket::allocated_bytes)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn deposit_status_parts_for_test(home: &PartsHome, count: usize) {
+    let mut parts = Vec::with_capacity(count);
+    for _ in 0..count {
+        parts.push(carmy::StatusPart::vacant());
+    }
+    return_pooled_parts(&Some(home.clone()), |shelf| &mut shelf.status, parts);
+}
 
 fn take_pooled_parts<T>(
     home: &Option<PartsHome>,
@@ -663,6 +671,17 @@ impl Default for Capacities {
     }
 }
 impl Capacities {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn status_fixture(status: usize) -> Self {
+        Self {
+            status,
+            membership: MembershipCapacity {
+                queries: status,
+                ..Default::default()
+            },
+            ..Self::default()
+        }
+    }
 
     pub fn presize_names(
         &mut self,
@@ -765,6 +784,10 @@ pub struct SpeedTermsPass {
 }
 
 impl SpeedTermsPass {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn allocated_bytes(&self) -> usize {
+        self.terms.allocated_bytes()
+    }
 
     pub fn capture(
         &mut self,
@@ -852,6 +875,17 @@ impl MovementPass {
         self.status = false;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn allocated_bytes(&self) -> usize {
+        self.land.allocated_bytes()
+            + self.movement.allocated_bytes()
+            + self.paths.allocated_bytes()
+            + self.transport.allocated_bytes()
+            + self.transport_inputs.capacity() * size_of::<(usize, Option<TransportInputs>)>()
+            + self.movement_packet.allocated_bytes()
+            + self.geometry.allocated_bytes()
+            + self.dig_in.allocated_bytes()
+    }
 
     pub fn capture(
         &mut self,
@@ -1061,6 +1095,26 @@ pub struct Captured {
 }
 
 impl Captured {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture_status_fixture(
+        &mut self,
+        memory: &impl Memory,
+        seeds: &[DivisionSeed],
+        admitted: usize,
+    ) {
+        let source = if admitted < seeds.len() {
+            Outcome::Truncated {
+                len: admitted,
+                unread_rows: (seeds.len() - admitted) as u32,
+            }
+        } else {
+            Outcome::Rows { len: admitted }
+        };
+        let seeds = &seeds[..admitted];
+        self.status.outcome = self.status_packet.capture(memory, 0, 0, seeds, source);
+        self.capture_naming(memory, 0, &seeds[..self.status.outcome.len()]);
+        self.decode_pending = true;
+    }
 
     pub fn vacant() -> Self {
         Self {
@@ -1517,6 +1571,13 @@ impl Captured {
         execution.swap_units(&mut self.order_transport);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn order_transport_storage(&self) -> (usize, Outcome) {
+        (
+            self.order_transport.allocated_bytes(),
+            self.order_transport.outcome(),
+        )
+    }
 
     fn published_panel_speed(&self, position: usize, division: u64) -> Option<i64> {
         let at = if self
@@ -1739,8 +1800,66 @@ impl Captured {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn capture_naming(&mut self, memory: &impl Memory, base: usize, seeds: &[DivisionSeed]) {
+        self.capture_naming_holding(
+            memory,
+            base,
+            seeds,
+            None,
+            &collector_division_parts::army_stat_changes::Observer,
+        );
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture_owned(
+        &mut self,
+        memory: &impl Memory,
+        context: CaptureContext,
+        sources: Sources<'_, DivisionSeed>,
+    ) -> CaptureReport {
+        self.capture_owned_observed(
+            memory,
+            context,
+            sources,
+            None,
+            &collector_division_parts::army_stat_changes::Observer,
+        )
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn capture_owned_observed(
+        &mut self,
+        memory: &impl Memory,
+        context: CaptureContext,
+        sources: Sources<'_, DivisionSeed>,
+        army_stats: Option<&mut collector_division_parts::attack_stats::ArmyStatStore>,
+        changes: &dyn collector_division_parts::army_stat_changes::Changes,
+    ) -> CaptureReport {
+        let (rows, outcome) = (sources.rows, sources.outcome);
+        let mut pass = self.take_movement();
+        let mut terms = self.take_speed_terms();
+        let mut report =
+            self.capture_status_observed(memory, context, sources, army_stats, changes);
+        let speed_terms = terms.capture(
+            memory,
+            context.base,
+            context.game_state,
+            Sources { rows, outcome },
+        );
+        let movement = pass.capture(
+            memory,
+            context.base,
+            context.game_state,
+            Sources { rows, outcome },
+            Some(context.hour),
+        );
+        self.restore_movement(pass);
+        self.restore_speed_terms(terms);
+        report.merge_movement(movement);
+        report.merge_speed_terms(speed_terms);
+        report
+    }
 
     pub fn prepare_status_holding(
         &mut self,
@@ -2212,6 +2331,33 @@ impl Captured {
         CaptureReport::default()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        sources: Sources<'_, DivisionSeed>,
+    ) -> [u64; 2] {
+        let (rows, outcome) = (sources.rows, sources.outcome);
+        let mut pass = self.take_movement();
+        let mut terms = self.take_speed_terms();
+        let status = self.capture_status_at(
+            memory,
+            base,
+            state,
+            sources,
+            None,
+            None,
+            &collector_division_parts::army_stat_changes::Observer,
+            false,
+        );
+        terms.capture(memory, base, state, Sources { rows, outcome });
+        let movement = pass.capture(memory, base, state, Sources { rows, outcome }, None);
+        self.restore_movement(pass);
+        self.restore_speed_terms(terms);
+        [movement.ticks[0], status + movement.ticks[1]]
+    }
 
     #[expect(
         clippy::too_many_arguments,
@@ -2466,6 +2612,10 @@ impl Captured {
         finished.saturating_sub(start).max(0) as u64
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn phase_ticks(&self) -> [u64; PHASES] {
+        self.phase_ticks
+    }
 
     #[cfg(feature = "acquisition_profile")]
     pub fn record_profile(&self) {
@@ -3461,5 +3611,2498 @@ impl Captured {
             ),
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tables(&self) -> [replay_frame::frame::TableView; N] {
+        self.table_inputs(None, None).map(|input| match input {
+            TableInput::Sampled(view) => view,
+            _ => unreachable!("projection without a baseline always samples"),
+        })
+    }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    use super::*;
+    use crate::unit_fixture as scale_fixture;
+    #[cfg(test)]
+    use replay_data::rows::TableRows;
+    #[cfg(test)]
+    use replay_frame::frame::TableView;
+
+    #[cfg(test)]
+    mod daily_status;
+    #[cfg(test)]
+    mod model_witness;
+    #[cfg(test)]
+    mod read_ahead;
+    #[cfg(test)]
+    mod status_reads;
+
+    fn member(base: usize, name: &[u8], order: i32) -> [u8; cname_group_member::INPUT_SPAN] {
+        assert!(name.len() < 16);
+        let mut bytes = [0; cname_group_member::INPUT_SPAN];
+        bytes[..8].copy_from_slice(&((base + cname_group_member::VTABLE_RVA.0) as u64).to_le_bytes());
+        bytes[cname_group_member::ORDER..cname_group_member::ORDER + 4]
+            .copy_from_slice(&order.to_le_bytes());
+        let custom = cname_group_member::OVERRIDE_NAME;
+        bytes[custom..custom + name.len()].copy_from_slice(name);
+        bytes[custom + 16..custom + 24].copy_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes[custom + 24..custom + 32].copy_from_slice(&15_u64.to_le_bytes());
+        bytes[0x78..0x80].copy_from_slice(&15_u64.to_le_bytes());
+        bytes[cname_group_member::FLAG_A] = 255;
+        bytes
+    }
+
+    fn template_registry(
+        world: &mut scale_fixture::World,
+    ) -> (Box<[u8; 32]>, Vec<u8>, Box<[u8; 40]>) {
+        use engine_native_parts::{
+            creference_registry as registry,
+            reference_bucket as bucket,
+        };
+        let word = |offset| u64::from_le_bytes(world.bytes[offset..offset + 8].try_into().unwrap());
+        let templates: std::collections::BTreeSet<_> = world
+            .armies
+            .iter()
+            .map(|army| word(army - world.base + carmy::STANDARD_TEMPLATE) as usize)
+            .collect();
+        let count = (templates.len() * 2).next_power_of_two().max(8);
+        let mask = count as u32 - 1;
+        let overflow = count.trailing_zeros() as usize + 2;
+        let mut slots = vec![None; count + overflow];
+        for &template in &templates {
+            let mut entry = (word(template - world.base + 8), template, 1_usize);
+            let hash = entry
+                .0
+                .rotate_left(32)
+                .wrapping_mul(registry::HASH_MULTIPLIER);
+            let mut index = (((hash >> 32) as u32 ^ hash as u32) & mask) as usize;
+            loop {
+                assert!(entry.2 <= overflow + 1);
+                match &mut slots[index] {
+                    slot @ None => {
+                        *slot = Some(entry);
+                        break;
+                    }
+                    Some(resident) if resident.2 < entry.2 => std::mem::swap(resident, &mut entry),
+                    _ => {}
+                }
+                index += 1;
+                entry.2 += 1;
+            }
+        }
+        let mut entries = vec![0; (count + overflow + 1) * bucket::STRIDE];
+        entries[(count + overflow) * bucket::STRIDE + bucket::DISTANCE] = bucket::TERMINAL_DISTANCE;
+        for (index, entry) in slots.into_iter().enumerate() {
+            if let Some((handle, pointer, distance)) = entry {
+                let at = index * bucket::STRIDE;
+                entries[at + bucket::DISTANCE] = distance as u8;
+                entries[at + 8..at + 16].copy_from_slice(&handle.to_le_bytes());
+                entries[at + 16..at + 24].copy_from_slice(&(pointer as u64).to_le_bytes());
+            }
+        }
+        let mut header = Box::new([0; 32]);
+        header[registry::ENTRIES..registry::ENTRIES + 8]
+            .copy_from_slice(&(entries.as_ptr() as u64).to_le_bytes());
+        header[registry::COUNT..registry::COUNT + 4]
+            .copy_from_slice(&(templates.len() as u32).to_le_bytes());
+        header[registry::MASK..registry::MASK + 4].copy_from_slice(&mask.to_le_bytes());
+        header[registry::OVERFLOW_DISTANCE] = overflow as u8;
+        let root = registry::LOW_ROOTS_RVA.0
+            + engine_native::creferenced_division_template::REFERENCE_TYPE as usize * 8;
+        world.bytes[root..root + 8].copy_from_slice(&(header.as_ptr() as u64).to_le_bytes());
+        let mut group = Box::new([0; 40]);
+        group[..8].copy_from_slice(
+            &((world.base + cname_group_member::GROUP_VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        group[8..13].copy_from_slice(b"GROUP");
+        group[24..32].copy_from_slice(&5_u64.to_le_bytes());
+        group[32..40].copy_from_slice(&15_u64.to_le_bytes());
+        for template in templates {
+            let offset = template - world.base + cname_group_member::TEMPLATE_NAME_GROUP;
+            world.bytes[offset..offset + 8].copy_from_slice(&(group.as_ptr() as u64).to_le_bytes());
+        }
+        (header, entries, group)
+    }
+
+    fn division_name_members(
+        world: &mut scale_fixture::World,
+    ) -> Vec<[u8; cname_group_member::INPUT_SPAN]> {
+        let members: Vec<_> = world
+            .armies
+            .iter()
+            .enumerate()
+            .map(|(index, army)| {
+                let mut member = member(world.base, b"", index as i32 + 1);
+                let offset = army - world.base + carmy::STANDARD_TEMPLATE;
+                let template =
+                    u64::from_le_bytes(world.bytes[offset..offset + 8].try_into().unwrap())
+                        as usize;
+                member[cname_group_member::TEMPLATE_REFERENCE
+                    ..cname_group_member::TEMPLATE_REFERENCE + 8]
+                    .copy_from_slice(
+                        &world.bytes[template - world.base + 8..template - world.base + 16],
+                    );
+                member
+            })
+            .collect();
+        for (&army, member) in world.armies.iter().zip(&members) {
+            let offset = army - world.base + engine_native::carmy_combat_inputs::NAME_GROUP_MEMBER;
+            world.bytes[offset..offset + 8]
+                .copy_from_slice(&(member.as_ptr() as u64).to_le_bytes());
+        }
+        members
+    }
+
+    #[test]
+    fn cached_name_growth_and_template_failure_keep_status_and_owned_cache_independent() {
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 6,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let mut registry = template_registry(&mut world);
+        registry.0[engine_native_parts::creference_registry::COUNT
+            ..engine_native_parts::creference_registry::COUNT + 4]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut members = division_name_members(&mut world);
+        members[0][cname_group_member::FLAG_A] = 0;
+        members[0][0x60..0x63].copy_from_slice(&[0xff, 0, b'C']);
+        members[0][0x70..0x78].copy_from_slice(&3_u64.to_le_bytes());
+        let memory = world.live();
+        let mut seeds: Vec<_> = world
+            .armies
+            .iter()
+            .enumerate()
+            .map(|(index, &army)| DivisionSeed {
+                pointer: army,
+                division: engine_native_memory::read(&memory, army + engine_native::cunit::HANDLE)
+                    .unwrap(),
+                name_member: Some(members[index].as_ptr() as usize),
+                ..Default::default()
+            })
+            .collect();
+        carmy::capture_division_seeds(&memory, &mut seeds);
+        let capacity = Capacities {
+            movement: 0,
+            status: seeds.len(),
+            bans: 0,
+            paths: 0,
+            name_bytes: 5,
+            name_groups: world.shape.countries,
+            cached_name_bytes: 0,
+            ..Capacities::default()
+        };
+        let mut captured = Captured::with_capacities(&capacity);
+        let sources = || Sources {
+            rows: &seeds,
+            outcome: Outcome::Rows { len: seeds.len() },
+        };
+        captured.capture_owned(
+            &memory,
+            CaptureContext {
+                base: world.base,
+                game_state: world.state,
+                hour: 0,
+            },
+            sources(),
+        );
+        assert_eq!(captured.cached_names.required, 3);
+        assert!(captured.naming.first[0].inputs.is_none());
+        assert_eq!(
+            captured.naming.first[0].failure,
+            Some("reference header invalid")
+        );
+        assert_eq!(captured.naming.first[0].cached_failure, None);
+        assert_eq!(captured.cached_names.len, 3);
+        members[0][0x60] = b'R';
+        captured.decode_inputs();
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("a failed generator preserves the status prefix and exact cache");
+        };
+        assert_eq!(rows.len(), seeds.len());
+        assert_eq!(rows[0].name, Recorded::Value(Some(vec![0xff, 0, b'C'])));
+        assert_eq!(rows[0].naming, Recorded::Value(None));
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|row| row.name == Recorded::Value(Some(Vec::new())))
+        );
+        let mut baseline = std::array::from_fn(|_| unavailable("outside cache fixture"));
+        baseline[TableId::DivisionStatus.index()] = captured.tables()[1].clone();
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: Default::default(),
+                },
+                false,
+            )
+            .unwrap();
+        captured.capture_owned(
+            &memory,
+            CaptureContext {
+                base: world.base,
+                game_state: world.state,
+                hour: 0,
+            },
+            sources(),
+        );
+        captured.decode_inputs();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        let [_, TableInput::ComparedChanges { indices, rows, .. }, ..] =
+            captured.table_inputs(Some(&mut projection), None)
+        else {
+            panic!("a changed retained cache defeats baseline reuse");
+        };
+        assert_eq!(indices, [0]);
+        let TableRows::DivisionStatus(rows) = rows else {
+            panic!("status row changes");
+        };
+        assert_eq!(rows[0].name, Recorded::Value(Some(vec![b'R', 0, b'C'])));
+    }
+
+    #[test]
+    fn naming_carries_an_untouched_member_and_rereads_a_touched_one() {
+        use collector_division_parts::army_stat_changes::Watches;
+        struct Reads<'a, M>(&'a M, std::cell::RefCell<Vec<usize>>);
+        impl<M: Memory> Memory for Reads<'_, M> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                self.1.borrow_mut().push(address);
+                self.0.copy(address, destination)
+            }
+        }
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 3,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let _registry = template_registry(&mut world);
+        let mut members = division_name_members(&mut world);
+        let text = b"Heap cached division name";
+        let heap = [&text[..], &[0_u8][..]].concat();
+        let cache = cname_group_member::CACHED_NAME;
+        members[0][cache..cache + 8].copy_from_slice(&(heap.as_ptr() as u64).to_le_bytes());
+        members[0][cache + 16..cache + 24].copy_from_slice(&(text.len() as u64).to_le_bytes());
+        members[0][cache + 24..cache + 32].copy_from_slice(&(text.len() as u64).to_le_bytes());
+        let live = world.live();
+        let seeds: Vec<_> = world
+            .armies
+            .iter()
+            .enumerate()
+            .map(|(index, &army)| DivisionSeed {
+                pointer: army,
+                division: (index as u64 + 1) << 32,
+                name_member: Some(members[index].as_ptr() as usize),
+                ..Default::default()
+            })
+            .collect();
+        let watches = Watches::enabled(16);
+        let mut store = collector_division_parts::attack_stats::ArmyStatStore::new();
+        let mut captured = Captured::with_capacities(&Capacities {
+            status: seeds.len(),
+            name_groups: world.shape.countries,
+            cached_name_bytes: 64,
+            ..Capacities::default()
+        });
+        let mut hour = |store: &mut collector_division_parts::attack_stats::ArmyStatStore| {
+            store.observations.finish();
+            let memory = Reads(&live, Default::default());
+            let outcome = Outcome::Rows { len: seeds.len() };
+            captured.attack.certify(
+                &memory,
+                world.base,
+                &seeds,
+                outcome,
+                Some(&mut *store),
+                &watches,
+            );
+            captured.capture_naming_holding(&memory, world.base, &seeds, Some(store), &watches);
+            store.hold(captured.attack.epoch());
+            let span = |(at, len): cname_group_member::Span| {
+                captured.names.first[at..at + len].to_vec()
+            };
+            let rows: Vec<_> = captured.naming.first[..captured.naming.len]
+                .iter()
+                .map(|row| {
+                    (
+                        row.inputs.map(|inputs| {
+                            (
+                                inputs.kind,
+                                inputs.order,
+                                inputs.ordered,
+                                inputs.programmatic,
+                                span(inputs.custom),
+                                span(inputs.group),
+                                inputs.template,
+                            )
+                        }),
+                        row.cached_name
+                            .map(|(at, len)| captured.cached_names.first[at..at + len].to_vec()),
+                    )
+                })
+                .collect();
+            let read: Vec<bool> = members
+                .iter()
+                .map(|member| memory.1.borrow().contains(&(member.as_ptr() as usize)))
+                .collect();
+            (rows, read, captured.attack.status_counts)
+        };
+        let (first, read, counts) = hour(&mut store);
+        assert_eq!(read, [true; 3]);
+        assert_eq!(counts.names_reused, 0);
+        assert_eq!(first[0].1.as_deref(), Some(&text[..]));
+        let (second, read, counts) = hour(&mut store);
+        assert_eq!(second, first);
+        assert_eq!(read, [false; 3]);
+        assert_eq!(counts.names_reused, 3);
+        drop(watches.notify(members[0].as_ptr() as usize, 1));
+        let (third, read, counts) = hour(&mut store);
+        assert_eq!(third, first);
+        assert_eq!(read, [true, false, false]);
+        assert_eq!(counts.names_reused, 2);
+        assert!(!watches.poisoned());
+    }
+
+    #[test]
+    fn naming_staging_that_cannot_grow_refuses_the_range_instead_of_aborting() {
+        use collector_division_parts::army_stat_changes::Watches;
+        const CHILD: &str = "BATTLEPLAN_NAMING_STAGING_REFUSAL_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "extended::division_presentation::tests::naming_staging_that_cannot_grow_refuses_the_range_instead_of_aborting",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the denied naming hour ended the process: {status}");
+            return;
+        }
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 3,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let _registry = template_registry(&mut world);
+        let mut members = division_name_members(&mut world);
+        let text = b"Heap cached division name";
+        let heap = [&text[..], &[0_u8][..]].concat();
+        let cache = cname_group_member::CACHED_NAME;
+        for member in &mut members {
+            member[cache..cache + 8].copy_from_slice(&(heap.as_ptr() as u64).to_le_bytes());
+            member[cache + 16..cache + 24].copy_from_slice(&(text.len() as u64).to_le_bytes());
+            member[cache + 24..cache + 32].copy_from_slice(&(text.len() as u64).to_le_bytes());
+        }
+        let live = world.live();
+        let seeds: Vec<_> = world
+            .armies
+            .iter()
+            .enumerate()
+            .map(|(index, &army)| DivisionSeed {
+                pointer: army,
+                division: (index as u64 + 1) << 32,
+                name_member: Some(members[index].as_ptr() as usize),
+                ..Default::default()
+            })
+            .collect();
+        let watches = Watches::enabled(16);
+        let mut store = collector_division_parts::attack_stats::ArmyStatStore::new();
+        let mut captured = Captured::with_capacities(&Capacities {
+            status: seeds.len(),
+            name_groups: world.shape.countries,
+            cached_name_bytes: 64,
+            ..Capacities::default()
+        });
+        let outcome = Outcome::Rows { len: seeds.len() };
+        store.observations.finish();
+        captured.attack.certify(
+            &live,
+            world.base,
+            &seeds,
+            outcome,
+            Some(&mut store),
+            &watches,
+        );
+        captured.capture_naming_holding(&live, world.base, &seeds, Some(&mut store), &watches);
+        assert_eq!(captured.naming.len, seeds.len(), "the first hour names every division");
+        store.hold(captured.attack.epoch());
+        store.observations.finish();
+        captured.attack.certify(
+            &live,
+            world.base,
+            &seeds,
+            outcome,
+            Some(&mut store),
+            &watches,
+        );
+        let mut part = std::mem::take(&mut captured.serial_naming);
+        part.range = 0..seeds.len();
+        part.forget_staging();
+        let carry = super::naming::Carry {
+            carryable: captured.attack.carryable,
+            touched: captured.attack.touched_receivers(),
+            groups: part.groups().capacities(),
+            seeds: seeds.len(),
+            bytes: [0, 0],
+        };
+        collector_test_support::with_allocations_denied(|| {
+            part.capture(&live, world.base, &seeds, carry, Some(&store), &watches);
+        });
+        assert!(collector_test_support::DENIALS.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        assert_eq!(
+            part.named(),
+            None,
+            "the range is refused, not named in part"
+        );
+    }
+
+    #[test]
+    fn division_naming_shared_group_demand_and_memos_belong_to_one_pass() {
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 6,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let mut registry = template_registry(&mut world);
+        let mut members = division_name_members(&mut world);
+        let memory = world.live();
+        let mut seeds: Vec<_> = world
+            .armies
+            .iter()
+            .enumerate()
+            .map(|(index, &army)| DivisionSeed {
+                pointer: army,
+                division: engine_native_memory::read(&memory, army + engine_native::cunit::HANDLE)
+                    .unwrap(),
+                name_member: Some(members[index].as_ptr() as usize),
+                ..Default::default()
+            })
+            .collect();
+        carmy::capture_division_seeds(&memory, &mut seeds);
+        let mut capacity = Capacities {
+            movement: 0,
+            status: seeds.len(),
+            bans: 0,
+            paths: 0,
+            name_groups: world.shape.countries,
+            ..Capacities::default()
+        };
+        let mut capture = Captured::with_capacities(&capacity);
+        capture.capture_naming(&memory, world.base, &seeds);
+        assert_eq!(capture.names.required, 5, "shared group demand counts once");
+        assert_eq!(&capture.names.first[..capture.names.len], b"GROUP");
+        assert!(
+            capture.naming.first[..seeds.len()]
+                .iter()
+                .all(|r| r.inputs.is_some_and(|inputs| inputs.group == (0, 5)))
+        );
+        capture.grow(&mut capacity);
+        capture.capture_owned(
+            &memory,
+            CaptureContext {
+                base: world.base,
+                game_state: world.state,
+                hour: 0,
+            },
+            Sources {
+                rows: &seeds,
+                outcome: Outcome::Rows { len: seeds.len() },
+            },
+        );
+        assert_eq!(&capture.names.first[..capture.names.len], b"GROUP");
+        assert!(
+            capture.naming.first[..seeds.len()]
+                .iter()
+                .all(|r| r.inputs.unwrap().group == (0, 5))
+        );
+        registry.2[8] = b'X';
+        capture.decode_inputs();
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = capture.tables()[1].clone()
+        else {
+            panic!("owned naming projects with its complete status rows");
+        };
+        assert!(rows.iter().all(|r| {
+            r.naming
+                .require("DivisionStatus.naming")
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .group
+                == b"GROUP"
+        }));
+        capture.capture_naming(&memory, world.base, &seeds);
+        assert_eq!(
+            &capture.names.first[..capture.names.len],
+            b"XROUP",
+            "a prior pass's keys are never reused"
+        );
+        members[0][0] ^= 1;
+        capture.capture_naming(&memory, world.base, &seeds);
+        assert!(capture.naming.first[0].inputs.is_none());
+        assert_eq!(
+            capture.naming.first[0].failure,
+            Some("division name vtable mismatch")
+        );
+        assert!(
+            capture.naming.first[1..seeds.len()]
+                .iter()
+                .all(|r| r.inputs.is_some())
+        );
+    }
+
+    #[test]
+    fn short_naming_row_arena_grows_before_every_status_name_is_published() {
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 6,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let _registry = template_registry(&mut world);
+        let _members = division_name_members(&mut world);
+        let memory = world.live();
+        let mut seeds: Vec<_> = world
+            .armies
+            .iter()
+            .map(|&pointer| DivisionSeed {
+                pointer,
+                division: engine_native_memory::read(&memory, pointer + engine_native::cunit::HANDLE)
+                    .unwrap(),
+                ..Default::default()
+            })
+            .collect();
+        carmy::capture_division_seeds(&memory, &mut seeds);
+        let mut capture = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: seeds.len(),
+            bans: 0,
+            paths: 0,
+            name_bytes: 5,
+            name_groups: world.shape.countries,
+            ..Capacities::default()
+        });
+        capture.naming.first.truncate(1);
+        capture.capture_owned(
+            &memory,
+            CaptureContext {
+                base: world.base,
+                game_state: world.state,
+                hour: 0,
+            },
+            Sources {
+                rows: &seeds,
+                outcome: Outcome::Rows { len: seeds.len() },
+            },
+        );
+        capture.decode_inputs();
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = capture.tables()[1].clone()
+        else {
+            panic!("a short naming arena must not withhold status rows");
+        };
+        assert_eq!(rows.len(), seeds.len());
+        assert!(
+            rows[0]
+                .naming
+                .require("DivisionStatus.naming")
+                .unwrap()
+                .is_some()
+        );
+        assert!(rows.iter().all(|row| {
+            row.naming
+                .require("DivisionStatus.naming")
+                .unwrap()
+                .is_some()
+        }));
+    }
+
+    #[test]
+    fn naming_resolves_the_members_fake_template_reference() {
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 6,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let _registry = template_registry(&mut world);
+        let mut members = division_name_members(&mut world);
+        let army = world.armies[0];
+        let word = |offset| u64::from_le_bytes(world.bytes[offset..offset + 8].try_into().unwrap());
+        let ordinary = word(army - world.base + carmy::STANDARD_TEMPLATE) as usize;
+        let fake = world
+            .armies
+            .iter()
+            .map(|army| word(army - world.base + carmy::STANDARD_TEMPLATE) as usize)
+            .find(|&template| template != ordinary)
+            .unwrap();
+        let handle = word(fake - world.base + 8);
+        members[0]
+            [cname_group_member::TEMPLATE_REFERENCE..cname_group_member::TEMPLATE_REFERENCE + 8]
+            .copy_from_slice(&handle.to_le_bytes());
+        let offset = army - world.base + carmy::FAKE_INTEL_TEMPLATE;
+        world.bytes[offset..offset + 8].copy_from_slice(&(fake as u64).to_le_bytes());
+        let offset = ordinary - world.base + cname_group_member::TEMPLATE_NAME_GROUP;
+        world.bytes[offset..offset + 8].copy_from_slice(&0_u64.to_le_bytes());
+        let mut capture = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: 1,
+            bans: 0,
+            paths: 0,
+            name_bytes: 5,
+            name_groups: 2,
+            ..Capacities::default()
+        });
+        capture.capture_naming(
+            &world.live(),
+            world.base,
+            &[DivisionSeed {
+                division: 7,
+                name_member: Some(members[0].as_ptr() as usize),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(capture.naming.first[0].inputs.unwrap().group, (0, 5));
+        assert_eq!(&capture.names.first[..capture.names.len], b"GROUP");
+    }
+
+    #[test]
+    fn division_naming_keeps_displayed_programmatic_and_player_overrides() {
+        let mut bytes = Vec::new();
+        let mut generated = member(0, b"Generated", 7);
+        generated[cname_group_member::FLAG_B] = 1;
+        bytes.extend_from_slice(&generated);
+        bytes.extend_from_slice(&member(0, b"Player", 8));
+        let seeds = std::array::from_fn::<_, 2, _>(|index| DivisionSeed {
+            division: index as u64 + 1,
+            name_member: Some(0x1000 + index * cname_group_member::INPUT_SPAN),
+            ..Default::default()
+        });
+        let mut captured = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: seeds.len(),
+            bans: 0,
+            paths: 0,
+            name_bytes: 32,
+            name_groups: 0,
+            ..Capacities::default()
+        });
+        captured.capture_naming(
+            &engine_native_memory::memory::SliceMemory {
+                base: 0x1000,
+                bytes: &bytes,
+            },
+            0,
+            &seeds,
+        );
+        for (row, naming) in captured.status.rows.iter_mut().zip(&captured.naming.first) {
+            row.division = naming.division;
+            row.naming = naming.inputs;
+        }
+        captured.status.outcome = Outcome::Rows { len: seeds.len() };
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("programmatic naming retains the status rows");
+        };
+        let generated = rows[0]
+            .naming
+            .require("DivisionStatus.naming")
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!(generated.programmatic, 1);
+        assert_eq!(generated.order, 7);
+        assert_eq!(generated.custom, b"Generated");
+        assert_eq!(
+            rows[1]
+                .naming
+                .require("DivisionStatus.naming")
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .custom,
+            b"Player"
+        );
+    }
+
+    #[test]
+    fn division_naming_programmatic_overrides_follow_the_resolved_template_group() {
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 2,
+            divisions: 2,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let _registry = template_registry(&mut world);
+        let mut members = division_name_members(&mut world);
+        for member in &mut members {
+            let custom = cname_group_member::OVERRIDE_NAME;
+            member[custom..custom + 8].copy_from_slice(b"Scripted");
+            member[custom + 16..custom + 24].copy_from_slice(&8_u64.to_le_bytes());
+            member[cname_group_member::FLAG_B] = 1;
+        }
+        let template =
+            engine_native_memory::read::<u64>(&world.live(), world.armies[0] + carmy::STANDARD_TEMPLATE)
+                .unwrap() as usize;
+        let offset = template - world.base + cname_group_member::TEMPLATE_NAME_GROUP;
+        world.bytes[offset..offset + 8].fill(0);
+        let seeds = std::array::from_fn::<_, 2, _>(|index| DivisionSeed {
+            division: index as u64 + 1,
+            name_member: Some(members[index].as_ptr() as usize),
+            ..Default::default()
+        });
+        let mut captured = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: seeds.len(),
+            bans: 0,
+            paths: 0,
+            name_bytes: 13,
+            name_groups: 2,
+            ..Capacities::default()
+        });
+        captured.capture_naming(&world.live(), world.base, &seeds);
+        for (row, naming) in captured.status.rows.iter_mut().zip(&captured.naming.first) {
+            row.division = naming.division;
+            row.naming = naming.inputs;
+        }
+        captured.status.outcome = Outcome::Rows { len: seeds.len() };
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("programmatic naming retains the status rows");
+        };
+        for (row, custom, group) in [
+            (&rows[0], b"Scripted".as_slice(), b"".as_slice()),
+            (&rows[1], b"".as_slice(), b"GROUP".as_slice()),
+        ] {
+            let naming = row
+                .naming
+                .require("DivisionStatus.naming")
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            assert_eq!((naming.kind, naming.programmatic), (0, 1));
+            assert_eq!(naming.custom, custom);
+            assert_eq!(naming.group, group);
+        }
+        assert_eq!(captured.names.required, 13);
+    }
+
+    #[test]
+    fn attach_naming_hint_sizes_native_strings() {
+        let mut world = scale_fixture::build(scale_fixture::Shape {
+            countries: 24,
+            divisions: 24,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let mut members = division_name_members(&mut world);
+        for value in &mut members {
+            let name = member(world.base, b"FifteenLetters!", 1);
+            value.copy_from_slice(&name);
+            value[cname_group_member::CACHED_NAME..cname_group_member::CACHED_NAME + 15]
+                .copy_from_slice(b"NativeCachedOne");
+            value[cname_group_member::CACHED_NAME + 16..cname_group_member::CACHED_NAME + 24]
+                .copy_from_slice(&15u64.to_le_bytes());
+        }
+        let mut capacity = Capacities {
+            status: 0,
+            ..Default::default()
+        };
+        capacity
+            .presize_names(&world.live(), world.base, world.state)
+            .unwrap();
+        assert!(capacity.status >= 24);
+        assert!(capacity.name_bytes >= 24 * 15);
+        assert!(capacity.cached_name_bytes >= 24 * 15);
+        let mut capture = Captured::with_capacities(&capacity);
+        let seeds: Vec<_> = members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| DivisionSeed {
+                division: index as u64 + 1,
+                name_member: Some(member.as_ptr() as usize),
+                ..Default::default()
+            })
+            .collect();
+        capture.capture_naming(&world.live(), world.base, &seeds);
+        assert!(
+            capture.naming.first[..24]
+                .iter()
+                .all(|row| row.inputs.is_some() && row.cached_failure.is_none())
+        );
+        assert_eq!(
+            (capture.names.len, capture.cached_names.len),
+            (24 * 15, 24 * 15)
+        );
+    }
+
+    #[test]
+    fn naming_heap_growth_preserves_the_first_member_and_cached_payload() {
+        let mut bytes = member(0, b"", 1).to_vec();
+        let source = 0x1000 + bytes.len();
+        for offset in [
+            cname_group_member::OVERRIDE_NAME,
+            cname_group_member::CACHED_NAME,
+        ] {
+            bytes[offset..offset + 8].copy_from_slice(&(source as u64).to_le_bytes());
+            bytes[offset + 16..offset + 24].copy_from_slice(&300u64.to_le_bytes());
+            bytes[offset + 24..offset + 32].copy_from_slice(&300u64.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[b'X'; 300]);
+        bytes.push(0);
+        struct Once<'a> {
+            bytes: &'a [u8],
+            members: std::cell::Cell<usize>,
+        }
+        impl Memory for Once<'_> {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                if (address, output.len()) == (0x1000, cname_group_member::INPUT_SPAN) {
+                    self.members.set(self.members.get() + 1);
+                    if self.members.get() != 1 {
+                        return false;
+                    }
+                }
+                engine_native_memory::memory::SliceMemory {
+                    base: 0x1000,
+                    bytes: self.bytes,
+                }
+                .copy(address, output)
+            }
+        }
+        let memory = Once {
+            bytes: &bytes,
+            members: std::cell::Cell::new(0),
+        };
+        let mut capture = Captured::with_capacities(&Capacities {
+            status: 1,
+            ..Default::default()
+        });
+        capture.capture_naming(
+            &memory,
+            0,
+            &[DivisionSeed {
+                division: 1,
+                name_member: Some(0x1000),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(memory.members.get(), 1);
+        assert_eq!(capture.naming.first[0].failure, None);
+        assert_eq!(capture.naming.first[0].cached_failure, None);
+        assert_eq!(&capture.names.first[..capture.names.len], &[b'X'; 300]);
+        assert_eq!(
+            &capture.cached_names.first[..capture.cached_names.len],
+            &[b'X'; 300]
+        );
+    }
+
+    #[test]
+    fn division_naming_first_capture_grows_and_refusals_preserve_status_rows() {
+        const COUNTRIES: usize = 6;
+        let mut bytes = Vec::new();
+        let mut seeds = Vec::new();
+        for index in 0..COUNTRIES {
+            seeds.push(DivisionSeed {
+                division: index as u64 + 1,
+                roster_owner: Some(index as u32 + 1),
+                name_member: Some(0x1000 + bytes.len()),
+                ..Default::default()
+            });
+            let mut naming = member(0, b"XX", i32::MIN + index as i32);
+            naming[cname_group_member::FLAG_B] = (index % 2) as u8;
+            bytes.extend_from_slice(&naming);
+        }
+        let mut capacity = Capacities {
+            movement: 0,
+            status: COUNTRIES,
+            bans: 0,
+            paths: 0,
+            ..Capacities::default()
+        };
+        let mut captured = Captured::with_capacities(&capacity);
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &bytes,
+        };
+        captured.capture_naming(&memory, 0, &seeds);
+        assert_eq!(captured.names.required, COUNTRIES * 2);
+        assert_eq!(captured.naming.len, COUNTRIES);
+        captured.grow(&mut capacity);
+        captured.capture_naming(&memory, 0, &seeds);
+        assert!(
+            captured.naming.first[..COUNTRIES]
+                .iter()
+                .all(|r| r.inputs.is_some())
+        );
+        assert_eq!(captured.names.len, COUNTRIES * 2);
+        assert_eq!(captured.naming.first[0].inputs.unwrap().order, i32::MIN);
+        assert_eq!(captured.naming.first[0].inputs.unwrap().ordered, 255);
+        for (row, naming) in captured
+            .status
+            .rows
+            .iter_mut()
+            .zip(&captured.naming.first)
+            .take(COUNTRIES)
+        {
+            row.division = naming.division;
+            row.naming = naming.inputs;
+        }
+        captured.status.outcome = Outcome::Rows { len: COUNTRIES };
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("naming rows retain status availability");
+        };
+        assert_eq!(rows.len(), COUNTRIES);
+        assert!(rows.iter().all(|r| {
+            r.naming
+                .require("DivisionStatus.naming")
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .custom
+                == b"XX"
+        }));
+        seeds[0].name_member = None;
+        seeds[1].name_member = Some(0);
+        seeds[2].name_member = Some(0x1000 + bytes.len());
+        captured.capture_naming(&memory, 0, &seeds);
+        for (row, naming) in captured
+            .status
+            .rows
+            .iter_mut()
+            .zip(&captured.naming.first)
+            .take(COUNTRIES)
+        {
+            row.naming = naming.inputs;
+        }
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("three refused names do not drop their divisions");
+        };
+        assert_eq!(rows.len(), COUNTRIES);
+        assert!(rows[..3].iter().all(|r| r.naming == Recorded::Value(None)));
+        assert!(
+            rows[3..]
+                .iter()
+                .all(|r| { r.naming.require("DivisionStatus.naming").unwrap().is_some() })
+        );
+    }
+
+    #[test]
+    fn division_naming_changes_defeat_baseline_reuse() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: 1,
+            bans: 0,
+            paths: 0,
+            name_bytes: 11,
+            ..Capacities::default()
+        });
+        captured.names.first.copy_from_slice(b"GROUPplayer");
+        captured.names.len = 11;
+        let naming = cname_group_member::Inputs {
+            kind: 0,
+            order: -1,
+            ordered: 255,
+            programmatic: 1,
+            custom: (0, 0),
+            group: (0, 5),
+            template: 3029 << 32 | 52,
+        };
+        captured.status.rows[0] = carmy::StatusRow {
+            division: 7,
+            naming: Some(naming),
+            ..Default::default()
+        };
+        captured.status.outcome = Outcome::Rows { len: 1 };
+        let mut baseline = std::array::from_fn(|_| unavailable("outside naming fixture"));
+        baseline[TableId::DivisionStatus.index()] = captured.tables()[1].clone();
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        assert!(matches!(
+            captured.table_inputs(Some(&mut projection), None)[1],
+            TableInput::ComparedEqual(_)
+        ));
+        for changed in [
+            None,
+            Some(cname_group_member::Inputs { kind: 2, ..naming }),
+            Some(cname_group_member::Inputs { order: 0, ..naming }),
+            Some(cname_group_member::Inputs {
+                ordered: 1,
+                ..naming
+            }),
+            Some(cname_group_member::Inputs {
+                programmatic: 255,
+                ..naming
+            }),
+            Some(cname_group_member::Inputs {
+                custom: (5, 6),
+                ..naming
+            }),
+            Some(cname_group_member::Inputs {
+                group: (0, 0),
+                ..naming
+            }),
+        ] {
+            captured.status.rows[0].naming = changed;
+            let [_, TableInput::ComparedChanges { indices, rows, .. }, ..] =
+                captured.table_inputs(Some(&mut projection), None)
+            else {
+                panic!("every naming operand must defeat reuse");
+            };
+            assert_eq!(indices, [0]);
+            assert_eq!(TableView::Complete(rows), captured.tables()[1]);
+        }
+        let moved = 3005 << 32 | 52;
+        captured.status.rows[0].naming = Some(cname_group_member::Inputs {
+            template: moved,
+            ..naming
+        });
+        assert!(matches!(
+            captured.table_inputs(Some(&mut projection), None)[1],
+            TableInput::ComparedChanges { .. }
+        ));
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("the naming fixture's status rows are complete");
+        };
+        assert_eq!(rows[0].name_template, Recorded::Value(Witnessed(Some(moved))));
+        captured.status.rows[0].naming = None;
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+        else {
+            panic!("the naming fixture's status rows are complete");
+        };
+        assert_eq!(rows[0].name_template, Recorded::Value(Witnessed(None)));
+        captured.status.rows[0].naming = Some(naming);
+        captured.names.first[0] ^= 1;
+        assert!(matches!(
+            captured.table_inputs(Some(&mut projection), None)[1],
+            TableInput::ComparedChanges { .. }
+        ));
+        captured.status.rows[0].naming = Some(cname_group_member::Inputs {
+            group: (usize::MAX, 5),
+            ..naming
+        });
+        assert!(matches!(
+            captured.tables()[1],
+            TableView::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn invalid_order_reason_projects_and_changes_without_losing_status_or_naming() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: 1,
+            bans: 0,
+            paths: 0,
+            name_bytes: 1,
+            ..Capacities::default()
+        });
+        captured.names.first[0] = b'X';
+        captured.names.len = 1;
+        captured.status.rows[0] = carmy::StatusRow {
+            division: 7,
+            entrenchment: i64::MIN,
+            invalid_orders: 0xff,
+            invalid_orders_reason: Some(i32::MIN),
+            naming: Some(cname_group_member::Inputs {
+                custom: (0, 1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        captured.status.outcome = Outcome::Rows { len: 1 };
+        let mut baseline = std::array::from_fn(|_| unavailable("outside reason fixture"));
+        baseline[TableId::DivisionStatus.index()] = captured.tables()[1].clone();
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: Default::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        assert!(matches!(
+            captured.table_inputs(Some(&mut projection), None)[1],
+            TableInput::ComparedEqual(_)
+        ));
+        for reason in [None, Some(0), Some(i32::MAX)] {
+            captured.status.rows[0].invalid_orders_reason = reason;
+            let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+            assert!(!matches!(
+                captured.table_inputs(Some(&mut projection), None)[1],
+                TableInput::ComparedEqual(_)
+            ));
+            let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+            else {
+                panic!("an absent reason does not withhold status");
+            };
+            assert_eq!(rows[0].invalid_orders_reason, Recorded::Value(reason));
+            assert_eq!(rows[0].entrenchment, i64::MIN);
+            assert_eq!(
+                rows[0]
+                    .naming
+                    .require("naming")
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .custom,
+                b"X"
+            );
+        }
+        captured.status.rows[0].invalid_orders = 0;
+        captured.status.rows[0].invalid_orders_reason = None;
+    }
+
+    #[test]
+    fn camouflage_projects_the_decision_and_changes_only_with_it() {
+        let mut captured = Captured::with_capacities(&Capacities {
+            status: 1,
+            ..Capacities::default()
+        });
+        let decided = |category| {
+            Some(carmy::Camouflage {
+                category: Some(category),
+            })
+        };
+        captured.status.rows[0] = carmy::StatusRow {
+            division: 7,
+            camouflage: decided(20_006),
+            ..Default::default()
+        };
+        captured.status.outcome = Outcome::Rows { len: 1 };
+        let rows = |captured: &Captured| {
+            let TableView::Complete(TableRows::DivisionStatus(rows)) = captured.tables()[1].clone()
+            else {
+                panic!("camouflage does not withhold status");
+            };
+            rows
+        };
+        let row = &rows(&captured)[0];
+        assert_eq!(
+            row.camouflage,
+            Recorded::Value(Some(DivisionCamouflage {
+                category: Some(20_006)
+            }))
+        );
+        assert_eq!(
+            (row.acclimatization_maximum, row.acclimatization.len()),
+            (None, 0)
+        );
+        let mut baseline = std::array::from_fn(|_| unavailable("outside camouflage fixture"));
+        baseline[TableId::DivisionStatus.index()] = captured.tables()[1].clone();
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: Default::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        assert!(matches!(
+            captured.table_inputs(Some(&mut projection), None)[1],
+            TableInput::ComparedEqual(_)
+        ));
+        for (camouflage, recorded) in [
+            (decided(36_465), Some(Some(36_465))),
+            (Some(carmy::Camouflage { category: None }), Some(None)),
+            (None, None),
+        ] {
+            captured.status.rows[0].camouflage = camouflage;
+            let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+            assert!(!matches!(
+                captured.table_inputs(Some(&mut projection), None)[1],
+                TableInput::ComparedEqual(_)
+            ));
+            assert_eq!(
+                rows(&captured)[0].camouflage,
+                Recorded::Value(recorded.map(|category| DivisionCamouflage { category }))
+            );
+        }
+    }
+
+    pub fn pass_failure_capacities() -> Capacities {
+        Capacities {
+            movement: 1,
+            status: 1,
+            bans: 1,
+            geometry: cprovince::GeometryCapacities {
+                provinces: 1,
+                neighbour_entries: 0,
+            },
+            membership: carmy::StatusCapacities::new(1).membership,
+            ..Capacities::default()
+        }
+    }
+
+    pub fn presentation_fixture() -> (DivisionSeed, Vec<u8>) {
+        let seed = DivisionSeed {
+            pointer: 0x8000,
+            division: 7,
+            primary_vtable: Some(carmy::VTABLE_RVA.0 as u64),
+            handle: Some(7),
+            class: Some(0),
+            ordinary_route: Some([0; 16]),
+            alternate_route: Some([0; 16]),
+            combat: Some([0; 16]),
+            location: Some(0),
+            movement_numerator: Some(13),
+            movement_target: Some(0),
+            movement_source: Some(0),
+            naval_transfer_membership: Some(0),
+            map_entity: Some(0),
+            retreat: Some(0),
+            strategic_redeployment: Some(0),
+            ..DivisionSeed::default()
+        };
+        let mut bytes = vec![0; 0x400];
+        for (offset, data, count) in [
+            (engine_native::cgame_state::COUNTRIES, 0x1380_u64, 2_u32),
+            (engine_native::cgame_state::COUNTRY_LINKS, 0x1390_u64, 1_u32),
+        ] {
+            bytes[offset..offset + 8].copy_from_slice(&data.to_le_bytes());
+            bytes[offset + 8..offset + 12].copy_from_slice(&count.to_le_bytes());
+            bytes[offset + 12..offset + 16].copy_from_slice(&count.to_le_bytes());
+        }
+        (seed, bytes)
+    }
+
+    #[test]
+    fn owned_failure_keeps_stale_packets_unpublished() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        struct PanicAt<'a> {
+            memory: engine_native_memory::memory::SliceMemory<'a>,
+            address: usize,
+        }
+        impl Memory for PanicAt<'_> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                assert_ne!(address, self.address, "synthetic acquisition panic");
+                self.memory.copy(address, destination)
+            }
+        }
+
+        let (seed, bytes) = presentation_fixture();
+        let seeds = [seed];
+        let context = CaptureContext {
+            base: 0,
+            game_state: 0x1000,
+            hour: 0,
+        };
+        let sources = || Sources {
+            rows: &seeds,
+            outcome: Outcome::Rows { len: 1 },
+        };
+        for offset in [
+            engine_native::cgame_state::PROVINCES,
+            engine_native::cgame_state::COUNTRIES,
+        ] {
+            let mut capture = Captured::with_capacities(&Capacities {
+                movement: 1,
+                status: 1,
+                bans: 1,
+                paths: 0,
+                name_bytes: 0,
+                name_groups: 0,
+                cached_name_bytes: 0,
+                geometry: cprovince::GeometryCapacities {
+                    provinces: 1,
+                    neighbour_entries: 0,
+                },
+                membership: carmy::StatusCapacities::new(1).membership,
+                supply_origins: 0,
+                combat_references: 0,
+            });
+            capture.reserve_sources(1);
+            capture.capture_owned(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes,
+                },
+                context,
+                sources(),
+            );
+            let memory = PanicAt {
+                memory: engine_native_memory::memory::SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes,
+                },
+                address: 0x1000 + offset,
+            };
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    capture.capture_owned(&memory, context, sources());
+                }))
+                .is_err()
+            );
+            capture
+                .attack
+                .selected_sources
+                .push((seed.division, Some([1, 2, 3])));
+            let report = capture.fail_owned_capture("worker failed");
+            assert!(capture.attack.selected_sources.is_empty());
+            assert_eq!(report.ticks, [0; N]);
+            assert_eq!(capture.decode_inputs(), [0; 2]);
+            assert_eq!(
+                capture.outcomes(),
+                [Outcome::Unavailable {
+                    reason: "worker failed"
+                }; N]
+            );
+            assert!(
+                capture
+                    .tables()
+                    .iter()
+                    .all(|view| matches!(view, TableView::Unavailable { .. }))
+            );
+            capture.reset();
+            capture.fail_owned_capture("worker stopped");
+            assert_eq!(capture.decode_inputs(), [0; 2]);
+            assert_eq!(
+                capture.outcomes(),
+                [Outcome::Unavailable {
+                    reason: "worker stopped"
+                }; N]
+            );
+        }
+    }
+
+    pub const PRESENTED: usize = 48;
+
+    pub struct Populated {
+        pub world: scale_fixture::World,
+        _registry: (Box<[u8; 32]>, Vec<u8>, Box<[u8; 40]>),
+        _members: Vec<[u8; cname_group_member::INPUT_SPAN]>,
+        pub census: crate::division_census::Census,
+    }
+
+    impl Populated {
+        const SHAPE: scale_fixture::Shape = scale_fixture::Shape {
+            countries: 4,
+            divisions: PRESENTED,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        };
+
+        pub fn new() -> Self {
+            Self::with_shape(Self::SHAPE)
+        }
+
+        fn with_shape(shape: scale_fixture::Shape) -> Self {
+            let mut world = scale_fixture::build(shape);
+            let registry = template_registry(&mut world);
+            let members = division_name_members(&mut world);
+            let mut census = crate::division_census::Census::new();
+            loop {
+                census.clear();
+                census.capture(&world.live(), world.base, world.state);
+                if !census.overflowed {
+                    break;
+                }
+                census.grow();
+            }
+            assert_eq!(
+                census.unit_inputs().unwrap().outcome(),
+                Outcome::Rows {
+                    len: shape.divisions
+                }
+            );
+            Self {
+                world,
+                _registry: registry,
+                _members: members,
+                census,
+            }
+        }
+
+        pub fn context(&self) -> CaptureContext {
+            CaptureContext {
+                base: self.world.base,
+                game_state: self.world.state,
+                hour: 1,
+            }
+        }
+
+        pub fn capture(&self) -> Captured {
+            let divisions = self.census.unit_inputs().unwrap().seeds().len();
+            let mut capture = Captured::with_capacities(&Capacities {
+                status: divisions,
+                name_groups: divisions,
+                ..Capacities::default()
+            });
+            capture.reserve_sources(divisions);
+            capture
+        }
+    }
+
+    #[test]
+    fn presentation_status_split_keeps_rows_holds_and_certificates() {
+        use collector_division_parts::army_stat_changes::Watches;
+        use collector_division_parts::attack_stats::ArmyStatStore;
+        let populated = Populated::with_shape(scale_fixture::Shape {
+            countries: 500,
+            divisions: 1_600,
+            wings: 1,
+            planes: 1,
+            ships: 0,
+        });
+        let inputs = populated.census.unit_inputs().unwrap();
+        let mut faulted = inputs.seeds().to_vec();
+        faulted[555].entrenchment = None;
+        faulted[1_111].handle = None;
+        for (workers, owned) in [1, 2, 3, 7, MAX_STATUS_PARTS]
+            .into_iter()
+            .flat_map(|workers| [false, true].map(|owned| (workers, owned)))
+        {
+            let mut serial = populated.capture();
+            let mut split = populated.capture();
+            split.status_workers = workers;
+            if owned {
+                split.enable_owned_settlement();
+            }
+            let serial_changes = Watches::enabled(2 * inputs.seeds().len());
+            let split_changes = Watches::enabled(2 * inputs.seeds().len());
+            let mut serial_store = ArmyStatStore::new();
+            let mut split_store = held_store::Loan::fixture(Box::new(ArmyStatStore::new()));
+            let mut warmed = None;
+            for hour in [1, 2, 3, 4, 5] {
+                let rows = if hour == 2 {
+                    &faulted[..]
+                } else {
+                    inputs.seeds()
+                };
+                let sources = || Sources {
+                    rows,
+                    outcome: inputs.outcome(),
+                };
+                let context = CaptureContext {
+                    hour,
+                    ..populated.context()
+                };
+                let memory = populated.world.live();
+                serial.capture_status_observed(
+                    &memory,
+                    context,
+                    sources(),
+                    Some(&mut serial_store),
+                    &serial_changes,
+                );
+                serial.capture_attack(&memory, context, sources(), Some(&mut serial_store));
+                split.prepare_status_observed(
+                    &memory,
+                    context,
+                    sources(),
+                    Some(&mut split_store),
+                    &split_changes,
+                );
+                for stage in 0..2 {
+                    assert_eq!(split.status_part_count(), status_parts_for(1_600, workers));
+                    let mut parts: Vec<_> = (0..split.status_part_count())
+                        .map(|index| split.take_status_part(index))
+                        .collect();
+                    std::thread::scope(|scope| {
+                        for part in parts.iter_mut().rev() {
+                            let world = &populated.world;
+                            let changes = &split_changes;
+                            scope
+                                .spawn(move || part.capture(&world.live(), context, rows, changes));
+                        }
+                    });
+                    for (index, part) in parts.into_iter().enumerate() {
+                        split.restore_status_part(index, part, 0);
+                    }
+                    if stage == 0 {
+                        let ranges = &split.preparation_parts[..split.status_part_count()];
+                        let staged = (0..rows.len())
+                            .filter(|&index| ranges.iter().any(|part| part.maxima(index).is_some()))
+                            .count();
+                        let identity = engine_sites::at(
+                            populated.world.base,
+                            engine_native::carmy::VTABLE_RVA,
+                        )
+                        .map(|at| at as u64);
+                        let readable = rows
+                            .iter()
+                            .filter(|seed| {
+                                seed.stat_block.is_some_and(|block| block != 0)
+                                    && seed.primary_vtable == identity
+                                    && seed.handle == Some(seed.division)
+                                    && seed.division != 0
+                            })
+                            .count();
+                        assert_ne!(readable, 0);
+                        if hour == 1 {
+                            assert_eq!(staged, readable, "workers={workers}");
+                        } else if hour >= 4 {
+                            assert!(staged < readable, "workers={workers}, hour={hour}");
+                        }
+                    }
+                    if stage == 1 {
+                        assert!(
+                            split.attack_parts[..split.status_part_count()]
+                                .iter()
+                                .all(|part| part.is_prepared()),
+                            "workers={workers}, hour={hour}"
+                        );
+                        let named: usize = split.naming_parts[..split.status_part_count()]
+                            .iter()
+                            .map(|part| part.named().expect("each final range names its divisions"))
+                            .sum();
+                        let admitted = split.prepared_status.as_ref().unwrap().prepared_units();
+                        assert_eq!(named, admitted, "workers={workers}, hour={hour}");
+                    }
+                    if stage == 0 {
+                        split.prepare_status_observed(
+                            &memory,
+                            context,
+                            sources(),
+                            Some(&mut split_store),
+                            &split_changes,
+                        );
+                    }
+                }
+                split.capture_status_observed(
+                    &memory,
+                    context,
+                    sources(),
+                    Some(&mut split_store),
+                    &split_changes,
+                );
+                split.capture_attack(&memory, context, sources(), Some(&mut split_store));
+                if split.sources_deferred {
+                    assert!(
+                        !split.preparation_parts.is_empty(),
+                        "deferred owned settlement keeps its preparation parts (workers={workers}, hour={hour})"
+                    );
+                }
+                serial.decode_inputs();
+                let returned = split.retain_owned_settlement(
+                    split_store,
+                    Some(
+                        engine_allocation::shared(crate::division_census::UnitInputs::fixture(
+                            rows.to_vec(),
+                            inputs.outcome(),
+                        ))
+                        .unwrap(),
+                    ),
+                    context,
+                );
+                split.decode_inputs();
+                split_store = returned.or_else(|| split.take_settled_store()).unwrap();
+                assert_eq!(
+                    split.outcomes(),
+                    serial.outcomes(),
+                    "workers={workers}, hour={hour}"
+                );
+                assert_eq!(
+                    split.tables(),
+                    serial.tables(),
+                    "workers={workers}, hour={hour}"
+                );
+                assert_eq!(split.attack.held_maxima, serial.attack.held_maxima);
+                assert_eq!(split.attack.status_counts, serial.attack.status_counts);
+                assert_eq!(split.attack.epoch(), serial.attack.epoch());
+                assert_eq!(split.attack.carryable, serial.attack.carryable);
+                assert_eq!(split.attack.experience, serial.attack.experience);
+                if hour > 1 {
+                    assert!(split.attack.held_maxima.iter().any(Option::is_some));
+                }
+                assert!(!serial_changes.poisoned());
+                assert!(!split_changes.poisoned());
+                if hour >= 4 {
+                    let bytes = split.allocated_bytes();
+                    assert_eq!(
+                        *warmed.get_or_insert(bytes),
+                        bytes,
+                        "steady scratch is reused"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn source_preparation_keeps_country_header_failure_on_the_ordered_path() {
+        struct MissingCountries<'a, M>(&'a M, usize);
+        impl<M: Memory> Memory for MissingCountries<'_, M> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                address != self.1 && self.0.copy(address, destination)
+            }
+        }
+        let populated = Populated::new();
+        let inputs = populated.census.unit_inputs().unwrap();
+        let live = populated.world.live();
+        let memory = MissingCountries(
+            &live,
+            populated.world.state + engine_native::cgame_state::COUNTRY_LINKS,
+        );
+        assert!(
+            ccountry::Reader::new(&memory, populated.world.base, populated.world.state).is_err()
+        );
+        let store = collector_division_parts::attack_stats::ArmyStatStore::new();
+        let mut part = collector_division_parts::attack_stats::PreparationPart::default();
+        part.range = 0..inputs.seeds().len();
+        part.capture(
+            &memory,
+            populated.world.base,
+            populated.world.state,
+            inputs.seeds(),
+            Some(&store),
+            &collector_division_parts::army_stat_changes::Observer,
+        );
+        assert!(part.source_reads().is_none());
+        assert!(!part.can_settle_sources());
+        assert!(part.get(0).is_some_and(|row| row.selection.is_none()));
+    }
+
+    #[test]
+    fn optional_preparation_staging_refusal_keeps_the_ordered_path_available() {
+        let populated = Populated::new();
+        let inputs = populated.census.unit_inputs().unwrap();
+        let mut capture = populated.capture();
+        let staged = collector_test_support::with_allocations_denied(|| {
+            capture.begin_preparation(
+                &Sources {
+                    rows: inputs.seeds(),
+                    outcome: inputs.outcome(),
+                },
+                None,
+            )
+        });
+        assert!(!staged);
+        assert!(!capture.preparation_pending());
+        assert!(!capture.status_prepared);
+        assert!(capture.preparation_parts.is_empty());
+    }
+
+    #[test]
+    fn presentation_status_preparation_allocation_refusal_is_not_retried() {
+        let populated = Populated::new();
+        let inputs = populated.census.unit_inputs().unwrap();
+        let sources = || Sources {
+            rows: inputs.seeds(),
+            outcome: inputs.outcome(),
+        };
+        let mut capture = Captured::vacant();
+        collector_test_support::with_allocations_denied(|| {
+            capture.prepare_status_observed(
+                &populated.world.live(),
+                populated.context(),
+                sources(),
+                None,
+                &collector_division_parts::army_stat_changes::Observer,
+            );
+        });
+        assert_eq!(capture.status_part_count(), 0);
+        let refused = Outcome::Unavailable {
+            reason: "presentation row allocation failed",
+        };
+        assert_eq!(capture.status.outcome, refused);
+        capture.capture_status_observed(
+            &populated.world.live(),
+            populated.context(),
+            sources(),
+            None,
+            &collector_division_parts::army_stat_changes::Observer,
+        );
+        assert_eq!(capture.status.outcome, refused);
+        assert!(!capture.decode_pending);
+    }
+
+    #[test]
+    fn cold_attach_and_post_gap_keyframes_admit_every_experience_column() {
+        use replay_capture_spool::spool::{Record, encode_record};
+        use replay_data::{rows::RowCodec, rows::TableRows};
+        use replay_frame::{
+            branches::Gap, frame::DecodedFrame, frame::FrameEncoder, frame::Metrics,
+        };
+        let populated = Populated::new();
+        let inputs = populated.census.unit_inputs().unwrap();
+        let mut captured = populated.capture();
+        let mut encoder = FrameEncoder::new();
+        for hour in [1, 3] {
+            if hour == 3 {
+                encode_record(&Record::Gap(Gap {
+                    branch: 1,
+                    first_hour: 2,
+                    last_hour: 2,
+                    reason: "synthetic spool gap".into(),
+                }))
+                .unwrap();
+            }
+            captured.reset();
+            let context = CaptureContext {
+                hour,
+                ..populated.context()
+            };
+            let sources = || Sources {
+                rows: inputs.seeds(),
+                outcome: inputs.outcome(),
+            };
+            captured.capture_owned(&populated.world.live(), context, sources());
+            captured.capture_attack(&populated.world.live(), context, sources(), None);
+            captured.decode_inputs();
+            let views = captured.tables();
+            assert!(
+                matches!(&views[1], TableView::Complete(TableRows::DivisionStatus(rows)) if rows.len() == PRESENTED)
+            );
+            let mut tables = std::array::from_fn(|_| unavailable("outside first-hour audit"));
+            for (table, view) in TABLES.into_iter().zip(views) {
+                match &view {
+                    TableView::Complete(rows) => {
+                        for row in rows.iter() {
+                            assert_eq!(row.not_recorded_fields(), 0, "{table:?} at {hour}");
+                        }
+                    }
+                    TableView::Unavailable { reason } => assert!(!reason.is_empty(), "{table:?}"),
+                    _ => panic!("{table:?} has no admitted cold baseline"),
+                }
+                tables[table.index()] = view;
+            }
+            let leader = replay_data::rows::UnitLeaderRow {
+                id: 7,
+                experience: -11,
+                ..Default::default()
+            };
+            assert_eq!(leader.not_recorded_fields(), 0);
+            tables[TableId::UnitLeaders.index()] =
+                TableView::Complete(TableRows::UnitLeaders(vec![leader]));
+            tables[TableId::UnitLeaderTraitExperience.index()] =
+                TableView::Complete(TableRows::UnitLeaderTraitExperience(vec![
+                    replay_data::rows::UnitLeaderTraitExperienceRow {
+                        leader_reference: 7,
+                        experience: -17,
+                        ..Default::default()
+                    },
+                ]));
+            let encoded = encoder
+                .encode(
+                    DecodedFrame {
+                        branch: 1,
+                        hour,
+                        tables: tables.map(Into::into),
+                        metrics: Metrics::default(),
+                    },
+                    true,
+                )
+                .unwrap();
+            assert!(encoded.keyframe);
+            encode_record(&Record::Frame(encoded)).unwrap();
+        }
+    }
+
+    #[test]
+    fn presentation_speed_terms_run_beside_status_and_movement() {
+        let populated = Populated::new();
+        let world = &populated.world;
+        let inputs = populated.census.unit_inputs().unwrap();
+        let context = populated.context();
+        let sources = || Sources {
+            rows: inputs.seeds(),
+            outcome: inputs.outcome(),
+        };
+        let memory = world.live();
+        let mut whole = populated.capture();
+        whole.capture_owned(&memory, context, sources());
+        whole.capture_attack(&memory, context, sources(), None);
+        whole.decode_inputs();
+        assert_eq!(whole.status.outcome, Outcome::Rows { len: PRESENTED });
+        assert_eq!(whole.naming.len, PRESENTED);
+
+        let mut split = populated.capture();
+        split.capture_owned(&memory, context, sources());
+        let speed_bytes = split.speed_terms.allocated_bytes();
+        assert!(speed_bytes > 0);
+        let bytes = split.allocated_bytes();
+        let mut pass = collector_test_support::with_allocations_denied(|| split.take_movement());
+        assert_eq!(split.speed_terms.allocated_bytes(), speed_bytes);
+        let mut terms =
+            collector_test_support::with_allocations_denied(|| split.take_speed_terms());
+        assert_eq!(split.speed_terms.allocated_bytes(), 0);
+        assert_eq!(
+            split.allocated_bytes() + pass.allocated_bytes() + terms.allocated_bytes(),
+            bytes
+        );
+        let (movement, speed_terms) = std::thread::scope(|scope| {
+            let speed_terms = scope.spawn(|| {
+                let counted = world.live();
+                let reads = collector_memory::read_accounting::Capture::new();
+                let report = terms.capture(&counted, context.base, context.game_state, sources());
+                let counts = reads.finish();
+                assert!(counts[TableId::MovementStateTerms.index()].copy_calls > 0);
+                assert_eq!(counts[TableId::DivisionMovement.index()].copy_calls, 0);
+                assert_eq!(report.ticks[..7], [0; 7]);
+                report
+            });
+            let movement = scope.spawn(|| {
+                let counted = world.live();
+                let reads = collector_memory::read_accounting::Capture::new();
+                let report = pass.capture(
+                    &counted,
+                    context.base,
+                    context.game_state,
+                    sources(),
+                    Some(context.hour),
+                );
+                let counts = reads.finish();
+                for table in speed_terms::TABLES {
+                    assert_eq!(counts[table.index()].copy_calls, 0, "{table:?}");
+                }
+                assert_eq!(report.ticks[7..], [0; speed_terms::N]);
+                report
+            });
+            let counted = world.live();
+            let reads = collector_memory::read_accounting::Capture::new();
+            let report = split.capture_status_holding(&counted, context, sources(), None);
+            split.capture_attack(&counted, context, sources(), None);
+            let counts = reads.finish();
+            for table in speed_terms::TABLES {
+                assert_eq!(counts[table.index()].copy_calls, 0, "{table:?}");
+            }
+            assert_eq!(report.ticks[7..], [0; speed_terms::N]);
+            (movement.join().unwrap(), speed_terms.join().unwrap())
+        });
+        collector_test_support::with_allocations_denied(|| {
+            split.restore_movement(pass);
+            split.restore_speed_terms(terms);
+        });
+        split.decode_inputs();
+        assert_eq!(split.outcomes(), whole.outcomes());
+        assert_eq!(split.tables(), whole.tables());
+        assert_eq!(split.naming.len, PRESENTED);
+        assert_eq!(movement.ticks[3], split.land_ticks);
+        assert_eq!(split.phase_ticks()[1], movement.ticks[1]);
+        let mut report = CaptureReport::default();
+        report.merge_movement(movement);
+        report.merge_speed_terms(speed_terms);
+        assert_eq!(report.ticks[7..], speed_terms.ticks[7..]);
+    }
+
+    #[test]
+    fn census_source_packet_publishes_what_each_pass_reads_for_itself() {
+        let populated = Populated::new();
+        let inputs = populated.census.unit_inputs().unwrap();
+        assert!(inputs.seeds().iter().all(|seed| seed.selected.is_some()));
+        let own: Vec<_> = inputs
+            .seeds()
+            .iter()
+            .map(|seed| DivisionSeed {
+                route_head: None,
+                location_id: None,
+                selected: None,
+                ..*seed
+            })
+            .collect();
+        let context = populated.context();
+        let capture = |rows: &[DivisionSeed]| {
+            let memory = populated.world.live();
+            let sources = || Sources {
+                rows,
+                outcome: inputs.outcome(),
+            };
+            let mut captured = populated.capture();
+            let reads = collector_memory::read_accounting::Capture::new();
+            captured.capture_owned(&memory, context, sources());
+            captured.capture_attack(&memory, context, sources(), None);
+            let counts = reads.finish();
+            captured.decode_inputs();
+            let calls = [
+                TableId::DivisionStatus,
+                TableId::DivisionRetreatBans,
+                TableId::MovementStateTerms,
+            ]
+            .map(|table| counts[table.index()].copy_calls);
+            (captured, calls)
+        };
+        let (shared, shared_calls) = capture(inputs.seeds());
+        let (separate, separate_calls) = capture(&own);
+        assert_eq!(shared.outcomes(), separate.outcomes());
+        assert_eq!(shared.tables(), separate.tables());
+        for (shared, separate) in shared_calls.into_iter().zip(separate_calls) {
+            assert!(shared <= separate, "{shared} > {separate}");
+        }
+    }
+
+    #[test]
+    fn presentation_report_merges_only_the_movement_owned_tables() {
+        let mut status = CaptureReport {
+            ticks: [0, 2, 3, 0, 5, 7, 11, 0, 0, 0, 0, 0],
+        };
+        status.merge_movement(CaptureReport {
+            ticks: [13, 17, 0, 19, 0, 0, 0, 23, 29, 31, 37, 41],
+        });
+        assert_eq!(status.ticks, [13, 19, 3, 19, 5, 7, 11, 0, 0, 0, 0, 0]);
+        status.merge_speed_terms(CaptureReport {
+            ticks: [43, 47, 53, 59, 61, 67, 71, 23, 29, 31, 37, 41],
+        });
+        assert_eq!(status.ticks, [13, 19, 3, 19, 5, 7, 11, 23, 29, 31, 37, 41]);
+    }
+
+    #[test]
+    fn presentation_projects_the_primary_packet_once_after_acquisition() {
+        let capacity = Capacities {
+            movement: 1,
+            status: 0,
+            bans: 0,
+            paths: 0,
+            name_bytes: 0,
+            name_groups: 0,
+            cached_name_bytes: 0,
+            geometry: cprovince::GeometryCapacities {
+                provinces: 1,
+                neighbour_entries: 0,
+            },
+            membership: carmy::StatusCapacities::new(0).membership,
+            supply_origins: 0,
+            combat_references: 0,
+        };
+        let mut capture = Captured::with_capacities(&capacity);
+        capture.reserve_sources(1);
+        let (seed, mut bytes) = presentation_fixture();
+        let seeds = [seed];
+        capture.movement.rows[0].division = 999;
+        capture.capture(
+            &engine_native_memory::memory::SliceMemory {
+                base: 0x1000,
+                bytes: &bytes,
+            },
+            0,
+            0x1000,
+            Sources {
+                rows: &seeds,
+                outcome: Outcome::Rows { len: 1 },
+            },
+        );
+        assert_eq!(capture.outcomes()[0], Outcome::Rows { len: 1 });
+        assert_eq!(seeds[0].stat_block, None);
+        assert_eq!(capture.status_packet.required_capacities().units, 1);
+        assert_eq!(
+            capture.outcomes()[1],
+            Outcome::Unavailable {
+                reason: "division presentation field unreadable"
+            }
+        );
+        assert_eq!(
+            capture.movement.rows[0].division, 999,
+            "acquisition never projects into pooled output"
+        );
+        assert!(
+            capture
+                .table_inputs(None, None)
+                .iter()
+                .all(|input| matches!(input, TableInput::Sampled(TableView::Unavailable { .. })))
+        );
+        bytes.fill(0xff);
+        capture.decode_inputs();
+        assert_eq!(capture.movement.rows[0].division, 7);
+        assert_eq!(capture.movement.rows[0].numerator, 13);
+        assert_eq!(capture.outcomes()[0], Outcome::Rows { len: 1 });
+        assert_eq!(
+            capture.decode_inputs(),
+            [0, 0],
+            "projection runs once per capture"
+        );
+        capture.reset();
+        assert_eq!(capture.decode_inputs(), [0; 2]);
+    }
+
+    #[test]
+    fn cold_and_later_route_projection_grows_owned_destination_before_publication() {
+        let mut capture = Captured::with_capacities(&Capacities::default());
+        for count in [5_000_usize, 12_000] {
+            let (mut seed, mut bytes) = presentation_fixture();
+            bytes.resize(0x1000 + count * 4, 0);
+            let mut route = [0; 16];
+            route[..8].copy_from_slice(&0x2000_u64.to_le_bytes());
+            route[8..12].copy_from_slice(&(count as u32).to_le_bytes());
+            route[12..].copy_from_slice(&(count as u32).to_le_bytes());
+            seed.ordinary_route = Some(route);
+            for (index, word) in bytes[0x1000..].chunks_exact_mut(4).enumerate() {
+                word.copy_from_slice(&(index as u32 + 1).to_le_bytes());
+            }
+            capture.capture_owned(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0x1000,
+                    bytes: &bytes,
+                },
+                CaptureContext {
+                    base: 0,
+                    game_state: 0x1000,
+                    hour: count as i32,
+                },
+                Sources {
+                    rows: &[seed],
+                    outcome: Outcome::Rows { len: 1 },
+                },
+            );
+            assert_eq!(capture.movement.outcome, Outcome::Rows { len: 1 });
+            bytes.fill(0xff);
+            capture.decode_inputs();
+            assert_eq!(capture.movement.outcome, Outcome::Rows { len: 1 });
+            assert_eq!(capture.paths.len, count);
+            assert_eq!(
+                capture.paths.first[..count],
+                (1..=count as u32).collect::<Vec<_>>()
+            );
+            let tables = capture.tables();
+            let TableView::Complete(TableRows::DivisionMovement(rows)) = &tables[0] else {
+                panic!("the same owned first/later route must be complete");
+            };
+            assert_eq!(rows[0].path.len(), count);
+        }
+    }
+
+    #[test]
+    fn division_presentation_conversion_keeps_capped_counts_and_scalar_bits() {
+        let mut capture = Captured::with_capacities(&Capacities {
+            movement: 1,
+            status: 1,
+            paths: 4,
+            ..Default::default()
+        });
+        capture.paths.first[..4].copy_from_slice(&[7, 3, 7, u32::MAX]);
+        capture.paths.len = 4;
+        capture.movement.rows[0] = carmy::MovementRow {
+            division: u64::MAX,
+            numerator: i64::MIN,
+            combat_province: u32::MAX,
+            path_start: 0,
+            path_len: 3,
+            path_total: 300,
+            strategic_redeployment: 1,
+            strategic_action: carmy::StrategicAction::Available(
+                carmy::StrategicRedeploymentInputs {
+                    country_modifier: i64::MIN,
+                    state_modifier: None,
+                    friendly_state_modifier: None,
+                },
+            ),
+            alternate_start: 3,
+            alternate_len: 1,
+            alternate_total: 1,
+            withdrawal: Some(0xfe),
+            movement_priority: Some(i32::MIN),
+            ..Default::default()
+        };
+        capture.movement.outcome = Outcome::Rows { len: 1 };
+        capture.status.outcome = Outcome::Rows { len: 1 };
+        capture.status.rows[0] = carmy::StatusRow {
+            division: u64::MAX,
+            entrenchment: i64::MIN,
+            maximum_hit_points: i64::MAX,
+            has_order: 0,
+            strength_factor: 57_038,
+            supply_grace_maximum: i64::MAX,
+            supply_grace_remaining: i64::MIN,
+            supply: Some(engine_native_parts::cunit_supply_inputs::Inputs {
+                asked: 123_456,
+                disruption: 4,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let [
+            TableView::Complete(TableRows::DivisionMovement(m)),
+            TableView::Complete(TableRows::DivisionStatus(s)),
+            _,
+            land,
+            ..,
+            _,
+        ] = capture.tables()
+        else {
+            panic!("complete companions");
+        };
+        assert_eq!(
+            (m[0].division, m[0].numerator, m[0].combat_province),
+            (u64::MAX, i64::MIN, u32::MAX)
+        );
+        assert_eq!(m[0].withdrawal, Recorded::Value(Some(0xfe)));
+        assert_eq!(m[0].movement_priority, Recorded::Value(Some(i32::MIN)));
+        assert_eq!(
+            (&m[0].path[..], m[0].path_total, &m[0].alternate_path[..]),
+            (&[7, 3, 7][..], 300, &[u32::MAX][..])
+        );
+        assert_eq!(
+            (s[0].entrenchment, s[0].has_order, s[0].strength_factor),
+            (i64::MIN, 0, 57_038)
+        );
+        assert_eq!(s[0].supply_grace_maximum, Recorded::Value(i64::MAX));
+        assert_eq!(s[0].supply_grace_remaining, Recorded::Value(0));
+        assert_eq!(s[0].supply_grace_exact, Recorded::Value(Some(i64::MIN)));
+        assert_eq!(s[0].displayed_supply_grace(None), Some(i64::MIN));
+        assert_eq!(
+            s[0].supply,
+            Recorded::Value(Some(replay_data::rows::DivisionSupplyFooter {
+                asked: 123_000,
+                disruption: 1_000,
+                origins: Some(Vec::new()),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(s[0].naming, Recorded::Value(None));
+        assert!(matches!(land, TableView::Unavailable { .. }));
+        let mut baseline = std::array::from_fn(|_| unavailable("outside presentation fixture"));
+        for (id, view) in TABLES.into_iter().zip(capture.tables()) {
+            baseline[id.index()] = view;
+        }
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        let [movement, status, bans, _, _, _, panel, ..] =
+            capture.table_inputs(Some(&mut projection), None);
+        assert!(
+            [movement, status, panel]
+                .iter()
+                .all(|input| matches!(input, TableInput::ComparedEqual(_)))
+        );
+        assert!(matches!(
+            bans,
+            TableInput::Sampled(TableView::Unavailable { .. })
+        ));
+        for (asked, equal) in [(123_499, true), (123_500, false), (123_456, true)] {
+            capture.status.rows[0].supply.as_mut().unwrap().asked = asked;
+            let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+            assert_eq!(
+                matches!(status, TableInput::ComparedEqual(_)),
+                equal,
+                "{asked}"
+            );
+        }
+        assert_eq!(
+            m[0].strategic_action,
+            replay_data::rows::Recorded::Value(carmy::StrategicAction::Available(
+                carmy::StrategicRedeploymentInputs {
+                    country_modifier: i64::MIN,
+                    ..Default::default()
+                }
+            ))
+        );
+        capture.movement.rows[0].strategic_action =
+            carmy::StrategicAction::Available(carmy::StrategicRedeploymentInputs {
+                country_modifier: i64::MAX,
+                ..Default::default()
+            });
+        let [movement, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = movement else {
+            panic!("current modifier-only change must publish movement");
+        };
+        assert_eq!(indices, [0]);
+        assert_eq!(TableView::Complete(rows), capture.tables()[0]);
+        assert!(matches!(status, TableInput::ComparedEqual(_)));
+        capture.movement.rows[0].strategic_action =
+            carmy::StrategicAction::Withheld(carmy::StrategicActionFailure::CountryModifier);
+        let [movement, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = movement else {
+            panic!("a refused query must publish the movement row");
+        };
+        assert_eq!(indices, [0]);
+        assert_eq!(TableView::Complete(rows), capture.tables()[0]);
+        assert!(matches!(status, TableInput::ComparedEqual(_)));
+        capture.movement.rows[0].strategic_action =
+            carmy::StrategicAction::Available(carmy::StrategicRedeploymentInputs {
+                country_modifier: i64::MIN,
+                ..Default::default()
+            });
+        capture.paths.first[3] ^= 1;
+        let [movement, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = movement else {
+            panic!("changed movement must replace its freshly compared row");
+        };
+        assert_eq!(indices, [0]);
+        assert_eq!(TableView::Complete(rows), capture.tables()[0]);
+        assert!(matches!(status, TableInput::ComparedEqual(_)));
+        capture.paths.first[3] ^= 1;
+        capture.status.rows[0].has_order = 1;
+        let [movement, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        assert!(matches!(movement, TableInput::ComparedEqual(_)));
+        let TableInput::ComparedChanges { indices, rows, .. } = status else {
+            panic!("changed status must replace its freshly compared row");
+        };
+        assert_eq!(indices, [0]);
+        assert_eq!(TableView::Complete(rows), capture.tables()[1]);
+        capture.status.rows[0].has_order = 0;
+        capture.movement.rows[0].alternate_start = usize::MAX;
+        let [movement, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        assert!(matches!(
+            movement,
+            TableInput::Sampled(TableView::Unavailable { .. })
+        ));
+        assert!(matches!(status, TableInput::ComparedEqual(_)));
+        assert!(matches!(capture.tables()[0], TableView::Unavailable { .. }));
+        assert!(matches!(capture.tables()[1], TableView::Complete(_)));
+        capture.status.rows[0].supply_grace_remaining = 3_659_999;
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = &capture.tables()[1] else {
+            panic!("complete status");
+        };
+        assert_eq!(rows[0].supply_grace_remaining, Recorded::Value(0));
+        assert_eq!(rows[0].supply_grace_exact, Recorded::Value(Some(3_659_999)));
+        for (grace, stored) in [(Some(72), 3_600_000), (None, 3_659_000)] {
+            assert_eq!(rows[0].displayed_supply_grace(grace), Some(stored));
+        }
+    }
+
+    #[test]
+    fn supply_status_keeps_exact_operands_and_sub_percent_deltas_at_zero_days() {
+        let mut capture = Captured::with_capacities(&Capacities {
+            movement: 0,
+            status: 1,
+            bans: 0,
+            paths: 0,
+            ..Capacities::default()
+        });
+        capture.status.outcome = Outcome::Rows { len: 1 };
+        capture.status.rows[0] = carmy::StatusRow {
+            division: 42,
+            supply_ratio: 35_499,
+            supply_grace_maximum: 7_200_000,
+            supply_grace_remaining: 3_635_999,
+            out_of_supply_days: Some(0),
+            ..Default::default()
+        };
+        let TableView::Complete(TableRows::DivisionStatus(rows)) = capture.tables()[1].clone()
+        else {
+            panic!("complete status");
+        };
+        assert_eq!(rows[0].supply_ratio, None);
+        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(Some(35_499)));
+        assert_eq!(rows[0].supply_grace_exact, Recorded::Value(Some(3_635_999)));
+        assert_eq!(rows[0].supply_grace_remaining, Recorded::Value(0));
+        assert_eq!(rows[0].displayed_supply_grace(Some(72)), Some(3_600_000));
+        assert_eq!(rows[0].displayed_supply_ratio(), Some(35_000));
+        let mut baseline = std::array::from_fn(|_| unavailable("outside presentation fixture"));
+        for (id, view) in TABLES.into_iter().zip(capture.tables()) {
+            baseline[id.index()] = view;
+        }
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        assert!(matches!(status, TableInput::ComparedEqual(_)));
+        capture.status.rows[0].supply_ratio = 35_500;
+        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = status else {
+            panic!("sub-percent supply_ratio change must publish delta");
+        };
+        assert_eq!(indices, [0]);
+        let TableRows::DivisionStatus(rows) = rows else {
+            unreachable!();
+        };
+        assert_eq!(rows[0].supply_ratio, None);
+        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(Some(35_500)));
+        capture.status.rows[0].supply_ratio = 35_499;
+        capture.status.rows[0].supply_grace_remaining = 3_636_000;
+        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = status else {
+            panic!("sub-percent supply_grace_remaining change must publish delta");
+        };
+        assert_eq!(indices, [0]);
+        let TableRows::DivisionStatus(rows) = rows else {
+            unreachable!();
+        };
+        assert_eq!(rows[0].supply_grace_exact, Recorded::Value(Some(3_636_000)));
+    }
+
+    #[test]
+    fn division_presentation_preserves_source_failure_and_primary_arena_growth() {
+        let mut capacity = Capacities {
+            movement: 1,
+            status: 1,
+            bans: 1,
+            paths: 2,
+            membership: MembershipCapacity::default(),
+            ..Capacities::default()
+        };
+        let mut capture = Captured::with_capacities(&capacity);
+        let unavailable = Outcome::Unavailable {
+            reason: "census failed",
+        };
+        capture.capture(
+            &engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &[],
+            },
+            0,
+            0,
+            Sources {
+                rows: &[],
+                outcome: unavailable,
+            },
+        );
+        capture.decode_inputs();
+        assert_eq!(capture.outcomes()[..2], [unavailable; 2]);
+        assert!(
+            capture
+                .tables()
+                .iter()
+                .all(|t| matches!(t, TableView::Unavailable { .. }))
+        );
+        capture.paths.required = 30;
+        let membership = capture.status_packet.membership_capacity();
+        capture.grow(&mut capacity);
+        assert!(capture.paths.first.len() >= 30);
+        assert_eq!(capacity.membership, membership);
+        capture.reset();
+        assert_eq!(capture.decode_inputs(), [0; 2]);
+    }
+
+    #[test]
+    fn unavailable_current_transport_replaces_the_previous_suffix_on_stationary_rows() {
+        let mut capture = Captured::with_capacities(&Capacities {
+            movement: 1,
+            status: 0,
+            bans: 0,
+            paths: 0,
+            ..Capacities::default()
+        });
+        capture.movement.rows[0] = carmy::MovementRow {
+            division: u64::MAX,
+            source: 7,
+            target: 7,
+            numerator: i64::MIN,
+            ..Default::default()
+        };
+        capture.movement.outcome = Outcome::Rows { len: 1 };
+        let TableView::Complete(TableRows::DivisionMovement(mut rows)) =
+            capture.tables()[0].clone()
+        else {
+            panic!("stationary movement row remains available");
+        };
+        rows[0].order_transport =
+            Recorded::Value(Some(replay_data::rows::DivisionOrderTransportInputs {
+                naval_weight: Some(i64::MAX),
+                paradrop_eligible: Some(9),
+                paradrop_modifiers: Some(replay_data::rows::ParadropTransportModifiers {
+                    country_term: i64::MIN,
+                    commander_term: None,
+                }),
+            }));
+        let mut baseline = std::array::from_fn(|_| unavailable("outside movement fixture"));
+        baseline[TableId::DivisionMovement.index()] =
+            TableView::Complete(TableRows::DivisionMovement(rows));
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        encoder
+            .encode(
+                replay_frame::frame::DecodedFrame {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline.map(Into::into),
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let mut projection = Projection::new(&encoder, 1, 1, false, &scratch);
+        let [movement, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = movement else {
+            panic!("an unavailable current suffix cannot reuse the prior row");
+        };
+        assert_eq!(indices, [0]);
+        let TableRows::DivisionMovement(rows) = rows else {
+            unreachable!();
+        };
+        assert_eq!(rows[0].order_transport, Recorded::Value(None));
+        assert_eq!(
+            (
+                rows[0].division,
+                rows[0].source,
+                rows[0].target,
+                rows[0].numerator
+            ),
+            (u64::MAX, 7, 7, i64::MIN)
+        );
+    }
+}
+
+#[cfg(test)]
+mod combat_reference_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn optional_reference_allocation_failure_retains_prepared_legacy_packet() {
+        let legacy = carmy::MovementPacket::try_new(1, 2).unwrap();
+        let capture = Captured::with_capacities(&Capacities {
+            movement: 1,
+            status: 0,
+            bans: 0,
+            paths: 2,
+            combat_references: usize::MAX,
+            ..Capacities::default()
+        });
+        assert_eq!(capture.movement_packet.combat_references_capacity(), 0);
+        assert_eq!(
+            capture.movement_packet.allocated_bytes(),
+            legacy.allocated_bytes()
+        );
+        assert!(
+            capture.movement_packet.allocated_bytes() > 0,
+            "the optional arena failure must not replace the legacy packet with vacant"
+        );
+    }
+}

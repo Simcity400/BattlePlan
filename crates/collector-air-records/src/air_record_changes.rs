@@ -636,3 +636,6 @@ unsafe extern "system" fn update_record(
         unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     timing.original(|| unsafe { original(holder, wing, cause, amount, classification, selection) })
 }
+
+#[cfg(test)]
+mod tests;

@@ -497,3 +497,6 @@ impl<'a, R: Default> Sink<'a, R> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

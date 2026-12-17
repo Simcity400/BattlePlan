@@ -154,3 +154,178 @@ fn read(
         super::truncated_source(len, missing)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    #[test]
+    fn missing_or_truncated_census_never_becomes_empty_success() {
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let mut rows = [];
+        assert_eq!(
+            read(&memory, 0, &[], super::super::MISSING, &mut rows, None),
+            super::super::MISSING
+        );
+        assert!(matches!(
+            read(&memory, 0, &[], Outcome::Rows { len: 1 }, &mut rows, None),
+            Outcome::Unavailable { .. }
+        ));
+        assert_eq!(
+            read(
+                &memory,
+                0,
+                &[DivisionSource::default()],
+                Outcome::Truncated {
+                    len: 1,
+                    unread_rows: 3
+                },
+                &mut rows,
+                None
+            ),
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 4
+            }
+        );
+        assert_eq!(
+            read(&memory, 0, &[], Outcome::Rows { len: 0 }, &mut rows, None),
+            Outcome::Rows { len: 0 }
+        );
+    }
+    #[test]
+    fn supplied_seeds_keep_source_prefix_capacity_and_first_failure() {
+        let source = DivisionSource {
+            pointer: 0x100,
+            division: 51 | (9 << 32),
+            country: 25,
+            template: 0,
+        };
+        let seed = carmy::DivisionSeed {
+            pointer: source.pointer,
+            division: source.division,
+            primary_vtable: Some(carmy::VTABLE_RVA.0 as u64),
+            secondary_vtable: Some(carmy::SECONDARY_VTABLE_RVA.0 as u64),
+            handle: Some(source.division),
+            roster_owner: Some(source.country),
+            separate_counter: Some(255),
+            alternate_template: Some(0),
+            ..Default::default()
+        };
+        let mut bytes = [0; 0x800];
+        bytes[source.pointer + carmy::SEPARATE_COUNTER] = 255;
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut rows = [carmy::IconInputsRow::default(); 2];
+        assert_eq!(
+            read(
+                &memory,
+                0,
+                &[source],
+                Outcome::Truncated {
+                    len: 1,
+                    unread_rows: 3
+                },
+                &mut rows,
+                Some(&[seed])
+            ),
+            Outcome::Truncated {
+                len: 1,
+                unread_rows: 3
+            }
+        );
+        assert_eq!(rows[0].division, source.division);
+        assert_eq!(rows[0].separate_counter, 255);
+        assert_eq!(
+            read(
+                &memory,
+                0,
+                &[source],
+                Outcome::Rows { len: 1 },
+                &mut [],
+                Some(&[])
+            ),
+            Outcome::Truncated {
+                len: 0,
+                unread_rows: 1
+            }
+        );
+        assert_eq!(
+            read(
+                &memory,
+                0,
+                &[source],
+                super::super::MISSING,
+                &mut rows,
+                Some(&[])
+            ),
+            super::super::MISSING
+        );
+        assert_eq!(
+            read(
+                &memory,
+                0,
+                &[source],
+                Outcome::Rows { len: 1 },
+                &mut rows,
+                Some(&[])
+            ),
+            Outcome::Unavailable {
+                reason: "army icon source seed absent"
+            }
+        );
+        let missing = SliceMemory {
+            base: 0,
+            bytes: &[],
+        };
+        let failed = carmy::DivisionSeed {
+            separate_counter: None,
+            ..seed
+        };
+        assert_eq!(
+            read(
+                &missing,
+                0,
+                &[source; 2],
+                Outcome::Rows { len: 2 },
+                &mut rows,
+                Some(&[failed])
+            ),
+            Outcome::Unavailable {
+                reason: "army separate-counter byte unreadable"
+            }
+        );
+    }
+    #[test]
+    fn raw_flags_and_alternate_handles_preserve_primary_rows_and_growth() {
+        let mut capacity = Capacities { rows: 1 };
+        let mut capture = Captured::with_capacities(&capacity);
+        capture.rows.rows[0] = carmy::IconInputsRow {
+            division: 51 | (7 << 32),
+            separate_counter: 255,
+            alternate_template: 52 | (9 << 32),
+        };
+        capture.rows.outcome = Outcome::Rows { len: 1 };
+        let [TableView::Complete(replay_data::rows::TableRows::ArmyIconInputs(rows))] =
+            capture.tables()
+        else {
+            panic!("complete primary row");
+        };
+        assert_eq!(rows[0].division, 51 | (7 << 32));
+        assert_eq!(rows[0].separate_counter, 255);
+        assert_eq!(rows[0].alternate_template, 52 | (9 << 32));
+        capture.rows.outcome = Outcome::Truncated {
+            len: 1,
+            unread_rows: 8,
+        };
+        capture.grow(&mut capacity);
+        assert!(capacity.rows >= 9);
+        assert_eq!(capture.rows.rows[0].separate_counter, 255);
+        assert_eq!(capture.rows.rows[0].alternate_template, 52 | (9 << 32));
+    }
+}

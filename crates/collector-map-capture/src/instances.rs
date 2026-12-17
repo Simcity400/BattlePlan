@@ -11,7 +11,15 @@ fn instances<M: Memory + 'static>() {
     black_box(crate::map_capture::copy_players_refresh as unsafe fn(&M, _, _) -> _);
 }
 
+#[cfg(feature = "test-support")]
+fn tested<M: Memory + 'static>() {
+    black_box(crate::map_capture::MapCapacities::presize_combats as fn(&mut _, &M, _) -> _);
+}
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
+    #[cfg(feature = "test-support")]
+    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
+    #[cfg(feature = "test-support")]
+    tested::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

@@ -540,3 +540,6 @@ impl Drop for NavyInputs {
         self.clear();
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -58,3 +58,6 @@ impl Memory for OrderGroupSource<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

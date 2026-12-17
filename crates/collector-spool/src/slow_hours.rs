@@ -338,3 +338,109 @@ impl Slow {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_over_budget_frame_names_its_hours_four_costliest_packs_in_order() {
+        use collector_capture::pack_conversion::{
+            Conversion,
+            test_support::{hour, pack},
+        };
+        use collector_intel::intel::VariableWork;
+
+        let mut conversion = Conversion::default();
+        let mut costs = hour(
+            &[
+                ("air", 9, 1),
+                ("intel", 70, 1),
+                ("economy", 30, 1),
+                ("production", 50, 0),
+                ("fog", 40, 1),
+                ("weather", 1, 0),
+            ],
+            &[],
+            &[(0, 4), (1, 200)],
+        );
+        costs.script_variables = Some(VariableWork {
+            scopes_compared: 4,
+            entry_sets_changed: 1,
+            ..VariableWork::default()
+        });
+        conversion.record(&costs);
+        let mut tail = Recorder::default();
+        tail.record_spool(SpoolFrame {
+            hour: Some(12),
+            wall_ns: 250,
+            cycles: None,
+            spool: [("", 0); 4],
+            helper: [("", 0); 4],
+            conversion: conversion.take_latest(),
+        })
+        .unwrap();
+        assert!(conversion.take_latest().is_none());
+        let status = serde_json::to_value(tail.status()).unwrap();
+        let frame = &status["spool_over_budget"][0]["conversion"];
+        assert_eq!(frame["script_variables"]["path"], "changes");
+        assert_eq!(frame["script_variables"]["scopes_compared"], 4);
+        assert_eq!(frame["script_variables"]["entry_sets_changed"], 1);
+        assert_eq!(
+            frame["top_packs"],
+            serde_json::json!([
+                {"pack": "intel", "ns": 70},
+                {"pack": "production", "ns": 50},
+                {"pack": "fog", "ns": 40},
+                {"pack": "economy", "ns": 30},
+            ])
+        );
+        let mut first = vec!["air", "intel", "economy", "fog"];
+        first.sort_by_key(|name| pack(name));
+        let mut spool = vec!["production", "weather"];
+        spool.sort_by_key(|name| pack(name));
+        assert_eq!(
+            frame["threads"],
+            serde_json::json!([
+                {"thread": "spool", "wall_ns": 4, "packs": spool},
+                {"thread": "helper_1", "wall_ns": 200, "packs": first},
+            ])
+        );
+    }
+
+    #[test]
+    fn each_hour_lands_in_the_bucket_of_its_floor() {
+        let mut recorder = Recorder::default();
+        for ms in [0, 1, 2, 49, 50, 999, 1000, 5000] {
+            recorder
+                .record(ms * 1_000_000, Some(1), 0, &HourPhases::default(), None)
+                .unwrap();
+        }
+        let status = serde_json::to_value(recorder.status()).unwrap();
+        assert_eq!(
+            status["histogram"],
+            serde_json::json!([2, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 2])
+        );
+    }
+
+    #[test]
+    fn only_hours_over_budget_with_their_entry_are_named() {
+        let mut recorder = Recorder::default();
+        let entry = HourPhases {
+            entry_ns: 2_000_000,
+            ..HourPhases::default()
+        };
+        recorder
+            .record(14_000_000, Some(7), 3, &entry, None)
+            .unwrap();
+        recorder
+            .record(15_999_999, Some(8), 4, &HourPhases::default(), None)
+            .unwrap();
+        let status = serde_json::to_value(recorder.status()).unwrap();
+        let slow = status["over_budget"].as_array().unwrap();
+        assert_eq!(slow.len(), 1);
+        assert_eq!(slow[0]["hour"], 7);
+        assert_eq!(slow[0]["seq"], 3);
+        assert_eq!(slow[0]["held_ns"], 16_000_000);
+    }
+}

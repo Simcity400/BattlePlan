@@ -846,3 +846,394 @@ impl<M: Memory> Memory for Counted<'_, M> {
             .authenticated_reserved_country_observation(base, game_state)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    struct ScalarMemory {
+        demand: Cell<Option<i64>>,
+        allocation: Cell<Option<i64>>,
+        reads: Cell<usize>,
+    }
+    impl Memory for ScalarMemory {
+        fn copy(&self, at: usize, bytes: &mut [u8]) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            let value = match at % 0x1000 {
+                container::FUEL_DEMAND_RAW => self.demand.get(),
+                container::FUEL_ALLOCATED_RAW => self.allocation.get(),
+                _ => None,
+            };
+            let Some(value) = value else { return false };
+            if bytes.len() != 8 {
+                return false;
+            }
+            bytes.copy_from_slice(&value.to_le_bytes());
+            true
+        }
+    }
+
+    #[test]
+    fn every_containers_fuel_is_one_gather_resumed_only_after_a_failed_word() {
+        use engine_native_memory::read_counts::{CountedMemory, ReadCounts};
+        let memory = CountedMemory::new(ScalarMemory {
+            demand: Cell::new(Some(-21)),
+            allocation: Cell::new(Some(7)),
+            reads: Cell::new(0),
+        });
+        let mut rows = vec![CarrierRegistration::default(); 3];
+        let mut words = vec![0; 3 * FUEL_LAYOUT_BYTES];
+        ReadCounts::take_current();
+        gather_fuel(&memory, &[0x1000, 0x3000], &mut words[..32], &mut rows[..2]);
+        assert_eq!(ReadCounts::take_current().record_calls, 1);
+        for row in &rows[..2] {
+            assert_eq!((row.fuel.demand, row.fuel.allocated), (Ok(-21), Ok(7)));
+        }
+        gather_fuel(&memory, &[0x1000, 0x2001, 0x3000], &mut words, &mut rows);
+        assert_eq!(ReadCounts::take_current().record_calls, 2);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.fuel.demand, row.fuel.allocated))
+                .collect::<Vec<_>>(),
+            [
+                (Ok(-21), Ok(7)),
+                (Err(UNREADABLE), Err(UNREADABLE)),
+                (Ok(-21), Ok(7)),
+            ]
+        );
+    }
+
+    #[test]
+    fn both_scalar_words_are_read_fresh_every_hour_without_writer_certificates() {
+        let memory = ScalarMemory {
+            demand: Cell::new(Some(-21)),
+            allocation: Cell::new(Some(7)),
+            reads: Cell::new(0),
+        };
+        let first = update_fuel(&memory, 0);
+        assert_eq!(first.demand, Ok(-21));
+        assert_eq!(first.allocated, Ok(7));
+        memory.demand.set(Some(25));
+        memory.allocation.set(Some(-11));
+        let next = update_fuel(&memory, 0);
+        assert_eq!(next.demand, Ok(25));
+        assert_eq!(next.allocated, Ok(-11));
+        assert_eq!(memory.reads.get(), 4);
+        let quiet = update_fuel(&memory, 0);
+        assert_eq!(quiet.demand, next.demand);
+        assert_eq!(quiet.allocated, next.allocated);
+        assert_eq!(memory.reads.get(), 6);
+    }
+
+    #[test]
+    fn scalar_read_faults_refuse_only_the_failed_value_and_read_again_next_hour() {
+        let memory = ScalarMemory {
+            demand: Cell::new(None),
+            allocation: Cell::new(Some(7)),
+            reads: Cell::new(0),
+        };
+        let first = update_fuel(&memory, 0);
+        assert_eq!(first.demand, Err("state air-base fuel scalar unreadable"));
+        assert_eq!(first.allocated, Ok(7));
+        memory.demand.set(Some(i64::MIN));
+        memory.allocation.set(None);
+        let next = update_fuel(&memory, 0);
+        assert_eq!(next.demand, Ok(i64::MIN));
+        assert_eq!(next.allocated, Err("state air-base fuel scalar unreadable"));
+        memory.allocation.set(Some(i64::MAX));
+        let recovered = update_fuel(&memory, 0);
+        assert_eq!(recovered.demand, Ok(i64::MIN));
+        assert_eq!(recovered.allocated, Ok(i64::MAX));
+        assert_eq!(memory.reads.get(), 6);
+    }
+
+    #[test]
+    fn overflowing_scalar_addresses_refuse_without_wrapping() {
+        let memory = ScalarMemory {
+            demand: Cell::new(Some(1)),
+            allocation: Cell::new(Some(2)),
+            reads: Cell::new(0),
+        };
+        let fuel = update_fuel(&memory, usize::MAX);
+        assert_eq!(fuel.demand, Err("state air-base fuel scalar unreadable"));
+        assert_eq!(fuel.allocated, Err("state air-base fuel scalar unreadable"));
+        assert_eq!(memory.reads.get(), 0);
+    }
+
+    #[test]
+    fn unchanged_registration_segments_refresh_every_containers_fuel_only() {
+        let mut store = Store::default();
+        let segment = HeldSegment {
+            handle: 7,
+            pointer: 0x1000,
+            id: 1,
+            carried_raw: None,
+        };
+        let pools = vec![CarrierPool {
+            type_index: -4,
+            subunit_index: 8,
+            ..Default::default()
+        }];
+        store.bases.insert(
+            segment.handle,
+            Base {
+                segment: segment.id,
+                containers: Ok(vec![
+                    Container {
+                        pointer: 0x1000,
+                        country: 1,
+                        slot: 1,
+                        pools: Ok(pools),
+                    },
+                    Container {
+                        pointer: 0x2001,
+                        country: 2,
+                        slot: 2,
+                        pools: Err("state air-base metadata field unreadable"),
+                    },
+                ]),
+            },
+        );
+        let memory = ScalarMemory {
+            demand: Cell::new(Some(-21)),
+            allocation: Cell::new(Some(7)),
+            reads: Cell::new(0),
+        };
+        let log = RawLog::<3>::new(0, 0);
+        let mut packet = Packet::default();
+        for (hour, demand, allocation) in [(1, -21, 7), (2, 33, -11), (3, 33, -11)] {
+            memory.demand.set(Some(demand));
+            memory.allocation.set(Some(allocation));
+            store
+                .capture(&memory, 0, 0, &log, std::slice::from_ref(&segment), &mut packet)
+                .unwrap();
+            assert_eq!(packet.rows.len(), 2);
+            assert_eq!(packet.rows[0].fuel.demand, Ok(demand));
+            assert_eq!(packet.rows[0].fuel.allocated, Ok(allocation));
+            assert_eq!(
+                packet.rows[1].fuel.demand,
+                Err("state air-base fuel scalar unreadable")
+            );
+            assert_eq!(
+                packet.rows[1].fuel.allocated,
+                Err("state air-base fuel scalar unreadable")
+            );
+            assert_eq!(packet.rows[0].pools, Ok((0, 1)));
+            assert_eq!(
+                packet.rows[1].pools,
+                Err("state air-base metadata field unreadable")
+            );
+            assert_eq!(packet.pools.len(), 1);
+            assert_eq!(packet.pools[0].type_index, -4);
+            assert_eq!(packet.pools[0].subunit_index, 8);
+            assert_eq!(memory.reads.get(), hour * 4);
+        }
+    }
+
+    #[test]
+    fn metadata_reads_owned_subfields_and_does_not_mask_a_failed_observation() {
+        let source = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &[7; 16],
+        };
+        let mut log = RawLog::<3>::new(3, 32);
+        assert!(log.take(&source, 0x1000, 16, 0).is_some());
+        let mut index = Vec::new();
+        let mut scratch = Vec::new();
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        let snapshot = SnapshotMemory {
+            log: &log,
+            index: &index,
+        };
+        assert_eq!(
+            read::<u64>(&snapshot, 0x1008),
+            Some(u64::from_le_bytes([7; 8]))
+        );
+        log.spans.push(collector_raw::raw::Span {
+            addr: 0x1008,
+            len: 8,
+            start: 0,
+            mask: 0,
+            ok: false,
+            bulk: false,
+        });
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        let snapshot = SnapshotMemory {
+            log: &log,
+            index: &index,
+        };
+        let live = ScalarMemory {
+            demand: Cell::new(Some(1)),
+            allocation: Cell::new(Some(2)),
+            reads: Cell::new(0),
+        };
+        let metadata = MetadataMemory {
+            recorded: &snapshot,
+            live: &live,
+        };
+        assert_eq!(read::<u64>(&metadata, 0x1008), None);
+        assert_eq!(live.reads.get(), 0);
+    }
+
+    #[test]
+    fn snapshot_geometry_carries_but_current_values_and_failures_do_not() {
+        let mut log = RawLog::<3>::new(3, 32);
+        let mut index = Vec::new();
+        let mut scratch = Vec::new();
+        let read_at = |log: &RawLog<3>, index: &[SnapshotSpan], at| {
+            read::<u64>(&SnapshotMemory { log, index }, at)
+        };
+        let first = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &[7; 16],
+        };
+        assert!(log.take(&first, 0x1000, 16, 0).is_some());
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        assert_eq!(
+            read_at(&log, &index, 0x1008),
+            Some(u64::from_le_bytes([7; 8]))
+        );
+        log.clear();
+        let second = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &[9; 16],
+        };
+        assert!(log.take(&second, 0x1000, 16, 0).is_some());
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        assert_eq!(
+            read_at(&log, &index, 0x1008),
+            Some(u64::from_le_bytes([9; 8]))
+        );
+        log.spans[0].ok = false;
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        assert_eq!(read_at(&log, &index, 0x1008), None);
+        log.clear();
+        assert!(log.take(&second, 0x1000, 8, 0).is_some());
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        assert_eq!(
+            read_at(&log, &index, 0x1000),
+            Some(u64::from_le_bytes([9; 8]))
+        );
+        assert_eq!(read_at(&log, &index, 0x1008), None);
+    }
+
+    #[test]
+    fn snapshot_address_passes_preserve_ordinal_order_and_last_covering_failures() {
+        let mut log = RawLog::<3>::new(2048, 16);
+        log.bytes.extend_from_slice(&[7; 16]);
+        let mut random = 17usize;
+        for ordinal in 0..1024 {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            log.spans.push(collector_raw::raw::Span {
+                addr: (random & (usize::MAX >> 1)) & !255,
+                len: 16,
+                start: 0,
+                mask: 0,
+                ok: ordinal % 3 != 0,
+                bulk: false,
+            });
+        }
+        for (address, ok) in [(0x1000, true), (0x1008, true), (0x1000, false)] {
+            log.spans.push(collector_raw::raw::Span {
+                addr: address,
+                len: 16,
+                start: 0,
+                mask: 0,
+                ok,
+                bulk: false,
+            });
+        }
+        let mut expected: Vec<_> = log
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(ordinal, span)| (span.addr, ordinal))
+            .collect();
+        expected.sort_unstable();
+        let mut index = Vec::new();
+        let mut scratch = Vec::new();
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        assert_eq!(
+            index
+                .iter()
+                .map(|span| (span.start, span.index))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let mut maximum = 0;
+        for span in &index {
+            maximum = maximum.max(span.end);
+            assert_eq!(span.maximum_end, maximum);
+        }
+        let snapshot = SnapshotMemory {
+            log: &log,
+            index: &index,
+        };
+        assert_eq!(snapshot.covering(0x1008, 8), Some(log.spans.len() - 1));
+        assert_eq!(read::<u64>(&snapshot, 0x1008), None);
+        assert_eq!(
+            read::<u64>(&snapshot, 0x1010),
+            Some(u64::from_le_bytes([7; 8]))
+        );
+        let capacities = (index.capacity(), scratch.capacity());
+        index.clear();
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        assert_eq!((index.capacity(), scratch.capacity()), capacities);
+        assert_eq!(
+            index
+                .iter()
+                .map(|span| (span.start, span.index))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let mut no_scratch = Vec::new();
+        index.clear();
+        collector_test_support::with_allocations_denied(|| {
+            prepare_snapshot(&log, &mut index, &mut no_scratch)
+        })
+        .unwrap();
+        assert!(no_scratch.is_empty());
+        assert_eq!(
+            index
+                .iter()
+                .map(|span| (span.start, span.index))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_refused_snapshot_index_cannot_certify_a_later_log() {
+        let source = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &[7; 16],
+        };
+        let mut log = RawLog::<3>::new(3, 32);
+        assert!(log.take(&source, 0x1000, 16, 0).is_some());
+        log.spans.push(collector_raw::raw::Span {
+            addr: usize::MAX - 3,
+            len: 8,
+            start: 0,
+            mask: 0,
+            ok: true,
+            bulk: false,
+        });
+        let mut index = Vec::new();
+        let mut scratch = Vec::new();
+        assert_eq!(
+            prepare_snapshot(&log, &mut index, &mut scratch),
+            Err("state air-base snapshot address overflow")
+        );
+        assert!(index.is_empty());
+        log.spans.pop();
+        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
+        let snapshot = SnapshotMemory {
+            log: &log,
+            index: &index,
+        };
+        assert_eq!(
+            read::<u64>(&snapshot, 0x1008),
+            Some(u64::from_le_bytes([7; 8]))
+        );
+    }
+}

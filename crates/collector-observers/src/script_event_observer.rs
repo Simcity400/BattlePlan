@@ -299,6 +299,12 @@ fn publish_activation(
     {
         return Err("mission activation selected instance identity differs");
     }
+    #[cfg(test)]
+    staging::published(staging::Published::Activation {
+        instance,
+        state,
+        days,
+    });
     if !feed::decisions::activated(status, instance, 3, state, days) {
         decision_result(
             EventFeedSource::DecisionActivated,
@@ -503,6 +509,8 @@ fn observe_tap(registers: &Registers, index: usize, postern: bool) {
     }
 }
 pub(super) fn retired_fired(state: usize, definition: usize) {
+    #[cfg(test)]
+    staging::published(staging::Published::Fired { definition });
     feed::record_script(|world, memory, base| {
         if world.state_pointer() != state {
             return Err("fired-event erasure world differs");
@@ -831,6 +839,8 @@ pub unsafe fn delayed_pass_taps(
 pub fn targeted_selection(run: impl FnOnce() -> usize) -> usize {
     let detour = staging::Detour::enter(staging::Unit::TargetedSelection);
     let result = run();
+    #[cfg(any(test, feature = "test-support"))]
+    SELECTION_CAUSE.set(Some(crate::war_provenance::inside()));
     detour.publish(|witness| match witness {
         staging::Witness::Selected { instance } => decisions::selected_result(instance, true),
         _ => feed::refuse(staging::OTHER_FRAME),
@@ -838,6 +848,15 @@ pub fn targeted_selection(run: impl FnOnce() -> usize) -> usize {
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    static SELECTION_CAUSE: std::cell::Cell<Option<replay_data::event_feed_rows::EventFeedCause>> =
+        const { std::cell::Cell::new(None) };
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_selection_cause() -> Option<replay_data::event_feed_rows::EventFeedCause> {
+    SELECTION_CAUSE.take()
+}
 
 /// # Safety
 /// The politics family owns this function and forwards its selected final
@@ -848,4 +867,57 @@ pub unsafe fn targeted_selection_tap(
     base: usize,
 ) -> Result<Tap, String> {
     unsafe { decisions::selection_tap(base) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn targeted_execution_classifies_the_selected_instance_result_without_enclosing_provenance() {
+        let _globals = crate::event_feed_observer::test_globals();
+        use engine_decisions::ctargeted_decision::{TARGET_VTABLE_RVA, VTABLE_RVA};
+        let mut bytes = [0_u8; 0x38];
+        bytes[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[0x10..0x18].copy_from_slice(&99_u64.to_le_bytes());
+        bytes[0x18..0x20].copy_from_slice(&(TARGET_VTABLE_RVA.0 as u64).to_le_bytes());
+        for (state, expected) in [
+            (0_i32, Some(EventFeedSource::DecisionSelected)),
+            (1, Some(EventFeedSource::DecisionCompletionEffect)),
+            (3, Some(EventFeedSource::DecisionCompletionEffect)),
+            (2, None),
+            (-1, None),
+        ] {
+            bytes[0x28..0x2c].copy_from_slice(&state.to_le_bytes());
+            let memory = engine_native_memory::memory::SliceMemory {
+                base: 0x1000,
+                bytes: &bytes,
+            };
+            assert_eq!(targeted_execution(&memory, 0, 0x1018, 99).ok(), expected);
+            assert_eq!(
+                targeted_execution(&memory, 0, 0x1018, 100),
+                Err("targeted decision selector instance definition differs")
+            );
+        }
+        let mut standalone = [0_u8; 0x28];
+        standalone[0x18..0x20].copy_from_slice(&(TARGET_VTABLE_RVA.0 as u64).to_le_bytes());
+        standalone[0x20..0x24].copy_from_slice(&7_i32.to_le_bytes());
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &standalone,
+        };
+        assert_eq!(
+            targeted_execution(&memory, 0, 0x1018, 99),
+            Ok(EventFeedSource::DecisionSelected)
+        );
+        assert_eq!(selected_instance(&memory, 0, 0x1018, 99), Ok(None));
+        standalone[0x18..0x20].fill(0);
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0x1000,
+            bytes: &standalone,
+        };
+        assert_eq!(
+            targeted_execution(&memory, 0, 0x1018, 99),
+            Err("targeted decision selector is neither an instance view nor a target")
+        );
+    }
 }

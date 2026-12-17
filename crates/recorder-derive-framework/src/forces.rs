@@ -105,3 +105,133 @@ pub fn number(view: &TableView<'_>, table: TableId, column: usize, slot: u32) ->
         .ok_or_else(|| invalid(format!("{table:?}.{} is not recorded and its row cannot say so", table.field_name(column).unwrap_or("?"))))
 }
 
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use replay_columnar::{
+        manifest::Status,
+        state::{Cell, Kind as Column},
+        store::Store,
+    };
+    use replay_data::rows::{Field, Kind, Opaque, RowCodec, TABLE_COUNT, TableId};
+
+    fn column(kind: Kind) -> Column {
+        match kind {
+            Kind::U8 => Column::U8,
+            Kind::I8 => Column::I8,
+            Kind::U16 => Column::U16,
+            Kind::I16 => Column::I16,
+            Kind::U32 => Column::U32,
+            Kind::I32 => Column::I32,
+            Kind::U64 => Column::U64,
+            Kind::I64 => Column::I64,
+            Kind::Bool => Column::Bool,
+            Kind::OptionalI32 => Column::OptionalI32,
+            Kind::OptionalU32 => Column::OptionalU32,
+            Kind::OptionalI64 => Column::OptionalI64,
+            Kind::OptionalU64 => Column::OptionalU64,
+            Kind::Bytes => Column::Bytes,
+            Kind::U32List => Column::U32List,
+            Kind::U64List => Column::U64List,
+            Kind::Opaque => Column::Opaque,
+        }
+    }
+
+    pub fn store() -> Store {
+        Store::new(TableId::ALL.iter().map(|table| table.schema().iter().map(|&kind| column(kind)).collect()).collect(), vec![false; TABLE_COUNT])
+    }
+
+    pub fn put<R: RowCodec>(store: &mut Store, hour: i32, table: TableId, rows: &[R], status: Status) {
+        let index = table.index();
+        store.status(index, status, true, Some(hour), true).unwrap();
+        let keys: Vec<u128> = rows.iter().map(RowCodec::key).collect();
+        let texts: Vec<Vec<(usize, u32)>> = rows
+            .iter()
+            .map(|row| {
+                let mut ids = Vec::new();
+                row.visit_wire(&mut |column, field| {
+                    if let Field::Bytes(text) = field {
+                        ids.push((column, store.intern(text).unwrap()));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                ids
+            })
+            .collect();
+        let live: Vec<(u32, u128)> = {
+            let view = store.view(index);
+            view.rows().map(|slot| (slot, view.key(slot).unwrap())).collect()
+        };
+        let mut changes = store.table(index).unwrap();
+        for (slot, key) in live {
+            if !keys.contains(&key) {
+                changes.delete(slot).unwrap();
+            }
+        }
+        for (row, ids) in rows.iter().zip(&texts) {
+            let (slot, fresh) = match changes.slot(row.key()) {
+                Some(slot) => (slot, false),
+                None => (changes.insert(row.key()).unwrap(), true),
+            };
+            row.visit_wire(&mut |column, field| {
+                let bytes;
+                let cell = match field {
+                    Field::U8(value) => Cell::U8(value),
+                    Field::I8(value) => Cell::I8(value),
+                    Field::U16(value) => Cell::U16(value),
+                    Field::I16(value) => Cell::I16(value),
+                    Field::U32(value) => Cell::U32(value),
+                    Field::I32(value) => Cell::I32(value),
+                    Field::U64(value) => Cell::U64(value),
+                    Field::I64(value) => Cell::I64(value),
+                    Field::Bool(value) => Cell::Bool(value),
+                    Field::OptionalI32(value) => Cell::OptionalI32(value),
+                    Field::OptionalU32(value) => Cell::OptionalU32(value),
+                    Field::OptionalI64(value) => Cell::OptionalI64(value),
+                    Field::OptionalU64(value) => Cell::OptionalU64(value),
+                    Field::Opaque(Opaque::Native(value)) => {
+                        let mut encoded = Vec::new();
+                        value.encode_value(&mut encoded)?;
+                        bytes = encoded;
+                        Cell::Opaque(&bytes)
+                    }
+                    Field::Bytes(_) => match ids.iter().find(|(at, _)| *at == column) {
+                        Some(&(_, id)) => Cell::Bytes(id),
+                        None => return Ok(()),
+                    },
+                    Field::NotRecorded => {
+                        if fresh || changes.held().columns()[column].recorded(slot) {
+                            changes.unrecord(slot, column)?;
+                        }
+                        return Ok(());
+                    }
+                    _ => return Ok(()),
+                };
+                match fresh {
+                    true => changes.write(slot, column, cell)?,
+                    false => {
+                        changes.offer(slot, column, cell)?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    pub fn rows(store: &Store, table: TableId) -> Vec<(u128, Vec<String>)> {
+        let view = store.view(table.index());
+        let mut rows: Vec<(u128, Vec<String>)> = view
+            .rows()
+            .map(|slot| (view.key(slot).unwrap(), (0..view.kinds().len()).map(|column| format!("{:?}", view.value(column, slot))).collect()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    pub fn cells(store: &Store, table: TableId, key: u128) -> Option<Vec<Option<i64>>> {
+        let view = store.view(table.index());
+        let slot = view.slot(key)?;
+        Some((0..view.kinds().len()).map(|column| view.number(column, slot)).collect())
+    }
+}

@@ -5,6 +5,8 @@ mod os;
 #[path = "pages/unix.rs"]
 mod os;
 
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -15,9 +17,18 @@ const PAGE: usize = 4 << 10;
 static COMMITTED: AtomicUsize = AtomicUsize::new(0);
 static KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(test)]
+static REFUSED_TRIM: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static REFUSED_UNMAP: AtomicBool = AtomicBool::new(false);
+
 /// # Safety
 /// As [`os::trim`].
 unsafe fn trimmed(base: *mut u8, held: usize, keep: usize) -> bool {
+    #[cfg(test)]
+    if REFUSED_TRIM.load(Relaxed) {
+        return false;
+    }
     // SAFETY: as this function's own contract.
     unsafe { os::trim(base, held, keep) }
 }
@@ -25,6 +36,10 @@ unsafe fn trimmed(base: *mut u8, held: usize, keep: usize) -> bool {
 /// # Safety
 /// As [`os::unmap`].
 unsafe fn unmapped(base: *mut u8, bytes: usize) -> bool {
+    #[cfg(test)]
+    if REFUSED_UNMAP.load(Relaxed) {
+        return false;
+    }
     // SAFETY: as this function's own contract.
     unsafe { os::unmap(base, bytes) }
 }
@@ -414,5 +429,160 @@ fn release_expired_at(now: Instant) {
             None => 0,
         };
         release_chain(expired);
+    }
+}
+
+#[cfg(test)]
+pub(crate) static EXCLUSIVE: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_class_holds_one_octave_and_every_higher_class_fits_a_lower_request() {
+        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(class_of(rounded(LARGE + 1)), 0);
+        assert_eq!(class_of(2 * LARGE), 1);
+        assert_eq!(class_of(2 * LARGE - PAGE), 0);
+        assert_eq!(class_of(usize::MAX / 2), CLASSES - 1);
+        assert!(reuse(usize::MAX / 2, CLASSES - 1, Instant::now()).is_none());
+        for class in 0..8 {
+            let smallest = LARGE << class;
+            let largest = (LARGE << (class + 1)) - PAGE;
+            assert_eq!(class_of(smallest), class);
+            assert_eq!(class_of(largest), class);
+            assert!(LARGE << (class + 1) > largest);
+        }
+    }
+
+    #[test]
+    fn an_unrepresentable_reservation_is_a_refused_allocation() {
+        assert!(os::map(usize::MAX / 2).is_null());
+        assert!(os::map(usize::MAX - PAGE + 1).is_null());
+    }
+
+    #[test]
+    fn large_blocks_are_their_own_pages_reused_by_size_and_given_back() {
+        use std::collections::BTreeSet;
+        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let started = Instant::now();
+        release_expired_at(started + DELAY);
+        let before = committed();
+        let size = 200 * LARGE + PAGE;
+        assert!(rounded(size) <= MAX_KEPT_BYTES, "the block is small enough to keep");
+        unsafe {
+            let first = alloc_at(size, false, started);
+            let once = committed();
+            assert_eq!(once, before + rounded(size));
+            free_at(first, size, started);
+            assert_eq!(committed(), once, "a kept block stays committed");
+            assert_eq!(kept_bytes(), rounded(size));
+            let again = alloc_at(size, false, started);
+            assert_eq!(again, first, "the kept block's own pages were reused");
+            assert_eq!(kept_bytes(), 0);
+            assert_eq!(committed(), once);
+            free_at(again, size, started);
+            let smaller = size / 4;
+            let shrunk = alloc_at(smaller, false, started);
+            assert_eq!(shrunk, first, "a higher class serves a smaller request");
+            assert_eq!(kept_bytes(), 0);
+            assert_eq!(committed(), once - (rounded(size) - rounded(smaller)));
+            free_at(shrunk, smaller, started);
+        }
+        release_expired_at(started + DELAY);
+        assert_eq!(committed(), before, "the kept block went back past its delay");
+        assert_eq!(kept_bytes(), 0);
+
+        let sizes = [
+            LARGE + 1,
+            LARGE + PAGE,
+            3 * LARGE,
+            7 * LARGE + 13,
+            64 * LARGE,
+            300 * LARGE + 7,
+        ];
+        let live: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+        std::thread::scope(|scope| {
+            for thread in 1..=8u8 {
+                let live = &live;
+                scope.spawn(move || {
+                    for round in 0..64usize {
+                        let mut held = Vec::new();
+                        for (at, size) in sizes.iter().enumerate() {
+                            let size = size + round * PAGE;
+                            let base = unsafe { alloc(size, at % 2 == 0) };
+                            assert!(!base.is_null(), "a large block was refused");
+                            assert_eq!(base as usize % PAGE, 0, "a block starts on a page");
+                            if at % 2 == 0 {
+                                let zeroed = unsafe { std::slice::from_raw_parts(base, size) };
+                                assert!(zeroed.iter().all(|byte| *byte == 0), "zeroed as asked");
+                            }
+                            unsafe { base.write_bytes(thread, size) };
+                            assert!(
+                                live.lock().unwrap().insert(base as usize),
+                                "no live block is handed out twice"
+                            );
+                            held.push((base, size));
+                        }
+                        for (base, size) in held {
+                            let mine = unsafe { std::slice::from_raw_parts(base, size) };
+                            assert!(
+                                mine.iter().all(|byte| *byte == thread),
+                                "a live block is nobody else's"
+                            );
+                            live.lock().unwrap().remove(&(base as usize));
+                            unsafe { free(base, size) };
+                            assert!(kept_bytes() <= MAX_KEPT_BYTES);
+                        }
+                    }
+                });
+            }
+        });
+        assert!(live.into_inner().unwrap().is_empty());
+        release_expired_at(Instant::now() + DELAY);
+        assert_eq!(committed(), before, "every block's pages came back");
+        let (calls, _, _) = contention();
+        assert!(calls >= 2 * 8 * 64 * sizes.len() as u64);
+
+        let started = started + DELAY + DELAY;
+        let before = committed();
+        let size = 8 * LARGE;
+        unsafe {
+            let block = alloc_at(size, false, started);
+            REFUSED_TRIM.store(true, Relaxed);
+            assert!(!resize(block, size, LARGE + PAGE), "a shrink whose trim failed is refused");
+            assert_eq!(committed(), before + size);
+            free_at(block, size, started);
+            let smaller = alloc_at(2 * LARGE, true, started);
+            REFUSED_TRIM.store(false, Relaxed);
+            assert!(!smaller.is_null());
+            assert_eq!(committed(), before + 2 * LARGE, "the kept block went back whole and the request got its own");
+            smaller.write_bytes(7, 2 * LARGE);
+            free_at(smaller, 2 * LARGE, started);
+        }
+        REFUSED_UNMAP.store(true, Relaxed);
+        release_expired_at(started + DELAY);
+        REFUSED_UNMAP.store(false, Relaxed);
+        assert_eq!(committed(), before + 2 * LARGE, "pages the system kept are still counted");
+        assert_eq!(kept_bytes(), 0, "the refused pages cannot be reused");
+
+        let before = committed();
+        let block_size = 1 << 20;
+        let count = (MAX_KEPT_BYTES / block_size) + 3;
+        let mut blocks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let ptr = unsafe { alloc_at(block_size, false, started) };
+            assert!(!ptr.is_null());
+            blocks.push(ptr);
+        }
+        for ptr in blocks {
+            unsafe { free_at(ptr, block_size, started) };
+        }
+        assert_eq!(kept_bytes(), MAX_KEPT_BYTES);
+        assert_eq!(committed(), before + MAX_KEPT_BYTES);
+        release_all();
+        assert_eq!(kept_bytes(), 0);
+        assert_eq!(committed(), before);
     }
 }

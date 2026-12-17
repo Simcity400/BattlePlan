@@ -482,6 +482,11 @@ impl DesignGroup {
         })
     }
 
+    #[cfg(test)]
+    fn capture(source: subunit_designs::HeldDesigns<'_>) -> std::io::Result<allocation::SharedBox<Self>> {
+        Self::capture_or_reuse(source, None)
+    }
+
     pub(super) fn id(&self) -> u64 {
         self.id
     }
@@ -964,3 +969,6 @@ pub(super) fn capture_designs(
     *held = DesignStore::default();
     subunit_designs::walk(memory, base, game_state, frame.design_buffers())
 }
+
+#[cfg(test)]
+mod tests;

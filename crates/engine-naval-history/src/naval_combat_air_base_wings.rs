@@ -289,3 +289,212 @@ fn vtable(
         Err("dense air base object vtable mismatch")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_parts::reference_bucket as bucket;
+    use std::collections::BTreeMap;
+
+    const BASE: usize = 0x4000;
+    const EMPTY_BASE: usize = 0x5000;
+    const CONTAINER: usize = 0x6000;
+    const POOL: usize = 0x7000;
+    const WING_A: usize = 0x8000;
+    const WING_B: usize = 0x9000;
+    const DENSE: usize = 0xa000;
+    const POOLS: usize = 0xb000;
+    const WINGS: usize = 0xc000;
+    const BASE_ID: u64 = (1 << 32) | engine_native_parts::cair_base_layout::TYPE as u64;
+    const EMPTY_ID: u64 = (2 << 32) | engine_native_parts::cair_base_layout::TYPE as u64;
+    const WING_A_ID: u64 = (3 << 32) | engine_native_parts::cair_wing_layout::TYPE as u64;
+    const WING_B_ID: u64 = (4 << 32) | engine_native_parts::cair_wing_layout::TYPE as u64;
+
+    #[derive(Default)]
+    struct Fixture(BTreeMap<usize, u8>);
+
+    impl Fixture {
+        fn put(&mut self, at: usize, bytes: &[u8]) {
+            self.0
+                .extend(bytes.iter().enumerate().map(|(i, &byte)| (at + i, byte)));
+        }
+
+        fn word(&mut self, at: usize, value: u64) {
+            self.put(at, &value.to_le_bytes());
+        }
+
+        fn vector(&mut self, at: usize, data: usize, count: u32) {
+            self.word(at, data as u64);
+            self.put(at + 8, &count.to_le_bytes());
+            self.put(at + 12, &count.to_le_bytes());
+        }
+
+        fn registry_entry(&mut self, handle: u64, pointer: usize) {
+            let hash = handle
+                .rotate_left(32)
+                .wrapping_mul(creference_registry::HASH_MULTIPLIER);
+            let index = ((hash >> 32) as u32 ^ hash as u32) as usize & 7;
+            let at = 0x2000 + index * bucket::STRIDE;
+            self.put(at + bucket::DISTANCE, &[1]);
+            self.word(at + bucket::TYPE, handle);
+            self.word(at + bucket::OBJECT, pointer as u64);
+        }
+
+        fn new() -> Self {
+            let mut f = Self::default();
+            f.word(
+                creference_registry::LOW_ROOTS_RVA.0 + engine_native_parts::cair_base_layout::TYPE as usize * 8,
+                0x1000,
+            );
+            f.word(0x1000 + creference_registry::ENTRIES, 0x2000);
+            f.put(0x1000 + creference_registry::COUNT, &2u32.to_le_bytes());
+            f.put(0x1000 + creference_registry::MASK, &7u32.to_le_bytes());
+            f.put(0x1000 + creference_registry::OVERFLOW_DISTANCE, &[5]);
+            f.put(0x2000, &[0; 14 * bucket::STRIDE]);
+            f.put(0x2000 + 13 * bucket::STRIDE + bucket::DISTANCE, &[255]);
+            f.registry_entry(BASE_ID, BASE);
+            f.registry_entry(EMPTY_ID, EMPTY_BASE);
+
+            f.word(BASE, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
+            f.word(BASE + engine_native_parts::cair_base_layout::HANDLE, BASE_ID);
+            f.vector(BASE + cair_base::REGISTERED_CONTAINERS, DENSE, 2);
+            f.word(DENSE, CONTAINER as u64);
+            f.word(DENSE + 8, CONTAINER as u64);
+            f.word(EMPTY_BASE, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
+            f.word(EMPTY_BASE + engine_native_parts::cair_base_layout::HANDLE, EMPTY_ID);
+            f.vector(EMPTY_BASE + cair_base::REGISTERED_CONTAINERS, 0, 0);
+
+            f.word(CONTAINER, ccountry_air_container::VTABLE_RVA.0 as u64);
+            f.vector(CONTAINER + ccountry_air_container::POOLS, POOLS, 1);
+            f.word(POOLS, POOL as u64);
+            f.word(POOL, cair_wing_pool::VTABLE_RVA.0 as u64);
+            f.vector(POOL + cair_wing_pool::WINGS, WINGS, 2);
+            f.word(WINGS, WING_A as u64);
+            f.word(WINGS + 8, WING_B as u64);
+            for (pointer, handle) in [(WING_A, WING_A_ID), (WING_B, WING_B_ID)] {
+                f.word(pointer, engine_native_parts::cair_wing_layout::VTABLE_RVA.0 as u64);
+                f.word(
+                    pointer + engine_native_parts::cair_wing_layout::SECONDARY,
+                    engine_native_parts::cair_wing_layout::SECONDARY_VTABLE_RVA.0 as u64,
+                );
+                f.word(pointer + engine_native_parts::cair_wing_layout::REFERENCE_TYPE, handle);
+            }
+            f
+        }
+    }
+
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            for (i, byte) in destination.iter_mut().enumerate() {
+                let Some(source) = self.0.get(&(address + i)) else {
+                    return false;
+                };
+                *byte = *source;
+            }
+            true
+        }
+    }
+
+    fn handles(list: &[u64]) -> UniqueHandles {
+        let mut handles = UniqueHandles::default();
+        for &handle in list {
+            handles.try_insert(handle).unwrap();
+        }
+        handles
+    }
+
+    #[test]
+    fn unique_handles_keep_first_reference_order() {
+        for countries in [3_u64, 11] {
+            let mut unique = UniqueHandles::try_with_capacity(countries as usize).unwrap();
+            let reserved = unique.allocated_bytes();
+            for round in 0..3 {
+                for country in 0..countries {
+                    let index = (country * 7 + round) % countries;
+                    unique
+                        .try_insert((index + 1) << 32 | u64::from(engine_native_parts::cair_base_layout::TYPE))
+                        .unwrap();
+                }
+            }
+            assert_eq!(unique.len(), countries as usize);
+            let expected: Vec<u64> = (0..countries)
+                .map(|country| ((country * 7) % countries + 1) << 32 | u64::from(engine_native_parts::cair_base_layout::TYPE))
+                .collect();
+            assert_eq!(unique.as_slice(), expected);
+            assert_eq!(unique.allocated_bytes(), reserved);
+            unique.clear();
+            assert!(unique.is_empty() && unique.capacity() >= countries as usize);
+        }
+    }
+
+    #[test]
+    fn dense_occurrences_keep_duplicates_and_empty_base_row() {
+        let f = Fixture::new();
+        let mut rows = vec![Row::default(); 2];
+        let mut wings = vec![0; 4];
+        let walked = walk(&f, 0, &handles(&[BASE_ID, EMPTY_ID]), &mut rows, &mut wings);
+        assert_eq!(walked.outcome, Outcome::Rows { len: 2 });
+        assert_eq!(walked.wings_len, 4);
+        assert_eq!(walked.required_wings, 4);
+        assert_eq!(wings, [WING_A_ID, WING_B_ID, WING_A_ID, WING_B_ID]);
+        assert_eq!(
+            rows,
+            [
+                Row {
+                    base: BASE_ID,
+                    wings_start: 0,
+                    wings_len: 4,
+                },
+                Row {
+                    base: EMPTY_ID,
+                    wings_start: 4,
+                    wings_len: 0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn short_storage_grows_and_an_unresolved_base_fails_closed() {
+        let mut f = Fixture::new();
+        let mut rows = vec![Row::default(); 2];
+        let mut wings = vec![0; 3];
+        let walked = walk(&f, 0, &handles(&[BASE_ID, EMPTY_ID]), &mut rows, &mut wings);
+        assert_eq!(walked.outcome, Outcome::Rows { len: 2 });
+        assert_eq!((walked.wings_len, walked.required_wings), (4, 4));
+
+        f.registry_entry(BASE_ID, 0);
+        assert_eq!(
+            walk(&f, 0, &handles(&[BASE_ID]), &mut rows, &mut wings).outcome,
+            Outcome::Unavailable {
+                reason: "naval combat air base unresolved",
+            }
+        );
+    }
+    #[test]
+    fn cold_and_later_dense_wing_growth_keeps_every_mod_sized_occurrence() {
+        const DATA: usize = 0x10_0000;
+        let mut fixture = Fixture::new();
+        let bases = handles(&[BASE_ID, EMPTY_ID]);
+        let (mut rows, mut wings) = (Vec::new(), Vec::new());
+        for count in [3usize, 8193] {
+            fixture.vector(BASE + cair_base::REGISTERED_CONTAINERS, DATA, count as u32);
+            for index in 0..count {
+                fixture.word(DATA + index * 8, CONTAINER as u64);
+            }
+            let captured = walk(&fixture, 0, &bases, &mut rows, &mut wings);
+            assert_eq!(captured.outcome, Outcome::Rows { len: 2 });
+            assert_eq!(
+                (captured.wings_len, captured.required_wings),
+                (2 * count, 2 * count)
+            );
+            assert_eq!(rows[0].wings_len, 2 * count);
+            assert_eq!(rows[1].wings_len, 0);
+            assert!(
+                wings[..2 * count]
+                    .chunks_exact(2)
+                    .all(|pair| pair == [WING_A_ID, WING_B_ID])
+            );
+        }
+    }
+}

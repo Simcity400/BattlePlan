@@ -279,6 +279,8 @@ pub struct ArmyStatStore {
     name_bytes: Vec<u8>,
     next_names: Vec<HeldName>,
     next_name_bytes: Vec<u8>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub name_lookups: usize,
 }
 
 impl Default for ArmyStatStore {
@@ -396,6 +398,8 @@ impl ArmyStatStore {
             name_bytes: Vec::new(),
             next_names: Vec::new(),
             next_name_bytes: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            name_lookups: 0,
         }
     }
 
@@ -455,6 +459,10 @@ impl ArmyStatStore {
     }
 
     pub fn held_name(&mut self, index: usize, division: u64) -> Option<usize> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.name_lookups += 1;
+        }
         self.name_locator
             .locate(&self.name_divisions, index, division)
     }
@@ -537,6 +545,11 @@ impl ArmyStatStore {
 
     fn locate(&mut self, index: usize, division: u64) -> Option<usize> {
         self.locator.locate(&self.divisions, index, division)
+    }
+
+    #[cfg(test)]
+    fn terrain(&self, held: &Held) -> &[i64] {
+        &self.slabs[usize::from(held.slab - 1)].terrain[held.start..held.start + held.len]
     }
 
     fn flush_next_slab(&mut self) {
@@ -747,6 +760,10 @@ impl Captured {
             + self.terrains.capacity() * std::mem::size_of::<(i32, i64)>()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
 
     pub fn touched(&self, receiver: usize) -> bool {
         self.touched.binary_search(&receiver).is_ok()
@@ -1880,5 +1897,193 @@ struct OwnedAttack;
 impl Memory for OwnedAttack {
     fn copy(&self, _: usize, _: &mut [u8]) -> bool {
         panic!("owned attack settlement attempted a native read")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(division: u64, terrain: &[i64]) -> (Held, Vec<i64>) {
+        (
+            Held {
+                division,
+                army: 0x1000,
+                stat_block: 0x2000,
+                slab: 0,
+                start: 0,
+                len: terrain.len(),
+                stamp: 0,
+                scalars: Scalars::default(),
+                maxima: None,
+            },
+            terrain.to_vec(),
+        )
+    }
+
+    #[test]
+    fn the_locator_follows_census_shifts_and_misses_gone_divisions() {
+        let held: Vec<u64> = (1..=6).map(|id| id << 32).collect();
+        let mut locator = Locator::default();
+        assert_eq!(locator.locate(&held, 2, 3 << 32), Some(2));
+        assert!(locator.order.is_empty());
+        assert_eq!(locator.locate(&held, 4, 4 << 32), Some(3));
+        assert_eq!(locator.shift, -1);
+        assert_eq!(locator.locate(&held, 5, 5 << 32), Some(4));
+        assert_eq!(locator.locate(&held, 6, 9 << 32), None);
+        assert_eq!(locator.locate(&held, 0, 1 << 32), Some(0));
+        locator.clear();
+        assert_eq!((locator.order.len(), locator.shift), (0, 0));
+    }
+
+    #[test]
+    fn the_store_holds_only_a_completed_capture() {
+        let mut store = ArmyStatStore::new();
+        let (entry, terrain) = held(7 << 32, &[1, 2]);
+        store.next.push(entry);
+        store.next_terrain = terrain;
+        store.hold(Some(3));
+        assert_eq!(store.epoch, Some(3));
+        let at = store.locate(0, 7 << 32).unwrap();
+        assert_eq!(store.held[at].len, 2);
+        assert_eq!(store.terrain(&store.held[at]), [1, 2]);
+        assert!(store.next.is_empty() && store.next_terrain.is_empty());
+        store.forget();
+        assert_eq!(store.epoch, None);
+        assert!(store.locate(0, 7 << 32).is_none());
+    }
+
+    #[test]
+    fn the_stored_panel_ends_with_the_suppression_word() {
+        let mut panel = [None; 23];
+        for (index, word) in panel.iter_mut().enumerate() {
+            *word = Some(index as i64 * 10);
+        }
+        let mut captured = Captured::default();
+        captured.rows = vec![Row {
+            division: 3,
+            scalars: Some(Scalars::of(&stats::AttackStats {
+                panel,
+                suppression: Some(-7),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }];
+        let stored = captured.panel(3);
+        assert_eq!(stored[10], Some(100));
+        assert_eq!(stored[11], Some(120));
+        assert_eq!(stored[21], Some(220));
+        assert_eq!(stored[22], Some(-7));
+        assert_eq!(captured.panel(9), [None; 23]);
+    }
+
+    #[test]
+    fn published_operands_compare_with_the_previous_row() {
+        let mut captured = Captured {
+            terrain: vec![-10_000, 0],
+            movement: vec![-5_000, 7],
+            ..Captured::default()
+        };
+        captured.rows = vec![
+            Row {
+                division: 3,
+                start: 0,
+                len: 2,
+                experience: None,
+                pending_template: None,
+                scalars: Some(Scalars::of(&stats::AttackStats {
+                    river: [1, 2],
+                    fort: [3, 4],
+                    snow: 5,
+                    night: 6,
+                    movement: Some([-1, -2, -3]),
+                    fuel_rate: 40,
+                    air_defense: 50,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            Row {
+                division: 9,
+                ..Default::default()
+            },
+        ];
+        let stats = captured.stats(3).unwrap();
+        assert_eq!(stats.terrain, [-10_000, 0]);
+        assert_eq!(
+            (stats.river, stats.fort, stats.snow, stats.night),
+            ([1, 2], [3, 4], 5, 6)
+        );
+        assert!(captured.same(3, &replay_data::rows::Recorded::Value(Some(stats.clone()))));
+        let mut changed = stats;
+        changed.terrain[1] = 1;
+        assert!(!captured.same(3, &replay_data::rows::Recorded::Value(Some(changed))));
+        assert_eq!(captured.stats(9), None);
+        assert!(captured.same(9, &replay_data::rows::Recorded::Value(None)));
+        assert!(captured.same(4, &replay_data::rows::Recorded::Value(None)));
+        assert!(!captured.same(3, &replay_data::rows::Recorded::NotRecorded));
+        let movement = captured.movement(3).unwrap();
+        assert_eq!(
+            movement,
+            DivisionMovementStats {
+                terrain: vec![-5_000, 7],
+                scalars: Some([-1, -2, -3]),
+                fuel_rate: 40,
+                air_defense: 50,
+            }
+        );
+        assert!(captured.same_movement(
+            3,
+            &replay_data::rows::Recorded::Value(Some(movement.clone()))
+        ));
+        for changed in [
+            DivisionMovementStats {
+                fuel_rate: 41,
+                ..movement.clone()
+            },
+            DivisionMovementStats {
+                air_defense: 0,
+                ..movement.clone()
+            },
+            DivisionMovementStats {
+                terrain: vec![-5_000, 8],
+                ..movement
+            },
+        ] {
+            assert!(!captured.same_movement(3, &replay_data::rows::Recorded::Value(Some(changed))));
+        }
+        assert_eq!(captured.movement(9), None);
+        assert!(captured.same_movement(9, &replay_data::rows::Recorded::Value(None)));
+    }
+
+    #[test]
+    fn a_witness_adds_each_live_terrains_own_adjuster() {
+        let fresh = stats::AttackStats {
+            terrain: vec![-10_000, -20_000],
+            river: [1, 2],
+            fort: [3, 4],
+            snow: 5,
+            night: 6,
+            ..Default::default()
+        };
+        let packet = witness(&fresh, &[(1, 5_000), (2, 0), (3, 7)]);
+        assert_eq!(
+            packet.terrain.unwrap(),
+            [
+                AttackTerrain {
+                    terrain: 1,
+                    attack: Some(-5_000)
+                },
+                AttackTerrain {
+                    terrain: 2,
+                    attack: Some(-20_000)
+                },
+                AttackTerrain {
+                    terrain: 3,
+                    attack: None
+                },
+            ]
+        );
+        assert_eq!(packet.stats.night, Some(6));
     }
 }

@@ -171,6 +171,12 @@ pub fn drain(
     let cursor = CURSOR.load(Ordering::SeqCst);
     let epoch = EPOCH.load(Ordering::SeqCst);
     let observing = ENABLED.load(Ordering::SeqCst) && WAR_FORWARD.load(Ordering::SeqCst);
+    #[cfg(any(test, feature = "test-support"))]
+    BETWEEN_READS.with_borrow_mut(|between| {
+        if let Some(between) = between.take() {
+            between();
+        }
+    });
     let settled = !ACTIVE_GATE.any_active();
     let first = std::mem::replace(consumed, cursor);
     let pending = cursor.wrapping_sub(first);
@@ -250,6 +256,10 @@ pub fn offer(marks: usize) {
         return;
     };
     OFFERED_LEN.store(len, Ordering::SeqCst);
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(between) = OFFERING.with_borrow_mut(Option::take) {
+        between();
+    }
     free(OFFERED.swap(Box::into_raw(log), Ordering::SeqCst));
 }
 
@@ -268,6 +278,13 @@ fn release() {
     invalidate();
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BETWEEN_READS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static OFFERING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 fn copy_marks(log: &Log, first: u64, output: &mut [Mark], cursor: impl Fn() -> u64) -> bool {
     let mask = log.len() - 1;
@@ -590,4 +607,269 @@ unsafe extern "system" fn construct(storage: usize, diplomacy: usize, target: us
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn observe_for_test(enabled: bool) {
+    WAR_FORWARD.store(enabled, Ordering::SeqCst);
+    ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEN: usize = 8;
+
+    fn install_for_test() -> &'static Log {
+        release();
+        let log = Box::into_raw(Log::new(LEN).unwrap());
+        free(OFFERED.swap(log, Ordering::SeqCst));
+        OFFERED_LEN.store(LEN, Ordering::SeqCst);
+        install_offered();
+        installed().unwrap()
+    }
+
+    #[test]
+    fn a_lapped_log_refuses_its_copy() {
+        let log = Log::new(LEN).unwrap();
+        let mut output = [Mark::default(); 2];
+        assert!(copy_marks(&log, 5, &mut output, || 5 + LEN as u64));
+        assert!(!copy_marks(&log, 5, &mut output, || 6 + LEN as u64));
+    }
+
+    #[test]
+    fn a_writer_lapped_while_stalled_ends_the_observation() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        let log = install_for_test();
+        let mut consumed = cursor();
+        let (mut output, mut required) = ([Mark::default(); 4], 0);
+        let stalled = Mutation::enter(0);
+        let index = CURSOR.fetch_add(1, Ordering::SeqCst);
+        for offset in 0..LEN {
+            let writer = Mutation::enter(0);
+            let at = CURSOR.fetch_add(1, Ordering::SeqCst);
+            assert!(!publish(at, 0x1000 + offset, 0x2000));
+            drop(writer);
+        }
+        assert_eq!(
+            log.slots[(index % LEN as u64) as usize].0.load(Ordering::SeqCst),
+            0x1000 + LEN - 1
+        );
+        assert_eq!(
+            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
+            Some(None)
+        );
+        assert!(publish(index, 0xdead, 0xbeef));
+        drop(stalled);
+        let writer = Mutation::enter(0);
+        let at = CURSOR.fetch_add(1, Ordering::SeqCst);
+        assert!(!publish(at, 0x3000, 0x2000));
+        drop(writer);
+        observe_for_test(false);
+    }
+
+    #[test]
+    fn a_lapped_writer_leaving_mid_drain_hands_over_no_marks() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        install_for_test();
+        let mut consumed = cursor();
+        let mut output = vec![Mark::default(); LEN];
+        let mut required = 0;
+        let stalled = Mutation::enter(0);
+        let index = CURSOR.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
+            Some(None)
+        );
+        assert_eq!(consumed, index + 1);
+        for offset in 0..LEN {
+            let writer = Mutation::enter(0);
+            let at = CURSOR.fetch_add(1, Ordering::SeqCst);
+            publish(at, 0x1000 + offset, 0x2000);
+            drop(writer);
+        }
+        let before = EPOCH.load(Ordering::SeqCst);
+        BETWEEN_READS.with_borrow_mut(|between| {
+            *between = Some(Box::new(move || {
+                assert!(publish(index, 0xdead, 0xbeef));
+                drop(stalled);
+            }))
+        });
+        let drained = drain(&mut consumed, &mut output, &mut required);
+        assert_eq!(required, LEN);
+        let (epoch, marks) = drained.unwrap();
+        assert_eq!(epoch, before, "the epoch read before the writer left");
+        assert_eq!(marks, None, "no marks handed over under that epoch");
+        let (next, _) = drain(&mut consumed, &mut output, &mut required).unwrap();
+        assert!(next > before);
+        observe_for_test(false);
+    }
+
+    #[test]
+    fn an_overflowing_hour_offers_a_log_the_next_drain_installs() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        install_for_test();
+        let mut consumed = cursor();
+        let mut output = vec![Mark::default(); 4 * LEN];
+        let mut required = 0;
+        let burst = |count: usize| {
+            for offset in 0..count {
+                let writer = Mutation::enter(0);
+                let at = CURSOR.fetch_add(1, Ordering::SeqCst);
+                publish(at, 0x1000 + offset, 0x2000);
+                drop(writer);
+            }
+        };
+        burst(3 * LEN);
+        assert_eq!(
+            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
+            Some(None)
+        );
+        assert_eq!(required, 3 * LEN);
+        offer(required);
+        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), LEN);
+        assert_eq!(
+            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
+            Some(Some(0))
+        );
+        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 32);
+        burst(3 * LEN);
+        assert_eq!(
+            drain(&mut consumed, &mut output, &mut required).map(|(_, marks)| marks),
+            Some(Some(3 * LEN))
+        );
+        assert_eq!(output[3 * LEN - 1].status, 0x1000 + 3 * LEN - 1);
+        collect();
+        release();
+        let before = EPOCH.load(Ordering::SeqCst);
+        let writer = Mutation::enter(0);
+        assert!(publish(
+            CURSOR.fetch_add(1, Ordering::SeqCst),
+            0x1000,
+            0x2000
+        ));
+        drop(writer);
+        assert!(EPOCH.load(Ordering::SeqCst) > before);
+        observe_for_test(false);
+    }
+
+    #[test]
+    fn unrecognised_prologues_degrade_to_full_reads() {
+        let _lock = test_lock();
+        let bytes = vec![0_u8; 0x10];
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut hooks = unsafe { Hooks::new(&memory, 0) }.unwrap();
+        assert!(hooks.executable_ranges().next().is_none());
+        assert_eq!(hooks.set_enabled(true), Ok(true));
+        let (mut consumed, mut output, mut required) = (cursor(), [Mark::default(); 4], 0);
+        assert_eq!(drain(&mut consumed, &mut output, &mut required), None);
+        assert!(
+            serde_json::to_value(status()).unwrap()["unhooked"]
+                .as_str()
+                .unwrap()
+                .contains("withheld")
+        );
+    }
+
+    #[test]
+    fn drained_marks_are_exact_and_refuse_what_they_cannot_account_for() {
+        let _lock = test_lock();
+        let mut status = [0_i32; 0x400];
+        let address = status.as_mut_ptr() as usize;
+        let at = engine_native::crelation::status::OPINION / 4;
+        observe_for_test(true);
+        install_for_test();
+        let mut consumed = cursor();
+        let (mut output, mut required) = ([Mark::default(); 4], 0);
+        status[engine_native::crelation::status::DIPLOMACY_STATUS / 4..][..2]
+            .copy_from_slice(&[0x5678, 0x1234]);
+        let drained = |consumed: &mut u64, output: &mut [Mark], required: &mut usize| {
+            drain(consumed, output, required).map(|(_, marks)| marks)
+        };
+        let mutation = Mutation::enter(0);
+        mutation.mark(address, 0);
+        status[at] = 7;
+        mutation.mark(address, 0);
+        assert_eq!(
+            drained(&mut consumed, &mut output, &mut required),
+            Some(None)
+        );
+        drop(mutation);
+        assert_eq!(
+            drained(&mut consumed, &mut output, &mut required),
+            Some(Some(0))
+        );
+        let mutation = Mutation::enter(1);
+        status[at] = 8;
+        mutation.mark(address, 7);
+        drop(mutation);
+        assert_eq!(
+            drained(&mut consumed, &mut output, &mut required),
+            Some(Some(1))
+        );
+        assert_eq!(
+            output[0],
+            Mark {
+                status: address,
+                diplomacy: 0x1234_0000_5678,
+            }
+        );
+        for _ in 0..5 {
+            let mutation = Mutation::enter(0);
+            status[at] += 1;
+            mutation.mark(address, status[at] - 1);
+        }
+        assert_eq!(
+            drained(&mut consumed, &mut output, &mut required),
+            Some(None)
+        );
+        assert_eq!(required, 5);
+        let (epoch, _) = drain(&mut consumed, &mut output, &mut required).unwrap();
+        invalidate();
+        let (next, marks) = drain(&mut consumed, &mut output, &mut required).unwrap();
+        assert!(next > epoch);
+        assert_eq!(marks, Some(0));
+        observe_for_test(false);
+        assert_eq!(drain(&mut consumed, &mut output, &mut required), None);
+    }
+
+    #[test]
+    fn a_drain_taking_an_older_offer_while_a_larger_one_is_published_reports_each_ring() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        install_for_test();
+        collect();
+        let drain_once = || {
+            let (mut consumed, mut output, mut required) = (cursor(), [Mark::default(); 1], 0);
+            drain(&mut consumed, &mut output, &mut required);
+        };
+        offer(2 * LEN);
+        OFFERING.with_borrow_mut(|between| *between = Some(Box::new(drain_once)));
+        offer(8 * LEN);
+        assert_eq!(installed().unwrap().slots.len(), 32);
+        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 32, "the drain reports the ring it took");
+        drain_once();
+        assert_eq!(installed().unwrap().slots.len(), 128);
+        assert_eq!(INSTALLED_LEN.load(Ordering::SeqCst), 128, "the larger ring is reported once installed");
+        let installs = INSTALLS.load(Ordering::SeqCst);
+        offer(8 * LEN);
+        assert!(OFFERED.load(Ordering::SeqCst).is_null(), "the installed ring already serves that demand");
+        drain_once();
+        assert_eq!(INSTALLS.load(Ordering::SeqCst), installs);
+        collect();
+        release();
+        observe_for_test(false);
+    }
+}

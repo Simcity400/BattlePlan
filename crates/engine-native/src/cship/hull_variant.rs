@@ -198,3 +198,6 @@ fn scalar<T: Raw>(memory: &impl Memory, pointer: usize, offset: usize) -> Option
         .filter(|_| pointer != 0)
         .and_then(|at| read(memory, at))
 }
+
+#[cfg(test)]
+mod tests;

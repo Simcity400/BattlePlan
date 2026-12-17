@@ -121,6 +121,23 @@ pub fn walk_buffer(
     result.unwrap_or_else(unavailable)
 }
 
+#[cfg(test)]
+pub(crate) fn read_country(
+    memory: &impl Memory,
+    pointer: usize,
+    country: u32,
+    output: &mut Vec<Row>,
+    sources: &mut Vec<u8>,
+) -> SourceWalk {
+    read_country_buffer(
+        memory,
+        pointer,
+        country,
+        engine_native_memory::walk::Buffer::Growing(output),
+        engine_native_memory::walk::Buffer::Growing(sources),
+    )
+}
+
 pub(crate) fn read_country_buffer(
     memory: &impl Memory,
     pointer: usize,
@@ -256,5 +273,174 @@ fn unavailable(reason: &'static str) -> SourceWalk {
         outcome: Outcome::Unavailable { reason },
         bytes_len: 0,
         required_bytes: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const COUNTRY: usize = 0x1000;
+    const RECORDS: usize = 0x1400;
+
+    fn memory() -> Vec<u8> {
+        let mut bytes = vec![0; 0x800];
+        let header = ccountry_supply_system::FOREIGN_HOMEBASE_DATA;
+        bytes[header..header + 8].copy_from_slice(&(RECORDS as u64).to_le_bytes());
+        bytes[header + 8..header + 12].copy_from_slice(&3_u32.to_le_bytes());
+        bytes[header + 12..header + 16].copy_from_slice(&3_u32.to_le_bytes());
+        for (ordinal, source) in [b"abcdefg".as_slice(), &[0xff, 0], &[]]
+            .into_iter()
+            .enumerate()
+        {
+            let offset = RECORDS - COUNTRY + ordinal * STRIDE;
+            bytes[offset + PROVINCE..offset + PROVINCE + 4].copy_from_slice(&90_u32.to_le_bytes());
+            bytes[offset + PROVINCE_COPY..offset + PROVINCE_COPY + 4]
+                .copy_from_slice(&90_u32.to_le_bytes());
+            for (field, value) in [
+                (SUPPLY, i64::MAX),
+                (START, i64::MIN),
+                (PENALTY, -123456),
+                (ADDED_PENALTY, 9876543210),
+                (DURATION, 1100000),
+                (HOURS, 400000),
+                (DECAY, 100001),
+            ] {
+                bytes[offset + field..offset + field + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            bytes[offset + SOURCE..offset + SOURCE + source.len()].copy_from_slice(source);
+            bytes[offset + SOURCE + msvc_string::LENGTH..offset + SOURCE + msvc_string::CAPACITY]
+                .copy_from_slice(&(source.len() as u64).to_le_bytes());
+            bytes[offset + SOURCE + msvc_string::CAPACITY..offset + SOURCE + msvc_string::STRIDE]
+                .copy_from_slice(&msvc_string::INLINE_CAPACITY.to_le_bytes());
+            bytes[offset + BASE] = 1;
+        }
+        bytes
+    }
+
+    fn capture(bytes: &[u8], output: &mut Vec<Row>, sources: &mut Vec<u8>) -> SourceWalk {
+        read_country(
+            &SliceMemory {
+                base: COUNTRY,
+                bytes,
+            },
+            COUNTRY,
+            23,
+            output,
+            sources,
+        )
+    }
+
+    #[test]
+    fn native_rows_preserve_signed_precision_duplicate_provinces_and_source_bytes() {
+        let bytes = memory();
+        let mut rows = vec![Row::default(); 3];
+        let mut source = vec![0; 9];
+        assert_eq!(
+            capture(&bytes, &mut rows, &mut source),
+            SourceWalk {
+                outcome: Outcome::Rows { len: 3 },
+                bytes_len: 9,
+                required_bytes: 9,
+            }
+        );
+        assert_eq!(&source, b"abcdefg\xff\0");
+        assert_eq!(
+            (rows[0].country, rows[0].supply, rows[0].start),
+            (23, i64::MAX, i64::MIN)
+        );
+        assert_eq!(rows[0].added_penalty, 9876543210);
+        assert_eq!(
+            (
+                rows[1].ordinal,
+                rows[1].province,
+                rows[1].source_start,
+                rows[1].source_len
+            ),
+            (1, 90, 7, 2)
+        );
+        assert_eq!(
+            (rows[2].ordinal, rows[2].province, rows[2].source_len),
+            (2, 90, 0)
+        );
+    }
+
+    #[test]
+    fn the_count_probe_reports_every_row_and_required_byte() {
+        let bytes = memory();
+        assert_eq!(
+            read_country_buffer(
+                &SliceMemory {
+                    base: COUNTRY,
+                    bytes: &bytes,
+                },
+                COUNTRY,
+                23,
+                engine_native_memory::walk::Buffer::Count,
+                engine_native_memory::walk::Buffer::Count,
+            ),
+            SourceWalk {
+                outcome: Outcome::Truncated {
+                    len: 0,
+                    unread_rows: 3
+                },
+                bytes_len: 0,
+                required_bytes: 9,
+            }
+        );
+    }
+
+    #[test]
+    fn bad_native_identity_string_and_header_never_become_successful_rows() {
+        let mut bytes = memory();
+        let mut rows = vec![Row::default(); 3];
+        let mut source = vec![0; 9];
+        bytes[RECORDS - COUNTRY + PROVINCE_COPY] = 91;
+        assert_eq!(
+            capture(&bytes, &mut rows, &mut source).outcome,
+            Outcome::Unavailable {
+                reason: "foreign homebase province identity differs"
+            }
+        );
+        bytes = memory();
+        bytes[RECORDS - COUNTRY + BASE] = 2;
+        assert_eq!(
+            capture(&bytes, &mut rows, &mut source).outcome,
+            Outcome::Unavailable {
+                reason: "foreign homebase base flag invalid"
+            }
+        );
+        bytes = memory();
+        bytes[RECORDS - COUNTRY + SOURCE + 7] = 1;
+        assert_eq!(
+            capture(&bytes, &mut Vec::new(), &mut Vec::new()).outcome,
+            Outcome::Unavailable {
+                reason: "foreign homebase source terminator invalid"
+            }
+        );
+        bytes = memory();
+        bytes[ccountry_supply_system::FOREIGN_HOMEBASE_DATA + 8] = 2;
+        assert_eq!(
+            capture(&bytes, &mut rows, &mut source).outcome,
+            Outcome::Unavailable {
+                reason: "foreign homebase array unreadable or invalid"
+            }
+        );
+    }
+
+    #[test]
+    fn empty_foreign_array_needs_no_record_or_string_storage() {
+        let mut bytes = memory();
+        let header = ccountry_supply_system::FOREIGN_HOMEBASE_DATA;
+        bytes[header..header + 16].fill(0);
+        assert_eq!(
+            capture(&bytes[..header + 16], &mut Vec::new(), &mut Vec::new()),
+            SourceWalk {
+                outcome: Outcome::Rows { len: 0 },
+                bytes_len: 0,
+                required_bytes: 0,
+            }
+        );
     }
 }

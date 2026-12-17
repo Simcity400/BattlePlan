@@ -464,6 +464,105 @@ pub fn movement_air_defense_value(
     Ok(ratio.wrapping_mul(reduction) / engine_native_memory::fixed5::SCALE)
 }
 
+#[cfg(test)]
+mod movement_tests {
+    use super::*;
+
+    #[test]
+    fn integer_series_exact_identity_and_zero() {
+        assert_eq!(engine_native_memory::fixed5::log(100_000), Ok(0));
+        assert_eq!(engine_native_memory::fixed5::exp(0), Ok(100_000));
+        assert_eq!(movement_air_defense_value(0, 100_000, 50_000), Ok(0));
+        assert_eq!(
+            movement_air_defense_value(100_000, 100_000, 50_000),
+            Ok(25_000)
+        );
+        assert_eq!(
+            movement_air_defense_value(-100_000, 100_000, 50_000),
+            Ok(25_000)
+        );
+    }
+
+    #[test]
+    fn exceptional_fraction_and_wrapping_product_are_native() {
+        assert_eq!(engine_native_memory::fixed5::fraction(1, 0), Ok(0xffff_ffff));
+        assert_eq!(engine_native_memory::fixed5::fraction(i64::MIN, 100_000), Ok(0xffff_ffff));
+        assert_eq!(engine_native_memory::fixed5::fraction(i64::MAX, 100_000), Ok(0xffff_ffff));
+        let value = i64::MAX / 2;
+        assert_eq!(
+            engine_native_memory::fixed5::fraction(value, 100_000),
+            Ok(value.wrapping_mul(100_000) / 100_000)
+        );
+    }
+
+    #[test]
+    fn fractional_power_preserves_native_series_rounding() {
+        assert_eq!(engine_native_memory::fixed5::log(50_000), Ok(-69_308));
+        assert_eq!(engine_native_memory::fixed5::log(1_000_000), Ok(230_258));
+        assert_eq!(
+            movement_air_defense_value(50_000, 100_000, 50_000),
+            Ok(13_061)
+        );
+        assert_eq!(
+            movement_air_defense_value(150_000, 100_000, 50_000),
+            Ok(32_376)
+        );
+        assert_eq!(
+            movement_air_defense_value(1_000_000, 100_000, 50_000),
+            Ok(48_467)
+        );
+    }
+
+    #[test]
+    fn terrain_one_based_cache_static_sum_and_invalid_identity() {
+        use engine_native_memory::memory::SliceMemory;
+        let mut bytes = [0_u8; 0x1000];
+        let base = 0x140_000_000_usize;
+        let stats = 0x100;
+        let terrain = 0x600;
+        let cache = 0x900;
+        bytes[stats..stats + 8].copy_from_slice(&((base + VTABLE_RVA.0) as u64).to_le_bytes());
+        bytes[stats + MOVEMENT_TERRAIN_ADJUSTERS..stats + MOVEMENT_TERRAIN_ADJUSTERS + 8]
+            .copy_from_slice(&(cache as u64).to_le_bytes());
+        bytes[stats + MOVEMENT_TERRAIN_ADJUSTERS + 8..stats + MOVEMENT_TERRAIN_ADJUSTERS + 12]
+            .copy_from_slice(&1_u32.to_le_bytes());
+        bytes[stats + MOVEMENT_TERRAIN_ADJUSTERS + 12..stats + MOVEMENT_TERRAIN_ADJUSTERS + 16]
+            .copy_from_slice(&1_u32.to_le_bytes());
+        bytes[terrain..terrain + 8].copy_from_slice(&((base + 0x02a3_b470) as u64).to_le_bytes());
+        bytes[terrain + 8..terrain + 12].copy_from_slice(&123_u32.to_le_bytes());
+        bytes[terrain + 0x88..terrain + 0x8c].copy_from_slice(&1_i32.to_le_bytes());
+        for pointer in [cache, terrain + 0x168] {
+            bytes[pointer..pointer + 8]
+                .copy_from_slice(&((base + 0x0280_75d8) as u64).to_le_bytes());
+        }
+        bytes[cache + 8..cache + 12].copy_from_slice(&123_u32.to_le_bytes());
+        bytes[cache + 0x20..cache + 0x28].copy_from_slice(&i64::MAX.to_le_bytes());
+        bytes[terrain + 0x188..terrain + 0x190].copy_from_slice(&1_i64.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            movement_terrain(&memory, base, stats, terrain),
+            Ok(i64::MIN)
+        );
+        bytes[terrain + 0x88..terrain + 0x8c].copy_from_slice(&0_i32.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert!(movement_terrain(&memory, base, stats, terrain).is_err());
+        bytes[terrain + 0x88..terrain + 0x8c].copy_from_slice(&1_i32.to_le_bytes());
+        bytes[cache + 8..cache + 12].copy_from_slice(&124_u32.to_le_bytes());
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        assert!(movement_terrain(&memory, base, stats, terrain).is_err());
+        assert!(movement_terrain(&memory, base, 0, terrain).is_err());
+    }
+}
+
 pub const UNIT_ADJUSTER_VTABLE_RVA: Rva = Rva(0x0280_75d8);
 pub const UNIT_ADJUSTER_STRIDE: usize = 0x28;
 pub const UNIT_ADJUSTER_ATTACK: usize = 0x10;
@@ -664,4 +763,270 @@ pub fn capture_attack_stats_holding(
         fuel_rate: i64::from_le_bytes(fuel_rate),
         air_defense: i64::from_le_bytes(air_defense),
     })
+}
+
+#[cfg(test)]
+mod attack_tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+
+    const BASE: usize = 0x1000;
+    const STATS: usize = 0x2000;
+    const ENTRIES: usize = 0x3000;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at - BASE..at - BASE + value.len()].copy_from_slice(value);
+    }
+
+    fn memory(entries: u32) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 0x4000];
+        put(
+            &mut bytes,
+            STATS,
+            &((BASE + VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        for (offset, value) in [
+            (ATTACK_NIGHT, -50_000_i64),
+            (ATTACK_FORT, 1),
+            (ATTACK_FORT + 8, 2),
+            (ATTACK_RIVER, -30_000),
+            (ATTACK_RIVER + 8, i64::MIN),
+            (ATTACK_SNOW, i64::MAX),
+        ] {
+            put(&mut bytes, STATS + offset, &value.to_le_bytes());
+        }
+        let header = STATS + MOVEMENT_TERRAIN_ADJUSTERS;
+        put(&mut bytes, header, &(ENTRIES as u64).to_le_bytes());
+        put(&mut bytes, header + 8, &entries.to_le_bytes());
+        put(&mut bytes, header + 12, &entries.to_le_bytes());
+        for index in 0..entries as usize {
+            let entry = ENTRIES + index * UNIT_ADJUSTER_STRIDE;
+            put(
+                &mut bytes,
+                entry,
+                &((BASE + UNIT_ADJUSTER_VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                entry + UNIT_ADJUSTER_ATTACK,
+                &(-(index as i64) * 1_000).to_le_bytes(),
+            );
+        }
+        bytes
+    }
+
+    #[test]
+    fn deployed_cache_keeps_every_raw_panel_word() {
+        let mut bytes = memory(0);
+        for (index, &(_, offset)) in PANEL_CACHE_FIELDS
+            .iter()
+            .chain([&SUPPRESSION_CACHE_FIELD])
+            .enumerate()
+        {
+            put(
+                &mut bytes,
+                STATS + offset,
+                &(i64::MIN + index as i64).to_le_bytes(),
+            );
+        }
+        let view = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let stats =
+            capture_attack_stats(&view, BASE, STATS, &mut Vec::new(), &mut Vec::new()).unwrap();
+        for (index, value) in stats.panel.iter().enumerate() {
+            assert_eq!(
+                *value,
+                Some(i64::MIN + index as i64),
+                "panel scalar {index}"
+            );
+        }
+        assert_eq!(stats.suppression, Some(i64::MIN + 23));
+        engine_sites::with_postern_1_20_2(|| {
+            let first = STATS - BASE + MAXIMUM_SPEED;
+            bytes.copy_within(first..STATS - BASE + DESIGN_SPAN, first + 8);
+            put(&mut bytes, STATS + MAXIMUM_SPEED, &(-173_i64).to_le_bytes());
+            put(&mut bytes, STATS + CAN_EXFILTRATE_FROM_COAST + 8, &[1]);
+            let view = SliceMemory { base: BASE, bytes: &bytes };
+            let expanded = capture_attack_stats(&view, BASE, STATS, &mut Vec::new(), &mut Vec::new()).unwrap();
+            assert_eq!(expanded, stats);
+            let maxima = capture_division_maxima(&view, BASE, STATS).unwrap();
+            assert_eq!(maxima.can_exfiltrate_from_coast, 1);
+            assert_eq!(maxima.strength, i64::MIN);
+        });
+    }
+
+    #[test]
+    fn attack_operands_read_every_entry_and_exact_scalars() {
+        let bytes = memory(35);
+        let memory = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let mut scratch = Vec::new();
+        let stats =
+            capture_attack_stats(&memory, BASE, STATS, &mut scratch, &mut Vec::new()).unwrap();
+        assert_eq!(stats.terrain.len(), 35);
+        assert_eq!(stats.terrain[34], -34_000);
+        assert_eq!(stats.river, [-30_000, i64::MIN]);
+        assert_eq!(stats.fort, [1, 2]);
+        assert_eq!((stats.snow, stats.night), (i64::MAX, -50_000));
+    }
+
+    #[test]
+    fn movement_operands_come_from_the_same_block() {
+        let mut bytes = memory(4);
+        for index in 0..4 {
+            put(
+                &mut bytes,
+                ENTRIES + index * UNIT_ADJUSTER_STRIDE + UNIT_ADJUSTER_MOVEMENT,
+                &(index as i64 * 7 - 9).to_le_bytes(),
+            );
+        }
+        for (adjuster, value) in MOVEMENT_ADJUSTERS
+            .into_iter()
+            .zip([-10_000_i64, 5, -25_000])
+        {
+            put(
+                &mut bytes,
+                STATS + adjuster,
+                &((BASE + UNIT_ADJUSTER_VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                STATS + adjuster + UNIT_ADJUSTER_MOVEMENT,
+                &value.to_le_bytes(),
+            );
+        }
+        put(
+            &mut bytes,
+            STATS + MOVEMENT_FUEL_RATE,
+            &123_i64.to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            STATS + MOVEMENT_AIR_DEFENSE,
+            &(-4_i64).to_le_bytes(),
+        );
+        let view = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let stats =
+            capture_attack_stats(&view, BASE, STATS, &mut Vec::new(), &mut Vec::new()).unwrap();
+        assert_eq!(stats.movement_terrain, [-9, -2, 5, 12]);
+        assert_eq!(stats.movement, Some([-10_000, 5, -25_000]));
+        assert_eq!((stats.fuel_rate, stats.air_defense), (123, -4));
+        put(
+            &mut bytes,
+            STATS + MOVEMENT_ADJUSTERS[1],
+            &0_u64.to_le_bytes(),
+        );
+        let view = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        let stats =
+            capture_attack_stats(&view, BASE, STATS, &mut Vec::new(), &mut Vec::new()).unwrap();
+        assert_eq!(stats.movement, None);
+        assert_eq!(stats.movement_terrain.len(), 4);
+    }
+
+    #[test]
+    fn a_foreign_entry_or_block_refuses_the_read() {
+        let mut bytes = memory(3);
+        put(
+            &mut bytes,
+            ENTRIES + UNIT_ADJUSTER_STRIDE,
+            &0_u64.to_le_bytes(),
+        );
+        let memory_view = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert!(
+            capture_attack_stats(&memory_view, BASE, STATS, &mut Vec::new(), &mut Vec::new())
+                .is_err()
+        );
+        let mut bytes = memory(3);
+        put(&mut bytes, STATS, &0_u64.to_le_bytes());
+        let memory_view = SliceMemory {
+            base: BASE,
+            bytes: &bytes,
+        };
+        assert!(
+            capture_attack_stats(&memory_view, BASE, STATS, &mut Vec::new(), &mut Vec::new())
+                .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod maxima_tests {
+    use super::*;
+    use engine_native_memory::memory::{Memory, RecordLayout, RecordSources, SliceMemory};
+
+    struct Calls<'a>(SliceMemory<'a>, std::cell::Cell<usize>);
+    impl Memory for Calls<'_> {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            self.1.set(self.1.get() + 1);
+            self.0.copy(address, destination)
+        }
+        fn copy_records(
+            &self,
+            sources: RecordSources<'_>,
+            layout: &RecordLayout<'_>,
+            destination: &mut [u8],
+        ) -> usize {
+            self.1.set(self.1.get() + 1);
+            self.0.copy_records(sources, layout, destination)
+        }
+    }
+
+    const STATS: usize = 0x1000;
+
+    fn block() -> Vec<u8> {
+        let mut bytes = vec![0_u8; CAN_EXFILTRATE_FROM_COAST + 1];
+        bytes[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[MAXIMUM_ORGANISATION..MAXIMUM_ORGANISATION + 8]
+            .copy_from_slice(&70_000_i64.to_le_bytes());
+        bytes[MAXIMUM_STRENGTH..MAXIMUM_STRENGTH + 8].copy_from_slice(&50_i64.to_le_bytes());
+        bytes[CAN_EXFILTRATE_FROM_COAST] = 1;
+        bytes
+    }
+
+    fn maxima(bytes: &[u8]) -> (Result<DivisionMaxima, &'static str>, usize) {
+        let memory = Calls(SliceMemory { base: STATS, bytes }, Default::default());
+        (capture_division_maxima(&memory, 0, STATS), memory.1.get())
+    }
+
+    #[test]
+    fn maxima_and_their_vtable_are_one_gather() {
+        assert_eq!(
+            maxima(&block()),
+            (
+                Ok(DivisionMaxima {
+                    pointer: STATS,
+                    organisation: 70_000,
+                    strength: 50,
+                    can_exfiltrate_from_coast: 1,
+                }),
+                1
+            )
+        );
+        assert_eq!(maxima(&block()).0.unwrap().effective(), (100, 70_000));
+        let mut wrong = block();
+        wrong[0] ^= 1;
+        assert_eq!(
+            maxima(&wrong).0,
+            Err("division stat block identity mismatch")
+        );
+        assert_eq!(maxima(&[]).0, Err("division stat block identity mismatch"));
+        let short = block();
+        assert_eq!(
+            maxima(&short[..CAN_EXFILTRATE_FROM_COAST]).0,
+            Err("division maxima unreadable")
+        );
+    }
 }

@@ -110,6 +110,8 @@ pub struct Watches {
     exceptions: AtomicU64,
     calls: collector_primitives::asymmetric::CallCounters<SITES>,
     unread_contexts: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    roster: WatchRegistry,
 }
 
 pub struct Released<'a> {
@@ -151,6 +153,8 @@ impl Watches {
             exceptions: AtomicU64::new(0),
             calls: collector_primitives::asymmetric::CallCounters::new(),
             unread_contexts: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            roster: WatchRegistry::new(),
         }
     }
 
@@ -206,9 +210,34 @@ impl Watches {
         (self.structure.load(Ordering::SeqCst) == structure).then_some(Taken { epoch, structure })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(stores: usize) -> Self {
+        let watches = Self::new();
+        watches.registry.offer(stores);
+        watches.registry.boundary(false);
+        watches.registry.set_enabled(true);
+        watches.roster.set_enabled(true);
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        if invalidate {
+            self.structural.mark_all();
+        }
+        self.registry.boundary(invalidate);
+        self.roster.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.registry.poisoned()
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn roster_write(&self) {
+        drop(self.roster.notify(0));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +266,11 @@ impl Changes for Watches {
     fn take_structural(&self, out: &mut Vec<usize>) -> bool {
         self.structural.take(out)
     }
+    #[cfg(any(test, feature = "test-support"))]
+    fn roster(&self) -> Option<(u64, u64)> {
+        self.roster.quiet()
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
     fn roster(&self) -> Option<(u64, u64)> {
         crate::roster_changes::roster()
     }
@@ -769,6 +803,141 @@ context_site!(end_delayed_events, 11);
 context_site!(end_state_daily, 12);
 context_site!(end_scripted_window, 13);
 context_site!(end_fire_event, 14);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_scope_and_disjoint_embedded_demands_prepare_the_first_watch_table() {
+        let watches = Watches::new();
+        presize_watches(&watches.registry, 0, 3_000, 0);
+        presize_watches(&watches.registry, 5_000, 3_000, 1_500);
+        assert!(watches.registry.boundary(false).installed());
+        watches.registry.set_enabled(true);
+        assert_eq!(watches.registry.capacity(), 65_536);
+        let stores: Vec<_> = (1..=9_500).map(|index| index * 0x100).collect();
+        let certificates: Vec<_> = stores
+            .iter()
+            .map(|&store| {
+                watches
+                    .embedded_sequence(store)
+                    .expect("initial scope registered")
+            })
+            .collect();
+        let quiet = watches.embedded_quiet().unwrap();
+        assert!(!watches.registry.boundary(false).installed());
+        assert_eq!(watches.embedded_quiet(), Some(quiet));
+        for (&store, &certificate) in stores.iter().zip(&certificates) {
+            assert_eq!(watches.embedded_sequence(store), Some(certificate));
+        }
+        let changed = stores[5_000 + 3_000];
+        drop(watches.notify(changed, 0));
+        assert_ne!(
+            watches.embedded_sequence(changed),
+            Some(certificates[8_000])
+        );
+        assert_eq!(watches.embedded_sequence(stores[0]), Some(certificates[0]));
+        let mut marked = Vec::new();
+        watches.take(&mut |store| marked.push(store)).unwrap();
+        assert_eq!(marked, [changed]);
+    }
+
+    #[test]
+    fn embedded_certificates_do_not_consume_the_scope_dirty_stream_and_follow_lifetime() {
+        let watches = Watches::enabled(16);
+        let before = watches.embedded_sequence(8).unwrap();
+        let other = watches.embedded_sequence(16).unwrap();
+        drop(watches.notify(8, 0));
+        let changed = watches.embedded_sequence(8).unwrap();
+        assert_ne!(before, changed);
+        assert_eq!(other, watches.embedded_sequence(16).unwrap());
+        let mut marked = Vec::new();
+        watches.take(&mut |store| marked.push(store)).unwrap();
+        assert_eq!(marked, [8]);
+        assert_eq!(changed, watches.embedded_sequence(8).unwrap());
+        let quiet = watches.embedded_quiet().unwrap();
+        watches
+            .take(&mut |_| panic!("marks already drained"))
+            .unwrap();
+        assert_eq!(quiet, watches.embedded_quiet().unwrap());
+        drop(watches.release(16));
+        assert_ne!(changed, watches.embedded_sequence(8).unwrap());
+        let before = watches.embedded_sequence(8).unwrap();
+        watches.exception();
+        assert_ne!(before, watches.embedded_sequence(8).unwrap());
+    }
+
+    #[test]
+    fn the_vectored_handler_moves_the_structure_only_for_a_cxx_exception() {
+        let call = |code: u32| {
+            let record = ExceptionRecord { code };
+            let mut pointers = ExceptionPointers {
+                record: &raw const record,
+                _context: std::ptr::null(),
+            };
+            unsafe { vectored(&raw mut pointers) }
+        };
+        let token = || {
+            (
+                WATCHES.structure.load(Ordering::SeqCst),
+                WATCHES.exceptions.load(Ordering::SeqCst),
+            )
+        };
+        let before = token();
+        assert_eq!(call(0xc000_0005), EXCEPTION_CONTINUE_SEARCH);
+        assert_eq!(token(), before);
+        assert_eq!(call(CXX_EXCEPTION), EXCEPTION_CONTINUE_SEARCH);
+        assert_eq!(token(), (before.0 + 1, before.1 + 1));
+        assert_eq!(HANDLING.load(Ordering::SeqCst), 0);
+        let empty = unsafe { vectored(std::ptr::null_mut()) };
+        assert_eq!(empty, EXCEPTION_CONTINUE_SEARCH);
+        assert_eq!(token(), (before.0 + 1, before.1 + 1));
+    }
+
+    #[test]
+    fn an_exception_moves_the_takes_structure_token() {
+        let watches = Watches::enabled(16);
+        let certificate = watches.register(8);
+        let before = watches.take(&mut |_| {}).expect("observing");
+        watches.exception();
+        let after = watches.take(&mut |_| {}).expect("observing");
+        assert_eq!(after.epoch, before.epoch);
+        assert_ne!(after.structure, before.structure);
+        assert_eq!(
+            watches.register(8).map(|(certificate, _)| certificate),
+            certificate.map(|(certificate, _)| certificate)
+        );
+    }
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use super::*;
+    #[test]
+    fn embedded_certificates_do_not_consume_marks_and_cover_release_exception_and_reset() {
+        let watches = Watches::enabled(8);
+        let store = 0x1230;
+        let initial = watches.embedded_certificate(store).unwrap();
+        let writer = watches.notify(store, 0);
+        assert!(watches.embedded_certificate(store).is_none());
+        drop(writer);
+        let changed = watches.embedded_certificate(store).unwrap();
+        assert_ne!(changed, initial);
+        let mut marks = Vec::new();
+        watches.take_marks(&mut |at| marks.push(at)).unwrap();
+        assert!(marks.contains(&store));
+        assert_eq!(watches.embedded_certificate(store), Some(changed));
+        drop(watches.release(store));
+        let released = watches.embedded_certificate(store).unwrap();
+        assert_ne!(released, changed);
+        watches.exception();
+        let exception = watches.embedded_certificate(store).unwrap();
+        assert_ne!(exception, released);
+        watches.registry.boundary(true);
+        assert_ne!(watches.embedded_certificate(store), Some(exception));
+    }
+}
 
 fn site_failure(name: &str) -> &'static str {
     match name {

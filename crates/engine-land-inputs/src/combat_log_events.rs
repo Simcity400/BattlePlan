@@ -819,3 +819,14 @@ pub fn settled_counts(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod writer_demand_tests {
+    use super::*;
+    #[test]
+    fn noncombat_demand_includes_every_variant_and_creation_pool_manpower_writers() {
+        assert_eq!(noncombat_division_demand(0), Ok(3));
+        assert_eq!(noncombat_division_demand(11_133), Ok(11_136));
+        assert!(noncombat_division_demand(usize::MAX).is_err());
+    }
+}

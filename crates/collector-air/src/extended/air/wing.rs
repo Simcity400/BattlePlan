@@ -154,6 +154,10 @@ impl Default for AirWingJob {
 }
 
 impl AirWingJob {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new() -> Self {
+        Self::with_game_score(false)
+    }
     pub fn with_game_score(enabled: bool) -> Self {
         let mut job = Self {
             names: allocation::owned_vec(allocation::default_vec(
@@ -298,6 +302,18 @@ impl AirWingJob {
             self.game_score.grow_owned();
         }
         self.update_capacity_charge();
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn memberships(&self) -> (Outcome, &[WingMembershipRead]) {
+        (self.naval_outcome, &self.memberships[..self.source_len])
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn map_memberships(&self) -> &[WingMembershipRead] {
+        if self.theatres_active {
+            &self.memberships[..self.map_outcome.len()]
+        } else {
+            &[]
+        }
     }
 }
 
@@ -1074,6 +1090,11 @@ pub fn retained_store_bytes(
     bytes
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static JOIN_GROWTHS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 fn join<T: Default, U>(
     destination: &mut Vec<T>,
     len: usize,
@@ -1083,6 +1104,16 @@ fn join<T: Default, U>(
     let end = len
         .checked_add(rows.len())
         .ok_or("air wing census join overflow")?;
+    #[cfg(test)]
+    if destination.len() < end
+        && JOIN_GROWTHS.with(|left| {
+            let refused = left.get() == Some(0);
+            left.set(left.get().and_then(|left| left.checked_sub(1)));
+            refused
+        })
+    {
+        return Err("capture buffer allocation failed");
+    }
     Buffer::Growing(destination).ensure(end)?;
     for (destination, row) in destination[len..end].iter_mut().zip(rows) {
         *destination = convert(row);
@@ -1266,3 +1297,8 @@ pub fn decode_air_payload_owned(
     }
     decode_ticks[0] += elapsed(started);
 }
+
+#[cfg(test)]
+mod split_tests;
+#[cfg(test)]
+mod transport_tests;

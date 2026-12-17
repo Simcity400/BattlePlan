@@ -294,3 +294,18 @@ pub(crate) fn read_row(
         efficiency_raw,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::efficiency_average;
+
+    #[test]
+    fn average_keeps_the_native_wrapping_shift_and_truncating_division() {
+        assert_eq!(efficiency_average(u64::MAX, 0), 0);
+        assert_eq!(efficiency_average(7, -1), 0);
+        assert_eq!(efficiency_average(7, 2), 3);
+        assert_eq!(efficiency_average(-7_i64 as u64, 2), -3);
+        assert_eq!(efficiency_average((1 << 48) + 6, 3), -(1_i64 << 48) / 3 + 2);
+        assert_eq!(efficiency_average((1 << 49) + 6, 3), 2);
+    }
+}

@@ -14,6 +14,9 @@ bench = false
 [lints]
 workspace = true
 
+[features]
+test-support = ["content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-image/test-support"]
+
 [dependencies]
 content-reader-defines.workspace = true
 content-reader-image.workspace = true

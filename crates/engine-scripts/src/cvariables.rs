@@ -1282,3 +1282,6 @@ pub fn walk_values_only(
     }
     Ok(changed)
 }
+
+#[cfg(test)]
+mod tests;

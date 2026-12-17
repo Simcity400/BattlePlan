@@ -11,6 +11,8 @@ use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_5288);
 pub const FIRST_RECORDS: usize = 0x08;
+#[cfg(test)]
+pub const FIRST_RECORDS_COUNT: usize = 0x14;
 pub const SECOND_RECORDS: usize = 0x20;
 pub const OWNER: usize = 0x38;
 pub const UPDATE_RECORD_RVA: Rva = Rva(0x019e_fb90);
@@ -711,4 +713,586 @@ pub fn locate(
         },
     )?;
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native_memory::memory::SliceMemory;
+    use engine_native::{ccountry, cgame_state};
+    use engine_native_air::cstrategic_air_manager;
+
+    const MEMORY_BASE: usize = 0x1000;
+    const IMAGE_BASE: usize = 0x1_4000_0000;
+    const REGION: usize = 0x1000;
+    const FIRST: usize = 0x1200;
+    const SECOND: usize = 0x1500;
+    const DAMAGE: usize = 0x1800;
+    const GAME: usize = 0x3000;
+    const COUNTRY: usize = 0x5000;
+    const MANAGER: usize = 0x6000;
+    const AIR: usize = 0x7000;
+    const AIR_COUNTRIES: usize = 0x8200;
+    const REGION_SLOTS: usize = 0x9000;
+
+    fn put(bytes: &mut [u8], address: usize, value: &[u8]) {
+        let start = address - MEMORY_BASE;
+        bytes[start..start + value.len()].copy_from_slice(value);
+    }
+
+    fn vector(bytes: &mut [u8], address: usize, data: usize, count: u32) {
+        put(bytes, address, &(data as u64).to_le_bytes());
+        put(bytes, address + 8, &count.to_le_bytes());
+        put(bytes, address + 12, &count.to_le_bytes());
+    }
+
+    #[test]
+    fn a_mid_batch_root_fault_keeps_its_reason_and_leaves_later_roots_unused() {
+        struct Refuse<'a> {
+            memory: SliceMemory<'a>,
+            address: usize,
+        }
+        impl Memory for Refuse<'_> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                if address <= self.address && self.address - address < destination.len() {
+                    return false;
+                }
+                self.memory.copy(address, destination)
+            }
+        }
+        let mut bytes = vec![0; 0x1000];
+        let roots: [Root; 3] = std::array::from_fn(|index| {
+            let address = REGION + index * 0x100;
+            put(
+                &mut bytes,
+                address,
+                &((IMAGE_BASE + VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(&mut bytes, address + OWNER, &(index as u32).to_le_bytes());
+            Root {
+                country: 3,
+                region: index as u32,
+                address,
+            }
+        });
+        assert_eq!(
+            walk(
+                &SliceMemory {
+                    base: MEMORY_BASE,
+                    bytes: &bytes
+                },
+                IMAGE_BASE,
+                &roots,
+                &mut Vec::new(),
+                &mut Vec::new()
+            ),
+            Capture {
+                records: Outcome::Rows { len: 0 },
+                damage: Outcome::Rows { len: 0 },
+            }
+        );
+        for (address, reason) in [
+            (
+                REGION + 0x100,
+                "air combat region vtable mismatch or unreadable",
+            ),
+            (REGION + 0x100 + OWNER, "air combat region owner unreadable"),
+            (
+                REGION + 0x100 + SECOND_RECORDS,
+                "air combat record vector unreadable or invalid",
+            ),
+        ] {
+            let memory = Refuse {
+                memory: SliceMemory {
+                    base: MEMORY_BASE,
+                    bytes: &bytes,
+                },
+                address,
+            };
+            assert_eq!(
+                walk(&memory, IMAGE_BASE, &roots, &mut Vec::new(), &mut Vec::new()),
+                Capture {
+                    records: Outcome::Unavailable { reason },
+                    damage: Outcome::Unavailable { reason },
+                },
+                "refused {address:#x}"
+            );
+        }
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = vec![0; 0x1000];
+        put(
+            &mut bytes,
+            REGION,
+            &((IMAGE_BASE + VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(&mut bytes, REGION + OWNER, &77_u32.to_le_bytes());
+        vector(&mut bytes, REGION + FIRST_RECORDS, FIRST, 2);
+        vector(&mut bytes, REGION + SECOND_RECORDS, SECOND, 1);
+        for (address, wing, classification) in [
+            (FIRST, 9_u32, 0),
+            (FIRST + sair_wing_combat_data::STRIDE, 9_u32, 1),
+            (SECOND, 10_u32, 0),
+        ] {
+            put(
+                &mut bytes,
+                address,
+                &((IMAGE_BASE + sair_wing_combat_data::VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sair_wing_combat_data::WING_ID,
+                &wing.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sair_wing_combat_data::DATE,
+                &(-3_i32).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sair_wing_combat_data::PLANE_COUNT,
+                &i32::MAX.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sair_wing_combat_data::MISSION_MASK,
+                &u32::MAX.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sair_wing_combat_data::CLASSIFICATION_FLAG,
+                &[classification],
+            );
+        }
+        vector(
+            &mut bytes,
+            FIRST + sair_wing_combat_data::FIRST_DAMAGE,
+            DAMAGE,
+            2,
+        );
+        for (index, cause, amount) in [(0, u32::MAX, i64::MAX), (1, 1, i64::MIN)] {
+            let address = DAMAGE + index * sdamage_entry::STRIDE;
+            put(
+                &mut bytes,
+                address,
+                &((IMAGE_BASE + sdamage_entry::VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sdamage_entry::CAUSE_TYPE,
+                &cause.to_le_bytes(),
+            );
+            put(
+                &mut bytes,
+                address + sdamage_entry::AMOUNT,
+                &amount.to_le_bytes(),
+            );
+        }
+        bytes
+    }
+
+    fn world_fixture() -> Vec<u8> {
+        let mut bytes = fixture();
+        bytes.resize(0x9000, 0);
+        vector(&mut bytes, GAME + cgame_state::COUNTRIES, 0x8000, 3);
+        vector(&mut bytes, GAME + cgame_state::COUNTRY_LINKS, 0x8100, 4);
+        put(&mut bytes, 0x8008, &(COUNTRY as u64).to_le_bytes());
+        put(&mut bytes, 0x8010, &(COUNTRY as u64).to_le_bytes());
+        for index in 1..4 {
+            put(&mut bytes, 0x8100 + index * 4, &1_u32.to_le_bytes());
+        }
+        put(
+            &mut bytes,
+            COUNTRY,
+            &((IMAGE_BASE + ccountry::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(&mut bytes, COUNTRY + ccountry::ID, &3_u32.to_le_bytes());
+        put(
+            &mut bytes,
+            GAME + cgame_state::STRATEGIC_AIR_MANAGER,
+            &(MANAGER as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            MANAGER,
+            &((IMAGE_BASE + cstrategic_air_manager::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        vector(
+            &mut bytes,
+            MANAGER + cstrategic_air_manager::COUNTRY_AIR,
+            AIR_COUNTRIES,
+            3,
+        );
+        put(&mut bytes, AIR_COUNTRIES + 8, &(AIR as u64).to_le_bytes());
+        put(
+            &mut bytes,
+            AIR,
+            &((IMAGE_BASE + cstrategic_air::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(
+            &mut bytes,
+            AIR + cstrategic_air::COUNTRY,
+            &2_u32.to_le_bytes(),
+        );
+        vector(
+            &mut bytes,
+            AIR + cstrategic_air::REGION_COMBAT,
+            REGION_SLOTS,
+            3,
+        );
+        put(&mut bytes, REGION_SLOTS, &(REGION as u64).to_le_bytes());
+        bytes
+    }
+
+    fn capture(
+        bytes: &[u8],
+        records: &mut Vec<sair_wing_combat_data::Row>,
+        damage: &mut Vec<sdamage_entry::Row>,
+    ) -> Capture {
+        walk(
+            &SliceMemory {
+                base: MEMORY_BASE,
+                bytes,
+            },
+            IMAGE_BASE,
+            &[Root {
+                country: 12,
+                region: 35,
+                address: REGION,
+            }],
+            records,
+            damage,
+        )
+    }
+
+    #[test]
+    fn retains_native_composite_identity_flags_owner_and_full_damage_width() {
+        let mut bytes = fixture();
+        let mut records = vec![sair_wing_combat_data::Row::default(); 3];
+        let mut damage = vec![sdamage_entry::Row::default(); 2];
+        assert_eq!(
+            capture(&bytes, &mut records, &mut damage),
+            Capture {
+                records: Outcome::Rows { len: 3 },
+                damage: Outcome::Rows { len: 2 },
+            }
+        );
+        assert_eq!(
+            records[0].key,
+            sair_wing_combat_data::Key {
+                country: 12,
+                region: 35,
+                side: 0,
+                date: -3,
+                wing_id: 9,
+                classification: 0,
+            }
+        );
+        assert_ne!(records[0].key, records[1].key);
+        assert_eq!(records[2].key.side, 1);
+        assert_eq!(records[0].region_owner, 77);
+        assert_eq!(records[0].attributed_country, 0);
+        assert_eq!(records[0].planes, i32::MAX);
+        assert_eq!(records[0].mission_mask, u32::MAX);
+        assert_eq!((damage[0].cause, damage[0].amount), (u32::MAX, i64::MAX));
+        assert_eq!((damage[1].cause, damage[1].amount), (1, i64::MIN));
+        assert_eq!(damage[0].record, records[0].key);
+        let key = records[0].key;
+        put(
+            &mut bytes,
+            FIRST + sair_wing_combat_data::SELECTION_FLAG,
+            &[1],
+        );
+        put(&mut bytes, FIRST + sair_wing_combat_data::COPIED_FLAG, &[1]);
+        capture(&bytes, &mut records, &mut damage);
+        assert_eq!(records[0].key, key);
+        assert_eq!((records[0].selection, records[0].copied), (1, 1));
+        put(
+            &mut bytes,
+            FIRST + sair_wing_combat_data::WING_ID,
+            &0_u32.to_le_bytes(),
+        );
+        assert_eq!(
+            capture(&bytes, &mut records, &mut damage).records,
+            Outcome::Rows { len: 3 }
+        );
+        assert_eq!(records[0].key.wing_id, 0);
+    }
+
+    #[test]
+    fn damage_fault_does_not_erase_good_record_rows_and_bad_keys_fail_both_tables() {
+        let mut bytes = fixture();
+        let mut records = vec![sair_wing_combat_data::Row::default(); 3];
+        let mut damage = vec![sdamage_entry::Row::default(); 2];
+        put(&mut bytes, DAMAGE, &0_u64.to_le_bytes());
+        assert_eq!(
+            capture(&bytes, &mut records, &mut damage),
+            Capture {
+                records: Outcome::Rows { len: 3 },
+                damage: Outcome::Unavailable {
+                    reason: "air damage entry vtable mismatch"
+                },
+            }
+        );
+        put(
+            &mut bytes,
+            FIRST + sair_wing_combat_data::CLASSIFICATION_FLAG,
+            &[2],
+        );
+        assert_eq!(
+            capture(&bytes, &mut records, &mut damage),
+            Capture {
+                records: Outcome::Unavailable {
+                    reason: "air combat record flag is not boolean"
+                },
+                damage: Outcome::Unavailable {
+                    reason: "air combat record flag is not boolean"
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn empty_root_census_is_empty_and_malformed_vector_is_not() {
+        let bytes = fixture();
+        let memory = SliceMemory {
+            base: MEMORY_BASE,
+            bytes: &bytes,
+        };
+        assert_eq!(
+            walk(&memory, IMAGE_BASE, &[], &mut Vec::new(), &mut Vec::new()),
+            Capture {
+                records: Outcome::Rows { len: 0 },
+                damage: Outcome::Rows { len: 0 },
+            }
+        );
+        let mut bytes = bytes;
+        put(
+            &mut bytes,
+            REGION + FIRST_RECORDS_COUNT,
+            &3_u32.to_le_bytes(),
+        );
+        assert_eq!(
+            capture(&bytes, &mut Vec::new(), &mut Vec::new()),
+            Capture {
+                records: Outcome::Unavailable {
+                    reason: "air combat record vector unreadable or invalid"
+                },
+                damage: Outcome::Unavailable {
+                    reason: "air combat record vector unreadable or invalid"
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn growing_regional_history_and_damage_use_original_mod_sized_headers() {
+        let mut bytes = fixture();
+        let record = bytes
+            [FIRST - MEMORY_BASE..FIRST - MEMORY_BASE + sair_wing_combat_data::STRIDE]
+            .to_vec();
+        let damage =
+            bytes[DAMAGE - MEMORY_BASE..DAMAGE - MEMORY_BASE + sdamage_entry::STRIDE].to_vec();
+        let record_data = 0x10000;
+        let damage_data = 0x300000;
+        let mut records = Vec::new();
+        let mut damages = Vec::new();
+        for count in [5_000_u32, 12_000] {
+            bytes.resize(
+                damage_data - MEMORY_BASE + count as usize * sdamage_entry::STRIDE,
+                0,
+            );
+            vector(&mut bytes, REGION + FIRST_RECORDS, record_data, count);
+            vector(&mut bytes, REGION + SECOND_RECORDS, 0, 0);
+            for index in 0..count as usize {
+                let at = record_data + index * sair_wing_combat_data::STRIDE;
+                bytes[at - MEMORY_BASE..at - MEMORY_BASE + sair_wing_combat_data::STRIDE]
+                    .copy_from_slice(&record);
+                vector(
+                    &mut bytes,
+                    at + sair_wing_combat_data::FIRST_DAMAGE,
+                    damage_data + index * sdamage_entry::STRIDE,
+                    1,
+                );
+                let damage_at = damage_data + index * sdamage_entry::STRIDE;
+                bytes[damage_at - MEMORY_BASE..damage_at - MEMORY_BASE + sdamage_entry::STRIDE]
+                    .copy_from_slice(&damage);
+            }
+            let memory = SliceMemory {
+                base: MEMORY_BASE,
+                bytes: &bytes,
+            };
+            let roots = [Root {
+                country: 12,
+                region: 35,
+                address: REGION,
+            }];
+            assert_eq!(
+                walk_buffer(
+                    &memory,
+                    IMAGE_BASE,
+                    &roots,
+                    engine_native_memory::walk::Buffer::Count,
+                    engine_native_memory::walk::Buffer::Count,
+                )
+                .records,
+                Outcome::Truncated {
+                    len: 0,
+                    unread_rows: count
+                }
+            );
+            assert_eq!(
+                walk(&memory, IMAGE_BASE, &roots, &mut records, &mut damages),
+                Capture {
+                    records: Outcome::Rows {
+                        len: count as usize
+                    },
+                    damage: Outcome::Rows {
+                        len: count as usize
+                    }
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_holder_read_takes_the_dated_suffix_or_every_record() {
+        let mut bytes = fixture();
+        put(
+            &mut bytes,
+            FIRST + sair_wing_combat_data::STRIDE + sair_wing_combat_data::DATE,
+            &5_i32.to_le_bytes(),
+        );
+        let memory = SliceMemory {
+            base: MEMORY_BASE,
+            bytes: &bytes,
+        };
+        let tail = read_holder(&memory, IMAGE_BASE, REGION, Some(0)).unwrap();
+        assert_eq!(tail.owner, 77);
+        assert_eq!((tail.sides[0].count, tail.sides[0].first), (2, 1));
+        assert_eq!(tail.sides[0].records.len(), 1);
+        assert_eq!(
+            (
+                tail.sides[0].records[0].date,
+                tail.sides[0].records[0].wing_id,
+                tail.sides[0].records[0].classification
+            ),
+            (5, 9, 1)
+        );
+        assert_eq!((tail.sides[1].count, tail.sides[1].first), (1, 1));
+        assert!(tail.sides[1].records.is_empty());
+        let whole = read_holder(&memory, IMAGE_BASE, REGION, None).unwrap();
+        assert_eq!(whole.sides[0].first, 0);
+        assert_eq!(whole.sides[0].records.len(), 2);
+        assert_eq!(whole.sides[1].records[0].wing_id, 10);
+        assert_eq!(
+            whole.damage(&whole.sides[0].records[0], 0),
+            [
+                Damage {
+                    cause: u32::MAX,
+                    amount: i64::MAX
+                },
+                Damage {
+                    cause: 1,
+                    amount: i64::MIN
+                },
+            ]
+        );
+        assert!(whole.damage(&whole.sides[0].records[0], 1).is_empty());
+        assert_eq!(
+            whole.equipment(&whole.sides[0].records[0]),
+            Err(EQUIPMENT_REFUSALS[0])
+        );
+        assert_eq!(
+            read_holder(&memory, IMAGE_BASE, REGION + 8, None),
+            Err("air combat region vtable mismatch or unreadable")
+        );
+    }
+
+    #[test]
+    fn equipment_entries_are_read_once_and_variants_once_per_capture() {
+        use engine_native::cequipment_variant::{self as variant, pool as pool};
+        const ENTRIES: usize = 0x1900;
+        const VARIANT: usize = 0x1a00;
+        let mut bytes = fixture();
+        let at = FIRST + sair_wing_combat_data::EQUIPMENT_POOL;
+        put(
+            &mut bytes,
+            at,
+            &((IMAGE_BASE + pool::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        vector(&mut bytes, at + pool::ITEMS, ENTRIES, 2);
+        for (index, amount) in [5_i64, -7].into_iter().enumerate() {
+            put(
+                &mut bytes,
+                ENTRIES + index * 16,
+                &(VARIANT as u64).to_le_bytes(),
+            );
+            put(&mut bytes, ENTRIES + index * 16 + 8, &amount.to_le_bytes());
+        }
+        let handle = (9_u64 << 32) | u64::from(variant::REFERENCE_TYPE);
+        put(
+            &mut bytes,
+            VARIANT,
+            &((IMAGE_BASE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        put(&mut bytes, VARIANT + 8, &handle.to_le_bytes());
+        let memory = SliceMemory {
+            base: MEMORY_BASE,
+            bytes: &bytes,
+        };
+        let (mut reader, mut holder) = (Reader::new(), Holder::default());
+        read_holder_into(&memory, IMAGE_BASE, REGION, None, &mut reader, &mut holder).unwrap();
+        let records = &holder.sides[0].records;
+        assert_eq!(
+            holder.equipment(&records[0]),
+            Ok(&[
+                Equipment {
+                    variant: handle,
+                    amount_raw: 5
+                },
+                Equipment {
+                    variant: handle,
+                    amount_raw: -7
+                },
+            ][..])
+        );
+        assert_eq!(reader.variants.len(), 1);
+        assert_eq!(holder.equipment(&records[1]), Err(EQUIPMENT_REFUSALS[0]));
+        read_holder_into(&memory, IMAGE_BASE, REGION, None, &mut reader, &mut holder).unwrap();
+        assert_eq!(holder.equipment.len(), 2);
+        assert_eq!(
+            holder,
+            read_holder(&memory, IMAGE_BASE, REGION, None).unwrap()
+        );
+        reader.forget_variants();
+        assert!(reader.variants.is_empty());
+    }
+
+    #[test]
+    fn holders_are_visited_and_located_through_their_owners_table() {
+        let bytes = world_fixture();
+        let memory = SliceMemory {
+            base: MEMORY_BASE,
+            bytes: &bytes,
+        };
+        let mut roots = Vec::new();
+        visit_holders(&memory, IMAGE_BASE, GAME, |root| {
+            roots.push((root.country, root.region, root.address));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(roots, [(2, 0, REGION)]);
+        let found = locate(&memory, IMAGE_BASE, GAME, 2, REGION)
+            .unwrap()
+            .unwrap();
+        assert_eq!((found.country, found.region, found.address), (2, 0, REGION));
+        assert!(
+            locate(&memory, IMAGE_BASE, GAME, 2, REGION + 0x100)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

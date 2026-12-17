@@ -326,3 +326,6 @@ fn country<M: Memory>(
     *slot = Some(read);
     Some(read)
 }
+
+#[cfg(test)]
+mod tests;

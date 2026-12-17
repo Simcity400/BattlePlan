@@ -348,3 +348,292 @@ pub(super) fn source(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raid_wing_name_capture_preserves_sso_heap_and_live_sized_demand() {
+        for text in [
+            b"User $name$".to_vec(),
+            b"Generated Squadron".to_vec(),
+            vec![b'x'; 4097],
+            vec![b'A', 0xff, 0, b'B'],
+            Vec::new(),
+        ] {
+            let wing = 64usize;
+            let name = wing + 0x998;
+            let heap = 4096usize;
+            let mut bytes = vec![0; heap + text.len() + 1];
+            let source = if text.len() <= 15 {
+                name
+            } else {
+                bytes[name..name + 8].copy_from_slice(&(heap as u64).to_le_bytes());
+                heap
+            };
+            bytes[source..source + text.len()].copy_from_slice(&text);
+            bytes[name + 16..name + 24].copy_from_slice(&(text.len() as u64).to_le_bytes());
+            bytes[name + 24..name + 32].copy_from_slice(&(text.len().max(15) as u64).to_le_bytes());
+            let memory = engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            };
+            let mut rows = vec![Row::default(); 5 + text.len().div_ceil(8)];
+            let mut sink = Sink {
+                rows: engine_native_memory::walk::Buffer::Growing(&mut rows),
+                required: 0,
+                raid: 1,
+                ordinal: 0,
+            };
+            let previous = engine_native_memory::read_counts::ReadCounts::take_current();
+            let counted = engine_native_memory::memory::CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            });
+            capture(&counted, 0, None, Some(wing), &mut sink).unwrap();
+            let counts = engine_native_memory::read_counts::ReadCounts::take_current();
+            previous.add_current();
+            assert_eq!(counts.copy_calls, if text.len() <= 15 { 4 } else { 5 });
+            assert_eq!(sink.required, 5 + text.len().div_ceil(8));
+            assert_eq!(rows[4].key, u32::MAX);
+            let recorded: Vec<_> = rows[5..]
+                .iter()
+                .flat_map(|row| {
+                    assert_eq!(row.kind, WING_NAME);
+                    row.raw.to_le_bytes()
+                })
+                .take(text.len())
+                .collect();
+            assert_eq!(recorded, text);
+            for (index, row) in rows[5..].iter().enumerate() {
+                assert_eq!(row.key, index as u32);
+            }
+            let mut sink = Sink {
+                rows: engine_native_memory::walk::Buffer::Count,
+                required: 0,
+                raid: 1,
+                ordinal: 0,
+            };
+            capture(&memory, 0, None, Some(wing), &mut sink).unwrap();
+            assert_eq!(sink.required, rows.len());
+        }
+    }
+    #[test]
+    fn raid_wing_name_failures_keep_one_named_operand_and_no_partial_chunks() {
+        let wing = 64usize;
+        let name = wing + 0x998;
+        for (len, capacity, pointer, terminated, expected) in [
+            (16u64, 15u64, 4096u64, true, 1),
+            (0, 14, 4096, true, 1),
+            (3, 31, 0, true, 2),
+            (3, 31, 4096, false, 3),
+            (3, 31, u64::MAX - 1, true, 4),
+            (3, 31, 5000, true, 5),
+        ] {
+            let mut bytes = vec![0; 4100];
+            bytes[name..name + 8].copy_from_slice(&pointer.to_le_bytes());
+            bytes[name + 16..name + 24].copy_from_slice(&len.to_le_bytes());
+            bytes[name + 24..name + 32].copy_from_slice(&capacity.to_le_bytes());
+            bytes[4099] = u8::from(!terminated);
+            let mut rows = vec![Row::default(); 9];
+            let mut sink = Sink {
+                rows: engine_native_memory::walk::Buffer::Growing(&mut rows),
+                required: 0,
+                raid: 1,
+                ordinal: 0,
+            };
+            capture(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &bytes,
+                },
+                0,
+                None,
+                Some(wing),
+                &mut sink,
+            )
+            .unwrap();
+            assert_eq!(sink.required, 5);
+            assert_eq!(
+                (rows[4].kind, rows[4].key, rows[4].raw),
+                (WING_NAME, u32::MAX, -expected)
+            );
+            assert!(!wing_name_error(-expected).contains("unsupported"));
+        }
+        struct ShortCopy;
+        impl Memory for ShortCopy {
+            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+                let wing = 64usize;
+                if address == wing + 0xa2c {
+                    output.fill(0);
+                    return true;
+                }
+                if address == wing + 0x9a8 {
+                    output.copy_from_slice(&9u64.to_le_bytes());
+                    return true;
+                }
+                if address == wing + 0x9b0 {
+                    output.copy_from_slice(&15u64.to_le_bytes());
+                    return true;
+                }
+                if address == wing + 0x998 {
+                    output.fill(b'a');
+                    return false;
+                }
+                false
+            }
+        }
+        let mut rows = vec![Row::default(); 9];
+        let mut sink = Sink {
+            rows: engine_native_memory::walk::Buffer::Growing(&mut rows),
+            required: 0,
+            raid: 1,
+            ordinal: 0,
+        };
+        capture(&ShortCopy, 0, None, Some(wing), &mut sink).unwrap();
+        assert_eq!(sink.required, 5);
+        assert_eq!(
+            (rows[4].key, rows[4].raw),
+            (u32::MAX, NameReadError::Unreadable.code())
+        );
+    }
+    #[test]
+    fn chunks_preserve_utf8_bytes_and_report_full_demand_without_truncation() {
+        let mut bytes = vec![0; 128];
+        let text = "éabcdefghi".as_bytes();
+        bytes[16..16 + text.len()].copy_from_slice(text);
+        bytes[32..40].copy_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes[40..48].copy_from_slice(&15u64.to_le_bytes());
+        let memory = engine_native_memory::memory::SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let mut rows = vec![Row::default(); 3];
+        let mut sink = Sink {
+            rows: engine_native_memory::walk::Buffer::Growing(&mut rows),
+            required: 0,
+            raid: 1,
+            ordinal: 0,
+        };
+        string(&memory, 16, CUSTOM_NAME, &mut sink).unwrap();
+        assert_eq!(sink.required, 3);
+        assert_eq!(rows[0].raw, text.len() as i64);
+        assert_eq!(&rows[1].raw.to_le_bytes(), &text[..8]);
+        let mut sink = Sink {
+            rows: engine_native_memory::walk::Buffer::Count,
+            required: 0,
+            raid: 1,
+            ordinal: 0,
+        };
+        string(&memory, 16, CUSTOM_NAME, &mut sink).unwrap();
+        assert_eq!(sink.required, 3);
+        bytes[16 + text.len()] = 1;
+        assert!(
+            string(
+                &engine_native_memory::memory::SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                16,
+                CUSTOM_NAME,
+                &mut sink
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn source_member_records_the_cached_display_name_independently() {
+        let member_at = 64usize;
+        let heap = 1024usize;
+        let image = |cache: &[u8], cache_valid: bool| {
+            let mut bytes = vec![0u8; 2048];
+            bytes[member_at..member_at + 8]
+                .copy_from_slice(&(member::VTABLE_RVA.0 as u64).to_le_bytes());
+            bytes[member_at + member::TYPE..member_at + member::TYPE + 4]
+                .copy_from_slice(&1i32.to_le_bytes());
+            let custom = member_at + member::OVERRIDE_NAME;
+            bytes[custom..custom + 3].copy_from_slice(b"Old");
+            bytes[custom + 16..custom + 24].copy_from_slice(&3u64.to_le_bytes());
+            bytes[custom + 24..custom + 32].copy_from_slice(&15u64.to_le_bytes());
+            bytes[member_at + member::FLAG_B] = 1;
+            let cached = member_at + member::CACHED_NAME;
+            let source = if cache.len() <= 15 {
+                cached
+            } else {
+                bytes[cached..cached + 8].copy_from_slice(&(heap as u64).to_le_bytes());
+                heap
+            };
+            bytes[source..source + cache.len()].copy_from_slice(cache);
+            bytes[cached + 16..cached + 24].copy_from_slice(&(cache.len() as u64).to_le_bytes());
+            let capacity = if cache_valid { cache.len().max(15) } else { 0 };
+            bytes[cached + 24..cached + 32].copy_from_slice(&(capacity as u64).to_le_bytes());
+            bytes
+        };
+        let capture = |bytes: &[u8]| {
+            let memory = engine_native_memory::memory::SliceMemory { base: 0, bytes };
+            let mut rows = vec![Row::default(); 16];
+            let mut sink = Sink {
+                rows: engine_native_memory::walk::Buffer::Growing(&mut rows),
+                required: 0,
+                raid: 7,
+                ordinal: 0,
+            };
+            member(
+                &memory,
+                0,
+                member_at,
+                SOURCE_NAME,
+                SOURCE_NAME_GROUP,
+                SOURCE_CUSTOM_NAME,
+                Some(SOURCE_CACHED_NAME),
+                &mut sink,
+            )
+            .unwrap();
+            let required = sink.required;
+            rows.truncate(required);
+            rows
+        };
+        for text in [&b"HMS Hood"[..], b"Schlachtschiff Bismarck", b""] {
+            let rows = capture(&image(text, true));
+            let cached: Vec<_> = rows
+                .iter()
+                .filter(|row| row.kind == SOURCE_CACHED_NAME)
+                .collect();
+            assert_eq!(
+                (cached[0].key, cached[0].raw),
+                (u32::MAX, text.len() as i64)
+            );
+            let bytes: Vec<u8> = cached[1..]
+                .iter()
+                .enumerate()
+                .flat_map(|(index, row)| {
+                    assert_eq!(row.key, index as u32);
+                    row.raw.to_le_bytes()
+                })
+                .take(text.len())
+                .collect();
+            assert_eq!(bytes, text);
+            assert_eq!(cached.len(), 1 + text.len().div_ceil(8));
+            assert!(rows.iter().any(|row| row.kind == SOURCE_NAME
+                && row.key == member::FLAG_B as u32
+                && row.raw == 1));
+            for (ordinal, row) in rows.iter().enumerate() {
+                assert_eq!(row.ordinal, ordinal as u32);
+            }
+        }
+        let rows = capture(&image(b"Hood", false));
+        let cached: Vec<_> = rows
+            .iter()
+            .filter(|row| row.kind == SOURCE_CACHED_NAME)
+            .collect();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(
+            (cached[0].key, cached[0].raw),
+            (u32::MAX, NameReadError::Header.code())
+        );
+        assert!(rows.iter().any(|row| row.kind == SOURCE_NAME
+            && row.key == member::OVERRIDE_NAME_LENGTH as u32
+            && row.raw == 3));
+    }
+}

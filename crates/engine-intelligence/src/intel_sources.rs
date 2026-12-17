@@ -415,3 +415,113 @@ fn field<T: Raw>(memory: &impl Memory, object: usize, offset: usize) -> Result<T
         .and_then(|at| read(memory, at))
         .ok_or("intel source operand unreadable")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::ccountry::synthetic::World;
+    #[test]
+    fn source_mutations_derive_keyed_zero_wrapping_addition_and_native_prune_order() {
+        let mut source = StaticSource::default();
+        assert!(!set_source(&mut source, -7, [0; 4]).unwrap());
+        assert!(set_source(&mut source, -7, [1, 2, 3, 4]).unwrap());
+        assert!(set_source(&mut source, -7, [0; 4]).unwrap());
+        assert_eq!(
+            source.entries,
+            [Lanes {
+                target: -7,
+                values: [0; 4]
+            }]
+        );
+        let mut pool = DynamicPool {
+            values: vec![Lanes {
+                target: 42,
+                values: [i64::MAX, 0, 0, 0],
+            }],
+            ..Default::default()
+        };
+        assert!(add_pending(&mut pool, 42, [1, -5, 0, 0]).unwrap());
+        assert_eq!(pool.values[0].values, [i64::MIN, 0, 0, 0]);
+        assert!(!add_pending(&mut pool, -1, [-1, -2, 0, 0]).unwrap());
+        assert_eq!(pool.values.len(), 1);
+        pool.accumulators = vec![Lanes {
+            target: -17,
+            values: [300_000, 100_000, -7, i64::MIN],
+        }];
+        assert!(decay_accumulators(&mut pool, 100_000, 50_000));
+        assert_eq!(pool.accumulators[0].values, [100_000, 0, 0, 0]);
+        let mut pool = StaticPool {
+            sources: (0..5)
+                .map(|id| StaticSource {
+                    id,
+                    removed: u8::from(id == 1 || id == 3),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(prune_sources(&mut pool));
+        assert_eq!(
+            pool.sources
+                .iter()
+                .map(|source| source.id)
+                .collect::<Vec<_>>(),
+            [0, 4, 2]
+        );
+        assert!(!prune_sources(&mut pool));
+    }
+
+    #[test]
+    fn source_contributions_preserve_pool_extents_signed_keys_duplicates_and_keyed_zero() {
+        let mut world = World::new(0, 1, 0x200);
+        let root = world.alloc(0xf0);
+        let pools = world.alloc(2 * OUTER_STRIDE);
+        let entries = world.alloc(3 * KEYED_STRIDE);
+        world.u64(root + STATIC_CONTRIBUTIONS, pools as u64);
+        world.u32(root + STATIC_CONTRIBUTIONS + 8, 2);
+        world.u32(root + STATIC_CONTRIBUTIONS + 12, 2);
+        world.u64(pools, entries as u64);
+        world.u32(pools + 8, 3);
+        world.u32(pools + 12, 3);
+        for ordinal in 0..3 {
+            world.u32(entries + ordinal * KEYED_STRIDE, (-17_i32) as u32);
+            world.u64(
+                entries + ordinal * KEYED_STRIDE + 8,
+                if ordinal == 1 { i64::MIN as u64 } else { 0 },
+            );
+        }
+        let mut output = Vec::new();
+        contributions(&world.memory(), root, STATIC_CONTRIBUTIONS, &mut output).unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(output[0].len(), 3);
+        assert_eq!(
+            output[0][1],
+            Lanes {
+                target: -17,
+                values: [i64::MIN, 0, 0, 0]
+            }
+        );
+        assert_eq!(output[0][0], output[0][2]);
+        assert!(output[1].is_empty());
+    }
+    #[test]
+    fn dense_source_zeros_keep_live_extent_without_materializing_zero_pairs() {
+        let mut world = World::new(0, 1, 0x200);
+        let root = world.alloc(0xf0);
+        let entries = world.alloc(5000 * DENSE_STRIDE);
+        world.u64(root + ALLIED, entries as u64);
+        world.u32(root + ALLIED + 8, 5000);
+        world.u32(root + ALLIED + 12, 5000);
+        world.u64(entries + 4998 * DENSE_STRIDE + 24, (-4_i64) as u64);
+        let mut output = Dense::default();
+        dense(&world.memory(), root, ALLIED, &mut output).unwrap();
+        assert_eq!(output.count, 5000);
+        assert_eq!(
+            output.entries,
+            [DenseEntry {
+                ordinal: 4998,
+                values: [0, 0, 0, -4]
+            }]
+        );
+    }
+}

@@ -423,3 +423,6 @@ fn census_without_scratch(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -43,6 +43,14 @@ impl Credits {
             revision: 0,
         }
     }
+    #[cfg(test)]
+    pub(super) fn try_new(divisions: usize, entries: usize) -> std::io::Result<Self> {
+        Ok(Self {
+            heads: FixedIndex::try_new(divisions)?,
+            nodes: engine_allocation::vec(entries)?,
+            ..Self::new()
+        })
+    }
     pub(super) fn allocated_bytes(&self) -> usize {
         self.heads.allocated_bytes() + self.nodes.capacity() * std::mem::size_of::<Node>()
     }

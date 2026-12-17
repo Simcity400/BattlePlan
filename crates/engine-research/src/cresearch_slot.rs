@@ -147,3 +147,25 @@ pub struct Raw {
     pub speed_index: [u8; 12],
     pub days: [u8; 16],
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_slot_requires_the_shared_empty_handle() {
+        let mut raw = Raw::default();
+        raw.header[..8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
+        raw.header[8..].copy_from_slice(&engine_sites::FixedToken::IdleResearch.id().to_le_bytes());
+        let idle = decode_raw(0, 0, 7, &raw, None).unwrap();
+        assert_eq!(idle.technology_handle, engine_sites::FixedToken::IdleResearch.id());
+        assert_eq!(idle.technology_present, 0);
+        for handle in [0, engine_sites::FixedToken::IdleResearch.id() - 1, engine_sites::FixedToken::IdleResearch.id() + 1] {
+            raw.header[8..].copy_from_slice(&handle.to_le_bytes());
+            assert_eq!(
+                decode_raw(0, 0, 7, &raw, None),
+                Err("idle research slot handle mismatch")
+            );
+        }
+    }
+}

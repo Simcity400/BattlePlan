@@ -182,6 +182,14 @@ pub fn stage(stage: &'static str, part: Option<usize>) {
     }));
 }
 
+#[cfg(any(test, feature = "test-support"))]
+/// # Safety
+/// Only an isolated test with exclusive use of the collector's process-wide panic state may change
+/// this setting.
+pub unsafe fn reset() {
+    *FIRST.lock().unwrap() = None;
+    PANIC.set(None);
+}
 
 pub fn owned_failed() -> bool {
     collector_memory::terminal::failed() || first().is_some()

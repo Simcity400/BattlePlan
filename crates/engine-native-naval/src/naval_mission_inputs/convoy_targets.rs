@@ -169,3 +169,196 @@ fn word<T: engine_native_memory::memory::Raw>(memory: &impl Memory, pointer: usi
         .filter(|_| pointer != 0)
         .and_then(|at| read(memory, at))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::cequipment_variant;
+    use std::cell::RefCell;
+
+    struct Observed {
+        world: ccountry::synthetic::World,
+        reads: RefCell<Vec<(usize, usize)>>,
+        fault: Option<usize>,
+    }
+    impl Memory for Observed {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            self.reads.borrow_mut().push((address, output.len()));
+            if self
+                .fault
+                .is_some_and(|at| address <= at && at < address.saturating_add(output.len()))
+            {
+                return false;
+            }
+            self.world.memory().copy(address, output)
+        }
+    }
+    fn fixture(amounts: &[i64]) -> (Observed, usize, usize) {
+        let mut world = ccountry::synthetic::World::new(0, 2, 0x4000);
+        let convoy = world.object(1) + ccountry::CONVOY_STATE;
+        let pool = convoy + cconvoys::EQUIPMENT_POOL;
+        let entries = world.alloc(amounts.len() * equipment_entry::STRIDE);
+        let variant = world.alloc(0x300);
+        world.u64(convoy, cconvoys::VTABLE_RVA.0 as u64);
+        world.u32(convoy + cconvoys::COUNTRY, 1);
+        world.u64(pool, cequipment_variant_pool::VTABLE_RVA.0 as u64);
+        world.array(
+            pool + cequipment_variant_pool::ITEMS,
+            entries,
+            amounts.len() as u32,
+        );
+        world.u64(variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(
+            variant + 8,
+            (7_u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE),
+        );
+        for (index, amount) in amounts.iter().enumerate() {
+            world.u64(
+                entries + index * 16,
+                if *amount == 0 {
+                    usize::MAX as u64
+                } else {
+                    variant as u64
+                },
+            );
+            world.u64(entries + index * 16 + 8, *amount as u64);
+        }
+        for (offset, value) in [
+            (SURFACE_DETECTION, 11),
+            (SUB_DETECTION, -12),
+            (SURFACE_VISIBILITY, 13),
+            (MAXIMUM_SPEED, 14),
+        ] {
+            world.u64(variant + offset, value as u64);
+        }
+        (
+            Observed {
+                world,
+                reads: RefCell::new(Vec::new()),
+                fault: None,
+            },
+            entries,
+            variant,
+        )
+    }
+    fn country(memory: &Observed) -> engine_native_memory::country_identity::Country {
+        engine_native_memory::country_identity::Country {
+            pointer: memory.world.object(1),
+            canonical_slot: 1,
+            id: 1,
+        }
+    }
+    #[test]
+    fn target_trade_priority_and_failed_trade_never_read_transport() {
+        let (mut memory, _, _) = fixture(&[]);
+        let trade = memory.world.alloc(0xa0);
+        let transport = memory.world.alloc(0xa0);
+        memory.world.u32(trade + TRADE_COUNTRY, 3);
+        memory.world.u32(trade + TRADE_CONVOYS, -4_i32 as u32);
+        assert_eq!(
+            target(&memory, [Ok(Some(trade)), Ok(Some(transport))]),
+            TargetOperands {
+                country: Some(3),
+                convoys: Some(-4),
+                invasion: None
+            }
+        );
+        assert!(
+            memory
+                .reads
+                .borrow()
+                .iter()
+                .all(|(at, _)| *at < transport || *at >= transport + 0xa0)
+        );
+        memory.reads.borrow_mut().clear();
+        assert_eq!(
+            target(&memory, [Err("trade unresolved"), Ok(Some(transport))]),
+            TargetOperands::default()
+        );
+        assert!(memory.reads.borrow().is_empty());
+    }
+    #[test]
+    fn target_transport_leaves_fail_independently() {
+        let (mut memory, _, _) = fixture(&[]);
+        let transport = memory.world.alloc(0xa0);
+        memory.world.u32(transport + TRANSPORT_COUNTRY, 2);
+        memory.world.u32(transport + TRANSPORT_CONVOYS, 9);
+        memory.world.put(transport + TRANSPORT_INVASION, &[7]);
+        memory.fault = Some(transport + TRANSPORT_CONVOYS);
+        assert_eq!(
+            target(&memory, [Ok(None), Ok(Some(transport))]),
+            TargetOperands {
+                country: Some(2),
+                convoys: None,
+                invasion: Some(7)
+            }
+        );
+    }
+    #[test]
+    fn design_skips_zero_accepts_negative_and_stops_before_later_fault() {
+        let (mut memory, entries, _) = fixture(&[0, -1, 20]);
+        memory.fault = Some(entries + 32);
+        let design = first_design(&memory, 0, country(&memory)).unwrap();
+        assert_eq!(
+            design.variant,
+            Some((7_u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE))
+        );
+        assert_eq!(
+            (
+                design.surface_detection,
+                design.sub_detection,
+                design.visibility,
+                design.maximum_speed
+            ),
+            (Some(11), Some(-12), Some(13), Some(14))
+        );
+        assert!(
+            memory
+                .reads
+                .borrow()
+                .iter()
+                .all(|(at, _)| *at != entries + 32 && *at != usize::MAX)
+        );
+    }
+    #[test]
+    fn complete_empty_and_zero_pools_prove_no_design() {
+        for amounts in [&[][..], &[0, 0][..]] {
+            let (memory, _, _) = fixture(amounts);
+            assert_eq!(
+                first_design(&memory, 0, country(&memory)),
+                Ok(ConvoyDesign {
+                    variant: Some(0),
+                    ..Default::default()
+                })
+            );
+        }
+    }
+    #[test]
+    fn design_stat_failure_keeps_identity_and_other_leaves() {
+        let (mut memory, _, variant) = fixture(&[1]);
+        memory.fault = Some(variant + SUB_DETECTION);
+        let design = first_design(&memory, 0, country(&memory)).unwrap();
+        assert!(design.variant.is_some());
+        assert_eq!(design.sub_detection, None);
+        assert_eq!(design.maximum_speed, Some(14));
+    }
+    #[test]
+    fn source_speed_preserves_independent_class_and_failure_without_retrying_selector() {
+        let (mut memory, _, stats) = fixture(&[1]);
+        memory
+            .world
+            .u32(stats + SOURCE_TERRAIN_CLASS, -1_i32 as u32);
+        memory.world.u64(stats + SOURCE_SPEED, 1234);
+        memory.fault = Some(stats + SOURCE_SPEED);
+        assert_eq!(
+            read_source_speed(&memory, Some(stats)),
+            SourceSpeed {
+                base: None,
+                terrain_class: Some(-1)
+            }
+        );
+        memory.reads.borrow_mut().clear();
+        assert_eq!(read_source_speed(&memory, None), SourceSpeed::default());
+        assert!(memory.reads.borrow().is_empty());
+    }
+}

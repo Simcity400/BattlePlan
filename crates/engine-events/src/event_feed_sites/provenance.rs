@@ -1,4 +1,6 @@
 
+#[cfg(test)]
+use super::pointer;
 use super::{CountryIdentity, identity, state, value, verify_vtable};
 use engine_native_memory::Memory;
 use engine_native::{ccountry, cgame_state, crelation, cstate, cwar_relation};
@@ -339,6 +341,17 @@ impl<'a, M: Memory> World<'a, M> {
             return Err("event feed country is not its canonical object");
         }
         Ok((resolved, identity))
+    }
+
+    #[cfg(test)]
+    pub fn diplomacy_owner(&self, diplomacy: usize) -> Result<CountryIdentity, &'static str> {
+        verify_vtable(
+            self.memory,
+            self.base,
+            diplomacy,
+            engine_native_parts::cdiplomacy_status_layout::VTABLE_RVA,
+        )?;
+        self.country_object(pointer(self.memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::COUNTRY)?)
     }
 
     pub fn war_endpoints(&self, war: usize) -> Result<[CountryIdentity; 2], &'static str> {

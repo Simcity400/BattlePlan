@@ -615,3 +615,291 @@ unsafe extern "system" fn prune(manager: usize) {
     timing.original(|| unsafe { original(manager) });
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+const TEST_ROWS: usize = 1 << 12;
+
+#[cfg(test)]
+pub(crate) fn observe_for_test(enabled: bool) {
+    ENABLED.store(enabled, Ordering::SeqCst);
+    CHANGED.store(false, Ordering::SeqCst);
+    LOST.store(false, Ordering::SeqCst);
+    held().clear();
+    STORAGE_LOST.store(false, Ordering::SeqCst);
+    install_for_test(TEST_ROWS);
+}
+
+#[cfg(test)]
+fn install_for_test(rows: usize) {
+    assert_eq!(ACTIVE.load(Ordering::SeqCst), 0);
+    let log = Log::new(rows).unwrap();
+    let mut swap = SWAP.lock().unwrap_or_else(PoisonError::into_inner);
+    LOG.store(ptr::from_ref::<Log>(&log).cast_mut(), Ordering::SeqCst);
+    CAPACITY.store(rows, Ordering::SeqCst);
+    REQUIRED.store(0, Ordering::SeqCst);
+    CURSOR.store(0, Ordering::SeqCst);
+    *swap = Swap {
+        current: Some(log),
+        next: None,
+        retired: None,
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn append_for_test(signal: i64, rows: &[Row]) {
+    record(signal, rows.len(), |out| {
+        out.copy_from_slice(&rows[..out.len()]);
+        Ok(if out.len() == rows.len() {
+            Outcome::Rows { len: rows.len() }
+        } else {
+            Outcome::Truncated {
+                len: out.len(),
+                unread_rows: (rows.len() - out.len()) as u32,
+            }
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIGNAL: i64 = 1_778_888_888;
+
+    fn row(group: u32, variant: u32) -> Row {
+        Row {
+            country: 7,
+            group,
+            kind: 0,
+            month: 23_325,
+            variant,
+            date: 60_827_868,
+            amount_raw: 100_000,
+        }
+    }
+
+    #[test]
+    fn drains_what_prunes_logged_once() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        append_for_test(SIGNAL, &[row(1, 1), row(1, 2)]);
+        append_for_test(SIGNAL, &[row(2, 1)]);
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output, [row(1, 1), row(1, 2), row(2, 1)]);
+        output.clear();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn rows_past_the_log_are_kept_whole_in_order_and_grow_the_log() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        install_for_test(8);
+        append_for_test(SIGNAL, &[row(1, 1); 6]);
+        append_for_test(SIGNAL, &[row(2, 1), row(2, 2), row(2, 3), row(2, 4)]);
+        append_for_test(SIGNAL, &[row(3, 1)]);
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output.len(), 11);
+        assert_eq!(
+            output[6..],
+            [row(2, 1), row(2, 2), row(2, 3), row(2, 4), row(3, 1)]
+        );
+        assert!(held().is_empty());
+        assert!(CAPACITY.load(Ordering::SeqCst) >= 11);
+        output.clear();
+        append_for_test(SIGNAL, &[row(1, 1); 6]);
+        append_for_test(SIGNAL, &[row(2, 1), row(2, 2), row(2, 3), row(2, 4)]);
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output.len(), 10);
+        observe_for_test(false);
+        assert!(unsafe { drain(SIGNAL, &mut output) }.is_err());
+    }
+
+    #[test]
+    fn a_prepared_log_keeps_every_row_of_large_prunes() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        prepare(40_000);
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert!(CAPACITY.load(Ordering::SeqCst) >= 40_000);
+        let mut expected = 0;
+        for group in 0..20 {
+            let rows: Vec<Row> = (0..2_000).map(|variant| row(group, variant)).collect();
+            append_for_test(SIGNAL, &rows);
+            expected += rows.len();
+        }
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output.len(), expected);
+        assert!(
+            output
+                .chunks(2_000)
+                .enumerate()
+                .all(|(group, rows)| rows.iter().all(|row| row.group == group as u32))
+        );
+    }
+
+    #[test]
+    fn unread_reservations_are_never_handed_over() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        unsafe { release_storage() }.unwrap();
+        append_for_test(SIGNAL, &[row(1, 1); 8]);
+        assert!(REQUIRED.load(Ordering::SeqCst) >= 8);
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output, [row(1, 1); 8]);
+        assert!(CAPACITY.load(Ordering::SeqCst) >= 8);
+        output.clear();
+        record(SIGNAL, 3, |out| {
+            out[0] = row(2, 1);
+            Ok(Outcome::Rows { len: 1 })
+        });
+        record(SIGNAL, 2, |out| {
+            out[0] = row(3, 1);
+            Err("combat log pool variant unreadable")
+        });
+        append_for_test(SIGNAL, &[row(4, 1)]);
+        assert!(unsafe { drain(SIGNAL, &mut output) }.is_err());
+        assert_eq!(output, [row(2, 1), row(4, 1)]);
+        output.clear();
+        record(SIGNAL, 3, |out| {
+            out[0] = row(5, 1);
+            Ok(Outcome::Rows { len: 1 })
+        });
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output, [row(5, 1)]);
+    }
+
+    #[test]
+    fn a_reservation_that_grew_is_reread_whole_and_a_failed_spill_is_named() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        install_for_test(8);
+        let grown = [row(1, 1), row(1, 2), row(1, 3)];
+        record(SIGNAL, 2, |out| {
+            let len = out.len().min(grown.len());
+            out[..len].copy_from_slice(&grown[..len]);
+            Ok(if len == grown.len() {
+                Outcome::Rows { len }
+            } else {
+                Outcome::Truncated {
+                    len,
+                    unread_rows: (grown.len() - len) as u32,
+                }
+            })
+        });
+        append_for_test(SIGNAL, &[row(2, 1)]);
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output, [row(1, 1), row(1, 2), row(1, 3), row(2, 1)]);
+        output.clear();
+        install_for_test(1);
+        collector_test_support::with_allocations_denied(|| {
+            append_for_test(SIGNAL, &[row(3, 1), row(3, 2)]);
+        });
+        append_for_test(SIGNAL, &[row(4, 1)]);
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Err(STORAGE_FAILED));
+        assert_eq!(output, [row(4, 1)]);
+    }
+
+    #[test]
+    fn a_spill_never_waits_for_the_drain_and_a_burst_keeps_every_row_in_order() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        install_for_test(4);
+        let burst = |call: u32| -> Vec<Row> { (0..3).map(|variant| row(call, variant)).collect() };
+        let consumer = held();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for call in 0..200 {
+                    let _call = Call::enter();
+                    append_for_test(SIGNAL, &burst(call));
+                }
+                done.send(()).unwrap();
+            });
+            finished
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("a combat log prune spill waited for the drain's lock");
+            drop(consumer);
+        });
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output, (0..200).flat_map(burst).collect::<Vec<_>>());
+        assert!(held().is_empty());
+    }
+
+    #[test]
+    fn rows_another_session_logged_are_discarded() {
+        let _lock = test_lock();
+        observe_for_test(true);
+        append_for_test(SIGNAL - 1, &[row(1, 1), row(1, 2)]);
+        append_for_test(SIGNAL, &[row(2, 1)]);
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output, [row(2, 1)]);
+    }
+
+    #[test]
+    fn concurrent_writers_never_share_a_row() {
+        const WRITERS: u32 = 8;
+        const CALLS: u32 = 400;
+        let len = |writer: u32, call: u32| 1 + (writer + call) % 5;
+        let _lock = test_lock();
+        observe_for_test(true);
+        let expected: u32 = (0..WRITERS)
+            .flat_map(|writer| (0..CALLS).map(move |call| len(writer, call)))
+            .sum();
+        install_for_test(expected as usize);
+        let start = std::sync::Barrier::new(WRITERS as usize);
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    for call in 0..CALLS {
+                        let rows: Vec<Row> = (0..len(writer, call))
+                            .map(|index| Row {
+                                country: writer,
+                                amount_raw: i64::from(index),
+                                ..row(call, len(writer, call))
+                            })
+                            .collect();
+                        let _call = Call::enter();
+                        append_for_test(SIGNAL, &rows);
+                    }
+                });
+            }
+        });
+        let mut output = Vec::new();
+        assert_eq!(unsafe { drain(SIGNAL, &mut output) }, Ok(()));
+        assert_eq!(output.len(), expected as usize);
+        let mut at = 0;
+        let mut calls = Vec::new();
+        while at < output.len() {
+            let first = output[at];
+            calls.push((first.country, first.group));
+            for index in 0..first.variant as usize {
+                let row = output[at + index];
+                assert_eq!(
+                    (row.country, row.group, row.amount_raw),
+                    (first.country, first.group, index as i64)
+                );
+            }
+            at += first.variant as usize;
+        }
+        calls.sort_unstable();
+        calls.dedup();
+        assert_eq!(calls.len(), (WRITERS * CALLS) as usize);
+    }
+}

@@ -2,6 +2,8 @@
 pub(crate) const SEGMENTS_SCOPE: &str = "game-thread wall of the parallel phase split at fixed marks: 0 first held burst of independent jobs; 1 completion-driven dependency scheduling through Late/history and FinalInputs dispatch (root census -> Orders/parts -> stitch -> Fronts and, with Naval/wing, ChildFronts; division inputs/parts -> Divisions -> ArmyIcons and PresentationPrepare -> status ranges -> Presentation; census consumers, raw verdicts, map sample, AirMissions and ScoresRails are joined only when their full producer barrier is ready); 2-7 unused; 8 weather/lexical + core joins (presentation publication edges continue during these and later joins); 9 supply/portraits/order/template/slow/war overview/stability/raid/gated/character input/governance/research joins + event-feed seal dispatch + ShipModels detail joins + Ordinary family joins + event-feed seal join + slot-8 production and part joins + independent Variants join; 10 capture_tables; 11 Late join + Fronts join + presentation and movement joins + order transport + border inputs; 12 history-part joins + FinalInputs join + capture_tables_late; 13 Intel and AirBases joins + visibility + failure handling; 14 ShipModels completed projection";
 use crate::SEGMENTS;
 use crate::callback_profile_state::{JOIN_SCALARS, JoinSample, thread_cycles};
+#[cfg(test)]
+use crate::callback_profile_state::{record_join, reset_join, take_join};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const LIMIT: usize = 1024;
@@ -263,4 +265,117 @@ pub unsafe fn record(sample: Sample) {
 
 pub fn status() -> impl serde::Serialize + 'static {
     SAMPLES.status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threshold_capacity_and_overflow_keep_first_qualifying_samples() {
+        let samples = Samples::<2>::new();
+        let sample = |hour, wall_ns| Sample {
+            hour: Some(hour),
+            wall_ns,
+            ..Sample::default()
+        };
+        samples.record(sample(1, THRESHOLD_NS - 1));
+        samples.record(sample(2, THRESHOLD_NS));
+        samples.record(sample(3, THRESHOLD_NS + 1));
+        samples.record(sample(4, THRESHOLD_NS * 2));
+        samples.record(sample(5, 0));
+        let status = serde_json::to_value(samples.status()).unwrap();
+        assert_eq!(status["observations"], 5);
+        assert_eq!(status["qualifying_observations"], 3);
+        assert_eq!(status["published"], 2);
+        assert_eq!(status["pending_publication"], 0);
+        assert_eq!(status["dropped"], 1);
+        assert_eq!(status["samples"][0]["hour"], 2);
+        assert_eq!(status["samples"][1]["hour"], 3);
+    }
+
+    #[test]
+    fn unpublished_fields_stay_hidden_and_optional_values_are_not_zero() {
+        let samples = Samples::<1>::new();
+        samples.observations.store(1, Ordering::Relaxed);
+        samples.qualifying.store(1, Ordering::Relaxed);
+        samples.slots[0].fields[4].store(THRESHOLD_NS, Ordering::Relaxed);
+        let pending = serde_json::to_value(samples.status()).unwrap();
+        assert_eq!(pending["published"], 0);
+        assert_eq!(pending["pending_publication"], 1);
+        let sample = Sample {
+            hour: Some(i32::MIN),
+            qpc_begin: -20,
+            qpc_end: i64::MAX,
+            wall_ns: THRESHOLD_NS,
+            thread_cycles: Some(0),
+            thread_id: 123,
+            frame_grow_ns: 7,
+            setup_ns: 8,
+            parallel_ns: 9,
+            residual_ns: 10,
+            dispatch_ns: 11,
+            phase_calls: 1,
+            join: JoinSample {
+                role: Some(2),
+                wall_ns: 1234,
+                readiness: false,
+                profile: crate::acquisition::Profile {
+                    queued_qpc: -1,
+                    claimed_qpc: 2,
+                    runner_begin_qpc: 3,
+                    runner_end_qpc: 4,
+                    published_qpc: 5,
+                    collected_qpc: i64::MAX,
+                    submit_lock_wait_ticks: 6,
+                    finish_lock_wait_ticks: 8,
+                    runner_thread_cycles: Some(0),
+                    runner_thread_id: 456,
+                },
+            },
+            segments_ns: std::array::from_fn(|index| 100 + index as u64),
+            join_wait_ns: std::array::from_fn(|index| 200 + index as u64),
+            frequency: 10_000_000,
+        };
+        samples.slots[0].publish(sample);
+        assert_eq!(
+            samples.slots[0].read().map(Sample::fields),
+            Some(sample.fields())
+        );
+        let status = serde_json::to_value(samples.status()).unwrap();
+        assert_eq!(status["pending_publication"], 0);
+        assert_eq!(status["samples"][0]["hour"], i32::MIN);
+        assert_eq!(status["samples"][0]["thread_cycles"], 0);
+        assert_eq!(status["samples"][0]["thread_id"], 123);
+        assert_eq!(status["samples"][0]["join"]["role"], 2);
+        assert_eq!(status["samples"][0]["join"]["runner_thread_cycles"], 0);
+        assert_eq!(status["samples"][0]["join"]["runner_thread_id"], 456);
+        assert_eq!(status["samples"][0]["join"]["finish_lock_wait_ticks"], 8);
+        let join = status["samples"][0]["join"].as_object().unwrap();
+        assert!(!join.contains_key("completion_lock_wait_ticks"));
+        assert!(!join.contains_key("wake_begin_qpc"));
+        assert!(!join.contains_key("wake_end_qpc"));
+        let missing = serde_json::to_value(Sample::default().json()).unwrap();
+        assert!(missing["hour"].is_null());
+        assert!(missing["thread_cycles"].is_null());
+        assert!(missing["join"]["role"].is_null());
+        assert!(missing["join"]["runner_thread_cycles"].is_null());
+    }
+
+    #[test]
+    fn slowest_join_retains_first_tie_and_does_not_cross_callbacks() {
+        reset_join();
+        assert!(take_join().role.is_none());
+        record_join(0, 10, crate::acquisition::Profile::default());
+        record_join(1, 9, crate::acquisition::Profile::default());
+        record_join(2, 10, crate::acquisition::Profile::default());
+        assert_eq!(take_join().role, Some(0));
+        assert!(take_join().role.is_none());
+        record_join(3, 11, crate::acquisition::Profile::default());
+        record_join(4, 12, crate::acquisition::Profile::default());
+        assert_eq!(take_join().role, Some(4));
+        record_join(5, 13, crate::acquisition::Profile::default());
+        reset_join();
+        assert!(take_join().role.is_none());
+    }
 }

@@ -417,6 +417,18 @@ impl SpoolRecord for Recovered {
     }
 }
 
+#[cfg(feature = "test-support")]
+pub fn recover_prefix(bytes: &[u8]) -> Recovery {
+    recover_records(
+        io::Cursor::new(bytes),
+        bytes.len(),
+        |record, _| record,
+        |_| Ok(()),
+        false,
+        1,
+    )
+    .unwrap()
+}
 
 pub fn recover_reader<T: SpoolRecord + Send>(
     input: impl Read,

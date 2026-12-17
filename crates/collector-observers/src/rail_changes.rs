@@ -82,10 +82,37 @@ impl Watches {
         );
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enabled(ids: usize) -> Self {
+        let watches = Self::new();
+        watches.set.offer(ids);
+        watches.set.boundary(false);
+        watches.hooks.store(true, Ordering::SeqCst);
+        watches.forwarder.store(true, Ordering::SeqCst);
+        watches.apply();
+        watches
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boundary(&self, invalidate: bool) {
+        self.set.boundary(invalidate);
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_forwarder(&self, enabled: bool) {
+        self.forwarder.store(enabled, Ordering::SeqCst);
+        self.apply();
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn poisoned(&self) -> bool {
+        self.set.poisoned()
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mark_building(&self, flags: u32, location: u32) -> Option<Dirty<'_>> {
+        self.building(flags, location)
+    }
 }
 
 pub trait Changes: Sync {
@@ -296,3 +323,116 @@ callback!(read_info, 5);
 callback!(construct_manager, 6);
 callback!(destroy_manager, 7);
 callback!(read_manager, 8);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn take(watches: &Watches) -> (Option<u64>, Vec<usize>) {
+        let mut ids = Vec::new();
+        let epoch = watches.take(&mut |id| ids.push(id));
+        (epoch, ids)
+    }
+
+    fn site(name: &str) -> usize {
+        MUTATIONS
+            .iter()
+            .position(|(site, _)| site.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn receivers_name_their_province() {
+        assert_eq!(
+            target(Receiver::Province, 0, 0xdead_0000_0000_0207),
+            Target::Province(Some(0x207))
+        );
+        assert_eq!(
+            target(Receiver::Province, 0, u32::MAX as usize),
+            Target::Province(None)
+        );
+        let mut info = vec![0_u8; 0x100];
+        let mut definition = vec![0_u8; 0x100];
+        let id = engine_native::cprovince::definition::ID;
+        definition[id..id + 4].copy_from_slice(&517_u32.to_le_bytes());
+        let at = engine_railways::cprovince_railway_info::PROVINCE_RECORD;
+        info[at..at + 8].copy_from_slice(&(definition.as_ptr() as u64).to_le_bytes());
+        assert_eq!(
+            target(Receiver::Info, info.as_ptr() as usize, 7),
+            Target::Province(Some(517))
+        );
+        info[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
+        assert_eq!(
+            target(Receiver::Info, info.as_ptr() as usize, 7),
+            Target::Province(None)
+        );
+        assert_eq!(target(Receiver::CooldownList, 0, 0), Target::Countdown);
+        assert_eq!(target(Receiver::Every, 0, 0), Target::Every);
+        drop(definition);
+    }
+
+    #[test]
+    fn each_site_marks_its_province_or_moves_the_epoch() {
+        let watches = Watches::enabled(1_024);
+        let (Some(epoch), _) = take(&watches) else {
+            unreachable!("observing")
+        };
+        drop(watches.notify(site("set_province_on_cooldown"), Target::Province(Some(70))));
+        drop(watches.notify(site("set_railway"), Target::Province(Some(3))));
+        drop(watches.notify(site("update_cooldowns"), Target::Countdown));
+        assert_eq!(take(&watches), (Some(epoch), vec![COUNTDOWN, 3, 70]));
+        drop(watches.notify(site("set_railway"), Target::Province(None)));
+        assert_ne!(take(&watches).0, Some(epoch));
+        assert_eq!(watches.unnamed.load(Ordering::Relaxed), 1);
+        let (Some(epoch), _) = take(&watches) else {
+            unreachable!("observing")
+        };
+        for name in [
+            "read_info",
+            "construct_manager",
+            "destroy_manager",
+            "read_manager",
+        ] {
+            drop(watches.notify(site(name), Target::Every));
+            assert_ne!(take(&watches).0, Some(epoch), "{name}");
+        }
+        assert_eq!(
+            watches.calls[site("set_railway")].load(Ordering::Relaxed),
+            2
+        );
+    }
+
+    #[test]
+    fn forwarded_building_writes_mark_province_statuses() {
+        use engine_native::cprovince::buildings::{PROVINCE_FLAG, STATE_FLAG};
+        let watches = Watches::enabled(1_024);
+        let (Some(epoch), _) = take(&watches) else {
+            unreachable!("observing")
+        };
+        drop(watches.mark_building(PROVINCE_FLAG, 300));
+        assert!(watches.mark_building(STATE_FLAG, 12).is_none());
+        assert_eq!(take(&watches), (Some(epoch), vec![300]));
+        drop(watches.mark_building(PROVINCE_FLAG, 0));
+        assert_ne!(take(&watches).0, Some(epoch));
+        let (Some(epoch), _) = take(&watches) else {
+            unreachable!("observing")
+        };
+        drop(watches.building_unnamed());
+        assert_ne!(take(&watches).0, Some(epoch));
+    }
+
+    #[test]
+    fn the_domain_observes_only_with_the_forwarder() {
+        let watches = Watches::enabled(64);
+        let (Some(epoch), _) = take(&watches) else {
+            unreachable!("observing")
+        };
+        watches.set_forwarder(false);
+        assert_eq!(take(&watches).0, None);
+        watches.set_forwarder(true);
+        assert_ne!(take(&watches).0, Some(epoch));
+        watches.set.poison();
+        assert!(watches.poisoned());
+        assert_eq!(take(&watches).0, None);
+    }
+}

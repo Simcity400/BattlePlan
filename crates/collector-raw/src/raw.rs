@@ -216,6 +216,20 @@ impl RawBytes {
         self.storage[self.used..end].copy_from_slice(bytes);
         self.used = end;
     }
+
+    #[cfg(test)]
+    fn resize(&mut self, len: usize, value: u8) {
+        self.grow_to(len);
+        if len > self.used {
+            self.storage[self.used..len].fill(value);
+        }
+        self.used = len;
+    }
+
+    #[cfg(test)]
+    fn truncate(&mut self, len: usize) {
+        self.used = self.used.min(len);
+    }
 }
 
 impl std::ops::Deref for RawBytes {
@@ -1491,7 +1505,14 @@ impl<const N: usize> RawLog<N> {
         !self.plan.blocked
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn logs_equal(&self, other: &Self) -> bool {
+        self.spans == other.spans && self.bytes == other.bytes
+    }
 }
+
+#[cfg(test)]
+mod read_plan_tests;
 
 #[inline]
 pub fn lowest_table(mask: u32) -> usize {
@@ -1502,3 +1523,71 @@ pub fn lowest_table(mask: u32) -> usize {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn allocation_exercise() -> bool {
+    use engine_native_memory::memory::SliceMemory;
+    let bytes = [7_u8; 64];
+    let memory = SliceMemory {
+        base: 0x1000,
+        bytes: &bytes,
+    };
+    let mut log = RawLog::<1>::new(4, 32);
+    if crate::allocation::failed() {
+        return false;
+    }
+    log.initialize_read_plan(4, 8, 32);
+    if crate::allocation::failed() {
+        return false;
+    }
+    if log.begin_planned_capture(&memory, [1, 2, 3, 4]) {
+        return false;
+    }
+    for address in [0x1000, 0x1000, 0x1008] {
+        let Some(start) = log.take_bulk(&memory, address, 8, 1) else {
+            return false;
+        };
+        if log.bytes.get(start..start + 4) != Some(&[7; 4][..]) {
+            return false;
+        }
+    }
+    log.finish_planned_capture();
+    log.prepare_read_plan();
+    if crate::allocation::failed() {
+        return false;
+    }
+    {
+        let Ok(recorded) = Recorded::build(&log) else {
+            return false;
+        };
+        if !recorded.copy(0x1000, &mut [0; 8]) || !recorded.copy(0x1002, &mut [0; 3]) {
+            return false;
+        }
+    }
+    log.clear();
+    for _ in 0..64 {
+        if log.take(&memory, 0x1000, 1, 1).is_none() {
+            return false;
+        }
+    }
+    log.reserve(64);
+    if crate::allocation::failed() {
+        return false;
+    }
+    let _ = log.take(&memory, 0x1000, u32::MAX as usize + 1, 1);
+    note_growth("synthetic-allocation", &log);
+    if crate::allocation::failed() {
+        return false;
+    }
+    note_growth("synthetic-allocation", &log);
+    if crate::allocation::failed() {
+        return false;
+    }
+    log.grow();
+    if crate::allocation::failed() {
+        return false;
+    }
+    engine_allocation::advisory(crate::raw_plan::allocation_exercise)
+}
+
+#[cfg(test)]
+mod tests;

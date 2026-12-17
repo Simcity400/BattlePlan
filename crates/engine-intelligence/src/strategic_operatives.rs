@@ -734,3 +734,6 @@ fn pointer(memory: &impl Memory, object: usize, offset: usize) -> Result<usize, 
     usize::try_from(field::<u64>(memory, object, offset)?)
         .map_err(|_| "strategic operative pointer overflow")
 }
+
+#[cfg(test)]
+mod tests;

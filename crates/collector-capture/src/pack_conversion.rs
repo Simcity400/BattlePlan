@@ -189,7 +189,18 @@ impl HourCosts {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn converted_by(&self) -> impl Iterator<Item = Option<(u64, usize)>> + '_ {
+        self.packs
+            .iter()
+            .zip(&self.by)
+            .map(|(ns, by)| ns.map(|ns| (ns, usize::from(*by))))
+    }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn walls(&self) -> impl Iterator<Item = Option<u64>> + '_ {
+        self.threads.iter().copied()
+    }
 }
 
 pub struct Packs<'a> {
@@ -429,6 +440,222 @@ impl Conversion {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::test_support::{hour, pack};
+    use super::*;
+
+    fn row<'a>(rows: &'a serde_json::Value, key: &str, name: &str) -> &'a serde_json::Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[key] == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn session_totals_are_the_sum_of_each_hours_costs() {
+        let mut conversion = Conversion::default();
+        let mut first = hour(
+            &[("intel", 70, 1), ("production", 20, 1), ("air", 5, 0)],
+            &[(TableId::ScriptVariables, 60)],
+            &[(0, 10), (1, 95)],
+        );
+        first.script_variables = Some(VariableWork {
+            scopes: 10,
+            scopes_compared: 10,
+            compare_ns: 40,
+            build_ns: 5,
+            ns: 60,
+            ..VariableWork::default()
+        });
+        conversion.record(&first);
+        let mut second = hour(
+            &[("intel", 30, 2), ("production", 50, 1)],
+            &[
+                (TableId::ScriptVariables, 25),
+                (TableId::VariantChanges, 40),
+            ],
+            &[(0, 12), (1, 80), (2, 3)],
+        );
+        second.script_variables = Some(VariableWork {
+            scopes: 11,
+            scopes_compared: 2,
+            rows_changed: 1,
+            scopes_added: 1,
+            compare_ns: 3,
+            build_ns: 20,
+            ns: 25,
+            ..VariableWork::default()
+        });
+        conversion.record(&second);
+        conversion.record(&HourCosts::EMPTY);
+        let variables = serde_json::to_value(conversion.script_variables_status()).unwrap();
+        assert_eq!(variables["hours"], 2);
+        assert_eq!(variables["paths"]["changes"], 2);
+        assert_eq!(variables["max_scopes"], 11);
+        assert_eq!(variables["sum"]["scopes_compared"], 12);
+        assert_eq!(variables["max"]["scopes_compared"], 10);
+        assert_eq!(variables["sum"]["select_ns"], 17);
+        assert_eq!(variables["max"]["select_ns"], 15);
+        assert_eq!(variables["latest"]["scopes_added"], 1);
+        let status = serde_json::to_value(conversion.status()).unwrap();
+        assert_eq!(status["hours"], 2);
+        let packs = &status["packs"];
+        assert_eq!(packs.as_array().unwrap().len(), 3);
+        for (name, ns, hours, max) in [
+            ("intel", 100, 2, 70),
+            ("production", 70, 2, 50),
+            ("air", 5, 1, 5),
+        ] {
+            let pack = row(packs, "pack", name);
+            assert_eq!(pack["ns"], ns, "{name}");
+            assert_eq!(pack["hours"], hours, "{name}");
+            assert_eq!(pack["max_ns"], max, "{name}");
+        }
+        assert_eq!(row(packs, "pack", "intel")["movable"], true);
+        let tables = &status["tables"];
+        assert_eq!(row(tables, "table", "ScriptVariables")["ns"], 85);
+        assert_eq!(row(tables, "table", "VariantChanges")["hours"], 1);
+        let threads = &status["threads"];
+        assert_eq!(row(threads, "thread", "helper_1")["ns"], 175);
+        assert_eq!(row(threads, "thread", "helper_2")["hours"], 1);
+        assert_eq!(
+            status["latest_hour"]["threads"],
+            serde_json::json!([
+                {"thread": "spool", "wall_ns": 12, "packs": []},
+                {"thread": "helper_1", "wall_ns": 80, "packs": ["production"]},
+                {"thread": "helper_2", "wall_ns": 3, "packs": ["intel"]},
+            ])
+        );
+    }
+
+    const LANE_ZERO: [&str; 25] = [
+        "air",
+        "army_icon_inputs",
+        "naval_counters",
+        "province_unit_order",
+        "naval_bases",
+        "naval_combat_sources",
+        "supply_trains",
+        "combat_progress",
+        "combat_details",
+        "naval_details",
+        "naval_result_details",
+        "construction",
+        "division_presentation",
+        "economy",
+        "fog",
+        "intel",
+        "naval_history",
+        "production",
+        "visibility",
+        "raid_target_statuses",
+        "industrial_organisations",
+        "production_modifiers",
+        "country_tactic_unlocks",
+        "weather",
+        "naval_mission_inputs",
+    ];
+
+    fn queued_wall(plan: &Plan, costs: &[u64; PACKS]) -> u64 {
+        let threads = plan.helpers() + 1;
+        let mut free_at = [0_u64; MAX_THREADS];
+        free_at[SPOOL] = (0..PACKS)
+            .filter(|&pack| !HELPER_PACKS[pack])
+            .map(|pack| costs[pack])
+            .sum();
+        let queue = plan.queue();
+        loop {
+            let thread = (0..threads).min_by_key(|&thread| free_at[thread]).unwrap();
+            let Some(pack) = queue.take() else {
+                break;
+            };
+            free_at[thread] += costs[pack];
+        }
+        free_at[..threads].iter().copied().max().unwrap()
+    }
+
+    #[test]
+    fn the_conversion_wall_is_within_the_largest_pack_of_the_even_share() {
+        let mut costs = [1_u64; PACKS];
+        for name in LANE_ZERO {
+            costs[pack(name)] = 4;
+        }
+        for (name, ns) in [
+            ("intel", 40),
+            ("division_presentation", 30),
+            ("production", 25),
+            ("economy", 20),
+            ("fog", 15),
+            ("construction", 12),
+            ("air", 10),
+        ] {
+            costs[pack(name)] = ns;
+        }
+        for (name, movable) in PACK_NAMES.iter().zip(HELPER_PACKS) {
+            if !movable {
+                assert_eq!(costs[pack(name)], 1, "{name}");
+            }
+        }
+        let estimates = costs.map(Some);
+        let total: u64 = costs.iter().sum();
+        let largest = (0..PACKS)
+            .filter(|&pack| HELPER_PACKS[pack])
+            .map(|pack| costs[pack])
+            .max()
+            .unwrap();
+        let lane_zero: u64 = LANE_ZERO.iter().map(|name| costs[pack(name)]).sum();
+        for pool in [2, MAX_HELPERS] {
+            let plan = Plan::new(&estimates, pool);
+            let threads = plan.helpers() as u64 + 1;
+            let bound = total / threads + largest;
+            assert!(lane_zero > bound, "pool {pool}: {lane_zero} within {bound}");
+            let wall = queued_wall(&plan, &costs);
+            assert!(wall <= bound, "pool {pool}: {wall} over {bound}");
+        }
+        let plan = Plan::new(&estimates, MAX_HELPERS);
+        assert_eq!(plan.helpers() as u64, total.div_ceil(largest) - 1);
+        assert_eq!(plan.queue().take(), Some(pack("intel")));
+    }
+
+    #[test]
+    fn helpers_follow_the_work_up_to_the_pool_and_all_join_an_unmeasured_hour() {
+        let mut estimates = [Some(10_u64); PACKS];
+        assert_eq!(Plan::new(&estimates, 3).helpers(), 3);
+        estimates[pack("intel")] = Some(10 * PACKS as u64);
+        assert_eq!(Plan::new(&estimates, MAX_HELPERS).helpers(), 1);
+        estimates[pack("air")] = None;
+        let plan = Plan::new(&estimates, 5);
+        assert_eq!(plan.helpers(), 5);
+        assert_eq!(plan.queue().take(), Some(pack("air")));
+        assert_eq!(Plan::new(&estimates, 0).helpers(), 0);
+    }
+
+    #[test]
+    fn the_queue_hands_each_movable_pack_to_exactly_one_thread() {
+        let plan = Plan::new(&[None; PACKS], 3);
+        let queue = plan.queue();
+        let taken = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    while let Some(pack) = queue.take() {
+                        mine.push(pack);
+                    }
+                    taken.lock().unwrap().extend(mine);
+                });
+            }
+        });
+        let mut taken = taken.into_inner().unwrap();
+        taken.sort_unstable();
+        let movable: Vec<usize> = (0..PACKS).filter(|&pack| HELPER_PACKS[pack]).collect();
+        assert_eq!(taken, movable);
+        assert_eq!(queue.take(), None);
+    }
+}
+
 pub struct SpoolConversion<'a, 'cache> {
     pub variables_baseline: VariableBaselines<'a>,
     pub variables_scratch: &'a mut ScriptVariableComparison,
@@ -445,3 +672,30 @@ pub struct HelperSplit<'a> {
     pub plan: Plan,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::*;
+
+    pub fn pack(name: &str) -> usize {
+        PACK_NAMES.iter().position(|pack| *pack == name).unwrap()
+    }
+
+    pub fn hour(
+        packs: &[(&str, u64, usize)],
+        tables: &[(TableId, u64)],
+        threads: &[(usize, u64)],
+    ) -> HourCosts {
+        let mut hour = HourCosts::EMPTY;
+        for &(name, ns, thread) in packs {
+            hour.packs[pack(name)] = Some(ns);
+            hour.by[pack(name)] = thread as u8;
+        }
+        for &(table, ns) in tables {
+            hour.tables[table.index()] = ns;
+        }
+        for &(thread, ns) in threads {
+            hour.threads[thread] = Some(ns);
+        }
+        hour
+    }
+}

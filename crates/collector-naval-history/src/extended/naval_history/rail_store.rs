@@ -192,6 +192,10 @@ impl RailStore {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
 
     fn forget_held(&mut self) {
         self.epoch = None;

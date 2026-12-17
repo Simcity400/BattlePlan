@@ -617,3 +617,6 @@ impl Observations {
             .compute(&self.scratch)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -234,3 +234,114 @@ pub fn matches_division(
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs(origins_len: Result<usize, Failure>) -> Inputs {
+        Inputs {
+            asked: 123_456,
+            received: 1_499,
+            from_state: 1_500,
+            air_drops: 3,
+            disruption: -4,
+            division_demand: Demand {
+                count: 7,
+                value: 2_500,
+            },
+            airplane_demand: Demand::default(),
+            ship_demand: Demand {
+                count: i32::MIN,
+                value: i64::MAX,
+            },
+            origins_len,
+        }
+    }
+
+    #[test]
+    fn division_footers_project_and_compare_at_display_precision() {
+        let origins = [Origin {
+            province: -42,
+            requested: 10_499,
+            received: 4_999,
+        }];
+        let footer = project_division(Some(inputs(Ok(1))), Some(&origins)).unwrap();
+        assert_eq!(
+            footer,
+            DivisionSupplyFooter {
+                asked: 123_000,
+                received: 1_000,
+                from_state: 2_000,
+                air_drops: 1_000,
+                disruption: -1_000,
+                division_demand: UnitSupplyDemand {
+                    count: 7,
+                    value: 3_000,
+                },
+                airplane_demand: UnitSupplyDemand::default(),
+                ship_demand: UnitSupplyDemand {
+                    count: i32::MIN,
+                    value: i64::MAX,
+                },
+                origins: Some(vec![UnitSupplyOrigin {
+                    province: -42,
+                    requested: 10_000,
+                    received: 5_000,
+                }]),
+            }
+        );
+        let held = Recorded::Value(Some(footer));
+        assert!(matches_division(Some(inputs(Ok(1))), Some(&origins), &held));
+        let drifted = Inputs {
+            asked: 123_499,
+            received: 501,
+            ..inputs(Ok(1))
+        };
+        let drifted_origins = [Origin {
+            requested: 9_500,
+            received: 5_499,
+            ..origins[0]
+        }];
+        assert!(matches_division(
+            Some(drifted),
+            Some(&drifted_origins),
+            &held
+        ));
+        let moved = Inputs {
+            received: 2_500,
+            ..inputs(Ok(1))
+        };
+        assert!(!matches_division(Some(moved), Some(&origins), &held));
+        assert!(!matches_division(Some(inputs(Ok(1))), None, &held));
+        assert!(!matches_division(
+            Some(inputs(Ok(1))),
+            Some(&origins),
+            &Recorded::NotRecorded
+        ));
+        assert!(matches_division(None, None, &Recorded::Value(None)));
+        assert_eq!(project_division(None, None), None);
+    }
+
+    #[test]
+    fn railway_gun_and_task_force_footers_project_at_display_precision() {
+        let origins = [Origin {
+            province: -42,
+            requested: 10_499,
+            received: 4_999,
+        }];
+        let unit = project(Some(inputs(Ok(1))), Some(&origins)).unwrap();
+        assert_eq!(
+            DivisionSupplyFooter::from(unit),
+            project_division(Some(inputs(Ok(1))), Some(&origins)).unwrap()
+        );
+        let unit = project(Some(inputs(Ok(1))), None).unwrap();
+        assert_eq!(
+            (unit.asked, unit.received, unit.air_drops, unit.disruption),
+            (123_000, 1_000, 1_000, -1_000)
+        );
+        assert_eq!(unit.division_demand.value, 3_000);
+        assert_eq!(unit.ship_demand.value, i64::MAX);
+        assert_eq!(unit.origins, None);
+    }
+}

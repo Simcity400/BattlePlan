@@ -594,3 +594,364 @@ pub fn target(
     };
     reader.target(command, target, player, actor_country)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_native::{corders_group, ctheatre};
+    use crate::craid_instance;
+    use engine_native_parts::ctheater_group;
+    use std::collections::BTreeMap;
+
+    const BASE: usize = 0x1_0000_0000;
+    const STATE: usize = 0x1000;
+    const COMMAND: usize = 0x2000;
+    const PRODUCTION_LINE_IDENTITY: usize = 0x100;
+
+    #[derive(Default)]
+    struct Bytes(BTreeMap<usize, u8>);
+
+    impl Bytes {
+        fn put(&mut self, at: usize, bytes: &[u8]) {
+            self.0.extend(
+                bytes
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, &byte)| (at + offset, byte)),
+            );
+        }
+
+        fn u32(&mut self, at: usize, value: u32) {
+            self.put(at, &value.to_le_bytes());
+        }
+
+        fn u64(&mut self, at: usize, value: u64) {
+            self.put(at, &value.to_le_bytes());
+        }
+
+        fn array(&mut self, at: usize, data: usize, count: u32) {
+            self.u64(at, data as u64);
+            self.u32(at + 8, count);
+            self.u32(at + 12, count);
+        }
+
+        fn references(&mut self, table: usize, references: &[(u64, usize)]) {
+            use engine_native_parts::{
+                creference_registry as registry,
+                reference_bucket as bucket,
+            };
+            let kind = references[0].0 as u32;
+            assert!(kind < registry::LOW_ROOT_COUNT);
+            let entries = table + 0x100;
+            self.u64(
+                BASE + registry::LOW_ROOTS_RVA.0 + kind as usize * 8,
+                table as u64,
+            );
+            self.u64(table + registry::ENTRIES, entries as u64);
+            self.u32(table + registry::COUNT, references.len() as u32);
+            self.u32(table + registry::MASK, 7);
+            self.put(table + registry::OVERFLOW_DISTANCE, &[5]);
+            self.put(entries, &[0; 14 * bucket::STRIDE]);
+            self.put(entries + 13 * bucket::STRIDE + bucket::DISTANCE, &[255]);
+            for &(handle, pointer) in references {
+                assert_eq!(handle as u32, kind);
+                let hash = handle
+                    .rotate_left(32)
+                    .wrapping_mul(registry::HASH_MULTIPLIER);
+                let index = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
+                let at = entries + index * bucket::STRIDE;
+                assert_eq!(self.0[&(at + bucket::DISTANCE)], 0);
+                self.put(at + bucket::DISTANCE, &[1]);
+                self.u64(at + bucket::TYPE, handle);
+                self.u64(at + bucket::OBJECT, pointer as u64);
+            }
+        }
+    }
+
+    impl Memory for Bytes {
+        fn copy(&self, at: usize, destination: &mut [u8]) -> bool {
+            for (offset, byte) in destination.iter_mut().enumerate() {
+                let Some(value) = self.0.get(&(at + offset)) else {
+                    return false;
+                };
+                *byte = *value;
+            }
+            true
+        }
+    }
+
+    fn reader<'a>(
+        memory: &'a Bytes,
+        inputs: &'a Inputs,
+    ) -> Reader<'a, Bytes, impl Fn(u32, Object) -> bool> {
+        Reader {
+            memory,
+            base: BASE,
+            state: STATE,
+            inputs,
+            registry: HeaderResolver::default(),
+            object_identity: |identity, object| {
+                let expected = match object {
+                    Object::Group => corders_group::VTABLE_RVA.0,
+                    Object::Theatre => ctheatre::VTABLE_RVA.0,
+                    Object::TheatreGroup => ctheater_group::VTABLE_RVA.0,
+                    Object::Raid => craid_instance::VTABLE_RVA.0,
+                    Object::ProductionLine => PRODUCTION_LINE_IDENTITY,
+                    _ => return false,
+                };
+                identity as usize == expected
+            },
+        }
+    }
+
+    #[test]
+    fn null_theatre_groups_fall_back_to_orders_groups_and_present_groups_take_precedence() {
+        let inputs = Inputs::default();
+        let target = Target::Sources(&[
+            Source::Reference(0x28, Object::TheatreGroup),
+            Source::References(0x30, Object::Group),
+        ]);
+        let resolve = |memory: &Bytes| reader(memory, &inputs).target(COMMAND, target, 1, 1);
+        let mut memory = Bytes::default();
+        let groups = [
+            (1u64 << 32) | u64::from(corders_group::REFERENCE_TYPE),
+            (2u64 << 32) | u64::from(corders_group::REFERENCE_TYPE),
+        ];
+        memory.u64(COMMAND + 0x28, 0);
+        memory.array(COMMAND + 0x30, 0x3000, 2);
+        for (index, handle) in groups.into_iter().enumerate() {
+            let pointer = 0x4000 + index * 0x1000;
+            memory.u64(0x3000 + index * 8, handle);
+            memory.u64(pointer, (BASE + corders_group::VTABLE_RVA.0) as u64);
+            memory.u64(pointer + corders_group::HANDLE, handle);
+            memory.u32(pointer + corders_group::COUNTRY, 1);
+        }
+        memory.references(0x1_0000, &[(groups[0], 0x4000), (groups[1], 0x5000)]);
+        memory.array(STATE + cgame_state::COUNTRIES, 0x8000, 4);
+        memory.array(STATE + cgame_state::COUNTRY_LINKS, 0x9000, 4);
+        memory.u64(0x8000 + 8, 0xa000);
+        memory.u64(0x8000 + 24, 0xb000);
+        for (raw, slot) in [(1, 1), (2, 1), (3, 3)] {
+            memory.u32(0x9000 + raw * 4, slot);
+        }
+        for (pointer, country) in [(0xa000, 1), (0xb000, 3)] {
+            memory.u64(pointer, (BASE + ccountry::VTABLE_RVA.0) as u64);
+            memory.u32(pointer + ccountry::ID, country);
+        }
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(1)));
+
+        memory.u32(0x5000 + corders_group::COUNTRY, 2);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(2)));
+        memory.u32(0x5000 + corders_group::COUNTRY, 3);
+        assert_eq!(
+            resolve(&memory),
+            Err("command has different acting countries")
+        );
+
+        let theatre_group = (1u64 << 32) | u64::from(ctheater_group::REFERENCE_TYPE);
+        memory.references(0x1_1000, &[(theatre_group, 0x6000)]);
+        memory.u64(COMMAND + 0x28, theatre_group);
+        memory.u64(0x6000, (BASE + ctheater_group::VTABLE_RVA.0) as u64);
+        memory.u64(0x6000 + ctheater_group::HANDLE, theatre_group);
+        memory.u64(0x6000 + ctheater_group::THEATRE, 0x7000);
+        memory.u64(0x7000, (BASE + ctheatre::VTABLE_RVA.0) as u64);
+        memory.u32(0x7000 + ctheatre::OWNER, 3);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(3)));
+
+        memory.u64(COMMAND + 0x28, 0);
+        memory.array(COMMAND + 0x30, 0, 0);
+        assert_eq!(resolve(&memory), Ok(Resolution::Unknown));
+    }
+
+    #[test]
+    fn production_line_lists_skip_absent_references_and_validate_present_objects() {
+        use engine_native_parts::cproduction_line as line;
+        use engine_native::cproduction_status as status;
+        let inputs = Inputs::default();
+        let target = Target::Sources(&[Source::References(0x28, Object::ProductionLine)]);
+        let resolve = |memory: &Bytes| reader(memory, &inputs).target(COMMAND, target, 1, 1);
+        let mut memory = Bytes::default();
+        let handles = [(1u64 << 32) | 1, (2u64 << 32) | 1, (3u64 << 32) | 1];
+        memory.references(0x1_0000, &[(handles[1], 0x4000)]);
+        memory.array(COMMAND + 0x28, 0x3000, 2);
+        memory.u64(0x3000, handles[0]);
+        memory.u64(0x3008, handles[1]);
+        memory.u64(0x4000, (BASE + PRODUCTION_LINE_IDENTITY) as u64);
+        memory.u64(0x4000 + line::REFERENCE_TYPE, handles[1]);
+        memory.u64(0x4000 + line::PRODUCTION_STATUS, 0x5000);
+        memory.u64(0x5000 + status::COUNTRY, 0x6000);
+        memory.u64(0x6000, (BASE + ccountry::VTABLE_RVA.0) as u64);
+        memory.u32(0x6000 + ccountry::ID, 1);
+        memory.array(STATE + cgame_state::COUNTRIES, 0x8000, 2);
+        memory.array(STATE + cgame_state::COUNTRY_LINKS, 0x9000, 2);
+        memory.u64(0x8008, 0x6000);
+        memory.u32(0x9004, 1);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(1)));
+
+        memory.u64(0x3008, handles[2]);
+        assert_eq!(resolve(&memory), Ok(Resolution::Unknown));
+
+        memory.u64(COMMAND + 0x40, handles[0]);
+        assert_eq!(
+            reader(&memory, &inputs).source(
+                COMMAND,
+                Source::Reference(0x40, Object::ProductionLine),
+                1,
+                1,
+            ),
+            Err("command owner reference absent")
+        );
+
+        memory.u64(0x3008, handles[1]);
+        memory.u64(0x4000, (BASE + corders_group::VTABLE_RVA.0) as u64);
+        assert_eq!(
+            resolve(&memory),
+            Err("command owner object type unsupported")
+        );
+
+        memory.u64(0x4000, (BASE + PRODUCTION_LINE_IDENTITY) as u64);
+        memory.u64(0x4000 + line::REFERENCE_TYPE, handles[0]);
+        assert_eq!(
+            resolve(&memory),
+            Err("command owner reference identity mismatch")
+        );
+    }
+
+    #[test]
+    fn raid_owners_require_a_raid_status_and_a_positive_signed_country() {
+        use crate::ccountry_raid_status as status;
+        let inputs = Inputs::default();
+        let target = Target::Sources(&[Source::Reference(0x28, Object::Raid)]);
+        let resolve = |memory: &Bytes| reader(memory, &inputs).target(COMMAND, target, 1, 1);
+        let mut memory = Bytes::default();
+        let handle = (1u64 << 32) | u64::from(craid_instance::REFERENCE_TYPE_VALUE);
+        memory.references(0x1_0000, &[(handle, 0x4000)]);
+        memory.u64(COMMAND + 0x28, handle);
+        memory.u64(0x4000, (BASE + craid_instance::VTABLE_RVA.0) as u64);
+        memory.u64(0x4000 + craid_instance::REFERENCE_TYPE, handle);
+        memory.u64(0x4000 + craid_instance::OWNER_OBJECT, 0x5000);
+        memory.u64(0x5000, (BASE + status::VTABLE_RVA.0) as u64);
+        memory.u32(0x5000 + status::COUNTRY, 7);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(7)));
+
+        memory.u64(0x5000, (BASE + ccountry::VTABLE_RVA.0) as u64);
+        assert_eq!(
+            resolve(&memory),
+            Err("command raid status identity mismatch")
+        );
+        memory.u64(0x5000, (BASE + status::VTABLE_RVA.0) as u64);
+        for country in [0, -1, i32::MIN] {
+            memory.put(0x5000 + status::COUNTRY, &country.to_le_bytes());
+            assert_eq!(
+                reader(&memory, &inputs).owner(0x4000, Object::Raid),
+                Ok(None)
+            );
+            assert_eq!(resolve(&memory), Ok(Resolution::Unknown));
+        }
+    }
+
+    #[test]
+    fn building_owners_use_definition_slots_and_their_independent_native_ordinals() {
+        use engine_native_parts::{
+            cbuilding_database as database,
+            cbuilding_template as template,
+        };
+        let base = 0x1_0000_0000usize;
+        let mut memory = Bytes::default();
+        memory.put(base + database::SINGLETON_RVA.0, &0x1000u64.to_le_bytes());
+        let mut header = Vec::new();
+        header.extend_from_slice(&0x2000u64.to_le_bytes());
+        header.extend_from_slice(&3u32.to_le_bytes());
+        header.extend_from_slice(&3u32.to_le_bytes());
+        memory.put(0x1000 + database::TEMPLATES, &header);
+        for (slot, pointer) in [(0, 0x3000u64), (1, 0x4000), (2, 0x5000)] {
+            memory.put(0x2000 + slot * 8, &pointer.to_le_bytes());
+        }
+        memory.put(
+            0x3000,
+            &((base + template::NULL_VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        for (pointer, token, ordinal, enabled) in
+            [(0x4000, u32::MAX, 73u32, 0u8), (0x5000, 37, 5, 0x19)]
+        {
+            memory.put(
+                pointer,
+                &((base + template::VTABLE_RVA.0) as u64).to_le_bytes(),
+            );
+            memory.put(pointer + template::TYPE_ID, &token.to_le_bytes());
+            memory.put(pointer + template::DATABASE_ORDINAL, &ordinal.to_le_bytes());
+            memory.put(pointer + template::LOOKUP_ENABLED_CANDIDATE, &[enabled]);
+        }
+        let inputs = Inputs::new(&memory, base).unwrap();
+        assert_eq!(inputs.buildings.len(), 2);
+        assert_eq!(
+            (
+                inputs.buildings[0].index,
+                inputs.buildings[0].ordinal,
+                inputs.buildings[0].pointer
+            ),
+            (1, 73, 0x4000)
+        );
+        assert!(!inputs.buildings[0].enabled);
+        assert_eq!(inputs.buildings[1].index, 2);
+        assert_eq!(inputs.buildings[1].ordinal, 5);
+        assert!(inputs.buildings[1].enabled);
+        let mut header = Vec::new();
+        header.extend_from_slice(&0x7000u64.to_le_bytes());
+        header.extend_from_slice(&9u32.to_le_bytes());
+        header.extend_from_slice(&9u32.to_le_bytes());
+        memory.put(0x6000 + cgame_state::STATES, &header);
+        memory.put(0x7000 + 8 * 8, &0x8000u64.to_le_bytes());
+        memory.put(
+            0x8000,
+            &((base + engine_native::cstate::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        memory.put(0x8000 + engine_native::cstate::ID, &8u32.to_le_bytes());
+        let status = 0x8000 + engine_native::cstate::BUILDING_STATUS;
+        memory.put(
+            status,
+            &((base + engine_native::cprovince::buildings::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        header.clear();
+        header.extend_from_slice(&0x9000u64.to_le_bytes());
+        header.extend_from_slice(&6u32.to_le_bytes());
+        header.extend_from_slice(&6u32.to_le_bytes());
+        memory.put(status + engine_native::cprovince::buildings::BUILDING_INDICES, &header);
+        memory.put(0x9000 + 5 * 4, &0i32.to_le_bytes());
+        header.clear();
+        header.extend_from_slice(&0xa000u64.to_le_bytes());
+        header.extend_from_slice(&1u32.to_le_bytes());
+        header.extend_from_slice(&1u32.to_le_bytes());
+        memory.put(status + engine_native::cprovince::buildings::BUILDINGS, &header);
+        memory.put(0xa000, &0xb000u64.to_le_bytes());
+        memory.put(
+            0xb000,
+            &((base + engine_native_parts::cbuilding::VTABLE_RVA.0) as u64).to_le_bytes(),
+        );
+        memory.put(
+            0xb000 + engine_native_parts::cbuilding::BUILDING_STATUS,
+            &(status as u64).to_le_bytes(),
+        );
+        memory.put(
+            0xb000 + engine_native_parts::cbuilding::TEMPLATE,
+            &0x5000u64.to_le_bytes(),
+        );
+        memory.put(
+            status + engine_native::cprovince::buildings::COUNTRY,
+            &7u32.to_le_bytes(),
+        );
+        let reader = Reader {
+            memory: &memory,
+            base,
+            state: 0x6000,
+            inputs: &inputs,
+            registry: HeaderResolver::default(),
+            object_identity: |_, _| false,
+        };
+        assert_eq!(reader.building(2, 8).unwrap(), Some(7));
+        assert_eq!(reader.building(1, 8).unwrap(), None);
+        assert!(reader.building(37, 8).is_err());
+        memory.put(0x3000, &0u64.to_le_bytes());
+        assert!(Inputs::new(&memory, base).is_err());
+    }
+}

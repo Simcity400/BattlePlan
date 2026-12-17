@@ -18,6 +18,8 @@ static SCRIPTED_SHARING_ROSTER: std::sync::atomic::AtomicBool =
 pub fn scripted_sharing_roster(enabled: bool) {
     SCRIPTED_SHARING_ROSTER.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -1079,3 +1081,6 @@ fn pointer_pages(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod serial;

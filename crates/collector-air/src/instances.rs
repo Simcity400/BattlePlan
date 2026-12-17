@@ -68,7 +68,26 @@ fn instances<M: Memory + 'static>() {
     );
 }
 
+#[cfg(feature = "test-support")]
+fn tested<M: Memory + 'static>() {
+    black_box(crate::extended::air::Capacities::presize as fn(&mut _, &M, _, _) -> _);
+    black_box(
+        crate::extended::fog::copy_intel_refresh_with_divisions
+            as fn(
+                &engine_native_intelligence::country_memory::CountryMemory<'static, M>,
+                _,
+                _,
+                _,
+            ) -> _,
+    );
+    black_box(crate::extended::game_score::Captured::capture as fn(&mut _, &M, _, _) -> _);
+    black_box(crate::extended::fog::Capacities::presize as fn(&mut _, &M, _, _) -> _);
+}
 
 pub fn shared() {
     instances::<engine_native_memory::memory::LiveMemory>();
+    #[cfg(feature = "test-support")]
+    instances::<engine_native_memory::test_memory::TestMemory<'static>>();
+    #[cfg(feature = "test-support")]
+    tested::<engine_native_memory::test_memory::TestMemory<'static>>();
 }

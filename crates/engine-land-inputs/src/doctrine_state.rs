@@ -274,3 +274,101 @@ pub fn equipment(
         field(memory, pointer, 0x10)?,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Fixture {
+        bytes: Vec<u8>,
+        reads: RefCell<Vec<(usize, usize)>>,
+        fault: Option<usize>,
+    }
+    impl Fixture {
+        fn new(len: usize) -> Self {
+            Self {
+                bytes: vec![0; len],
+                reads: RefCell::new(Vec::new()),
+                fault: None,
+            }
+        }
+        fn word(&mut self, at: usize, value: u64) {
+            self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    impl Memory for Fixture {
+        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+            self.reads.borrow_mut().push((address, destination.len()));
+            let Some(end) = address.checked_add(destination.len()) else {
+                return false;
+            };
+            if self.fault.is_some_and(|at| (address..end).contains(&at)) {
+                return false;
+            }
+            let Some(source) = self.bytes.get(address..end) else {
+                return false;
+            };
+            destination.copy_from_slice(source);
+            true
+        }
+    }
+
+    #[test]
+    fn doctrine_tracks_read_only_demanded_objects() {
+        for count in [3, 7] {
+            let first = 0x1000;
+            let selected = first + count * TRACK_STRIDE;
+            let mut memory = Fixture::new(selected + 16);
+            memory.word(selected, SUB_TEMPLATE_VTABLE.0 as u64);
+            memory.word(selected + TEMPLATE_TOKEN, 91_234);
+            for index in 0..count {
+                let pointer = first + index * TRACK_STRIDE;
+                memory.word(pointer, TRACK_VTABLE.0 as u64);
+                memory.word(pointer + SUB_TEMPLATE, selected as u64);
+                memory.word(pointer + REWARDS, 7);
+                memory.word(pointer + MASTERY, (index as i64 * 100_000) as u64);
+                memory.word(pointer + BANK, (-1_i64) as u64);
+                memory.word(pointer + DAILY, 21_345);
+                memory.word(pointer + TRACK_OWNER, 57);
+                memory.word(pointer + TRACK_FOLDER, 91);
+            }
+            let pointer = first + (count - 1) * TRACK_STRIDE;
+            let result = track(&memory, 0, pointer, 57, 91).unwrap();
+            assert_eq!(result.sub, Some(91_234));
+            assert_eq!(result.mastery, (count as i64 - 1) * 100_000);
+            assert_eq!(result.bank, -1);
+            assert!(memory.reads.borrow().iter().all(|&(at, len)| {
+                (pointer..pointer + TRACK_STRIDE).contains(&at)
+                    && at + len <= pointer + TRACK_STRIDE
+                    || (selected..selected + 12).contains(&at) && at + len <= selected + 12
+            }));
+            memory.fault = Some(pointer + MASTERY);
+            assert_eq!(
+                track(&memory, 0, pointer, 57, 91).unwrap_err(),
+                "doctrine field unreadable"
+            );
+            memory.fault = None;
+            assert_eq!(
+                track(&memory, 0, pointer, 58, 91).unwrap_err(),
+                "doctrine track owner changed"
+            );
+        }
+    }
+
+    #[test]
+    fn doctrine_filter_preserves_zero_index_and_absent_selectors() {
+        let mut memory = Fixture::new(128);
+        memory.word(8, FILTER_VTABLE.0 as u64);
+        memory.word(8 + FILTER_TRACK_INDEX, (-1_i64) as u64);
+        assert_eq!(filter(&memory, 0, 8).unwrap(), Filter::default());
+        memory.word(8 + FILTER_TRACK_INDEX, 0);
+        assert_eq!(filter(&memory, 0, 8).unwrap().track_index, Some(0));
+        memory.word(64, TRACK_TEMPLATE_VTABLE.0 as u64);
+        memory.word(64 + TEMPLATE_TOKEN, 91);
+        memory.word(8 + FILTER_TRACK, 64);
+        let selected = filter(&memory, 0, 8).unwrap();
+        assert_eq!(selected.track, Some(91));
+        assert_eq!(selected.track_index, Some(0));
+    }
+}

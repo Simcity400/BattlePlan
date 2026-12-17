@@ -2,6 +2,9 @@ pub mod bases;
 pub mod changes;
 pub mod forces;
 
+#[cfg(test)]
+mod admission_tests;
+
 use replay_data::rows::{TableId, TableRows};
 use replay_frame::frame::{TableInput, TableView};
 use std::sync::Arc;
@@ -79,3 +82,8 @@ impl<const N: usize> Snapshot<N> {
         }
     }
 }
+
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
+    collector_test_support::FailingAllocator;

@@ -78,3 +78,33 @@ pub(crate) fn row(memory: &impl Memory, base: usize, pointer: usize) -> Result<R
         address: pointer,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ccountry_resources::test_support::Fixture;
+
+    #[test]
+    fn native_descriptor_identity_and_precision_need_no_lexer_or_name_arena() {
+        let mut fixture = Fixture::new();
+        fixture.put(0xd000 + ACTIVE, &[0]);
+        fixture.u32(0xd000 + TOKEN_ID, 0xfedc_ba98);
+        fixture.u32(0xe200, 0xfedc_ba98);
+        let mut rows = vec![Row::default(); 1];
+        assert_eq!(walk(&fixture, 0, &mut rows), Outcome::Rows { len: 1 });
+        assert_eq!(
+            (rows[0].id, rows[0].token, rows[0].active),
+            (1, 0xfedc_ba98, 0)
+        );
+        assert_eq!(rows[0].factory_cost, 4_294_967_300);
+        assert_eq!(rows[0].address, 0xd000);
+    }
+
+    #[test]
+    fn database_key_mismatch_is_unavailable_even_without_lexical_resolution() {
+        let mut fixture = Fixture::new();
+        fixture.u32(0xe200, 20);
+        let result = walk(&fixture, 0, &mut vec![Row::default(); 1]);
+        assert!(matches!(result, Outcome::Unavailable { .. }));
+    }
+}

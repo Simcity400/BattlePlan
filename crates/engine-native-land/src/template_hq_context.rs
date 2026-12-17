@@ -196,3 +196,157 @@ pub fn pools(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+        use engine_native_memory::memory::SliceMemory;
+    fn put(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn fixture() -> (Vec<u8>, corders_group::Root) {
+        let mut bytes = vec![0; 0x7000];
+        let root = corders_group::Root {
+            pointer: 0x1000,
+            handle: (9 << 32) | 53,
+            country: 7,
+        };
+        put(&mut bytes, 0x1000 + HOLDER, 0x2000);
+        put(&mut bytes, 0x1000 + TARGET, (19 << 32) | 52);
+        bytes[0x1199] = 2;
+        bytes[0x119a] = 3;
+        put(&mut bytes, 0x2000, HOLDER_VTABLE_RVA.0 as u64);
+        put(&mut bytes, 0x2018, HOLDER_PERSISTENT_VTABLE_RVA.0 as u64);
+        put(&mut bytes, 0x2000 + OWNER, 7);
+        put(&mut bytes, 0x2000 + PRIORITY, 9);
+        put(
+            &mut bytes,
+            0x2000 + EQUIPMENT,
+            cequipment_variant_pool::VTABLE_RVA.0 as u64,
+        );
+        put(
+            &mut bytes,
+            0x2000 + REQUIRED,
+            REQUIRED_POOL_VTABLE_RVA.0 as u64,
+        );
+        put(&mut bytes, 0x2048, 0x5000);
+        put(&mut bytes, 0x2050, 2 | (2 << 32));
+        put(&mut bytes, 0x2070, 0x5100);
+        put(&mut bytes, 0x2078, 2 | (2 << 32));
+        bytes[0x2060] = 4;
+        put(
+            &mut bytes,
+            0x2088,
+            (-7_i32 as u32 as u64) | ((19_u64) << 32),
+        );
+        put(&mut bytes, 0x2090, 31);
+        bytes[0x2094] = 5;
+        put(&mut bytes, 0x3000, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut bytes, 0x3008, (u64::from(u32::MAX) << 32) | 70);
+        put(&mut bytes, 0x4000, cequipment_type::VTABLE_RVA.0 as u64);
+        put(&mut bytes, 0x4008, 41);
+        for (at, amount) in [(0x5000, 0), (0x5010, i64::MIN)] {
+            put(&mut bytes, at, 0x3000);
+            put(&mut bytes, at + 8, amount as u64);
+        }
+        for (at, amount) in [(0x5100, i64::MAX), (0x5110, -19)] {
+            put(&mut bytes, at, 0x4000);
+            put(&mut bytes, at + 8, amount as u64);
+        }
+        (bytes, root)
+    }
+    #[test]
+    fn template_hq_context_keeps_full_references_pool_order_native_flags_and_reuses_storage() {
+        let (bytes, root) = fixture();
+        let memory = SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        };
+        let header = header(&memory, 0, root).unwrap();
+        assert_eq!((header.target, header.state), ((19 << 32) | 52, [2, 3]));
+        assert_eq!(
+            header.deployment,
+            Some(Deployment {
+                country: 7,
+                priority: 9,
+                allow_zero: 4,
+                assembled_manpower: -7,
+                requested_manpower: 19,
+                order: 31,
+                requisitioned: 5
+            })
+        );
+        let mut output = Pools::default();
+        pools(&memory, 0, &header, &mut output).unwrap();
+        assert_eq!(
+            output.equipment,
+            [
+                Equipment {
+                    variant: (u64::from(u32::MAX) << 32) | 70,
+                    amount: 0
+                },
+                Equipment {
+                    variant: (u64::from(u32::MAX) << 32) | 70,
+                    amount: i64::MIN
+                }
+            ]
+        );
+        assert_eq!(
+            output.required,
+            [
+                Requirement {
+                    token: 41,
+                    amount: i64::MAX
+                },
+                Requirement {
+                    token: 41,
+                    amount: -19
+                }
+            ]
+        );
+        let storage = (
+            output.equipment.as_ptr(),
+            output.equipment.capacity(),
+            output.required.as_ptr(),
+            output.required.capacity(),
+        );
+        pools(&memory, 0, &header, &mut output).unwrap();
+        assert_eq!(
+            storage,
+            (
+                output.equipment.as_ptr(),
+                output.equipment.capacity(),
+                output.required.as_ptr(),
+                output.required.capacity()
+            )
+        );
+    }
+    #[test]
+    fn template_hq_context_null_holder_keeps_target_and_invalid_pool_is_refused() {
+        let (mut bytes, root) = fixture();
+        put(&mut bytes, 0x2000 + EQUIPMENT, 0);
+        assert_eq!(
+            header(
+                &SliceMemory {
+                    base: 0,
+                    bytes: &bytes
+                },
+                0,
+                root
+            ),
+            Err("headquarters deployment pool identity mismatch")
+        );
+        put(&mut bytes, 0x1000 + HOLDER, 0);
+        let read = header(
+            &SliceMemory {
+                base: 0,
+                bytes: &bytes,
+            },
+            0,
+            root,
+        )
+        .unwrap();
+        assert_eq!(read.target, (19 << 32) | 52);
+        assert_eq!(read.deployment, None);
+    }
+}
