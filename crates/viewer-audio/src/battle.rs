@@ -8,7 +8,7 @@ use std::{
 
 pub const BATTLE_HEIGHT: f32 = 9.5;
 
-pub const DIVISION_CLASS: u32 = 0;
+pub use engine_reference_values::native_values::land_combat::DIVISION_CLASS;
 
 pub use map_display_data::{Battle, Battles};
 

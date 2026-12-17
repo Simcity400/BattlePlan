@@ -15,7 +15,7 @@ use crate::{
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029f_f400);
-pub const REFERENCE_TYPE: u32 = 86;
+pub use engine_reference_values::native_values::project::REFERENCE_TYPE;
 pub const POOL_STRIDE: usize = 0x1c0;
 pub const TYPE: usize = 0x08;
 pub const ID: usize = 0x0c;

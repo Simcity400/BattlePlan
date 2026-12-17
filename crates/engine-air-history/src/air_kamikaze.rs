@@ -25,7 +25,7 @@ pub const CHANNELS: [usize; 9] = [
     65,
 ];
 const FIRST_WINDOW: usize = 0x10;
-pub const SUM_LIMIT: i64 = 0x53e2_d620_fb40;
+pub use game_base::air_statistics::{WINDOW_SUM_LIMIT, window_sum};
 const BATCH: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -748,12 +748,6 @@ pub fn authenticate_roots(
     Ok(())
 }
 
-pub fn window_sum(values: &[i64]) -> i64 {
-    values.iter().fold(0_i64, |sum, &value| {
-        sum.wrapping_add(value).clamp(-SUM_LIMIT, SUM_LIMIT)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1002,8 +996,8 @@ mod tests {
     fn the_window_sum_clamps_after_each_record() {
         assert_eq!(window_sum(&[]), 0);
         assert_eq!(window_sum(&[3, -1]), 2);
-        assert_eq!(window_sum(&[SUM_LIMIT, 5, -5]), SUM_LIMIT - 5);
-        assert_eq!(window_sum(&[-SUM_LIMIT, -1]), -SUM_LIMIT);
+        assert_eq!(window_sum(&[WINDOW_SUM_LIMIT, 5, -5]), WINDOW_SUM_LIMIT - 5);
+        assert_eq!(window_sum(&[-WINDOW_SUM_LIMIT, -1]), -WINDOW_SUM_LIMIT);
     }
 
     #[test]

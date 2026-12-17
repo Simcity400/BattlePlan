@@ -19,8 +19,7 @@ pub const ACTIVE_BUILDINGS: usize = 0x50;
 pub const FLAGS: usize = 0x68;
 pub const ID: usize = 0x6c;
 pub const COUNTRY: usize = 0x70;
-pub const PROVINCE_FLAG: u32 = 1;
-pub const STATE_FLAG: u32 = 2;
+pub use engine_executable::native_values::province_buildings::{PROVINCE_FLAG, STATE_FLAG};
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x011f_e6b0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

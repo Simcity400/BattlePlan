@@ -88,6 +88,21 @@ pub fn month_index(engine_hour: i32) -> i32 {
     i32::try_from(year * 12 + month as i64).unwrap_or(if year < 0 { i32::MIN } else { i32::MAX })
 }
 
+pub fn month_zero_based(engine_hour: i32) -> i32 {
+    let mut day = (engine_hour.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY) % DAYS_PER_YEAR - MONTH_LENGTHS[0];
+    let mut month = 0;
+    while day >= 0 && month < 11 {
+        month += 1;
+        day -= MONTH_LENGTHS[month as usize];
+    }
+    month
+}
+
+pub fn month_bucket(engine_hour: i32) -> i32 {
+    let years = engine_hour.wrapping_sub(HOUR_EPOCH) / (HOURS_PER_DAY * DAYS_PER_YEAR);
+    month_zero_based(engine_hour).wrapping_add(years.wrapping_mul(12))
+}
+
 pub fn month_first_hour(index: i32) -> i32 {
     let (year, month) = (i64::from(index).div_euclid(12), index.rem_euclid(12) as usize);
     let before: i64 = MONTH_LENGTHS[..month].iter().map(|&d| i64::from(d)).sum();

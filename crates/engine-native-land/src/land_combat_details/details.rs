@@ -224,7 +224,7 @@ pub fn commander_sources(
     ])
 }
 
-pub const SKILL_HOVER_KEYS: [u32; 2] = [0x5f, 0x60];
+pub use engine_executable::native_values::land_combat::SKILL_HOVER_KEYS;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SideDetails {

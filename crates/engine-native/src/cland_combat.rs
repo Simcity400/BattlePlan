@@ -39,9 +39,9 @@ pub const ATTACKER_BONUS: usize = 0xa8;
 pub const DEFENDER_BONUS: usize = 0xb0;
 pub const WIDTH_FACTOR: usize = 0xa0;
 pub const PHASE: usize = 0xd0;
-pub const DIVISION_CLASS: u32 = 0;
-pub const TASK_FORCE_CLASS: u32 = 1;
-pub const RAILWAY_GUN_CLASS: u32 = 13;
+pub use engine_executable::native_values::land_combat::{
+    DIVISION_CLASS, RAILWAY_GUN_CLASS, TASK_FORCE_CLASS,
+};
 pub const MOVEMENT_MODIFIER: usize = 0xb8;
 
 #[cfg(any(test, feature = "test-support"))]

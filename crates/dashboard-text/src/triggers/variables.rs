@@ -1133,14 +1133,14 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             0xffff_ffff_8000_0000 => return object("a unit leader"),
             0x1000_0000 => {
                 return self
-                    .decoded_carrier(engine_projects::nproject_cproject::REFERENCE_TYPE, low);
+                    .decoded_carrier(engine_executable::native_values::project::REFERENCE_TYPE, low);
             }
             0x3000_0000 => return object("a faction"),
             0x6000_0000 => return self.decoded_carrier(79, low),
             0xffff_ffff_a000_0000 => return object("a purchase contract"),
             0xffff_ffff_e000_0000 => {
                 return self
-                    .decoded_carrier(engine_native_air::craid_instance::REFERENCE_TYPE_VALUE, low);
+                    .decoded_carrier(engine_executable::native_values::raid::REFERENCE_TYPE, low);
             }
             _ => {}
         }

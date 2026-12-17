@@ -15,7 +15,6 @@ bench = false
 test-support = ["dashboard-text/test-support"]
 
 [dependencies]
-engine-native-parts.workspace = true
 content-reader-defines.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
@@ -38,7 +37,6 @@ content-reader-wargoals.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
 engine-executable.workspace = true
-engine-native.workspace = true
 game-base.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

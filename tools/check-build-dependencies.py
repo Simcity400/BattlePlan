@@ -29,6 +29,9 @@ DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 15, "d
 NATIVE_TEST_CLOSURE = {"native-*": 81, "native-air": 80, "native-players": 78}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
+ENGINE_LEAVES = {"engine-allocation", "engine-executable", "engine-heap", "engine-reference-values"}
+APP_SIDE = {"replay-derive", "dataset", "recorder-derive"}
+APP_SIDE_PREFIXES = ("dashboard", "viewer", "native-", "widget-", "app-", "recorder-derive-")
 
 
 def path_to(graph, start, forbidden):
@@ -94,6 +97,15 @@ def check(normal, all_targets):
             path = path_to(normal, name, readers)
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")
+    engines = {name for name in normal if name.startswith("engine-")} - ENGINE_LEAVES
+    without_recorder = {name: dependencies - ({"recorder"} if name == "app-shell" else set())
+                        for name, dependencies in normal.items()}
+    for name in sorted(normal):
+        if name in APP_SIDE or name.startswith(APP_SIDE_PREFIXES):
+            path = path_to(without_recorder, name, engines)
+            if path:
+                failures.append(" -> ".join(path) + ": the app, map and dashboards reach engine crates only through "
+                                + ", ".join(sorted(ENGINE_LEAVES)))
     return failures
 
 

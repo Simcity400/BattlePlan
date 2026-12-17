@@ -451,18 +451,7 @@ pub fn movement_terrain(
     Ok(i64::from_le_bytes(entry_speed).wrapping_add(i64::from_le_bytes(speed)))
 }
 
-pub fn movement_air_defense_value(
-    defense: i64,
-    denominator: i64,
-    reduction: i64,
-) -> Result<i64, &'static str> {
-    if defense == 0 {
-        return Ok(0);
-    }
-    let power = engine_native_memory::fixed5::power(defense, 150_000)?;
-    let ratio = engine_native_memory::fixed5::fraction(power, power.wrapping_add(denominator))?;
-    Ok(ratio.wrapping_mul(reduction) / engine_native_memory::fixed5::SCALE)
-}
+pub use game_base::movement::air_defense_value as movement_air_defense_value;
 
 #[cfg(test)]
 mod movement_tests {

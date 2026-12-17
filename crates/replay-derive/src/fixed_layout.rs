@@ -3,7 +3,7 @@ use crate::{
     frame::DecodedSource,
     rows::{TableId, tables},
 };
-use engine_executable::modifier_keys as keys;
+use engine_executable::{modifier_keys as keys, native_values};
 pub use engine_executable::fixed_tokens::FixedToken;
 
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +116,7 @@ pub const DIVISION_STATUS: Family = Family {
 
 pub const ATTRITION: Family = Family {
     name: "fresh army attrition",
-    keys: &engine_land_inputs::carmy_attrition::KEYS,
+    keys: &native_values::army_attrition::KEYS,
     tokens: &[],
     tables: &[],
 };
@@ -227,7 +227,7 @@ pub const NAVAL_AIR: Family = Family {
 
 pub const NAVAL_TREES: Family = Family {
     name: "naval modifier trees",
-    keys: &engine_naval_history::naval_modifier_trees::KEYS,
+    keys: &native_values::naval_modifiers::KEYS,
     tokens: &[],
     tables: &[
         TableId::NavalModifierTrees,
@@ -307,14 +307,14 @@ pub const STATE_RESOURCES: Family = Family {
 
 pub const COUNTRY_RECRUITMENT: Family = Family {
     name: "country recruitment",
-    keys: &engine_native::ccountry::RECRUITMENT_MODIFIER_KEYS,
+    keys: &native_values::country::RECRUITMENT_MODIFIER_KEYS,
     tokens: &[],
     tables: &[TableId::CountryCounterInputs],
 };
 
 pub const COUNTRY_AIR_COMBAT: Family = Family {
     name: "country air combat modifiers",
-    keys: &engine_native::ccountry::AIR_COMBAT_MODIFIER_KEYS,
+    keys: &native_values::country::AIR_COMBAT_MODIFIER_KEYS,
     tokens: &[],
     tables: &[TableId::CountryCounterInputs],
 };
@@ -384,11 +384,11 @@ pub const PARADROP_TRANSPORT: Family = Family {
     tables: &[],
 };
 
-const NAVAL_MISSION_KEYS: [u32; engine_native_naval::naval_mission_inputs::COUNTRY_KEYS.len() + 1] = {
-    let mut out = [0; engine_native_naval::naval_mission_inputs::COUNTRY_KEYS.len() + 1];
+const NAVAL_MISSION_KEYS: [u32; native_values::naval_missions::COUNTRY_KEYS.len() + 1] = {
+    let mut out = [0; native_values::naval_missions::COUNTRY_KEYS.len() + 1];
     let mut index = 0;
-    while index < engine_native_naval::naval_mission_inputs::COUNTRY_KEYS.len() {
-        out[index] = engine_native_naval::naval_mission_inputs::COUNTRY_KEYS[index];
+    while index < native_values::naval_missions::COUNTRY_KEYS.len() {
+        out[index] = native_values::naval_missions::COUNTRY_KEYS[index];
         index += 1;
     }
     out[index] = keys::SPOTTING_CHANCE_AGAINST;
@@ -462,7 +462,7 @@ pub const ORACLE_INFRASTRUCTURE: Family = Family {
 
 pub const PRODUCTION_MODIFIERS: Family = Family {
     name: "production modifier hovers",
-    keys: &engine_production::production_modifiers::KEYS,
+    keys: &native_values::production_modifiers::KEYS,
     tokens: &[],
     tables: &[
         TableId::CountryProductionModifiers,
@@ -608,7 +608,7 @@ pub fn validate_definitions(
             return Err("executable metadata unavailable; choose the game folder".into());
         }
         whole?;
-        let gap = engine_fixed_layout::fixed_layout::GAP;
+        let gap = engine_executable::build::FIXED_MODIFIER_GAP;
         if token(gap).is_some() {
             return Err(format!("modifier definition gap ({gap:#x}) is registered"));
         }

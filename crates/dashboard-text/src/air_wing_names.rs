@@ -104,7 +104,7 @@ fn raid_names<F: Tables + ?Sized>(
         };
         if raid.air_wing != 0
             && requested.contains(&raid.air_wing)
-            && raid.phase != engine_native_air::craid_instance::PHASE_ENDED
+            && raid.phase != game_base::raids::instance::PHASE_ENDED
         {
             ids.insert(u64::from(raid.id) << 32 | u64::from(raid.reference_type));
             selected.entry(raid.air_wing).or_default().push(raid);
@@ -158,7 +158,7 @@ fn raid_bytes(
     reference: u64,
     rows: &[Cow<'_, RaidTooltipOperandRow>],
 ) -> Result<Vec<u8>, String> {
-    use engine_native_air::raid_tooltip_operands::{
+    use game_base::raids::operands::{
         ARMY_RESOLVED,
         NAME,
         REFERENCES,

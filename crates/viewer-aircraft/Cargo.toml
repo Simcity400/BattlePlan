@@ -35,13 +35,13 @@ content-reader-regions.workspace = true
 content-reader-states.workspace = true
 dashboard-core.workspace = true
 wgpu.workspace = true
-engine-air-history.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 shader-pipeline.workspace = true
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
 viewer-unit-models.workspace = true
+game-base.workspace = true
 
 [lints]
 workspace = true

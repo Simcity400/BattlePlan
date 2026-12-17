@@ -250,16 +250,16 @@ fn member(
         independent_string(m, p + member::CACHED_NAME, kind, sink)?;
     }
     let ty = field::<i32>(m, p, member::TYPE)?;
-    sink.push(scalar, member::TYPE as u32, i64::from(ty))?;
+    sink.push(scalar, NAME_MEMBER_TYPE, i64::from(ty))?;
     sink.push(
         scalar,
-        member::ORDER as u32,
+        NAME_MEMBER_ORDER,
         i64::from(field::<i32>(m, p, member::ORDER)?),
     )?;
     let (_, len, ordered, programmatic) = member::custom(m, base, p)?;
-    sink.push(scalar, member::FLAG_A as u32, i64::from(ordered))?;
-    sink.push(scalar, member::FLAG_B as u32, i64::from(programmatic))?;
-    sink.push(scalar, member::OVERRIDE_NAME_LENGTH as u32, len as i64)?;
+    sink.push(scalar, NAME_MEMBER_ORDERED, i64::from(ordered))?;
+    sink.push(scalar, NAME_MEMBER_PROGRAMMATIC, i64::from(programmatic))?;
+    sink.push(scalar, NAME_MEMBER_OVERRIDE_NAME_LENGTH, len as i64)?;
     if len != 0 {
         return if programmatic == 0 {
             string(m, p + member::OVERRIDE_NAME, custom_kind, sink).map_err(NameReadError::reason)
@@ -270,7 +270,7 @@ fn member(
     let group = match ty {
         0 => {
             let reference = field::<u64>(m, p, 0x58)?;
-            sink.push(scalar, 0x58, reference as i64)?;
+            sink.push(scalar, NAME_MEMBER_TEMPLATE_REFERENCE, reference as i64)?;
             let Some(template) = creference_registry::resolve(m, base, reference)? else {
                 return Ok(());
             };

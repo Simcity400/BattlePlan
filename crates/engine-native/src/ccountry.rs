@@ -3391,28 +3391,9 @@ pub struct CounterInputsRow {
     pub naval_detection: Option<Option<i64>>,
 }
 
-pub const AIR_MODIFIER_KEYS: [u32; 10] = [
-    engine_executable::modifier_keys::AIR_INTERCEPT_DETECTION,
-    engine_executable::modifier_keys::AIR_SUPERIORITY_DETECTION,
-    engine_executable::modifier_keys::AIR_HOME_DEFENCE_FACTOR,
-    engine_executable::modifier_keys::AIR_POWER_PROJECTION_FACTOR,
-    engine_executable::modifier_keys::AIR_VOLUNTEER_CAPACITY,
-    engine_executable::modifier_keys::AIR_STRATEGIC_BOMBER_NIGHT_PENALTY,
-    engine_executable::modifier_keys::AIR_NIGHT_PENALTY,
-    engine_executable::modifier_keys::AIR_WEATHER_PENALTY,
-    engine_executable::modifier_keys::AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR,
-    engine_executable::modifier_keys::AIR_FUEL_CONSUMPTION_FACTOR,
-];
-
-pub const AIR_COMBAT_MODIFIER_KEYS: [u32; 7] = [
-    engine_executable::modifier_keys::AIR_SUPERIORITY_EFFICIENCY,
-    engine_executable::modifier_keys::AIR_INTERCEPT_EFFICIENCY,
-    engine_executable::modifier_keys::AIR_CAS_EFFICIENCY,
-    engine_executable::modifier_keys::AIR_NAV_EFFICIENCY,
-    engine_executable::modifier_keys::AIR_ATTACK_FACTOR,
-    engine_executable::modifier_keys::AIR_DEFENCE_FACTOR,
-    engine_executable::modifier_keys::AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR,
-];
+pub use engine_executable::native_values::country::{
+    AIR_COMBAT_MODIFIER_KEYS, AIR_MODIFIER_KEYS, RECRUITMENT_MODIFIER_KEYS,
+};
 
 pub const MOVEMENT_MODIFIER_KEYS: [u32; 10] = [
     engine_executable::modifier_keys::ARMY_SPEED_FACTOR,
@@ -3425,13 +3406,6 @@ pub const MOVEMENT_MODIFIER_KEYS: [u32; 10] = [
     engine_executable::modifier_keys::SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR,
     engine_executable::modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
     engine_executable::modifier_keys::ARMY_RETREAT_SPEED_FACTOR,
-];
-
-pub const RECRUITMENT_MODIFIER_KEYS: [u32; 4] = [
-    engine_executable::modifier_keys::MOBILIZATION_SPEED,
-    engine_executable::modifier_keys::CONSCRIPTION,
-    engine_executable::modifier_keys::CONSCRIPTION_FACTOR,
-    engine_executable::modifier_keys::NON_CORE_MANPOWER,
 ];
 
 const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()

@@ -10,101 +10,7 @@ mod names;
 pub use names::StoredString;
 mod requirements;
 
-pub const REFERENCES: u32 = 0;
-pub const ARMY: u32 = 1;
-pub const ARMY_STATS: u32 = 2;
-pub const MANPOWER: u32 = 3;
-pub const WING: u32 = 4;
-pub const WING_STATS: u32 = 5;
-pub const WING_MODIFIERS: u32 = 6;
-pub const WING_COUNTRY_MODIFIERS: u32 = 7;
-pub const ACE: u32 = 8;
-pub const ACE_MODIFIERS: u32 = 9;
-pub const ACE_TYPE_MODIFIERS: u32 = 10;
-pub const ACE_OWNER_MODIFIERS: u32 = 11;
-pub const ACE_WING: u32 = 12;
-pub const TARGET_STATE: u32 = 13;
-pub const TARGET_UNIT_OWNERS: u32 = 14;
-pub const CONTEXT: u32 = 15;
-pub const WEATHER_MODIFIERS: u32 = 16;
-pub const NIGHT_MODIFIERS: u32 = 17;
-pub const INTERCEPTION_ENABLED: u32 = 18;
-pub const INTERCEPTION_SUPPORTED: u32 = 19;
-pub const INTERCEPTION_REGION: u32 = 20;
-pub const INTERCEPTION_PLANES: u32 = 21;
-pub const ANTI_AIR_LEVELS: u32 = 22;
-pub const TARGET_CORES: u32 = 23;
-pub const NAME: u32 = 24;
-pub const NAME_GROUP: u32 = 25;
-pub const CUSTOM_NAME: u32 = 26;
-pub const ESSENTIAL_ORDER: u32 = 27;
-pub const ADDITIONAL_ORDER: u32 = 28;
-pub const SOURCE_NAME: u32 = 29;
-pub const SOURCE_NAME_GROUP: u32 = 30;
-pub const SOURCE_CUSTOM_NAME: u32 = 31;
-pub const SUBUNIT_ACTIVE: u32 = 32;
-pub const UNREADABLE: u32 = 33;
-pub const WING_NAME: u32 = 34;
-pub const SOURCE_CACHED_NAME: u32 = 35;
-pub fn definition_key(token: u32) -> u64 {
-    u64::from(token) << 32
-}
-pub const ARMY_RESOLVED: u32 = 0x1000;
-pub const WING_RESOLVED: u32 = 0x1001;
-pub const UNIT_RAID_REFERENCE: u32 = 0x1002;
-pub const UNIT_RAID_RESOLVED: u32 = 0x1003;
-pub const SOURCE_SHIP_RESOLVED: u32 = 0x1005;
-pub const SOURCE_AIR_BASE_KIND: u32 = 0x1006;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i64)]
-pub enum NameReadError {
-    Header = -1,
-    NullPointer = -2,
-    Terminator = -3,
-    Overflow = -4,
-    Unreadable = -5,
-}
-
-impl NameReadError {
-    pub const fn code(self) -> i64 {
-        self as i64
-    }
-    pub fn from_code(code: i64) -> Option<Self> {
-        [
-            Self::Header,
-            Self::NullPointer,
-            Self::Terminator,
-            Self::Overflow,
-            Self::Unreadable,
-        ]
-        .into_iter()
-        .find(|error| error.code() == code)
-    }
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::Header => "native string length exceeds capacity or capacity is invalid",
-            Self::NullPointer => "native string data pointer is null",
-            Self::Terminator => "native string terminator is invalid",
-            Self::Overflow => "native string address, length or chunk index overflows",
-            Self::Unreadable => "native string header or bytes are unreadable",
-        }
-    }
-}
-
-pub fn wing_name_error(code: i64) -> &'static str {
-    NameReadError::from_code(code)
-        .map(NameReadError::reason)
-        .unwrap_or("unsupported wing-name read failure code")
-}
-pub const TARGET_PROVINCE: u32 = 0;
-pub const TARGET_REGION: u32 = 1;
-pub const WING_REGION: u32 = 2;
-pub const BASE_REGION: u32 = 3;
-pub const WING_MISSION_MASK: u32 = 4;
-pub const CARRIER_MISSION: u32 = 5;
-pub const NIGHT_FACTOR: u32 = 6;
-pub const TARGET_COUNTRY: u32 = 7;
-pub const LOOKUP: u32 = 1 << 31;
+pub use game_base::raids::operands::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -179,12 +85,12 @@ fn unit(
 }
 
 fn army(memory: &impl Memory, pointer: usize, sink: &mut Sink<'_>) -> Result<(), &'static str> {
-    for offset in [0x420, 0x428, 0x430] {
-        sink.push(ARMY, offset as u32, field(memory, pointer, offset)?)?;
+    for (key, offset) in [(ARMY_STRENGTH, 0x420), (ARMY_ORGANISATION, 0x428), (ARMY_EXPERIENCE, 0x430)] {
+        sink.push(ARMY, key, field(memory, pointer, offset)?)?;
     }
     let stats = field::<u64>(memory, pointer, cunit::STAT_BLOCK)? as usize;
-    for offset in [0xd0, 0x288] {
-        sink.push(ARMY_STATS, offset as u32, field(memory, stats, offset)?)?;
+    for (key, offset) in [(ARMY_STATS_RECON, 0xd0), (ARMY_STATS_MAX_STRENGTH, 0x288)] {
+        sink.push(ARMY_STATS, key, field(memory, stats, offset)?)?;
     }
     let roster = Array::read(memory, pointer + carmy::MANPOWER_DATA, 8)
         .ok_or("raid tooltip manpower header invalid")?;
@@ -211,12 +117,12 @@ fn wing_stats(
 ) -> Result<(), &'static str> {
     sink.push(
         WING,
-        cair_wing::EXPERIENCE as u32,
+        WING_EXPERIENCE,
         field(memory, pointer, cair_wing::EXPERIENCE)?,
     )?;
     let index = cair_wing::mission_stat_index(memory, pointer, 8).map_err(raid_stat_reason)?;
     let stats = cair_wing::mission_stat_record(memory, pointer, index).map_err(raid_stat_reason)?;
-    for key in [0x2f, 0x31, 0x32, 0x41, 0x4c] {
+    for key in WING_STATS_RECORDED {
         let offset = engine_sites::native_stat_index(key as usize) * size_of::<i64>();
         sink.push(WING_STATS, key, field(memory, stats, offset)?)?;
     }
@@ -412,7 +318,7 @@ fn target_inputs(
     sink: &mut Sink<'_>,
 ) -> Result<(), &'static str> {
     if state != 0 {
-        sink.push(TARGET_STATE, 0x278, field(memory, state, 0x278)?)?;
+        sink.push(TARGET_STATE, TARGET_STATE_RESISTANCE, field(memory, state, 0x278)?)?;
     }
     if province != 0 {
         let roster =
@@ -490,13 +396,13 @@ fn wing(
         sink,
     )?;
     let ace_ref = field::<u64>(memory, pointer, cair_wing::ACE_REFERENCE)?;
-    sink.push(WING, cair_wing::ACE_REFERENCE as u32, ace_ref as i64)?;
+    sink.push(WING, WING_ACE_REFERENCE, ace_ref as i64)?;
     let Some(ace) = creference_registry::resolve(memory, base, ace_ref)? else {
         return Ok(());
     };
     context::authenticate(memory, base, ace, crate::cace::VTABLE_RVA)?;
     let alive = field::<u8>(memory, ace, crate::cace::ALIVE)?;
-    sink.push(ACE, crate::cace::ALIVE as u32, i64::from(alive))?;
+    sink.push(ACE, ACE_ALIVE, i64::from(alive))?;
     if alive == 0 {
         return Ok(());
     }
@@ -540,7 +446,7 @@ fn wing(
     if let Some(wing) = unit(memory, base, assigned, engine_native_parts::cair_wing_layout::VTABLE_RVA)? {
         sink.push(
             ACE_WING,
-            cair_wing::PLANE_COUNT as u32,
+            ACE_WING_PLANES,
             i64::from(field::<i32>(memory, wing, cair_wing::PLANE_COUNT)?),
         )?;
     }

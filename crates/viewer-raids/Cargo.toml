@@ -12,8 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-parts.workspace = true
-engine-native-air.workspace = true
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-key-names.workspace = true
@@ -32,7 +30,6 @@ game-base.workspace = true
 job-priority.workspace = true
 map-content.workspace = true
 engine-executable.workspace = true
-engine-native.workspace = true
 content-reader-country-names.workspace = true
 content-reader-equipment-graphics.workspace = true
 content-reader-localisation.workspace = true

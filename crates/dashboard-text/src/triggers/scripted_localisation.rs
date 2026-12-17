@@ -74,7 +74,7 @@ impl Evaluator<'_, '_> {
                 if self.world().character_exists(id)? {
                     reference_hash(
                         (u64::from(id) << 32)
-                            | u64::from(engine_native::ccharacter::REFERENCE_TYPE),
+                            | u64::from(engine_executable::native_values::character::REFERENCE_TYPE),
                     )
                 } else {
                     0
@@ -104,6 +104,6 @@ impl Evaluator<'_, '_> {
 }
 
 pub(super) fn reference_hash(reference: u64) -> u32 {
-    let product = reference.rotate_left(32).wrapping_mul(0x4963_1a45);
+    let product = reference.rotate_left(32).wrapping_mul(engine_executable::native_values::reference_registry::HASH_MULTIPLIER);
     (product >> 32) as u32 ^ product as u32
 }

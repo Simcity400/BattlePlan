@@ -1,5 +1,5 @@
 use super::Tooltip;
-use engine_native_air::craid_instance::{OUTCOME_NONE, known_outcome_key, known_phase_key};
+use game_base::raids::instance::{OUTCOME_NONE, known_outcome_key, known_phase_key};
 use content_reader_localisation::localisation::Argument as Arg;
 use content_reader_localisation::localisation::Localisation;
 use viewer_foundation::tooltip_text::localise;

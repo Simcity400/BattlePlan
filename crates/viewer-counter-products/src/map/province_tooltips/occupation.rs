@@ -111,7 +111,7 @@ fn source_total_value(source: &rows::OccupationModifierSource) -> Result<i64, St
 }
 
 fn source_total(sources: &[rows::OccupationModifierSource], section: u8) -> Result<i64, String> {
-    let (key, occupied_key) = engine_occupation::cresistance::hover::KEYS[section as usize];
+    let (key, occupied_key) = engine_executable::native_values::resistance::HOVER_KEYS[section as usize];
     if sources.iter().filter(|row| row.section == section).count()
         != if occupied_key == 0 { 3 } else { 4 }
     {
@@ -299,7 +299,7 @@ impl Context<'_> {
         ]);
         let target = match target {
             Ok(uncapped) => {
-                let target = bounded(uncapped, 0, engine_occupation::cresistance::MAX_LEVEL);
+                let target = bounded(uncapped, 0, engine_executable::native_values::resistance::MAX_LEVEL);
                 lines.push(self.capped(
                     "RESISTANCE_TARGET_VALUE",
                     "RESISTANCE_TARGET_VALUE_CAPPED",

@@ -17,6 +17,7 @@ engine-native-memory.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
 engine-sites.workspace = true
+game-base.workspace = true
 
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }

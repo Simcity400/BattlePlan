@@ -3,7 +3,7 @@ use recorder_derive_framework::{
     deployed::{invalid, row},
     framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns},
 };
-use engine_fuel::fuel_demand::daily_required;
+use game_base::fuel_demand::daily_required;
 use replay_columnar::leaf::Writer as Bytes;
 use replay_data::rows::{
     CountryFuelRow, FuelDemandHour, FuelDemandPartRow, FuelDemandRead, FuelDemandUnit, Recorded, TableId, assemble_demand_parts,

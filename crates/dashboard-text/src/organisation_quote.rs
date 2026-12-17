@@ -67,13 +67,7 @@ pub fn organisation_modifier_value(
         .iter()
         .find(|row| row.index == key)
         .ok_or_else(|| format!("organisation modifier {modifier_name} definition unavailable (count: 1)"))?;
-    Ok(
-        if definition.flags & engine_native_parts::modifier_definition::CLAMP_MAXIMUM != 0 {
-            entry.value.clamp(0, ONE)
-        } else {
-            entry.value
-        },
-    )
+    Ok(game_base::modifiers::clamped(definition.flags, entry.value))
 }
 
 pub fn local_modifier(

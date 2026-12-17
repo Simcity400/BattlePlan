@@ -3,7 +3,7 @@ use recorder_derive_framework::{
     deployed::{invalid, number, row},
     framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns},
 };
-use engine_fuel::ccountry_fuel_status::HISTORY_RING_ENTRIES;
+use engine_executable::native_values::fuel_status::HISTORY_RING_ENTRIES;
 use replay_columnar::leaf::{Reader, Writer as Bytes};
 use replay_data::{
     cadence,

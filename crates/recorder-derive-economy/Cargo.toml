@@ -13,12 +13,10 @@ bench = false
 
 [dependencies]
 engine-executable.workspace = true
-engine-native-parts.workspace = true
-engine-fuel.workspace = true
-engine-native.workspace = true
 recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
+game-base.workspace = true
 
 [lints]
 workspace = true

@@ -125,8 +125,8 @@ impl History {
         let mut add = |values: &[i64; CHANNELS]| {
             for (sum, &value) in sum.iter_mut().zip(values) {
                 *sum = sum.wrapping_add(value).clamp(
-                    -crate::air_kamikaze::SUM_LIMIT,
-                    crate::air_kamikaze::SUM_LIMIT,
+                    -crate::air_kamikaze::WINDOW_SUM_LIMIT,
+                    crate::air_kamikaze::WINDOW_SUM_LIMIT,
                 );
             }
         };

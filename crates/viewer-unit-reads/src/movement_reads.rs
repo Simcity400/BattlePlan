@@ -378,7 +378,7 @@ impl<'w, 'a> Moves<'w, 'a> {
     }
 
     fn combatant_location(&self, unit: u64, class: u32) -> Fact<u32> {
-        use engine_native::cland_combat::{DIVISION_CLASS, RAILWAY_GUN_CLASS, TASK_FORCE_CLASS};
+        use engine_executable::native_values::land_combat::{DIVISION_CLASS, RAILWAY_GUN_CLASS, TASK_FORCE_CLASS};
         let location = match class {
             DIVISION_CLASS => self.division(unit)?.map(|row| row.province),
             TASK_FORCE_CLASS => self.task_force(unit)?.map(|row| row.province),

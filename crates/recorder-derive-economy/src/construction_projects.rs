@@ -4,7 +4,7 @@ use recorder_derive_framework::{
     framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns},
 };
 use engine_executable::fixed_tokens::FixedToken;
-use engine_native::cprovince::buildings::PROVINCE_FLAG;
+use engine_executable::native_values::province_buildings::PROVINCE_FLAG;
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
     store::{Kept, TableView},

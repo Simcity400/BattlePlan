@@ -121,7 +121,7 @@ impl Evaluator<'_, '_> {
     pub(super) fn decoded_carrier(&self, kind: u32, id: u32) -> Result<Option<Scope>, Failure> {
         let world = self.world();
         match kind {
-            engine_projects::nproject_cproject::REFERENCE_TYPE => {
+            engine_executable::native_values::project::REFERENCE_TYPE => {
                 let mut found = table::<tables::Projects>(world.tables(), 0)?
                     .keys()
                     .filter(|&key| key as u32 == id)
@@ -156,7 +156,7 @@ impl Evaluator<'_, '_> {
                     )
                 },
             )),
-            engine_native_air::craid_instance::REFERENCE_TYPE_VALUE => Ok(super::refusal::reference(
+            engine_executable::native_values::raid::REFERENCE_TYPE => Ok(super::refusal::reference(
                 table::<tables::Raids>(world.tables(), 0)?
                     .contains(u128::from(u64::from(id) << 32 | u64::from(kind)))
                     .then(|| Scope::Raid(u64::from(id) << 32 | u64::from(kind))),

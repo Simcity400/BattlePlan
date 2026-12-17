@@ -1,7 +1,7 @@
 use engine_sites::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029f_ff58);
 pub const REFERENCE_TYPE: usize = 0x08;
-pub const REFERENCE_TYPE_VALUE: u32 = 84;
+pub use engine_executable::native_values::raid::REFERENCE_TYPE as REFERENCE_TYPE_VALUE;
 pub const ID: usize = 0x0c;
 pub const PHASE: usize = 0x38;
 pub const OUTCOME: usize = 0x3c;
@@ -23,17 +23,11 @@ pub const END_PRESENT: usize = 0x1b0;
 pub const SHOW_FOR_COUNTRIES: usize = 0x1b8;
 pub const SHOW_FOR_COUNTRY_STRIDE: usize = 4;
 pub const COMPLETION_COUNTRY: usize = 0x1d0;
-pub const PHASE_ASSEMBLING: i32 = 1;
-pub const PHASE_PREPARING: i32 = 2;
-pub const PHASE_PREPARED: i32 = 3;
-pub const PHASE_IN_PROGRESS: i32 = 4;
-pub const PHASE_ENDED: i32 = 5;
-pub const OUTCOME_NONE: i32 = 0;
-pub const OUTCOME_FAILURE: i32 = 1;
-pub const OUTCOME_LIMITED_SUCCESS: i32 = 2;
-pub const OUTCOME_SUCCESS: i32 = 3;
-pub const OUTCOME_CRITICAL_SUCCESS: i32 = 4;
-pub const OUTCOME_CANCELED: i32 = 5;
+pub use game_base::raids::instance::{
+    OUTCOME_CANCELED, OUTCOME_CRITICAL_SUCCESS, OUTCOME_FAILURE, OUTCOME_KEYS, OUTCOME_LIMITED_SUCCESS,
+    OUTCOME_NONE, OUTCOME_SUCCESS, PHASE_ASSEMBLING, PHASE_ENDED, PHASE_IN_PROGRESS, PHASE_KEYS,
+    PHASE_PREPARED, PHASE_PREPARING, known_outcome_key, known_phase_key, outcome_key, phase_key,
+};
 
 pub const END_DATE_VTABLE_WITHHELD: &str = "raid end date vtable withheld";
 pub const END_DATE_VTABLE_MISMATCH: &str = "raid end date vtable mismatch";
@@ -43,52 +37,6 @@ pub const COMPLETION_COUNTRY_UNREADABLE: &str = "raid completion country unreada
 pub const COMPLETION_COUNTRY_NEGATIVE: &str = "raid completion country handle negative";
 pub const COMPLETION_COUNTRY_UNLINKED: &str = "raid completion country handle unlinked";
 pub const COMPLETION_COUNTRY_OUT_OF_RANGE: &str = "raid completion country handle outside country table";
-
-pub const PHASE_KEYS: [&str; 6] = [
-    "RAID_INST_PHASE_NONE",
-    "RAID_INST_PHASE_ASSEMBLING",
-    "RAID_INST_PHASE_PREPARING",
-    "RAID_INST_PHASE_PREPARED",
-    "RAID_INST_PHASE_IN_PROGRESS",
-    "RAID_INST_PHASE_ENDED",
-];
-
-pub const fn known_phase_key(phase: i32) -> Option<&'static str> {
-    match phase {
-        0..=PHASE_ENDED => Some(PHASE_KEYS[phase as usize]),
-        _ => None,
-    }
-}
-
-pub const fn phase_key(phase: i32) -> &'static str {
-    match known_phase_key(phase) {
-        Some(key) => key,
-        None => PHASE_KEYS[0],
-    }
-}
-
-pub const OUTCOME_KEYS: [&str; 6] = [
-    "RAID_INST_OUTCOME_NONE",
-    "RAID_INST_OUTCOME_FAILURE",
-    "RAID_INST_OUTCOME_LIMITED_SUCCESS",
-    "RAID_INST_OUTCOME_SUCCESS",
-    "RAID_INST_OUTCOME_CRITICAL_SUCCESS",
-    "RAID_INST_OUTCOME_CANCELED",
-];
-
-pub const fn known_outcome_key(outcome: i32) -> Option<&'static str> {
-    match outcome {
-        OUTCOME_NONE..=OUTCOME_CANCELED => Some(OUTCOME_KEYS[outcome as usize]),
-        _ => None,
-    }
-}
-
-pub const fn outcome_key(outcome: i32) -> &'static str {
-    match known_outcome_key(outcome) {
-        Some(key) => key,
-        None => OUTCOME_KEYS[0],
-    }
-}
 
 use engine_native_memory::{Memory, cgame_date, cpdx_array::Array};
 use engine_native::ccountry;

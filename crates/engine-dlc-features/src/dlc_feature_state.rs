@@ -3,9 +3,8 @@ use engine_sites::Rva;
 pub const MASK_RVA: Rva = Rva(0x033d_d698);
 #[cfg(test)]
 pub const EQUIPMENT_LOSSES_FEATURE: u32 = 3;
-pub const EQUIPMENT_LOSSES_MASK: u32 = 0x0000_0002;
+pub use engine_reference_values::native_values::dlc_feature::EQUIPMENT_LOSSES_MASK;
 pub const DEEPER_FACTIONS_MASK: u32 = 0x0000_8000;
-pub const THUNDER_AT_OUR_GATES: u32 = 0x0002_0000;
 pub const NAME_MASKS: &[(&str, u32)] = &[
     ("Poland: United and Ready", 0x0000_0001),
     ("Together for Victory", EQUIPMENT_LOSSES_MASK),
