@@ -1938,3 +1938,98 @@ fn format_3_multi_year_rare_epoch_and_split_keys_and_logs_roundtrip() {
         "daily multi-year close deadline must not clamp to one year"
     );
 }
+
+#[test]
+fn hour_delta_codec_round_trips_standalone_and_bundled_runs() {
+    let mut writer = FileWriter::create(Vec::new())
+        .expect("create")
+        .with_codec(Codec::Zstd);
+    let cols = [
+        (ColumnKind::Number, Class::Hourly),
+        (ColumnKind::Number, Class::Hourly),
+    ];
+    let tidx = writer
+        .begin_run(RUN, start(0))
+        .expect("run")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &cols));
+
+    let keys = [1u128, 2, 3, 4];
+    for hour in 0..=120 {
+        let table = writer.run(RUN).expect("open").state(tidx).expect("state");
+        for (i, &k) in keys.iter().enumerate() {
+            let ord = table.born(k);
+            if i == 0 {
+                table.set(ord, 0, Cell::number(i64::from(hour)));
+                table.set(ord, 1, Cell::number(i64::from(hour) * 3));
+            } else if i == 1 && hour % 4 == 0 {
+                table.set(ord, 0, Cell::number(i64::from(hour)));
+                table.set(ord, 1, Cell::number(100));
+            } else if i == 2 {
+                if hour == 40 {
+                    table.set(ord, 0, Cell::Missing(crate::ids::StringId(1)));
+                } else if hour == 50 {
+                    table.set(ord, 0, Cell::Absent);
+                } else if hour >= 60 {
+                    table.set(ord, 0, Cell::number(i64::from(hour)));
+                } else if hour < 40 {
+                    table.set(ord, 0, Cell::number(i64::from(hour)));
+                }
+            } else if i == 3 && hour >= 20 {
+                table.set(ord, 0, Cell::number(i64::from(hour) - 20));
+            }
+        }
+        writer.end_hour(RUN, hour).expect("end");
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let verify = |raw: Vec<u8>| {
+        let file = open(raw);
+        let dir = file.run_dir(RUN).expect("dir");
+        let st = table_at(&dir, STATE);
+        let c0 = column_of(&dir, st, Field::Value(0));
+        let c1 = column_of(&dir, st, Field::Value(1));
+        for hour in [0, 1, 20, 39, 40, 50, 60, 61, 120] {
+            let got0 = crate::scan::column_at(&file, &dir, st, c0, hour).expect("c0").expect("present");
+            assert_eq!(got0[0], OwnedCell::Number(i64::from(hour)));
+            assert_eq!(got0[1], OwnedCell::Number(i64::from((hour / 4) * 4)));
+            let expected2 = if hour < 40 || hour >= 60 {
+                OwnedCell::Number(i64::from(hour))
+            } else if hour < 50 {
+                OwnedCell::Missing(crate::ids::StringId(1))
+            } else {
+                OwnedCell::Absent
+            };
+            assert_eq!(got0[2], expected2);
+            let expected3 = if hour < 20 {
+                OwnedCell::Unrecorded
+            } else {
+                OwnedCell::Number(i64::from(hour) - 20)
+            };
+            assert_eq!(got0[3], expected3);
+            let got1 = crate::scan::column_at(&file, &dir, st, c1, hour).expect("c1").expect("present");
+            assert_eq!(got1[0], OwnedCell::Number(i64::from(hour) * 3));
+        }
+    };
+
+    let standalone_bytes = writer.sink().clone();
+    verify(standalone_bytes);
+
+    let settled = writer.settled().expect("settled");
+    let input = open(writer.sink().clone());
+    let image = crate::writer::cycle::layout(
+        &input,
+        settled.from(true),
+        &crate::writer::cycle::Layout {
+            codec: Codec::Zstd,
+            budget: 8 << 20,
+            threads: 1,
+            chains: &[],
+            pace: &|| true,
+            spent: None,
+        },
+    )
+    .expect("layout");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+    verify(writer.into_sink());
+}

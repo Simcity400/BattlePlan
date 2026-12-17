@@ -29,6 +29,7 @@ const RUN_HOUR_MAJOR: u8 = 0;
 pub(crate) const RUN_KEY_MAJOR_D1: u8 = 1;
 pub(crate) const RUN_KEY_MAJOR_D2: u8 = 2;
 const RUN_KEY_MAJOR_BYTES: u8 = 3;
+pub(crate) const RUN_KEY_MAJOR_HOUR_DELTA: u8 = 4;
 
 const BYTES_KM_FBM: u8 = 0;
 const BYTES_KM_VDICT: u8 = 1;
@@ -800,11 +801,12 @@ impl Run {
                 bytes.finish("an epoch's change run")?;
                 Ok(())
             }
-            RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 => {
+            RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_HOUR_DELTA => {
                 if kind != ColumnKind::Number {
                     return Err(bad("uses key-major layout on a non-number column"));
                 }
                 let use_d2 = mode == RUN_KEY_MAJOR_D2;
+                let use_hour_delta = mode == RUN_KEY_MAJOR_HOUR_DELTA;
                 let num_chunks = bytes.count()?;
                 let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
                 let mut total = 0usize;
@@ -890,9 +892,26 @@ impl Run {
                     let mut pos = 0usize;
                     for &(kord, kcnt) in &key_counts {
                         let mut prev_d1 = 0i64;
+                        let mut prev_val_h: Option<i64> = None;
                         for _ in 0..kcnt {
                             let st = states_out[pos];
-                            let val = if carries(st) {
+                            let val = if use_hour_delta {
+                                if st == VALUE {
+                                    let h_i64 = i64::from(hours_out[pos]);
+                                    let v = match prev_val_h {
+                                        Some(ph) => h_i64 - ph,
+                                        None => cb.zigzag()?,
+                                    };
+                                    prev_val_h = Some(h_i64);
+                                    v
+                                } else if carries(st) {
+                                    prev_val_h = None;
+                                    cb.zigzag()?
+                                } else {
+                                    prev_val_h = None;
+                                    0
+                                }
+                            } else if carries(st) {
                                 let raw_v = cb.zigzag()?;
                                 if use_d2 {
                                     if st == VALUE {
@@ -2485,9 +2504,13 @@ impl ChangeRun {
 
         let mut d1_size = 0usize;
         let mut d2_size = 0usize;
+        let mut hd_size = 0usize;
+        let mut hd_saved = 0usize;
+        let mut hour_delta_ok = true;
         for &(_, start, len) in &key_spans {
             let mut prev_d1 = 0i64;
-            for &(_, st, val) in &entries[start..start + len] {
+            let mut prev_val_h: Option<i64> = None;
+            for &(h, st, val) in &entries[start..start + len] {
                 if st == VALUE {
                     let u1 = ((val << 1) ^ (val >> 63)) as u64;
                     let d2 = val.wrapping_sub(prev_d1);
@@ -2495,18 +2518,41 @@ impl ChangeRun {
                     d1_size += Out::varint_len(u1);
                     d2_size += Out::varint_len(u2);
                     prev_d1 = val;
+                    let h_i64 = i64::from(h);
+                    match prev_val_h {
+                        Some(ph) => {
+                            if val == h_i64 - ph {
+                                hd_saved += 1;
+                            } else {
+                                hour_delta_ok = false;
+                            }
+                        }
+                        None => hd_size += Out::varint_len(u1),
+                    }
+                    prev_val_h = Some(h_i64);
                 } else if carries(st) {
                     let u1 = ((val << 1) ^ (val >> 63)) as u64;
-                    d1_size += Out::varint_len(u1);
-                    d2_size += Out::varint_len(u1);
+                    let len1 = Out::varint_len(u1);
+                    d1_size += len1;
+                    d2_size += len1;
+                    hd_size += len1;
                     prev_d1 = 0;
+                    prev_val_h = None;
                 } else {
                     prev_d1 = 0;
+                    prev_val_h = None;
                 }
             }
         }
-        let use_d2 = d2_size < d1_size;
-        out.u8(if use_d2 { RUN_KEY_MAJOR_D2 } else { RUN_KEY_MAJOR_D1 });
+        let use_hour_delta = hour_delta_ok && hd_saved > 0 && hd_size < d1_size && hd_size < d2_size;
+        let use_d2 = !use_hour_delta && d2_size < d1_size;
+        out.u8(if use_hour_delta {
+            RUN_KEY_MAJOR_HOUR_DELTA
+        } else if use_d2 {
+            RUN_KEY_MAJOR_D2
+        } else {
+            RUN_KEY_MAJOR_D1
+        });
         out.varint(num_chunks as u64);
 
         let mut chunk_bufs: Vec<(usize, Out)> = Vec::with_capacity(num_chunks);
@@ -2561,8 +2607,21 @@ impl ChangeRun {
             }
             for &(_, start, len) in chunk_keys {
                 let mut prev_d1 = 0i64;
-                for &(_, st, val) in &entries[start..start + len] {
-                    if st == VALUE {
+                let mut prev_val_h: Option<i64> = None;
+                for &(h, st, val) in &entries[start..start + len] {
+                    if use_hour_delta {
+                        if st == VALUE {
+                            if prev_val_h.is_none() {
+                                cb.zigzag(val);
+                            }
+                            prev_val_h = Some(i64::from(h));
+                        } else if carries(st) {
+                            prev_val_h = None;
+                            cb.zigzag(val);
+                        } else {
+                            prev_val_h = None;
+                        }
+                    } else if st == VALUE {
                         if use_d2 {
                             cb.zigzag(val.wrapping_sub(prev_d1));
                             prev_d1 = val;

@@ -113,11 +113,12 @@ fn division_supply_footer_stores_hundredths_and_round_trips() {
     let exact = stored_payload(&status(Some(native())));
     assert_eq!(exact, stored_payload(&status(Some(displayed()))));
     let mut expected = vec![1];
+    expected.extend(0x01ff_u16.to_le_bytes());
     for units in [123_i64, 122, 2, 1, -1] {
-        expected.extend(units.to_le_bytes());
+        replay_rows::codec::put_zigzag_i64(&mut expected, units);
     }
-    expected.extend(7_i32.to_le_bytes());
-    expected.extend(3_i64.to_le_bytes());
+    replay_rows::codec::put_zigzag_i32(&mut expected, 7);
+    replay_rows::codec::put_zigzag_i64(&mut expected, 3);
     assert_eq!(&exact[..expected.len()], expected.as_slice());
 
     for supply in [Some(displayed()), None] {
@@ -174,30 +175,25 @@ fn encoded(footer: &DivisionSupplyFooter) -> Vec<u8> {
 
 
 #[test]
-fn earlier_provisional_captures_decode_their_received_amounts_exactly() {
+fn compact_supply_footer_is_smaller_than_fixed_inputs_and_round_trips() {
     for footer in [
         displayed(),
         DivisionSupplyFooter {
             origins: None,
             ..displayed()
         },
+        DivisionSupplyFooter::default(),
     ] {
-        let mut earlier = Vec::new();
-        Value::encode(&UnitSupplyInputs::from(footer.clone()), &mut earlier).unwrap();
+        let mut fixed = Vec::new();
+        Value::encode(&UnitSupplyInputs::from(footer.clone()), &mut fixed).unwrap();
         let current = encoded(&footer);
-        assert_eq!(earlier.len(), current.len());
-        assert_ne!(earlier, current);
-        assert_eq!(earlier[76] | 2, current[76]);
-        let mut input = Decoder::new(&earlier);
+        assert!(current.len() < fixed.len());
+        let mut input = Decoder::new(&current);
         assert_eq!(
             <DivisionSupplyFooter as Value>::decode(&mut input).unwrap(),
             footer
         );
         input.finish().unwrap();
-        let mut input = Decoder::new(&current);
-        let error = <UnitSupplyInputs as Value>::decode(&mut input).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(error.to_string(), "invalid nested option tag");
     }
 }
 
@@ -239,13 +235,9 @@ fn every_amount_pair_round_trips_through_its_shortfall() {
             };
             let bytes = encoded(&footer);
             assert_eq!(bytes.len(), Value::encoded_bytes(&footer).unwrap());
-            assert_eq!(
-                bytes[8..16],
-                step.units(asked)
-                    .wrapping_sub(step.units(received))
-                    .to_le_bytes(),
-                "{asked} {received}"
-            );
+            let flags = u16::from_le_bytes([bytes[0], bytes[1]]);
+            let shortfall = step.units(asked).wrapping_sub(step.units(received));
+            assert_eq!(flags & (1 << 1) != 0, shortfall != 0, "{asked} {received}");
             let mut input = Decoder::new(&bytes);
             assert_eq!(
                 <DivisionSupplyFooter as Value>::decode(&mut input).unwrap(),

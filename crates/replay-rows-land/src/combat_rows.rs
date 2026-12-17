@@ -7,13 +7,121 @@ pub struct CombatModifierValue {
     pub value_a: i64,
     pub value_b: i64,
 }
-value_struct!(CombatModifierValue {
+replay_rows::structure!(CombatModifierValue {
     id: u32,
     value_a: i64,
-    value_b: i64
+    value_b: i64,
 });
 
+impl Value for CombatModifierValue {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 3;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = 1;
+        if self.id >= 63 {
+            size += replay_rows::codec::varint_len(u128::from(self.id - 63));
+        }
+        if self.value_a != 0 {
+            size += replay_rows::codec::zigzag_i64_len(self.value_a);
+        }
+        if self.value_b != 0 {
+            size += replay_rows::codec::zigzag_i64_len(self.value_b);
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let inline_id = self.id.min(63) as u8;
+        let flags = u8::from(self.value_a != 0) | (u8::from(self.value_b != 0) << 1) | (inline_id << 2);
+        output.push(flags);
+        if self.id >= 63 {
+            replay_rows::codec::put_varint_u32(output, self.id - 63);
+        }
+        if self.value_a != 0 {
+            replay_rows::codec::put_zigzag_i64(output, self.value_a);
+        }
+        if self.value_b != 0 {
+            replay_rows::codec::put_zigzag_i64(output, self.value_b);
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let flags = input.u8()?;
+        let inline_id = u32::from(flags >> 2);
+        let id = if inline_id == 63 {
+            63_u32
+                .checked_add(input.varint_u32()?)
+                .ok_or_else(|| invalid("combat modifier id overflow"))?
+        } else {
+            inline_id
+        };
+        let value_a = if flags & 1 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero combat modifier value"));
+            }
+            value
+        } else {
+            0
+        };
+        let value_b = if flags & 2 != 0 {
+            let value = input.zigzag_i64()?;
+            if value == 0 {
+                return Err(invalid("noncanonical zero combat modifier value"));
+            }
+            value
+        } else {
+            0
+        };
+        Ok(Self {
+            id,
+            value_a,
+            value_b,
+        })
+    }
+}
+
 impl OpaqueValue for CombatModifierValue {}
+
+#[cfg(test)]
+mod compact_modifier_tests {
+    use super::*;
+
+    #[test]
+    fn combat_modifier_value_compact_round_trips_and_rejects_malformed() {
+        let cases = [
+            CombatModifierValue { id: 0, value_a: 0, value_b: 0 },
+            CombatModifierValue { id: 62, value_a: 10_000, value_b: 0 },
+            CombatModifierValue { id: 63, value_a: 0, value_b: -25_000 },
+            CombatModifierValue { id: 1_000, value_a: i64::MIN, value_b: i64::MAX },
+            CombatModifierValue { id: u32::MAX, value_a: 1, value_b: -1 },
+        ];
+        for item in cases {
+            let mut out = Vec::new();
+            item.encode(&mut out).unwrap();
+            assert_eq!(out.len(), Value::encoded_bytes(&item).unwrap());
+            let mut dec = Decoder::new(&out);
+            assert_eq!(CombatModifierValue::decode(&mut dec).unwrap(), item);
+            dec.finish().unwrap();
+        }
+        assert!(CombatModifierValue::decode(&mut Decoder::new(&[1, 0])).is_err());
+        assert!(CombatModifierValue::decode(&mut Decoder::new(&[2, 0])).is_err());
+        let mut overflow = vec![63 << 2];
+        replay_rows::codec::put_varint_u32(&mut overflow, u32::MAX);
+        assert!(CombatModifierValue::decode(&mut Decoder::new(&overflow)).is_err());
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
