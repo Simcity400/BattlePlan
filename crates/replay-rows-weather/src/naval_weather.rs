@@ -313,6 +313,10 @@ pub struct WeatherProvinceRow {
     pub daylight: Recorded<Option<WeatherDaylight>>,
     pub static_modifiers: Recorded<Option<ProvinceStaticModifiers>>,
 }
+impl WeatherProvinceRow {
+    pub const SNOW_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZeroNonzero);
+}
 typed_codec!(WeatherProvinceRow, 32, |row| row.id as u128, |key| Self { id: key as u32, ..Default::default() },
 { 0 => (snow): I64, 1 => (permanent_snow): I64, 2 => (display_snow): U8, 3 => (display_mud): U8, 4 => (temperature.temperature): I64, 5 => (raw_mud): U8, 6 => (clock.local_hour): I32, 7 => (clock.night_factor): I64, 8 => (display): Opaque, 9 => (clock.source): U8, 10 => (temperature.drift): I64, 11 => (temperature.staged): I64, 12 => (temperature.working): I64, 13 => (temperature_pass): Opaque, 14 => (modifiers): Opaque, 15 => (daylight): Opaque, 16 => (static_modifiers): Opaque },
 |row| {
@@ -340,7 +344,71 @@ value_struct!(ProvinceModifierEntry {
 pub struct ProvinceWeatherModifiers {
     pub entries: Vec<ProvinceModifierEntry>,
 }
-value_struct!(ProvinceWeatherModifiers { entries: Vec<ProvinceModifierEntry> });
+replay_rows::structure!(ProvinceWeatherModifiers {
+    entries: Vec<ProvinceModifierEntry>,
+});
+
+impl Value for ProvinceWeatherModifiers {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 1;
+    const MINIMUM_ENCODED_BYTES: usize = 1;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.entries)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let count = u32::try_from(self.entries.len())
+            .map_err(|_| invalid("nested collection count exceeds u32"))?;
+        let mut size = replay_rows::codec::varint_len(u128::from(count));
+        let mut prev_key = 0_u32;
+        for entry in &self.entries {
+            let delta = i64::from(entry.key) - i64::from(prev_key);
+            prev_key = entry.key;
+            size = allocation::add(
+                size,
+                replay_rows::codec::zigzag_i64_len(delta)
+                    + replay_rows::codec::zigzag_i64_len(entry.value),
+            )?;
+        }
+        Ok(size)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            entries: Value::try_clone(&self.entries)?,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        replay_rows::codec::put_varint_usize(output, self.entries.len())?;
+        let mut prev_key = 0_u32;
+        for entry in &self.entries {
+            let delta = i64::from(entry.key) - i64::from(prev_key);
+            prev_key = entry.key;
+            replay_rows::codec::put_zigzag_i64(output, delta);
+            replay_rows::codec::put_zigzag_i64(output, entry.value);
+        }
+        Ok(())
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let count = input.varint_count(2)?;
+        let mut entries = allocation::vec(count)?;
+        let mut prev_key = 0_u32;
+        for _ in 0..count {
+            let delta = input.zigzag_i64()?;
+            let key = i64::from(prev_key)
+                .checked_add(delta)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| invalid("province weather modifier key out of range"))?;
+            prev_key = key;
+            let value = input.zigzag_i64()?;
+            entries.push(ProvinceModifierEntry { key, value });
+        }
+        Ok(Self { entries })
+    }
+}
 
 impl ProvinceWeatherModifiers {
     pub fn canonical(&self) -> Result<(), &'static str> {
@@ -455,8 +523,88 @@ pub struct TemperaturePass {
     pub hours: Vec<Option<u32>>,
     pub witness: TemperatureWitness,
 }
-value_struct!(TemperaturePass { anchor: i32, cursor: i32, anchor_seed: Option<u32>,
-    hours: Vec<Option<u32>>, witness: TemperatureWitness });
+replay_rows::structure!(TemperaturePass {
+    anchor: i32,
+    cursor: i32,
+    anchor_seed: Option<u32>,
+    hours: Vec<Option<u32>>,
+    witness: TemperatureWitness,
+});
+
+impl Value for TemperaturePass {
+    #[cfg(any(test, feature = "test-support"))]
+    const STRUCT_FIELDS: usize = 5;
+    const MINIMUM_ENCODED_BYTES: usize = 18;
+
+    fn heap_bytes(&self) -> usize {
+        Value::heap_bytes(&self.hours)
+    }
+
+    fn encoded_bytes(&self) -> io::Result<usize> {
+        let mut size = allocation::add(4, Value::encoded_bytes(&self.anchor_seed)?)?;
+        for hour in &self.hours {
+            size = allocation::add(size, if hour.is_some() { 5 } else { 1 })?;
+        }
+        allocation::add(size, 1 + 4 + Value::encoded_bytes(&self.witness)?)
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            anchor: self.anchor,
+            cursor: self.cursor,
+            anchor_seed: self.anchor_seed,
+            hours: Value::try_clone(&self.hours)?,
+            witness: self.witness,
+        })
+    }
+
+    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        output.extend_from_slice(&self.anchor.to_le_bytes());
+        self.anchor_seed.encode_reserved(output)?;
+        for hour in &self.hours {
+            match hour {
+                None => output.push(0),
+                Some(seed) => {
+                    output.push(1);
+                    output.extend_from_slice(&seed.to_le_bytes());
+                }
+            }
+        }
+        output.push(2);
+        output.extend_from_slice(&self.cursor.to_le_bytes());
+        self.witness.encode_reserved(output)
+    }
+
+    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+        let anchor = input.i32()?;
+        let anchor_seed = <Option<u32> as Value>::decode(input)?;
+        let mut hours = Vec::new();
+        loop {
+            match input.u8()? {
+                0 => {
+                    allocation::reserve(&mut hours, 1)?;
+                    hours.push(None);
+                }
+                1 => {
+                    let seed = input.u32()?;
+                    allocation::reserve(&mut hours, 1)?;
+                    hours.push(Some(seed));
+                }
+                2 => break,
+                _ => return Err(invalid("invalid temperature pass hour tag")),
+            }
+        }
+        let cursor = input.i32()?;
+        let witness = TemperatureWitness::decode(input)?;
+        Ok(Self {
+            anchor,
+            cursor,
+            anchor_seed,
+            hours,
+            witness,
+        })
+    }
+}
 impl OpaqueValue for TemperaturePass {}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -601,3 +749,63 @@ typed_codec!(NavalSupremacyRow, 64, |row| (row.region as u128) << 32 | row.count
  { 0 => (region_slot): U32, 1 => (current): I64, 2 => (base_target): I64, 3 => (target): I64, 4 => (individual_ratio): I64, 5 => (previous): I64, 6 => (decline_from): I64 }, |_row| Ok(()));
 
 impl OpaqueValue for SunkShipEntry {}
+
+#[cfg(test)]
+mod compact_codec_tests {
+    use super::*;
+
+    #[test]
+    fn temperature_pass_appends_hours_with_stable_prefix_and_round_trips() {
+        let first = TemperaturePass {
+            anchor: 100,
+            cursor: 102,
+            anchor_seed: Some(0x1234_5678),
+            hours: vec![None, Some(42)],
+            witness: TemperatureWitness::new(0xfeed_face_cafe_babe),
+        };
+        let mut second = first.clone();
+        second.cursor = 103;
+        second.hours.push(Some(99));
+        second.witness = TemperatureWitness::new(0x1122_3344_5566_7788);
+
+        let mut b1 = Vec::new();
+        first.encode(&mut b1).unwrap();
+        assert_eq!(b1.len(), Value::encoded_bytes(&first).unwrap());
+        let mut d1 = Decoder::new(&b1);
+        assert_eq!(TemperaturePass::decode(&mut d1).unwrap(), first);
+        d1.finish().unwrap();
+
+        let mut b2 = Vec::new();
+        second.encode(&mut b2).unwrap();
+        assert_eq!(b2.len(), Value::encoded_bytes(&second).unwrap());
+        let mut d2 = Decoder::new(&b2);
+        assert_eq!(TemperaturePass::decode(&mut d2).unwrap(), second);
+        d2.finish().unwrap();
+
+        let prefix_len = b1.len() - (1 + 4 + 8);
+        assert_eq!(&b1[..prefix_len], &b2[..prefix_len]);
+        assert!(TemperaturePass::decode(&mut Decoder::new(&[0, 0, 0, 0, 0, 3])).is_err());
+    }
+
+    #[test]
+    fn province_weather_modifiers_compact_round_trip_and_reject_hostile_count() {
+        let value = ProvinceWeatherModifiers {
+            entries: vec![
+                ProvinceModifierEntry { key: 5, value: -10_000 },
+                ProvinceModifierEntry { key: 12, value: 0 },
+                ProvinceModifierEntry { key: 1_000, value: i64::MAX },
+                ProvinceModifierEntry { key: 2, value: i64::MIN },
+            ],
+        };
+        let mut encoded = Vec::new();
+        value.encode(&mut encoded).unwrap();
+        assert_eq!(encoded.len(), Value::encoded_bytes(&value).unwrap());
+        let mut dec = Decoder::new(&encoded);
+        assert_eq!(ProvinceWeatherModifiers::decode(&mut dec).unwrap(), value);
+        dec.finish().unwrap();
+
+        let mut hostile = Vec::new();
+        replay_rows::codec::put_varint_u32(&mut hostile, 10_000);
+        assert!(ProvinceWeatherModifiers::decode(&mut Decoder::new(&hostile)).is_err());
+    }
+}

@@ -174,6 +174,23 @@ pub const STATUS_TABLES: [TableId; N - 1] = [
     speed_terms::TABLES[4],
 ];
 
+fn projected_supply(
+    ratio: i64,
+    grace: i64,
+    out_of_supply_days: Option<i32>,
+) -> (Option<i64>, i64, Option<i64>, Option<i64>) {
+    if out_of_supply_days == Some(0) {
+        (
+            Some(DivisionStatusRow::SUPPLY_RATIO_STEP.round(ratio)),
+            DivisionStatusRow::SUPPLY_GRACE_STEP.round(grace),
+            None,
+            None,
+        )
+    } else {
+        (None, 0, Some(ratio), Some(grace))
+    }
+}
+
 macro_rules! status_fields {
     ($row:ident, $apply:ident, [$($args:expr),* $(,)?] $(,)?) => {
         $apply!([$($args),*], {
@@ -182,8 +199,8 @@ macro_rules! status_fields {
             maximum_organisation_exact: Recorded::Value($row.movement_organisation.flatten().map(|pair| pair[1])),
             entrenchment: $row.entrenchment,
             entrenchment_cap: $row.entrenchment_cap,
-            supply_ratio: None,
-            attrition_value: $row.attrition_value,
+            supply_ratio: projected_supply($row.supply_ratio, $row.supply_grace_remaining, $row.out_of_supply_days).0,
+            attrition_value: DivisionStatusRow::displayed_attrition($row.attrition_threshold, $row.attrition_value),
             attrition_threshold: $row.attrition_threshold,
             exercising: $row.exercising,
             has_order: $row.has_order,
@@ -200,6 +217,8 @@ macro_rules! status_fields {
 macro_rules! project_status_fields {
     ([$row:expr, $naming:expr, $supply:expr, $dig_in:expr, $block:expr, $name:expr, $attack_stats:expr, $witness:expr, $movement:expr, $experience:expr, $pending_template:expr, $officer:expr, $career:expr, $source:expr, $combat_movement:expr], {$($field:ident: $value:expr),* $(,)?}) => {{
         let block = $block;
+        let (_, supply_grace_remaining, supply_ratio_exact, supply_grace_exact) =
+            projected_supply($row.supply_ratio, $row.supply_grace_remaining, $row.out_of_supply_days);
         DivisionStatusRow {
             $($field: $value,)*
             acclimatization_maximum: None,
@@ -207,7 +226,7 @@ macro_rules! project_status_fields {
             camouflage: Recorded::Value(camouflage($row.camouflage)),
             border_combat_stats: Recorded::Value($row.border_combat_stats),
             supply_grace_maximum: Recorded::Value($row.supply_grace_maximum),
-            supply_grace_remaining: Recorded::Value(0),
+            supply_grace_remaining: Recorded::Value(supply_grace_remaining),
             name_template: Recorded::Value(name_template($row.naming)),
             naming: Recorded::Value($naming),
             country_ordinal: Recorded::Value($row.country_ordinal),
@@ -223,13 +242,13 @@ macro_rules! project_status_fields {
             officer_experience: Recorded::Value($officer),
             career_counter: Recorded::Value($career),
             panel_source: Recorded::Value($source),
-            weather_factor: Recorded::Value($row.weather_factor),
+            weather_factor: Recorded::Value($row.weather_factor.map(DivisionStatusRow::displayed_weather_factor)),
             out_of_supply_days: Recorded::Value($row.out_of_supply_days),
             commander_modifiers: Recorded::Value(block.map(|entries: [Option<i64>; 6]| [entries[0], entries[1], entries[2], entries[4], entries[5]])),
             commander_width_factor: Recorded::Value(block.and_then(|entries| entries[3])),
             combat_movement: Recorded::Value($combat_movement),
-            supply_ratio_exact: Recorded::Value(Some($row.supply_ratio)),
-            supply_grace_exact: Recorded::Value(Some($row.supply_grace_remaining)),
+            supply_ratio_exact: Recorded::Value(supply_ratio_exact),
+            supply_grace_exact: Recorded::Value(supply_grace_exact),
         }
     }};
 }
@@ -400,6 +419,7 @@ impl StatusInputs {
     const F_CAREER: u32 = 1 << 10;
     const F_PANEL_SOURCE: u32 = 1 << 11;
     const F_HAS_WITNESS: u32 = 1 << 12;
+    const F_SUPPLY_EXACT: u32 = 1 << 13;
 
     fn keep_mask(prev: &Self, cur: &Self, same_bytes: bool) -> u64 {
         let diff_flags = prev.flags ^ cur.flags;
@@ -413,7 +433,26 @@ impl StatusInputs {
             || (cur.attack_stamp == 0 && prev.attack_stamp == 0 && same_bytes);
         let org_present_same =
             (prev.movement_organisation_state == 2) == (cur.movement_organisation_state == 2);
-        let mut mask = (1_u64 << 2) | (1_u64 << 10) | (1_u64 << 11) | (1_u64 << 16);
+        let mut mask = (1_u64 << 10) | (1_u64 << 11);
+        if (diff_flags & Self::F_SUPPLY_EXACT) == 0 {
+            if (cur.flags & Self::F_SUPPLY_EXACT) != 0 {
+                mask |= (1_u64 << 2) | (1_u64 << 16);
+                if prev.supply_ratio == cur.supply_ratio {
+                    mask |= 1 << 30;
+                }
+                if prev.supply_grace_remaining == cur.supply_grace_remaining {
+                    mask |= 1 << 31;
+                }
+            } else {
+                mask |= (1_u64 << 30) | (1_u64 << 31);
+                if prev.supply_ratio == cur.supply_ratio {
+                    mask |= 1 << 2;
+                }
+                if prev.supply_grace_remaining == cur.supply_grace_remaining {
+                    mask |= 1 << 16;
+                }
+            }
+        }
         if ((prev.flags | cur.flags) & Self::F_HAS_WITNESS) == 0 {
             mask |= 1_u64 << 22;
         }
@@ -512,12 +551,6 @@ impl StatusInputs {
             && prev.commander[5] == cur.commander[5]
         {
             mask |= 1 << 29;
-        }
-        if prev.supply_ratio == cur.supply_ratio {
-            mask |= 1 << 30;
-        }
-        if prev.supply_grace_remaining == cur.supply_grace_remaining {
-            mask |= 1 << 31;
         }
         if (diff_flags & Self::F_EXPERIENCE) == 0 && prev.experience == cur.experience {
             mask |= 1 << 32;
@@ -3069,9 +3102,21 @@ impl Captured {
                 let weather_factor = match r.weather_factor {
                     Some(v) => {
                         flags |= StatusInputs::F_WEATHER_FACTOR;
-                        v
+                        DivisionStatusRow::displayed_weather_factor(v)
                     }
                     None => 0,
+                };
+                let (supply_ratio, supply_grace_remaining) = match projected_supply(
+                    r.supply_ratio,
+                    r.supply_grace_remaining,
+                    r.out_of_supply_days,
+                ) {
+                    (Some(ratio), grace, None, None) => (ratio, grace),
+                    (None, _, Some(ratio), Some(grace)) => {
+                        flags |= StatusInputs::F_SUPPLY_EXACT;
+                        (ratio, grace)
+                    }
+                    _ => unreachable!(),
                 };
                 let out_of_supply_days = match r.out_of_supply_days {
                     Some(v) => {
@@ -3180,9 +3225,9 @@ impl Captured {
                 };
                 Some(StatusInputs {
                     entrenchment: r.entrenchment,
-                    supply_ratio: r.supply_ratio,
+                    supply_ratio,
                     strength_factor: r.strength_factor,
-                    supply_grace_remaining: r.supply_grace_remaining,
+                    supply_grace_remaining,
                     experience: experience_val,
                     dig_in: dig_in_val,
                     flags,
@@ -3193,7 +3238,10 @@ impl Captured {
                     movement_organisation,
                     entrenchment_cap: r.entrenchment_cap,
                     supply_grace_maximum: r.supply_grace_maximum,
-                    attrition_value: r.attrition_value,
+                    attrition_value: DivisionStatusRow::displayed_attrition(
+                        r.attrition_threshold,
+                        r.attrition_value,
+                    ),
                     attrition_threshold: r.attrition_threshold,
                     weather_factor,
                     border_combat_stats,
@@ -5897,7 +5945,7 @@ pub mod tests {
     }
 
     #[test]
-    fn supply_status_keeps_exact_operands_and_sub_percent_deltas_at_zero_days() {
+    fn supply_status_quantizes_at_zero_days_and_keeps_exact_operands_when_out_of_supply() {
         let mut capture = Captured::with_capacities(&Capacities {
             movement: 0,
             status: 1,
@@ -5918,10 +5966,10 @@ pub mod tests {
         else {
             panic!("complete status");
         };
-        assert_eq!(rows[0].supply_ratio, None);
-        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(Some(35_499)));
-        assert_eq!(rows[0].supply_grace_exact, Recorded::Value(Some(3_635_999)));
-        assert_eq!(rows[0].supply_grace_remaining, Recorded::Value(0));
+        assert_eq!(rows[0].supply_ratio, Some(35_000));
+        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(None));
+        assert_eq!(rows[0].supply_grace_exact, Recorded::Value(None));
+        assert_eq!(rows[0].supply_grace_remaining, Recorded::Value(3_635_000));
         assert_eq!(rows[0].displayed_supply_grace(Some(72)), Some(3_600_000));
         assert_eq!(rows[0].displayed_supply_ratio(), Some(35_000));
         let mut baseline = std::array::from_fn(|_| unavailable("outside presentation fixture"));
@@ -5946,25 +5994,45 @@ pub mod tests {
         assert!(matches!(status, TableInput::ComparedEqual(_)));
         capture.status.rows[0].supply_ratio = 35_500;
         let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        assert!(
+            matches!(status, TableInput::ComparedEqual(_)),
+            "sub-percent supply_ratio jitter at zero days must not publish delta"
+        );
+        capture.status.rows[0].supply_ratio = 36_000;
+        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
         let TableInput::ComparedChanges { indices, rows, .. } = status else {
-            panic!("sub-percent supply_ratio change must publish delta");
+            panic!("whole-percent supply_ratio change must publish delta");
+        };
+        assert_eq!(indices, [0]);
+        let TableRows::DivisionStatus(rows) = rows else {
+            unreachable!();
+        };
+        assert_eq!(rows[0].supply_ratio, Some(36_000));
+        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(None));
+        capture.status.rows[0].supply_ratio = 35_499;
+        capture.status.rows[0].supply_grace_remaining = 3_636_000;
+        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = status else {
+            panic!("supply_grace step change must publish delta");
+        };
+        assert_eq!(indices, [0]);
+        let TableRows::DivisionStatus(rows) = rows else {
+            unreachable!();
+        };
+        assert_eq!(rows[0].supply_grace_remaining, Recorded::Value(3_636_000));
+        assert_eq!(rows[0].supply_grace_exact, Recorded::Value(None));
+        capture.status.rows[0].out_of_supply_days = Some(1);
+        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
+        let TableInput::ComparedChanges { indices, rows, .. } = status else {
+            panic!("transition to out-of-supply must publish exact operands");
         };
         assert_eq!(indices, [0]);
         let TableRows::DivisionStatus(rows) = rows else {
             unreachable!();
         };
         assert_eq!(rows[0].supply_ratio, None);
-        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(Some(35_500)));
-        capture.status.rows[0].supply_ratio = 35_499;
-        capture.status.rows[0].supply_grace_remaining = 3_636_000;
-        let [_, status, ..] = capture.table_inputs(Some(&mut projection), None);
-        let TableInput::ComparedChanges { indices, rows, .. } = status else {
-            panic!("sub-percent supply_grace_remaining change must publish delta");
-        };
-        assert_eq!(indices, [0]);
-        let TableRows::DivisionStatus(rows) = rows else {
-            unreachable!();
-        };
+        assert_eq!(rows[0].supply_grace_remaining, Recorded::Value(0));
+        assert_eq!(rows[0].supply_ratio_exact, Recorded::Value(Some(35_499)));
         assert_eq!(rows[0].supply_grace_exact, Recorded::Value(Some(3_636_000)));
     }
 

@@ -33,7 +33,7 @@ regions={0={region=0 temperature=-90071992547.40993
         TableView::Complete(TableRows::WeatherProvinces(vec![WeatherProvinceRow {
             daylight: replay_data::rows::Recorded::Value(None),
             id: 0,
-            snow: 9_007_199_254_740_993,
+            snow: WeatherProvinceRow::SNOW_STEP.round(9_007_199_254_740_993),
             permanent_snow: 4_000_000,
             display_snow: 128,
             display_mud: 255,

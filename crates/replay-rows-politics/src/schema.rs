@@ -273,6 +273,10 @@ pub struct PoliticalPartyRow {
     pub name: Vec<u8>,
     pub long_name: Vec<u8>,
 }
+impl PoliticalPartyRow {
+    pub const POPULARITY_STEP: replay_rows::display::Step =
+        replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::HalfAwayFromZeroNonzero);
+}
 typed_codec!(PoliticalPartyRow, 64, |row| (row.country as u128) << 32 | row.id as u128, |key| Self { country: (key >> 32) as u32, id: key as u32, ..Default::default() },
  { 0 => (popularity): I64, 1 => (is_ruling): U8, 2 => (token): Bytes, 3 => (tag): U32, 4 => (name_default): U8, 5 => (name): Bytes, 6 => (long_name): Bytes }, |_row| Ok(()));
 
