@@ -18,7 +18,7 @@ use viewer_unit_reads::aircraft_model;
 use viewer_gpu::camera::Camera;
 use dashboard_text::table_access::{TokenKeys, TokenNames};
 
-use engine_air_history::air_kamikaze::window_sum;
+use game_base::air_statistics::window_sum;
 mod launches;
 mod model_inputs;
 mod scenarios;

@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+engine-reference-values.workspace = true
 engine-sites.workspace = true
 
 [lints]

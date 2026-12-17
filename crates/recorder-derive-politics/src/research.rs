@@ -1,4 +1,5 @@
 
+use engine_reference_values::native_values::technology::CLASSIFIER_COMPLETED;
 use recorder_derive_framework::framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns};
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
@@ -16,8 +17,6 @@ use std::{
 fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
-
-const CLASSIFIER_COMPLETED: u32 = 4;
 
 const COUNTRY: [usize; 2] = columns::<CountryRow, 2>(["canonical_slot", "tag"]);
 const LINK: [usize; 1] = columns::<CountryLinkRow, 1>(["canonical_slot"]);

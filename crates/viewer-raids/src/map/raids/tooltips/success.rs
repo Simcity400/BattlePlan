@@ -2,7 +2,7 @@ use viewer_foundation::tables::whole_rows;
 use super::super::{RaidAssets, script::World, target_country, unit_inputs};
 use super::{chance, intel};
 use engine_executable::modifier_keys as keys;
-use engine_native_air::raid_tooltip_operands::*;
+use game_base::raids::operands::*;
 use content_reader_raids::raids::tooltips::Modifier;
 use replay_data::{rows::RaidRow, rows::RaidScope, rows::RaidTooltipOperandRow, rows::tables};
 
@@ -80,7 +80,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
             .ok_or_else(|| format!("modifier definition {key:#x} absent"))?;
         let features = whole_rows::<tables::SimulationFeatures>(frame)?;
         let features = features.first().ok_or("simulation feature flags absent")?;
-        Ok(engine_native_parts::modifier_definition::Operands {
+        Ok(game_base::modifiers::Operands {
             flags: definition.flags,
             selector: definition.feature_selector,
             eligibility_flags: features.dlc_mask,
@@ -140,20 +140,20 @@ impl<'a, 'w> Inputs<'a, 'w> {
         Ok(false)
     }
     fn raw(&self, name: &str, current: impl FnOnce() -> Result<i64>) -> Result<i64> {
-        let army = self.one(ARMY, 0x420).is_some();
-        let wing = self.one(WING, 0x218).is_some();
+        let army = self.one(ARMY, ARMY_STRENGTH).is_some();
+        let wing = self.one(WING, WING_EXPERIENCE).is_some();
         match name {
             "intel" => current(),
             "recon" => {
                 if army {
-                    self.required(ARMY_STATS, 0xd0)
+                    self.required(ARMY_STATS, ARMY_STATS_RECON)
                 } else {
                     Ok(0)
                 }
             }
             "organisation" => {
                 if army {
-                    self.required(ARMY, 0x428)
+                    self.required(ARMY, ARMY_ORGANISATION)
                 } else {
                     Ok(0)
                 }
@@ -161,8 +161,8 @@ impl<'a, 'w> Inputs<'a, 'w> {
             "strength" => {
                 if army {
                     Ok(ratio(
-                        self.required(ARMY, 0x420)?,
-                        self.required(ARMY_STATS, 0x288)?.max(100),
+                        self.required(ARMY, ARMY_STRENGTH)?,
+                        self.required(ARMY_STATS, ARMY_STATS_MAX_STRENGTH)?.max(100),
                     )?
                     .clamp(0, 100_000))
                 } else {
@@ -177,14 +177,14 @@ impl<'a, 'w> Inputs<'a, 'w> {
                     if total <= 0 {
                         Ok(0)
                     } else {
-                        ratio(self.required(ARMY, 0x430)?, i64::from(total) * 100_000)
+                        ratio(self.required(ARMY, ARMY_EXPERIENCE)?, i64::from(total) * 100_000)
                     }
                 } else if wing {
                     let max = *self.assets.tooltip.max_wing_xp.as_ref()?;
                     if max < 1 {
                         Ok(100_000)
                     } else {
-                        ratio(self.required(WING, 0x218)?, max)
+                        ratio(self.required(WING, WING_EXPERIENCE)?, max)
                     }
                 } else {
                     Ok(0)
@@ -192,7 +192,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
             }
             "reliability" => {
                 if wing && self.one(CONTEXT, TARGET_PROVINCE).is_some() {
-                    self.required(WING_STATS, 0x41)
+                    self.required(WING_STATS, WING_STAT_RELIABILITY)
                 } else {
                     Ok(0)
                 }
@@ -204,7 +204,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
                     Ok(0)
                 }
             }
-            "resistance" => Ok(self.one(TARGET_STATE, 0x278).unwrap_or(0)),
+            "resistance" => Ok(self.one(TARGET_STATE, TARGET_STATE_RESISTANCE).unwrap_or(0)),
             "anti_air" => {
                 let mut total = 0i32;
                 for row in self.values(ANTI_AIR_LEVELS).filter(|r| r.raw > 0) {
@@ -296,12 +296,12 @@ impl<'a, 'w> Inputs<'a, 'w> {
     }
     fn ace_scale(&self) -> Result<i64> {
         let d = self.assets.tooltip.speed.as_ref()?;
-        Ok(self.one(ACE_WING, 0x7c).map_or(100_000, |planes| {
+        Ok(self.one(ACE_WING, ACE_WING_PLANES).map_or(100_000, |planes| {
             unit_inputs::ace_wing_scale(planes, d.ace_wing_size, d.ace_wing_size_max_bonus)
         }))
     }
     fn ace(&self, key: u32) -> Result<i64> {
-        if self.one(ACE, 0x158).is_none_or(|alive| alive == 0) {
+        if self.one(ACE, ACE_ALIVE).is_none_or(|alive| alive == 0) {
             return Ok(0);
         }
         Ok(times(
@@ -324,15 +324,15 @@ impl<'a, 'w> Inputs<'a, 'w> {
             keys::AIR_AGILITY_FACTOR
         };
         let base = if bombing {
-            self.required(WING_STATS, 0x32)?
+            self.required(WING_STATS, WING_STAT_STRATEGIC_BOMBING)?
                 .wrapping_add(self.ace(key)?)
         } else {
             self.required(
                 WING_STATS,
                 if key == keys::AIR_DEFENCE_FACTOR {
-                    0x2f
+                    WING_STAT_AIR_DEFENCE
                 } else {
-                    0x31
+                    WING_STAT_AGILITY
                 },
             )?
         };
@@ -345,7 +345,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
                     factor = factor.wrapping_add(row.raw);
                 }
             }
-            if self.one(ACE, 0x158).is_some_and(|alive| alive != 0) {
+            if self.one(ACE, ACE_ALIVE).is_some_and(|alive| alive != 0) {
                 let scale = self.ace_scale()?;
                 for row in self.values(ACE_MODIFIERS).filter(|r| r.key == key) {
                     factor = factor.wrapping_add(times(scale, row.raw));
@@ -379,7 +379,7 @@ impl<'a, 'w> Inputs<'a, 'w> {
                 let mut night = 100_000i64
                     .wrapping_add(self.modifier(WING_COUNTRY_MODIFIERS, keys::AIR_NIGHT_PENALTY)?)
                     .wrapping_add(self.modifier(WING_MODIFIERS, keys::AIR_NIGHT_PENALTY)?)
-                    .wrapping_add(self.required(WING_STATS, 0x4c)?)
+                    .wrapping_add(self.required(WING_STATS, WING_STAT_NIGHT_PENALTY)?)
                     .wrapping_add(self.ace(keys::AIR_NIGHT_PENALTY)?);
                 if self.required(CONTEXT, WING_MISSION_MASK)? & 8 != 0 {
                     night = night.wrapping_add(self.modifier(

@@ -17,10 +17,7 @@ link = [
     "dep:app-state",
     "dep:content-reader-script",
     "dep:engagement-fold",
-    "dep:engine-fuel",
     "dep:engine-heap",
-    "dep:engine-occupation",
-    "dep:engine-power-balance",
     "dep:game-model",
     "dep:map-display-data",
     "dep:notify",
@@ -40,10 +37,7 @@ link = [
 app-state = { workspace = true, optional = true }
 content-reader-script = { workspace = true, optional = true }
 engagement-fold = { workspace = true, optional = true }
-engine-fuel = { workspace = true, optional = true }
 engine-heap = { workspace = true, optional = true }
-engine-occupation = { workspace = true, optional = true }
-engine-power-balance = { workspace = true, optional = true }
 game-model = { workspace = true, optional = true }
 map-display-data = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }

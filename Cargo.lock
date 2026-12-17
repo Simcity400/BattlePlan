@@ -4761,8 +4761,6 @@ dependencies = [
  "dashboard-core",
  "dashboard-text",
  "engine-executable",
- "engine-native",
- "engine-native-parts",
  "game-base",
  "replay-data",
  "replay-frame",
@@ -4858,12 +4856,6 @@ dependencies = [
  "dashboard-core",
  "engine-allocation",
  "engine-executable",
- "engine-native",
- "engine-native-air",
- "engine-native-parts",
- "engine-power-balance",
- "engine-projects",
- "engine-research",
  "game-base",
  "job-priority",
  "platform",
@@ -4910,10 +4902,7 @@ dependencies = [
  "app-state",
  "content-reader-script",
  "engagement-fold",
- "engine-fuel",
  "engine-heap",
- "engine-occupation",
- "engine-power-balance",
  "game-model",
  "map-display-data",
  "notify",
@@ -5322,6 +5311,7 @@ name = "engine-dlc-features"
 version = "0.1.0"
 dependencies = [
  "engine-executable",
+ "engine-reference-values",
  "engine-sites",
  "test-unify",
 ]
@@ -5475,6 +5465,7 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-sites",
+ "game-base",
  "test-unify",
 ]
 
@@ -5671,6 +5662,7 @@ dependencies = [
  "engine-native",
  "engine-native-memory",
  "engine-native-parts",
+ "engine-reference-values",
  "engine-sites",
  "game-base",
  "replay-spool",
@@ -5699,6 +5691,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-sites",
+ "game-base",
  "test-unify",
 ]
 
@@ -5732,6 +5725,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-native-politics",
+ "engine-reference-values",
  "engine-sites",
  "test-unify",
 ]
@@ -5774,6 +5768,7 @@ dependencies = [
  "engine-native-politics",
  "engine-naval-history",
  "engine-sites",
+ "game-base",
  "test-unify",
 ]
 
@@ -8503,7 +8498,7 @@ dependencies = [
 name = "recorder-derive-air"
 version = "0.1.0"
 dependencies = [
- "engine-native-air",
+ "game-base",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -8515,9 +8510,7 @@ name = "recorder-derive-economy"
 version = "0.1.0"
 dependencies = [
  "engine-executable",
- "engine-fuel",
- "engine-native",
- "engine-native-parts",
+ "game-base",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -8528,8 +8521,8 @@ name = "recorder-derive-equipment"
 version = "0.1.0"
 dependencies = [
  "content-reader-key-names",
- "engine-dlc-features",
- "engine-land-inputs",
+ "engine-reference-values",
+ "game-base",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -8579,6 +8572,7 @@ name = "recorder-derive-politics"
 version = "0.1.0"
 dependencies = [
  "content-reader-localisation",
+ "engine-reference-values",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -9631,16 +9625,6 @@ name = "replay-derive"
 version = "0.1.0"
 dependencies = [
  "engine-executable",
- "engine-fixed-layout",
- "engine-land-inputs",
- "engine-native",
- "engine-native-air",
- "engine-native-memory",
- "engine-native-naval",
- "engine-native-parts",
- "engine-naval-history",
- "engine-production",
- "engine-railways",
  "game-base",
  "replay-data",
  "replay-frame",
@@ -11377,7 +11361,7 @@ dependencies = [
  "content-reader-states",
  "dashboard-core",
  "dashboard-text",
- "engine-air-history",
+ "game-base",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -11409,6 +11393,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-sound",
  "cpal",
+ "engine-reference-values",
  "job-priority",
  "map-display-data",
 ]
@@ -11494,11 +11479,7 @@ dependencies = [
  "dashboard-base",
  "dashboard-effects",
  "dashboard-text",
- "engine-characters",
  "engine-executable",
- "engine-native",
- "engine-native-land",
- "engine-native-parts",
  "game-base",
  "map-content",
  "replay-data",
@@ -11621,11 +11602,7 @@ dependencies = [
  "dashboard-effects",
  "dashboard-text",
  "engine-allocation",
- "engine-dlc-features",
  "engine-executable",
- "engine-native",
- "engine-occupation",
- "engine-railways",
  "game-base",
  "job-priority",
  "replay-data",
@@ -11715,7 +11692,6 @@ dependencies = [
  "content-reader-states",
  "dashboard-text",
  "engine-executable",
- "engine-native-naval",
  "game-base",
  "replay-data",
  "replay-derive",
@@ -12293,9 +12269,6 @@ dependencies = [
  "dashboard-text",
  "egui",
  "engine-executable",
- "engine-native",
- "engine-native-air",
- "engine-native-parts",
  "game-base",
  "job-priority",
  "map-content",
@@ -12354,7 +12327,6 @@ dependencies = [
  "dashboard-text",
  "egui",
  "engine-allocation",
- "engine-native-parts",
  "engine-reference-values",
  "job-priority",
  "libc",
@@ -12484,8 +12456,6 @@ dependencies = [
  "content-reader-unit-path",
  "dashboard-text",
  "engine-executable",
- "engine-native",
- "engine-native-parts",
  "replay-data",
  "replay-derive",
  "replay-frame",

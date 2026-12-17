@@ -389,10 +389,10 @@ fn eta_infrastructure_uses_healthy_levels_and_native_maximum_precedence() {
 
 #[test]
 fn eta_rail_fixedpoint_retains_native_sentinels_and_signed_levels() {
-    assert_eq!(eta_building_efficiency(0, 4, i64::MAX), Ok(0));
-    assert_eq!(eta_building_efficiency(-2, -2, i64::MAX), Ok(100_000));
-    assert_eq!(eta_building_efficiency(4, 2, 5_000_000), Ok(62_500));
-    assert_eq!(eta_building_efficiency(4, 2, -5_000_000), Ok(37_500));
+    assert_eq!(level_efficiency(0, 4, i64::MAX), Ok(0));
+    assert_eq!(level_efficiency(-2, -2, i64::MAX), Ok(100_000));
+    assert_eq!(level_efficiency(4, 2, 5_000_000), Ok(62_500));
+    assert_eq!(level_efficiency(4, 2, -5_000_000), Ok(37_500));
     assert_eq!(eta_ratio(1, 0), Ok(0xffff_ffff));
     for value in [i64::MIN, i64::MIN + 1, i64::MAX] {
         assert_eq!(eta_ratio(value, 100_000), Ok(0xffff_ffff));

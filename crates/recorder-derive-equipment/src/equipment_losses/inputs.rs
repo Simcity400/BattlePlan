@@ -3,7 +3,7 @@ use recorder_derive_framework::framework::{
     Hour, columns,
     definitions::{Define, Form},
 };
-use engine_land_inputs::ncombat_log_cequipment_loss::month_bucket;
+use game_base::calendar::month_bucket;
 use replay_columnar::{
     manifest::Status,
     store::{Kept, TableView, Value as Held},

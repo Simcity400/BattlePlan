@@ -18,7 +18,6 @@ pub const COMPLIANCE_MODIFIER: usize = 0x58;
 pub const RESISTANCE_MODIFIER: usize = 0x118;
 pub const ACTIVE: usize = 0x208;
 pub const FIXED_POINT_SCALE: i64 = 100_000;
-pub const MAX_LEVEL: i64 = 10_000_000;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x0101_5520);
 pub const UPDATE_RVA: Rva = Rva(0x0101_c5e0);
 
