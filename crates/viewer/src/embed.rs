@@ -623,6 +623,10 @@ impl Map {
         self.0.as_ref()?.viewer.mode_shown()
     }
 
+    pub fn report_ready(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.report_ready())
+    }
+
     pub fn visual_mod_notes(&self) -> Option<Vec<String>> {
         self.0.as_ref()?.viewer.visual_mod_notes()
     }

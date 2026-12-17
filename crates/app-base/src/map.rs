@@ -248,6 +248,10 @@ impl MapView {
         self.held.as_ref()?.map.mode_shown()
     }
 
+    pub fn report_ready(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.report_ready())
+    }
+
     pub fn visual_mod_notes(&self) -> Vec<String> {
         self.held.as_ref().and_then(|held| held.map.visual_mod_notes()).unwrap_or_default()
     }

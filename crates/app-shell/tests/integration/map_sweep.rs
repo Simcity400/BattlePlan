@@ -290,7 +290,8 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
             ok(&root, &["app", "playback", "--step", "1", "--timeout", "120"]);
         }
         for mode in MODES {
-            ok(&root, &["app", "map", "--mode", mode, "--timeout", "120"]);
+            let switched = ok(&root, &["app", "map", "--mode", mode, "--report", "--timeout", "120"]);
+            assert!(switched["report"]["loaded"] == true, "At hour {hour} the map mode {mode} settled before the map finished showing it:\n{:#}", switched["report"]["waiting"]);
             ok(&root, &["app", "map", "--move", WHOLE_MAP, "--timeout", "120"]);
             let (lines, warnings) = described(&loaded(&root, hour), true);
             sections.push(Section { hour, mode, view: "whole map".to_owned(), lines, warnings });

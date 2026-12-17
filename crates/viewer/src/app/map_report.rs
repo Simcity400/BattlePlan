@@ -16,6 +16,21 @@ fn painted_by_mode(regions: &map_display_data::landscape::Regions, province: u32
     format!("country key {key}, {colour}, state {state}")
 }
 
+fn province_in(map: &viewer_playback::map_open::MapSide, id: u32, filled: bool) -> Province {
+    let recorded = viewer_layer_core::layers::drawn_layer::<Political>(map, "political").and_then(|political| political.recorded(id));
+    let painted = filled.then(|| match viewer_layer_core::layers::drawn_layer::<ModeFills>(map, "mode_fills") {
+        None => "the mode_fills layer is not drawn".to_owned(),
+        Some(fills) => match fills.product() {
+            None => "the mode's fill has no product".to_owned(),
+            Some(built) => match &built.product {
+                Ok(fill) => painted_by_mode(&fill.regions, id),
+                Err(why) => format!("the mode's fill is refused: {why}"),
+            },
+        },
+    });
+    Province { id, owner: recorded.map(|[owner, _]| owner).filter(|&owner| owner != 0), controller: recorded.map(|[_, controller]| controller).filter(|&controller| controller != 0), painted }
+}
+
 fn unit_hit(hit: &viewer_native_gui::counter_hovers::unit_hits::Hit) -> String {
     use viewer_native_gui::counter_hovers::unit_hits::Kind;
     let kind = match hit.kind {
@@ -41,26 +56,25 @@ impl Viewer {
         let filled = mode != "default";
         let width = document.map.width as f32;
         let shown = self.shown();
-        let matching = side.is_some_and(|side| side.mode_on_screen() == Some(&self.map_mode) && side.on_screen().and_then(|on| on.drawn).is_some_and(|drawn| shown.is_some_and(|(_, hour, stale)| !stale && hour == drawn)));
-        let province = self.camera.filter(|_| matching).and_then(|camera| viewer_gpu::province_map::province_at(&document.map, camera.center[0].rem_euclid(width), camera.center[1])).map(|id| {
-            let (recorded, painted) = side.map_or((None, None), |side| {
-                side.with_side(|map| {
-                    let recorded = viewer_layer_core::layers::drawn_layer::<Political>(map, "political").and_then(|political| political.recorded(id));
-                    let painted = filled.then(|| match viewer_layer_core::layers::drawn_layer::<ModeFills>(map, "mode_fills") {
-                        None => "the mode_fills layer is not drawn".to_owned(),
-                        Some(fills) => match fills.product() {
-                            None => "the mode's fill has no product".to_owned(),
-                            Some(built) => match &built.product {
-                                Ok(fill) => painted_by_mode(&fill.regions, id),
-                                Err(why) => format!("the mode's fill is refused: {why}"),
-                            },
-                        },
-                    });
-                    (recorded, painted)
+        let picture = shown.filter(|&(_, _, stale)| !stale);
+        let under = self.camera.and_then(|camera| viewer_gpu::province_map::province_at(&document.map, camera.center[0].rem_euclid(width), camera.center[1]));
+        let published = side.map(|side| {
+            side.try_with_side(|map| {
+                let live = picture.is_some_and(|(branch, hour, _)| {
+                    map.branch() == Some(branch) && map.applied() == Some(hour) && !map.composing() && map.on_screen().and_then(|on| on.drawn) == Some(hour) && map.mode_on_screen() == Some(&self.map_mode)
+                });
+                live.then(|| {
+                    let lines = viewer_playback::side::lines_of(map);
+                    (under.map(|id| province_in(map, id, filled)), [lines.limitations, lines.political.into_iter().chain(lines.reports).collect()])
                 })
-            });
-            Province { id, owner: recorded.map(|[owner, _]| owner).filter(|&owner| owner != 0), controller: recorded.map(|[_, controller]| controller).filter(|&controller| controller != 0), painted }
+            })
         });
+        let (province, lines, withheld) = match published {
+            None => (None, None, None),
+            Some(Some(Some((province, lines)))) => (province, Some(lines), None),
+            Some(Some(None)) => (None, None, Some("the layers' live branch, hour or mode is not the picture on screen, so their facts are withheld".to_owned())),
+            Some(None) => (None, None, Some("the map's side holds its layers, so their facts are withheld until it is free".to_owned())),
+        };
         let layers = side.map_or_else(Vec::new, |side| {
             let installed: Vec<(&str, Option<i32>)> = side.installed().map(|(name, hour, _)| (name, hour)).collect();
             let refusals: Vec<(&str, String)> = side.try_with_side(|map| map.refusals().map(|(name, why)| (name, why.to_owned())).collect()).unwrap_or_default();
@@ -81,14 +95,12 @@ impl Viewer {
                 units.push(unit);
             }
         }
-        let lines = side.filter(|side| side.on_screen().is_some()).map(|side| {
-            let lines = side.lines_now();
-            [lines.limitations, lines.political.into_iter().chain(lines.reports).collect()]
-        });
+        let mut waiting = self.waiting_on(document);
+        waiting.extend(withheld.clone());
         Some(Report {
             shown: shown.map(|(branch, hour, stale)| Shown { branch, hour, stale }),
-            loaded: self.report_ready(),
-            waiting: self.waiting_on(document),
+            loaded: self.report_ready() && withheld.is_none(),
+            waiting,
             side: side.map_or_else(Vec::new, viewer_playback::side::SideThread::waits),
             mode_shown: self.mode_shown(),
             mode,
@@ -101,7 +113,7 @@ impl Viewer {
         })
     }
 
-    fn report_ready(&self) -> bool {
+    pub(crate) fn report_ready(&self) -> bool {
         !self.map_loading() && self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) && self.shown().is_some_and(|(_, _, stale)| !stale)
     }
 

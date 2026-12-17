@@ -441,11 +441,25 @@ impl Operator<'_> {
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         self.without_drawing(|this| loop {
             let shown = this.frames.view().map.mode_shown();
-            if shown.as_deref() == Some(token) {
+            let ready = this.frames.view().map.report_ready();
+            if shown.as_deref() == Some(token) && ready {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(Failure::timeout(format!("The map's layers didn't show {token} within {timeout} seconds.")).details(json!({ "shown": shown })));
+                return Err(Failure::timeout(format!("The map didn't finish showing {token} within {timeout} seconds.")).details(json!({ "shown": shown, "ready": ready })));
+            }
+            this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+            this.breathe();
+        })
+    }
+
+    fn loaded_map_report(&mut self, request: &Request) -> Result<Value, Failure> {
+        let timeout = request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0);
+        let deadline = Instant::now() + Duration::from_secs_f64(timeout);
+        self.without_drawing(|this| loop {
+            let report = this.map_report();
+            if report["loaded"] == true || Instant::now() >= deadline {
+                return Ok(report);
             }
             this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
             this.breathe();
@@ -1138,7 +1152,8 @@ impl Operator<'_> {
                 out.insert("open".into(), json!(self.frames.view().map.is_open()));
                 out.insert("camera".into(), moved.unwrap_or_else(|| self.frames.view().map.camera().map_or(Value::Null, |place| json!({ "x": place.x, "z": place.z, "height": place.height }))));
                 if request.flag("report") {
-                    out.insert("report".into(), self.map_report());
+                    let report = if mode.is_some() && !request.flag("noSettle") { self.loaded_map_report(request)? } else { self.map_report() };
+                    out.insert("report".into(), report);
                 }
                 return self.with_observations(request, out, settled);
             }

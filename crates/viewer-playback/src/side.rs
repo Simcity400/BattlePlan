@@ -613,13 +613,6 @@ impl SideThread {
         read(&lock(&self.shared.held).side)
     }
 
-    pub fn lines_now(&self) -> Lines {
-        self.with_side(|side| {
-            let [limitations, reports] = crate::presentation::cached_map_lines(side, &mut crate::limitations::FactsCache::default());
-            Lines { political: viewer_layers_political::political_lines::political_lines(side), limitations, reports }
-        })
-    }
-
     pub fn waits(&self) -> Vec<String> {
         self.try_with_side(MapSide::waits).unwrap_or_else(|| vec![format!("the map's side holds its layers, busy with {}", self.doing.name())])
     }
@@ -1141,6 +1134,11 @@ pub struct Lines {
     pub political: Vec<String>,
     pub limitations: Vec<String>,
     pub reports: Vec<String>,
+}
+
+pub fn lines_of(side: &MapSide) -> Lines {
+    let [limitations, reports] = crate::presentation::cached_map_lines(side, &mut crate::limitations::FactsCache::default());
+    Lines { political: viewer_layers_political::political_lines::political_lines(side), limitations, reports }
 }
 
 impl Products {
