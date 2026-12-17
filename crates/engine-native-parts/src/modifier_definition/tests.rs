@@ -523,3 +523,25 @@ fn requested_modifier_name_uses_its_native_lexer_length() {
     table.lexer(&[b"", &name]);
     assert_eq!(key(&table.memory, &name), Ok(Some(0)));
 }
+
+#[test]
+fn category_filter_keeps_category_extra_unregistered_and_out_of_range_keys() {
+    let mut t = Table::new(&[
+        Some((0, 1, b"k0", b"", b"")),
+        Some((1, 2, b"k1", b"", b"")),
+        None,
+        Some((3, 4, b"k3", b"", b"")),
+    ]);
+    t.memory.put(Fixture::row(0) + CATEGORY_MASK, &0_u32.to_le_bytes());
+    t.memory.put(Fixture::row(1) + CATEGORY_MASK, &2_u32.to_le_bytes());
+    t.memory.put(Fixture::row(3) + CATEGORY_MASK, &0_u32.to_le_bytes());
+    let filter = CategoryFilter::read(&t.memory, BASE, 2, &[3]).unwrap();
+    assert!(filter.matches_table(table(&t.memory, BASE).unwrap()));
+    assert!(!filter.keep(0));
+    assert!(filter.keep(1));
+    assert!(filter.keep(2));
+    assert!(filter.keep(3));
+    assert!(filter.keep(4));
+    assert!(filter.keep(u32::MAX));
+    assert!(filter.allocated_bytes() >= size_of::<u64>());
+}
