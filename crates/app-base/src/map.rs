@@ -244,6 +244,10 @@ impl MapView {
         self.held.as_ref()?.map.report()
     }
 
+    pub fn mode_shown(&self) -> Option<String> {
+        self.held.as_ref()?.map.mode_shown()
+    }
+
     pub fn visual_mod_notes(&self) -> Vec<String> {
         self.held.as_ref().and_then(|held| held.map.visual_mod_notes()).unwrap_or_default()
     }

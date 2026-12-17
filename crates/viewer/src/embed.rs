@@ -619,6 +619,10 @@ impl Map {
         self.0.as_ref()?.viewer.map_report()
     }
 
+    pub fn mode_shown(&self) -> Option<String> {
+        self.0.as_ref()?.viewer.mode_shown()
+    }
+
     pub fn visual_mod_notes(&self) -> Option<Vec<String>> {
         self.0.as_ref()?.viewer.visual_mod_notes()
     }

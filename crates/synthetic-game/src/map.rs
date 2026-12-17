@@ -473,9 +473,9 @@ fn gui() -> String {
     writeln!(text, "\tcontainerWindowType = {{ name = \"active_ability_item\" {AT} {} iconType = {{ name = \"active_ability\" {AT} spriteType = \"{COUNTER_SPRITE}\" }} }}", size(16, 16)).expect("writing to a String cannot fail");
     writeln!(
         text,
-        "\tcontainerWindowType = {{ name = \"unit_mapicon\" {AT} {} gridBoxType = {{ name = \"units_box\" {AT} {} slotsize = {{ width = 64 height = 16 }} max_slots_horizontal = 1 max_slots_vertical = 8 format = \"UPPER_LEFT\" }} }}",
-        size(64, 128),
-        size(64, 128)
+        "\tcontainerWindowType = {{ name = \"unit_mapicon\" {AT} {} gridBoxType = {{ name = \"units_box\" {AT} {} slotsize = {{ width = 64 height = 1 }} format = \"UPPER_LEFT\" }} }}",
+        size(64, 16),
+        size(64, 16)
     )
     .expect("writing to a String cannot fail");
     writeln!(text, "\tpositionType = {{ name = \"unit_counter_zoomed_in_offset\" {AT} }}").expect("writing to a String cannot fail");

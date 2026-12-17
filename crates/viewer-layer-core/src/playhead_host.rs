@@ -584,51 +584,28 @@ impl Stages {
     pub const NAMES: [&str; 8] = ["views", "take", "apply", "settles", "joins", "in_view", "stage", "shown"];
 }
 
-pub struct Doing {
-    stage: AtomicU8,
-    since: Mutex<Instant>,
-    layer: Mutex<Option<(&'static str, Instant)>>,
-}
+pub struct Doing(AtomicU8);
 
 impl Doing {
     const IDLE: u8 = 0;
     const WHOLE: u8 = Stages::NAMES.len() as u8 + 1;
 
     pub fn name(&self) -> &'static str {
-        match self.stage.load(Ordering::Relaxed) {
+        match self.0.load(Ordering::Relaxed) {
             Self::IDLE => "between publications",
             Self::WHOLE => "a whole settle",
             stage => Stages::NAMES.get(stage as usize - 1).copied().unwrap_or("a stage of its own"),
         }
     }
 
-    pub fn describe(&self) -> String {
-        let since = lock(&self.since).elapsed().as_secs_f64();
-        let at = match self.stage.load(Ordering::Relaxed) {
-            Self::IDLE => format!("between publications for {since:.1} s"),
-            Self::WHOLE => format!("in a whole settle for {since:.1} s"),
-            _ => format!("in its \"{}\" step for {since:.1} s", self.name()),
-        };
-        match *lock(&self.layer) {
-            Some((layer, entered)) => format!("{at}, inside the layer {layer} for {:.1} s", entered.elapsed().as_secs_f64()),
-            None => at,
-        }
-    }
-
     fn set(&self, doing: u8) {
-        self.stage.store(doing, Ordering::Relaxed);
-        *lock(&self.since) = Instant::now();
-        *lock(&self.layer) = None;
-    }
-
-    fn at_layer(&self, layer: Option<&'static str>) {
-        *lock(&self.layer) = layer.map(|layer| (layer, Instant::now()));
+        self.0.store(doing, Ordering::Relaxed);
     }
 }
 
 impl Default for Doing {
     fn default() -> Self {
-        Self { stage: AtomicU8::new(Self::IDLE), since: Mutex::new(Instant::now()), layer: Mutex::new(None) }
+        Self(AtomicU8::new(Self::IDLE))
     }
 }
 
@@ -1647,7 +1624,6 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 continue;
             }
-            self.doing.at_layer(Some(self.names[at]));
             let (settling, bound) = self.layer_settling(at, layer_settle_mode);
             let (before, rest) = self.layers.split_at_mut(at);
             let (layer, upstream) = (&mut rest[0], Upstream::new(before));
@@ -1743,7 +1719,6 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if !joins[at] {
                     continue;
                 }
-                self.doing.at_layer(Some(self.names[at]));
                 let (settling, bound) = self.layer_settling(at, layer_settle_mode);
                 let (before, rest) = self.layers.split_at_mut(at);
                 let (layer, upstream) = (&mut rest[0], Upstream::new(before));
@@ -1794,7 +1769,6 @@ impl<P: PlaybackProducts> MapSide<P> {
                         continue;
                     }
                     let started = Instant::now();
-                    self.doing.at_layer(Some(self.names[at]));
                     self.layers[at].stage()?;
                     frame.layers[at].stage_ns = started.elapsed().as_nanos() as u64;
                     let now = replay_frame::cpu::thread_cycles();

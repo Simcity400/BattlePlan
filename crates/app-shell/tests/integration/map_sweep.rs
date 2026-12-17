@@ -281,7 +281,8 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     ok(&root, &["app", "show", "map", "--timeout", "60"]);
     let first = loaded(&root, 0);
 
-    let mut sections = Vec::new();
+    let (lines, warnings) = described(&first, false);
+    let mut sections = vec![Section { hour: 0, mode: "default", view: "as opened".to_owned(), lines, warnings }];
     let last = common::map::HOURS - 1;
     for hour in [0, common::map::FLIP - 1, common::map::FLIP, last] {
         if hour > 0 {
@@ -301,7 +302,7 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
         }
     }
     let text = scrub(&document(&first, &sections), &[&root.0, game.root()]);
-    let fresh = std::env::temp_dir().join(format!("battleplan-map-{}.txt", std::process::id()));
+    let fresh = root.0.join("map.txt");
     std::fs::write(&fresh, &text).unwrap_or_else(|e| panic!("the new map document could not be written to {}: {e}", fresh.display()));
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("integration").join("golden").join("map.txt");
     if std::env::var_os("BATTLEPLAN_BLESS").is_some() {

@@ -433,6 +433,7 @@ impl Machine for Map {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 options.map_mode = Some(mode);
+                self.feedback.options = None;
                 Outcome::none()
             }
             (state, MapEvent::Camera(next)) => {

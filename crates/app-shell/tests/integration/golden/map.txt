@@ -132,20 +132,26 @@ political, mode_fills, vision, scripts at the head, intel, radar, weather, snow,
 [everywhere] gfx/maparrows/maparrows.txt declares no arrowType withdraw_line; battle-plan orders that would use it are not drawn.
 [hours 0, 23] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (2 provinces), ZZB (1 provinces))
 [hours 0, 23] Fog of war: 36 map cells use the viewing country's recorded visibility.
-[hours 23, 24, 48] Map icons: 1 x land_combat_mapicon is not drawn: land_combat_mapicon.combat_progress (null_read): names font "", and the content registers no bitmapfont: the font lookup returns null, which the text object constructor calls through.
-[hours 23, 24, 48] Map window art: font  is unavailable (1 missing_font).
-[hours 24, 48] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (1 provinces), ZZB (2 provinces))
-[hours 24, 48] Fog of war: 60 map cells use the viewing country's recorded visibility.
-[modes diplomacy, states, terrain] 2 group names are not drawn (state 1: state content name absent; state 2: state content name absent)
-[modes states] The states map mode leaves 2 states unfilled whose category read was refused
-[modes terrain] The terrain map mode leaves 1 provinces unfilled: provinces without a terrain record
+[hours 23, 24, 48; views province:1, province:3, province:4, whole map] Map icons: 1 x land_combat_mapicon is not drawn: land_combat_mapicon.combat_progress (null_read): names font "", and the content registers no bitmapfont: the font lookup returns null, which the text object constructor calls through.
+[hours 23, 24, 48; views province:1, province:3, province:4, whole map] Map window art: font  is unavailable (1 missing_font).
+[hours 24, 48; views province:1, province:3, province:4, whole map] 2 country areas carry no name because the engine's placement has no line to fit (ZZA (1 provinces), ZZB (2 provinces))
+[hours 24, 48; views province:1, province:3, province:4, whole map] Fog of war: 60 map cells use the viewing country's recorded visibility.
+[modes diplomacy, states, terrain; views province:1, province:3, province:4, whole map] 2 group names are not drawn (state 1: state content name absent; state 2: state content name absent)
+[modes states; views province:1, province:3, province:4, whole map] The states map mode leaves 2 states unfilled whose category read was refused
+[modes terrain; views province:1, province:3, province:4, whole map] The terrain map mode leaves 1 provinces unfilled: provinces without a terrain record
+## 0 | default | as opened
+shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
+layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
+province under the camera: 4, owner none controller none
+counters in view at hour 0: division 1, ours; division 2, ours; division 3; task force 11, ours
 ## 0 | default | whole map
 shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
 province under the camera: 2, owner 701 controller 701
-counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 0: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 0 | default | province:1
 shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
@@ -156,19 +162,20 @@ counters in view at hour 0: division 1, ours
 shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
 province under the camera: 3, owner 801 controller 801
-counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+counters in view at hour 0: division 3; task force 11, ours
 ## 0 | default | province:4
 shown hour 0 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 0: 33 of 33 ready; holding an hour: political 0
 province under the camera: 4, owner none controller none
-counters in view at hour 0: division 2, ours; task force 11, ours
+counters in view at hour 0: task force 11, ours
 ## 0 | states | whole map
 shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 0: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 0 | states | province:1
 shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
@@ -179,19 +186,20 @@ counters in view at hour 0: division 1, ours
 shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+counters in view at hour 0: division 3; task force 11, ours
 ## 0 | states | province:4
 shown hour 0 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 0: division 2, ours; task force 11, ours
+counters in view at hour 0: task force 11, ours
 ## 0 | terrain | whole map
 shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 0: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 0 | terrain | province:1
 shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
@@ -202,19 +210,20 @@ counters in view at hour 0: division 1, ours
 shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+counters in view at hour 0: division 3; task force 11, ours
 ## 0 | terrain | province:4
 shown hour 0 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 0: division 2, ours; task force 11, ours
+counters in view at hour 0: task force 11, ours
 ## 0 | diplomacy | whole map
 shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 0: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 0: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 0 | diplomacy | province:1
 shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
@@ -225,19 +234,20 @@ counters in view at hour 0: division 1, ours
 shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 0: division 1, ours; division 3; task force 11, ours
+counters in view at hour 0: division 3; task force 11, ours
 ## 0 | diplomacy | province:4
 shown hour 0 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 0: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 0: division 2, ours; task force 11, ours
+counters in view at hour 0: task force 11, ours
 ## 23 | default | whole map
 shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
 province under the camera: 2, owner 701 controller 701
-counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 23 | default | province:1
 shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
@@ -248,19 +258,20 @@ counters in view at hour 23: division 1, ours
 shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
 province under the camera: 3, owner 801 controller 801
-counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+counters in view at hour 23: division 3; task force 11, ours
 ## 23 | default | province:4
 shown hour 23 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 23: 33 of 33 ready; holding an hour: political 23
 province under the camera: 4, owner none controller none
-counters in view at hour 23: division 2, ours; task force 11, ours
+counters in view at hour 23: task force 11, ours
 ## 23 | states | whole map
 shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 23 | states | province:1
 shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
@@ -271,19 +282,20 @@ counters in view at hour 23: division 1, ours
 shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+counters in view at hour 23: division 3; task force 11, ours
 ## 23 | states | province:4
 shown hour 23 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 23: division 2, ours; task force 11, ours
+counters in view at hour 23: task force 11, ours
 ## 23 | terrain | whole map
 shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 23 | terrain | province:1
 shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
@@ -294,19 +306,20 @@ counters in view at hour 23: division 1, ours
 shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+counters in view at hour 23: division 3; task force 11, ours
 ## 23 | terrain | province:4
 shown hour 23 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 23: division 2, ours; task force 11, ours
+counters in view at hour 23: task force 11, ours
 ## 23 | diplomacy | whole map
 shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 2, painted by the mode: country key 8, colour #3f7fbf, state 1
-counters at hour 23: 2 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
+counters at hour 23: 3 land, 1 naval, 0 land combats, 0 naval combats; 0 with the game's question mark, 0 with no place on the map
   counter: division 1, ours
   counter: division 2, ours
+  counter: division 3
   counter: task force 11, ours
 ## 23 | diplomacy | province:1
 shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
@@ -317,12 +330,12 @@ counters in view at hour 23: division 1, ours
 shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 23: division 1, ours; division 3; task force 11, ours
+counters in view at hour 23: division 3; task force 11, ours
 ## 23 | diplomacy | province:4
 shown hour 23 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 23: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 23: division 2, ours; task force 11, ours
+counters in view at hour 23: task force 11, ours
 ## 24 | default | whole map
 shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
@@ -341,12 +354,12 @@ counters in view at hour 24: division 3
 shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
 province under the camera: 3, owner 801 controller 801
-counters in view at hour 24: division 3; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | default | province:4
 shown hour 24 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 24: 33 of 33 ready; holding an hour: political 24
 province under the camera: 4, owner none controller none
-counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | states | whole map
 shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 24: 33 of 33 ready
@@ -365,12 +378,12 @@ counters in view at hour 24: division 3
 shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 24: division 3; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | states | province:4
 shown hour 24 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | terrain | whole map
 shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 24: 33 of 33 ready
@@ -389,12 +402,12 @@ counters in view at hour 24: division 3
 shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 24: division 3; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | terrain | province:4
 shown hour 24 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | diplomacy | whole map
 shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 24: 33 of 33 ready
@@ -413,12 +426,12 @@ counters in view at hour 24: division 3
 shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 24: division 3; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 24 | diplomacy | province:4
 shown hour 24 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 24: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 24: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 24: task force 11, ours
 ## 48 | default | whole map
 shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
@@ -437,12 +450,12 @@ counters in view at hour 48: division 3
 shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
 province under the camera: 3, owner 801 controller 801
-counters in view at hour 48: division 3; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | default | province:4
 shown hour 48 in mode default, the layers show default: Map mode: MAPMODE_DEFAULT_NAME
 layers drawn at hour 48: 33 of 33 ready; holding an hour: political 48
 province under the camera: 4, owner none controller none
-counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | states | whole map
 shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 48: 33 of 33 ready
@@ -461,12 +474,12 @@ counters in view at hour 48: division 3
 shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 48: division 3; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | states | province:4
 shown hour 48 in mode states, the layers show states: Map mode: MAPMODE_STATES_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | terrain | whole map
 shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 48: 33 of 33 ready
@@ -485,12 +498,12 @@ counters in view at hour 48: division 3
 shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 48: division 3; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | terrain | province:4
 shown hour 48 in mode terrain, the layers show terrain: Map mode: MAPMODE_TERRAIN_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | diplomacy | whole map
 shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 48: 33 of 33 ready
@@ -509,9 +522,9 @@ counters in view at hour 48: division 3
 shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 3, painted by the mode: country key 9, colour #bf593f, state 2
-counters in view at hour 48: division 3; task force 11, ours
+counters in view at hour 48: task force 11, ours
 ## 48 | diplomacy | province:4
 shown hour 48 in mode diplomacy, the layers show diplomacy: Map mode: MAPMODE_DIPLOMACY_NAME
 layers drawn at hour 48: 33 of 33 ready
 province under the camera: 4, painted by the mode: country key 0, no colour, state 0
-counters in view at hour 48: division 2, ours; division 1, ours; task force 11, ours
+counters in view at hour 48: task force 11, ours

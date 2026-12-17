@@ -434,10 +434,13 @@ impl Operator<'_> {
             return Err(Failure::usage("map.modeUnavailable", format!("The map can't show {}: {}", choice.label, viewer::embed::plain(why))));
         }
         self.turn(0.0, vec![AppEvent::Map(app_state::map::MapSurface::Page, app_state::map::MapEvent::Mode(token.to_owned()))], Vec::new())?;
+        if request.flag("noSettle") {
+            return Ok(());
+        }
         let timeout = request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         self.without_drawing(|this| loop {
-            let shown = this.frames.view().map.report().and_then(|report| report.mode_shown);
+            let shown = this.frames.view().map.mode_shown();
             if shown.as_deref() == Some(token) {
                 return Ok(());
             }

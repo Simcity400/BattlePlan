@@ -28,16 +28,21 @@ fn unit_hit(hit: &viewer_native_gui::counter_hovers::unit_hits::Hit) -> String {
 }
 
 impl Viewer {
+    pub(crate) fn mode_shown(&self) -> Option<String> {
+        self.live_map().and_then(|side| side.mode_on_screen()).map(|shown| shown.token())
+    }
+
     pub(crate) fn map_report(&self) -> Option<Report> {
         let document = self.document.as_ref()?;
-        self.reported.store(true, std::sync::atomic::Ordering::Relaxed);
         let side = self.live_map();
         let mode = self.map_mode.token();
         let mut button = super::picker::mode_button(document, &self.map_mode);
         button.hint = self.picker.hints.iter().find(|(token, _)| *token == mode).map(|(_, hint)| hint.clone());
         let filled = mode != "default";
         let width = document.map.width as f32;
-        let province = self.camera.and_then(|camera| viewer_gpu::province_map::province_at(&document.map, camera.center[0].rem_euclid(width), camera.center[1])).map(|id| {
+        let shown = self.shown();
+        let matching = side.is_some_and(|side| side.mode_on_screen() == Some(&self.map_mode) && side.on_screen().and_then(|on| on.drawn).is_some_and(|drawn| shown.is_some_and(|(_, hour, stale)| !stale && hour == drawn)));
+        let province = self.camera.filter(|_| matching).and_then(|camera| viewer_gpu::province_map::province_at(&document.map, camera.center[0].rem_euclid(width), camera.center[1])).map(|id| {
             let (recorded, painted) = side.map_or((None, None), |side| {
                 side.with_side(|map| {
                     let recorded = viewer_layer_core::layers::drawn_layer::<Political>(map, "political").and_then(|political| political.recorded(id));
@@ -76,24 +81,32 @@ impl Viewer {
                 units.push(unit);
             }
         }
+        let lines = side.filter(|side| side.on_screen().is_some()).map(|side| {
+            let lines = side.lines_now();
+            [lines.limitations, lines.political.into_iter().chain(lines.reports).collect()]
+        });
         Some(Report {
-            shown: self.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
-            loaded: !self.map_loading(),
+            shown: shown.map(|(branch, hour, stale)| Shown { branch, hour, stale }),
+            loaded: self.report_ready(),
             waiting: self.waiting_on(document),
             side: side.map_or_else(Vec::new, viewer_playback::side::SideThread::waits),
-            mode_shown: side.and_then(|side| side.mode_on_screen()).map(|shown| shown.token()),
+            mode_shown: self.mode_shown(),
             mode,
             mode_line: plain(&super::picker::mode_line(&button)),
             layers_hour: side.and_then(|side| side.on_screen()).and_then(|on| on.drawn),
             layers,
             province,
             counters: Counters { hour: self.overlay_hour(), land: report.land_counters, naval: report.naval_counters, land_combats: report.land_combats, naval_combats: report.naval_combats, question_marked: report.no_intel_counters, unplaced: report.unanchored, units },
-            warnings: self.collect_warnings(document).into_iter().map(|line| plain(&line)).collect(),
+            warnings: self.warnings_with(document, lines).into_iter().map(|line| plain(&line)).collect(),
         })
     }
 
+    fn report_ready(&self) -> bool {
+        !self.map_loading() && self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) && self.shown().is_some_and(|(_, _, stale)| !stale)
+    }
+
     fn waiting_on(&self, document: &Document) -> Vec<String> {
-        if !self.map_loading() {
+        if self.report_ready() {
             return Vec::new();
         }
         let mut waiting = Vec::new();
@@ -174,6 +187,9 @@ impl Viewer {
             if self.overlay_hour() != Some(at) {
                 waiting.push(format!("the counter overlay holds hour {}, not {at}", or_none(self.overlay_hour())));
             }
+        }
+        if let Some((_, hour, true)) = self.shown() {
+            waiting.push(format!("the picture on screen is of hour {hour}, not the playhead's"));
         }
         if waiting.is_empty() {
             waiting.push(if self.shown_whole { "the layers are late".to_owned() } else { "the first whole picture has not been taken".to_owned() });
