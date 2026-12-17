@@ -270,7 +270,7 @@ fn close_before_last_hour<S: Sink>(entry: &mut EpochEntry, sink: &mut S, codec: 
 }
 
 const KEY_CHUNK_SHIFT: u32 = 14;
-const KEY_CHUNK_LEN: usize = 1 << KEY_CHUNK_SHIFT;
+pub(crate) const KEY_CHUNK_LEN: usize = 1 << KEY_CHUNK_SHIFT;
 
 #[inline]
 fn hash_key_u64(key: Key) -> u64 {
@@ -5932,7 +5932,7 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
-    fn settle_run(&mut self, at: usize, finish: bool, drop_tables: &[u32], drop_floor_opt: Option<u64>) -> io::Result<RunRef> {
+    fn settle_run(&mut self, at: usize, finish: bool, drop_tables: &[u32]) -> io::Result<RunRef> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let last = self.runs[at].ended;
         let table_count = self.runs[at].tables.len();
@@ -6065,30 +6065,6 @@ impl<S: Sink> FileWriter<S> {
                 keep
             });
         }
-        if finish {
-            let drop_floor = drop_floor_opt.unwrap_or(0);
-            for table in &mut run.dir.tables {
-                if table.spec.shape != Shape::State {
-                    continue;
-                }
-                let truncated = table
-                    .standings
-                    .runs()
-                    .iter()
-                    .any(|(_, s)| matches!(s, crate::standing::Standing::Truncated { .. }));
-                for c in (0..table.spec.columns.len()).rev() {
-                    let field = table.spec.columns[c].field;
-                    let drop_col = field == Field::Slot || (field == Field::Read && !truncated);
-                    if drop_col && column_droppable_above(&table.columns[c], drop_floor) {
-                        table.spec.columns.remove(c);
-                        table.columns.remove(c);
-                        if field == Field::Read {
-                            table.spec.truncatable = false;
-                        }
-                    }
-                }
-            }
-        }
         run.dir.finished = finish;
         let year = run.dir.year(run.ended.unwrap_or(run.dir.start.first));
         let consolidate = finish || run.directory.is_none() || year > run.directory_year;
@@ -6113,7 +6089,7 @@ impl<S: Sink> FileWriter<S> {
         let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("commit_writer"), engine_allocation::labels::Kind::Seal);
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
-            open.push(self.settle_run(at, false, &[], None)?);
+            open.push(self.settle_run(at, false, &[])?);
         }
         let rev = self.publish(open)?;
         let tight = self.tight_memory;
@@ -6635,7 +6611,7 @@ impl<S: Sink> FileWriter<S> {
     pub fn finish_rebuilt(&mut self) -> io::Result<Revision> {
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
-            open.push(self.settle_run(at, false, &[], None)?);
+            open.push(self.settle_run(at, false, &[])?);
         }
         self.publish(open)
     }
@@ -6664,7 +6640,7 @@ impl<S: Sink> FileWriter<S> {
         self.close_run_dropping(run, drop_tables)?;
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
-            open.push(self.settle_run(at, false, &[], None)?);
+            open.push(self.settle_run(at, false, &[])?);
         }
         self.publish(open)
     }
@@ -6691,7 +6667,7 @@ impl<S: Sink> FileWriter<S> {
                 })
                 .collect()
         };
-        let finished = self.settle_run(at, true, &droppable, Some(floor))?;
+        let finished = self.settle_run(at, true, &droppable)?;
         self.runs.remove(at);
         self.finished.push(finished);
         self.finished_dirty = true;

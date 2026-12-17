@@ -973,12 +973,13 @@ mod tests {
     });
 
     #[test]
-    fn primitive_values_have_exact_little_endian_bytes() {
+    fn primitive_values_round_trip_compact_bytes() {
         fn check<T: Value + std::fmt::Debug + PartialEq>(value: T, expected: &[u8]) {
             let mut bytes = Vec::new();
             value.encode(&mut bytes).unwrap();
             assert_eq!(bytes, expected);
-            assert_eq!(bytes.len(), T::MINIMUM_ENCODED_BYTES);
+            assert!(bytes.len() >= T::MINIMUM_ENCODED_BYTES);
+            assert_eq!(bytes.len(), value.encoded_bytes().unwrap());
             let mut input = Decoder::new(&bytes);
             assert_eq!(T::decode(&mut input).unwrap(), value);
             input.finish().unwrap();
@@ -987,13 +988,19 @@ mod tests {
         check(true, &[1]);
         check(u8::MAX, &[0xff]);
         check(i8::MIN, &[0x80]);
-        check(0xabcd_u16, &[0xcd, 0xab]);
-        check(i16::MIN, &[0, 0x80]);
-        check(0x1234_abcd_u32, &[0xcd, 0xab, 0x34, 0x12]);
-        check(i32::MIN, &[0, 0, 0, 0x80]);
-        check(u64::MAX, &[0xff; 8]);
-        check(i64::MIN, &[0, 0, 0, 0, 0, 0, 0, 0x80]);
-        check(i64::MAX, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]);
+        check(0_u16, &[0]);
+        check(0xabcd_u16, &[0xcd, 0xd7, 0x02]);
+        check(0_i16, &[0]);
+        check(i16::MIN, &[0xff, 0xff, 0x03]);
+        check(0_u32, &[0]);
+        check(0x1234_abcd_u32, &[0xcd, 0xd7, 0xd2, 0x91, 0x01]);
+        check(0_i32, &[0]);
+        check(i32::MIN, &[0xff, 0xff, 0xff, 0xff, 0x0f]);
+        check(0_u64, &[0, 0]);
+        check(u64::MAX, &[0xff, 0xff, 0xff, 0xff, 0x0f, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+        check(0_i64, &[0]);
+        check(i64::MIN, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+        check(i64::MAX, &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
     }
 
     #[test]
@@ -1011,12 +1018,18 @@ mod tests {
                 raw: i64::MAX,
                 samples: vec![Some([0, -1]), Some([0, -1])],
             },
+            Reading {
+                name: Vec::new(),
+                flags: [false, false],
+                raw: 0,
+                samples: Vec::new(),
+            },
         ];
-        assert_eq!(Reading::MINIMUM_ENCODED_BYTES, 18);
+        assert_eq!(Reading::MINIMUM_ENCODED_BYTES, 1);
         let mut encoded = vec![0xa5];
         let borrowed: &dyn EncodeValue = &rows;
         borrowed.encode_value(&mut encoded).unwrap();
-        assert_eq!(&encoded[..9], &[0xa5, 2, 0, 0, 0, 4, 0, 0, 0]);
+        assert_eq!(&encoded[..2], &[0xa5, 3]);
         let payload_end = encoded.len();
         encoded.push(0x5a);
         let mut input = Decoder::new(&encoded[1..]);
@@ -1026,26 +1039,31 @@ mod tests {
         for end in 1..payload_end {
             assert!(Vec::<Reading>::decode(&mut Decoder::new(&encoded[1..end])).is_err());
         }
+        let mut zero_bytes = Vec::new();
+        rows[2].encode(&mut zero_bytes).unwrap();
+        assert_eq!(zero_bytes, &[0]);
+        assert!(Reading::decode(&mut Decoder::new(&[0x04, 0])).is_err());
+        assert!(Reading::decode(&mut Decoder::new(&[0x10])).is_err());
     }
 
     #[test]
     fn hostile_counts_invalid_tags_and_partial_elements_are_rejected() {
-        let excessive = u32::MAX.to_le_bytes();
+        let excessive = [0xff_u8, 0xff, 0xff, 0xff, 0x0f];
         assert!(Vec::<u8>::decode(&mut Decoder::new(&excessive)).is_err());
         assert!(Vec::<Reading>::decode(&mut Decoder::new(&excessive)).is_err());
         assert!(
-            Vec::<Vec<i64>>::decode(&mut Decoder::new(&[1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,]))
+            Vec::<Vec<i64>>::decode(&mut Decoder::new(&[1, 0xff, 0xff, 0xff, 0xff, 0x0f]))
                 .is_err()
         );
         assert!(
-            Vec::<[i64; 2]>::decode(&mut Decoder::new(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,]))
+            Vec::<[i64; 2]>::decode(&mut Decoder::new(&[1, 0]))
                 .is_err()
         );
         for tag in [2, 127, 255] {
             assert!(bool::decode(&mut Decoder::new(&[tag])).is_err());
             assert!(Option::<i64>::decode(&mut Decoder::new(&[tag])).is_err());
         }
-        assert!(Option::<i64>::decode(&mut Decoder::new(&[1, 0, 0])).is_err());
+        assert!(Option::<i64>::decode(&mut Decoder::new(&[1, 0x80])).is_err());
         assert!(<[Option<i64>; 2]>::decode(&mut Decoder::new(&[0, 2])).is_err());
 
         let mut input = Decoder::new(&[0, 0xff]);
@@ -1053,7 +1071,7 @@ mod tests {
         assert_eq!(input.u8().unwrap(), 0xff);
         let mut bytes = Vec::new();
         Some(0_i64).encode(&mut bytes).unwrap();
-        assert_eq!(bytes, [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes, [1, 0]);
     }
 
     #[test]
@@ -1068,14 +1086,14 @@ mod tests {
         );
 
         Vec::<[u8; 0]>::new().encode(&mut bytes).unwrap();
-        assert_eq!(bytes, [0; 4]);
+        assert_eq!(bytes, [0]);
         assert!(
             Vec::<[u8; 0]>::decode(&mut Decoder::new(&bytes))
                 .unwrap()
                 .is_empty()
         );
         assert!(vec![[0_u8; 0]].encode(&mut Vec::new()).is_err());
-        assert!(Vec::<[u8; 0]>::decode(&mut Decoder::new(&[1, 0, 0, 0])).is_err());
+        assert!(Vec::<[u8; 0]>::decode(&mut Decoder::new(&[1])).is_err());
     }
 }
 

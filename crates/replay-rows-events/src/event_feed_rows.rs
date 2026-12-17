@@ -1608,16 +1608,17 @@ pub mod tests {
         let scope = EventFeedScope::default();
         let mut bytes = Vec::new();
         scope.encode(&mut bytes).unwrap();
-        assert_eq!(bytes.len(), 16);
+        assert_eq!(bytes.len(), 9);
         assert_eq!(scope.encoded_bytes().unwrap(), bytes.len());
         assert_eq!(
             EventFeedScope::decode(&mut Decoder::new(&bytes)).unwrap(),
             scope
         );
-        bytes[14] = 2;
-        assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
-        bytes[14] = 0;
-        bytes[15] = 0x80;
+        let mut bad_mask = bytes[..7].to_vec();
+        replay_rows::codec::put_varint_u32(&mut bad_mask, 1 << 9);
+        bad_mask.push(0);
+        assert!(EventFeedScope::decode(&mut Decoder::new(&bad_mask)).is_err());
+        bytes[8] = 0x80;
         assert!(EventFeedScope::decode(&mut Decoder::new(&bytes)).is_err());
         let attempted = EventFeedScope {
             country: 7,

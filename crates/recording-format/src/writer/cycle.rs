@@ -26,7 +26,7 @@ pub const PENDING: &str = "format.pending";
 
 pub const STOPPED: &str = "a cycle stopped before it was installed";
 
-pub const WINDOW_A_THREAD: usize = 1;
+pub const WINDOW_A_THREAD: usize = 4;
 
 pub const FREEZE_BLOCK: usize = 16 << 10;
 
@@ -669,7 +669,7 @@ impl Laying<'_, '_> {
 
     fn raw(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
         let raw_bytes = raw.len() as u64;
-        if raw_bytes >= 256 << 10 || self.queued_raw_bytes + raw_bytes > STAGE_RAM_LIMIT {
+        if raw_bytes >= (4 << 20) || self.queued_raw_bytes + raw_bytes > (16 << 20) {
             let item = raw_item(self.how.codec, self.settled, raw, self.how.spent).map_err(Refused::from)?;
             let extent = self.image.slot(role, None);
             let at = tagged(&extent).expect("a slot just made");
@@ -732,6 +732,48 @@ impl Laying<'_, '_> {
             } else {
                 (Role::Final, Role::Piece, Role::Log, Role::Block)
             };
+            let table_truncated = table.spec.shape == Shape::State
+                && table
+                    .standings
+                    .runs()
+                    .iter()
+                    .any(|(_, s)| matches!(s, crate::standing::Standing::Truncated { .. }));
+            if finished && table.spec.shape == Shape::State {
+                for c in (0..table.spec.columns.len()).rev() {
+                    let field = table.spec.columns[c].field;
+                    let drop_col = field == crate::ids::Field::Slot
+                        || (field == crate::ids::Field::Read && !table_truncated);
+                    if !drop_col {
+                        continue;
+                    }
+                    let held = &table.columns[c];
+                    let mut all_above = !held.recent.iter().any(|entry| {
+                        entry.parts.iter().any(|part| part.extent.offset < from)
+                    });
+                    if all_above {
+                        for extent in held.years.iter().flatten() {
+                            if extent.offset < from {
+                                all_above = false;
+                                break;
+                            }
+                            let page = self.input.year_page(extent)?;
+                            if page.epochs.iter().any(|entry| {
+                                entry.parts.iter().any(|part| part.extent.offset < from)
+                            }) {
+                                all_above = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_above {
+                        table.spec.columns.remove(c);
+                        table.columns.remove(c);
+                        if field == crate::ids::Field::Read {
+                            table.spec.truncatable = false;
+                        }
+                    }
+                }
+            }
             let kinds: Vec<ColumnKind> = table.spec.columns.iter().map(|column| column.kind).collect();
             match table.spec.shape {
                 Shape::State => {
@@ -746,11 +788,6 @@ impl Laying<'_, '_> {
                         }
                     }
 
-                    let table_truncated = table
-                        .standings
-                        .runs()
-                        .iter()
-                        .any(|(_, s)| matches!(s, crate::standing::Standing::Truncated { .. }));
                     let col_tail: Vec<bool> = table
                         .spec
                         .columns
@@ -1310,8 +1347,16 @@ fn relink(entry: &mut EpochEntry, laid: &[EpochEntry], from: u64, dead: u64, pos
 }
 
 fn splice<S: Sink>(sink: &mut S, codec: Codec, own: &mut RunDir, image: &RunDir, from: u64, dead: u64, positions: &[Option<Extent>]) -> io::Result<()> {
-    for (table, held) in own.tables.iter_mut().zip(&image.tables) {
-        for (column, laid) in table.columns.iter_mut().zip(&held.columns) {
+    for table in &mut own.tables {
+        let Some(held) = image.tables.iter().find(|held| held.spec.table == table.spec.table) else {
+            continue;
+        };
+        for (cidx, column) in table.columns.iter_mut().enumerate() {
+            let field = table.spec.columns[cidx].field;
+            let Some(hidx) = held.spec.column(field) else {
+                continue;
+            };
+            let laid = &held.columns[hidx];
             for (year, slot) in column.years.iter_mut().enumerate() {
                 let Some(extent) = *slot else { continue };
                 if extent.offset >= dead {

@@ -2481,10 +2481,32 @@ fn apply_fbm_slice(prev: &[u8], edit_slice: &[u8], out: &mut Vec<u8>) -> bool {
     true
 }
 
-fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out) {
-    let mut best_same: Option<Vec<u8>> = None;
+struct SparseScratch {
+    runs: Vec<(usize, usize)>,
+    ops: Vec<(bool, usize, usize)>,
+    table: Vec<u64>,
+    epoch: u32,
+    same_buf: Out,
+    shift_buf: Out,
+}
+
+impl SparseScratch {
+    fn new() -> Self {
+        Self {
+            runs: Vec::new(),
+            ops: Vec::new(),
+            table: Vec::new(),
+            epoch: 0,
+            same_buf: Out::new(),
+            shift_buf: Out::new(),
+        }
+    }
+}
+
+fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut SparseScratch, out: &mut Out) {
+    let mut has_same = false;
     if prev.len() == next.len() && !next.is_empty() {
-        let mut runs: Vec<(usize, usize)> = Vec::new();
+        scratch.runs.clear();
         let mut i = 0usize;
         while i < next.len() {
             if prev[i] == next[i] {
@@ -2495,49 +2517,63 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
             while i < next.len() && prev[i] != next[i] {
                 i += 1;
             }
-            if let Some(last) = runs.last_mut()
+            if let Some(last) = scratch.runs.last_mut()
                 && start <= last.1 + 2
             {
                 last.1 = i;
             } else {
-                runs.push((start, i));
+                scratch.runs.push((start, i));
             }
         }
-        let mut est = 1 + Out::varint_len(runs.len() as u64);
+        let mut est = 1 + Out::varint_len(scratch.runs.len() as u64);
         let mut pos = 0usize;
-        for &(s, e) in &runs {
+        for &(s, e) in &scratch.runs {
             let len = e - s;
             est += Out::varint_len((s - pos) as u64) + Out::varint_len(len as u64) + len;
             pos = e;
         }
         if est < 1 + fbm_slice.len() {
-            let mut cand = Out::new();
-            cand.u8(0);
-            cand.varint(runs.len() as u64);
+            scratch.same_buf.bytes.clear();
+            scratch.same_buf.u8(0);
+            scratch.same_buf.varint(scratch.runs.len() as u64);
             let mut pos = 0usize;
-            for (s, e) in runs {
-                cand.varint((s - pos) as u64);
-                cand.blob(&next[s..e]);
+            for &(s, e) in &scratch.runs {
+                scratch.same_buf.varint((s - pos) as u64);
+                scratch.same_buf.blob(&next[s..e]);
                 pos = e;
             }
-            best_same = Some(cand.bytes);
+            has_same = true;
         }
     }
-    let mut best_shifted: Option<Vec<u8>> = None;
-    let limit = best_same.as_ref().map_or(1 + fbm_slice.len(), Vec::len);
-    if prev.len() >= 16 && prev.len() <= (256 << 10) && next.len() >= 16 && next.len() <= MAX_VDICT_BYTES && limit >= 16 {
+    let mut has_shifted = false;
+    let limit = if has_same { scratch.same_buf.bytes.len() } else { 1 + fbm_slice.len() };
+    let try_shifted = prev.len() >= 16
+        && prev.len() <= (16 << 10)
+        && next.len() >= 16
+        && next.len() <= (16 << 10)
+        && limit >= 24
+        && !(has_same && limit.saturating_mul(8) <= next.len());
+    if try_shifted {
         const MIN_MATCH: usize = 6;
         let front = prev.iter().zip(next).take_while(|(a, b)| a == b).count();
         let rem_prev = prev.len() - front;
         let rem_next = next.len() - front;
         if rem_prev >= MIN_MATCH && rem_next >= MIN_MATCH {
             let mut table_bits = 7u32;
-            while (1usize << table_bits) < rem_prev.saturating_mul(2) && table_bits < 16 {
+            while (1usize << table_bits) < rem_prev.saturating_mul(2) && table_bits < 14 {
                 table_bits += 1;
             }
             let table_len = 1usize << table_bits;
             let mask = table_len - 1;
-            let mut table = vec![u32::MAX; table_len];
+            if scratch.table.len() < table_len {
+                scratch.table.resize(table_len, 0);
+            }
+            scratch.epoch = scratch.epoch.wrapping_add(1);
+            if scratch.epoch == 0 {
+                scratch.epoch = 1;
+                scratch.table.fill(0);
+            }
+            let epoch_tag = u64::from(scratch.epoch) << 32;
             let hash6 = |s: &[u8]| -> usize {
                 let w = u64::from(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
                     | (u64::from(u16::from_le_bytes([s[4], s[5]])) << 32);
@@ -2546,11 +2582,11 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
             let prev_end = prev.len() - MIN_MATCH;
             for p in front..=prev_end {
                 let h = hash6(&prev[p..p + MIN_MATCH]);
-                table[h] = p as u32;
+                scratch.table[h] = epoch_tag | (p as u64);
             }
-            let mut ops: Vec<(bool, usize, usize)> = Vec::new();
+            scratch.ops.clear();
             if front > 0 {
-                ops.push((true, 0, front));
+                scratch.ops.push((true, 0, front));
             }
             let mut matched_bytes = front;
             let mut lit_start = front;
@@ -2558,8 +2594,12 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
             let mut prev_pos = front;
             while n_cur + MIN_MATCH <= next.len() {
                 let h = hash6(&next[n_cur..n_cur + MIN_MATCH]);
-                let p = table[h] as usize;
-                if p != u32::MAX as usize && p >= prev_pos && &prev[p..p + MIN_MATCH] == &next[n_cur..n_cur + MIN_MATCH] {
+                let entry = scratch.table[h];
+                let p = (entry & 0xffff_ffff) as usize;
+                if (entry & !0xffff_ffff) == epoch_tag
+                    && p >= prev_pos
+                    && &prev[p..p + MIN_MATCH] == &next[n_cur..n_cur + MIN_MATCH]
+                {
                     let mut p_s = p;
                     let mut n_s = n_cur;
                     while p_s > prev_pos && n_s > lit_start && prev[p_s - 1] == next[n_s - 1] {
@@ -2571,9 +2611,9 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
                         ml += 1;
                     }
                     if n_s > lit_start {
-                        ops.push((false, lit_start, n_s - lit_start));
+                        scratch.ops.push((false, lit_start, n_s - lit_start));
                     }
-                    ops.push((true, p_s, ml));
+                    scratch.ops.push((true, p_s, ml));
                     matched_bytes += ml;
                     prev_pos = p_s + ml;
                     n_cur = n_s + ml;
@@ -2583,31 +2623,35 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], out: &mut Out
                 }
             }
             if lit_start < next.len() {
-                ops.push((false, lit_start, next.len() - lit_start));
+                scratch.ops.push((false, lit_start, next.len() - lit_start));
             }
             if matched_bytes > front + MIN_MATCH {
-                let mut cand = Out::new();
-                cand.u8(2);
-                cand.varint(ops.len() as u64);
+                scratch.shift_buf.bytes.clear();
+                scratch.shift_buf.u8(2);
+                scratch.shift_buf.varint(scratch.ops.len() as u64);
                 let mut prev_pos = 0i64;
-                for (is_copy, pos, len) in ops {
+                for &(is_copy, pos, len) in &scratch.ops {
                     if is_copy {
-                        cand.varint(((len as u64) << 1) | 1);
-                        cand.zigzag(pos as i64 - prev_pos);
+                        scratch.shift_buf.varint(((len as u64) << 1) | 1);
+                        scratch.shift_buf.zigzag(pos as i64 - prev_pos);
                         prev_pos = (pos + len) as i64;
                     } else {
-                        cand.varint((len as u64) << 1);
-                        cand.raw(&next[pos..pos + len]);
+                        scratch.shift_buf.varint((len as u64) << 1);
+                        scratch.shift_buf.raw(&next[pos..pos + len]);
                     }
                 }
-                if cand.bytes.len() < limit {
-                    best_shifted = Some(cand.bytes);
+                if scratch.shift_buf.bytes.len() < limit {
+                    has_shifted = true;
                 }
             }
         }
     }
-    if let Some(bytes) = best_shifted.or(best_same) {
-        out.raw(&bytes);
+    if has_shifted {
+        out.raw(&scratch.shift_buf.bytes);
+        return;
+    }
+    if has_same {
+        out.raw(&scratch.same_buf.bytes);
         return;
     }
     out.u8(1);
@@ -3025,6 +3069,11 @@ impl ChangeRun {
         let mut sub_codec = BYTES_KM_FBM;
         let mut vdict_sorted: Vec<Vec<u8>> = Vec::new();
         let mut vdict_index: HashMap<Vec<u8>, u32> = HashMap::new();
+        let mut sparse_scratch = SparseScratch::new();
+        let mut sparse_cache = Out::new();
+        let mut sparse_spans: Vec<(u32, u32)> = Vec::new();
+        let mut sparse_cached = true;
+        const SPARSE_CACHE_LIMIT: usize = 32 << 20;
 
         if let Some(ref prior) = snap_prior {
             let mut n_val = 0usize;
@@ -3065,9 +3114,25 @@ impl ChangeRun {
                         same_len_bytes += next_buf.len();
                         same_len_diff_bytes += cur_buf.iter().zip(&next_buf).filter(|(a, b)| a != b).count();
                     }
-                    patch_tmp.bytes.clear();
-                    encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut patch_tmp);
-                    sparse_est_bytes += patch_tmp.bytes.len();
+                    if sparse_cached {
+                        let before = sparse_cache.bytes.len();
+                        encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut sparse_scratch, &mut sparse_cache);
+                        let plen = sparse_cache.bytes.len() - before;
+                        sparse_est_bytes += plen;
+                        if sparse_cache.bytes.len() <= SPARSE_CACHE_LIMIT
+                            && let (Ok(bs), Ok(pl)) = (u32::try_from(before), u32::try_from(plen))
+                        {
+                            sparse_spans.push((bs, pl));
+                        } else {
+                            sparse_cached = false;
+                            sparse_cache.bytes = Vec::new();
+                            sparse_spans = Vec::new();
+                        }
+                    } else {
+                        patch_tmp.bytes.clear();
+                        encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut sparse_scratch, &mut patch_tmp);
+                        sparse_est_bytes += patch_tmp.bytes.len();
+                    }
                     if vdict_alive {
                         if !vdict_set.contains_key(&next_buf) {
                             vdict_raw_bytes += next_buf.len() + 2;
@@ -3134,6 +3199,11 @@ impl ChangeRun {
                 }
             }
         }
+        if sub_codec != BYTES_KM_SPARSE {
+            sparse_cached = false;
+            sparse_cache.bytes = Vec::new();
+            sparse_spans = Vec::new();
+        }
 
         out.u8(RUN_KEY_MAJOR_BYTES);
         out.u8(sub_codec);
@@ -3151,6 +3221,7 @@ impl ChangeRun {
 
         let mut chunk_bufs: Vec<(usize, Out)> = Vec::with_capacity(num_chunks);
         let mut span_pos = 0usize;
+        let mut sparse_emit_idx = 0usize;
         let mut chunk_states = Vec::new();
         let mut cur_buf = Vec::new();
         let mut next_buf = Vec::new();
@@ -3296,23 +3367,35 @@ impl ChangeRun {
                     }
                 }
                 BYTES_KM_SPARSE => {
-                    let prior = snap_prior.as_ref().expect("snapshot decoded");
-                    for &(kord, start, len) in chunk_keys {
-                        cur_buf.clear();
-                        let k = kord as usize;
-                        if k < prior.states.len() && prior.states[k] == VALUE {
-                            let (ps, pl) = prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0));
-                            cur_buf.extend_from_slice(&prior.heap[ps as usize..(ps + pl) as usize]);
-                        }
-                        for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
-                            if st != VALUE {
-                                cur_buf.clear();
-                                continue;
+                    if sparse_cached {
+                        for &(_, start, len) in chunk_keys {
+                            for &(_, _, st, ..) in &flat[start..start + len] {
+                                if st == VALUE {
+                                    let (bs, pl) = sparse_spans[sparse_emit_idx];
+                                    sparse_emit_idx += 1;
+                                    cb.raw(&sparse_cache.bytes[bs as usize..(bs + pl) as usize]);
+                                }
                             }
-                            let edit_slice = &self.edits.bytes[fs as usize..(fs + fl) as usize];
-                            apply_fbm_slice(&cur_buf, edit_slice, &mut next_buf);
-                            encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut cb);
-                            std::mem::swap(&mut cur_buf, &mut next_buf);
+                        }
+                    } else {
+                        let prior = snap_prior.as_ref().expect("snapshot decoded");
+                        for &(kord, start, len) in chunk_keys {
+                            cur_buf.clear();
+                            let k = kord as usize;
+                            if k < prior.states.len() && prior.states[k] == VALUE {
+                                let (ps, pl) = prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0));
+                                cur_buf.extend_from_slice(&prior.heap[ps as usize..(ps + pl) as usize]);
+                            }
+                            for &(_, _, st, _, fs, fl) in &flat[start..start + len] {
+                                if st != VALUE {
+                                    cur_buf.clear();
+                                    continue;
+                                }
+                                let edit_slice = &self.edits.bytes[fs as usize..(fs + fl) as usize];
+                                apply_fbm_slice(&cur_buf, edit_slice, &mut next_buf);
+                                encode_sparse_patch(&cur_buf, &next_buf, edit_slice, &mut sparse_scratch, &mut cb);
+                                std::mem::swap(&mut cur_buf, &mut next_buf);
+                            }
                         }
                     }
                 }
@@ -3546,7 +3629,7 @@ pub fn encode_snapshot_bytes(
         }
         lengths.clear();
         let mut vals = Vec::with_capacity(CHUNK);
-        for at in range.clone() {
+        for at in range {
             if plain || carries(states[at]) {
                 if states[at] == VALUE {
                     let (offset, len) = spans[at];
@@ -3588,7 +3671,7 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
         if !plain {
             part.plane(&states[range.clone()]);
         }
-        let numbered = range.clone().filter(|&at| plain || carries(states[at]));
+        let numbered = range.filter(|&at| plain || carries(states[at]));
         match kind {
             ColumnKind::Number => {
                 let dense: Vec<i64> = numbered.map(|at| numbers[at]).collect();

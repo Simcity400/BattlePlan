@@ -780,7 +780,7 @@ mod compact_codec_tests {
         assert_eq!(TemperaturePass::decode(&mut d2).unwrap(), second);
         d2.finish().unwrap();
 
-        let prefix_len = b1.len() - (1 + 4 + 8);
+        let prefix_len = b1.len() - (1 + 4 + Value::encoded_bytes(&first.witness).unwrap());
         assert_eq!(&b1[..prefix_len], &b2[..prefix_len]);
         assert!(TemperaturePass::decode(&mut Decoder::new(&[0, 0, 0, 0, 0, 3])).is_err());
     }

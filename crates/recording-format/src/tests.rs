@@ -499,7 +499,11 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     prop_assert_eq!(dir.tables[table_at(&dir, STAGGERED)].spec.capture, Capture::Map);
     prop_assert_eq!(file.fact("map layout").expect("the facts read"), Some((9, b"opaque".to_vec())));
     let bytes = column_of(&dir, table, Field::Value(1));
-    let read = column_of(&dir, table, Field::Read);
+    let read = dir.tables[table].spec.column(Field::Read);
+    let any_truncated = history.standings.iter().take(history.rows.len()).any(|s| matches!(s, Standing::Truncated { .. }));
+    if committed.is_some() || any_truncated {
+        prop_assert!(read.is_some(), "Read column must be present on open or truncated runs");
+    }
     let staggered = table_at(&dir, STAGGERED);
     let staggered_keys = file.keys(&dir.tables[staggered]).expect("the keys read");
     for (at, rows) in history.rows.iter().enumerate() {
@@ -509,7 +513,8 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
         }
         prop_assert_eq!(dir.tables[table].standings.at(hour), Some(history.standings[at]));
         let column = |column: usize| column_at(&file, &dir, table, column, hour).expect("the column reads").expect("the hour is recorded");
-        let (alive, numbers, values, reads) = (column(0), column(number), column(bytes), column(read));
+        let (alive, numbers, values) = (column(0), column(number), column(bytes));
+        let reads = read.map(&column);
         for (key, row) in rows.iter().enumerate() {
             let ordinal = keys.ordinal(key_of(key)).map(|ordinal| ordinal as usize);
             let cell = |held: &Vec<OwnedCell>| ordinal.and_then(|ordinal| held.get(ordinal).cloned()).unwrap_or(OwnedCell::Absent);
@@ -518,7 +523,9 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
                     prop_assert_eq!(cell(&alive), OwnedCell::Absent, "key {} at hour {}", key, hour);
                     prop_assert_eq!(cell(&numbers), OwnedCell::Absent);
                     prop_assert_eq!(cell(&values), OwnedCell::Absent);
-                    prop_assert_eq!(cell(&reads), OwnedCell::Absent);
+                    if let Some(reads) = &reads {
+                        prop_assert_eq!(cell(reads), OwnedCell::Absent);
+                    }
                 }
                 Some(row) => {
                     let birth = history.births[at][key].expect("a live key has a birth");
@@ -526,7 +533,9 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
                     prop_assert_eq!(Birth::of(cell(&alive).as_cell(), history.first), Some(birth));
                     prop_assert_eq!(cell(&numbers), row.number.clone());
                     prop_assert_eq!(cell(&values), row.bytes.clone());
-                    prop_assert_eq!(cell(&reads), OwnedCell::Number(i64::from(row.read)));
+                    if let Some(reads) = &reads {
+                        prop_assert_eq!(cell(reads), OwnedCell::Number(i64::from(row.read)));
+                    }
                 }
             }
         }
@@ -579,11 +588,11 @@ fn epochs_close_by_the_rule(changes: &[[bool; 2]], rule: CloseRule, commits: &[b
         for entry in &entries[..entries.len() - 1] {
             let span = entry.last - entry.first + 1;
             prop_assert!(span >= rule.floor.max(1), "column {} closed before the floor: {:?}", value, entry);
-            prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "column {} closed before the rule: {:?}", value, entry);
+            prop_assert!(u64::from(entry.changes) >= threshold || (span >= rule.ceiling && entry.changes > 0), "column {} closed before the rule: {:?}", value, entry);
             if entry.last - 1 > entry.first {
                 let epoch = file.epoch(entry, crate::epoch::ALL_CHUNKS).expect("the epoch decodes");
                 let before = epoch.through(entry.last - 1) as u64;
-                let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
+                let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || (span - 1 >= rule.ceiling && before > 0));
                 prop_assert!(!earlier, "column {} could have closed an hour earlier: {:?}", value, entry);
             }
         }
@@ -1578,7 +1587,7 @@ fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
         writer.commit().expect("commit");
     };
     let compact = |writer: &mut FileWriter<Vec<u8>>| {
-        writer.named("pad", &vec![0u8; 32 << 10]).expect("pad");
+        writer.named("pad", &vec![0u8; 256 << 10]).expect("pad");
         writer.commit().expect("pad commit");
         writer.named("pad", b"").expect("clear pad");
         writer.commit().expect("clear commit");
@@ -1590,10 +1599,12 @@ fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
         writer.settle(&[], 0).expect("settle").expect("settled");
     };
 
-    add_keys(&mut writer, 0, 2_048 + 1_700);
+    let chunk = crate::writer::KEY_CHUNK_LEN;
+    let first_rem = chunk - 348;
+    add_keys(&mut writer, 0, chunk + first_rem);
     compact(&mut writer);
 
-    add_keys(&mut writer, 1, 348 + 4 * 2_048);
+    add_keys(&mut writer, 1, 348 + 4 * chunk);
     compact(&mut writer);
 
     let settled_after_h1 = open(writer.sink().clone());
@@ -1602,8 +1613,9 @@ fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
         .iter()
         .map(|b| (b.first, b.count, b.extent.offset))
         .collect();
+    let expected_first = (chunk + first_rem) as u32;
     assert!(
-        blocks_after_h1.iter().any(|&(first, count, _)| first == 3_748 && count == 348),
+        blocks_after_h1.iter().any(|&(first, count, _)| first == expected_first && count == 348),
         "test fixture must exercise an unaligned prefix key block, got {blocks_after_h1:?}"
     );
 
@@ -1928,14 +1940,19 @@ fn format_3_multi_year_rare_epoch_and_split_keys_and_logs_roundtrip() {
     assert_eq!(rows.len(), wide_keys.len() * check_hours.len());
     assert_eq!(rows[4].key, u128::MAX);
     assert_eq!(
-        CloseRules::LIVE.rare.next_close_hour(0, 0, CloseRule::held_for(8)),
+        CloseRules::LIVE.rare.next_close_hour(0, 1, CloseRule::held_for(8)),
         crate::ids::HOURS_A_YEAR * 20 - 1,
         "multi-year close deadline must not clamp to one year"
     );
     assert_eq!(
-        CloseRules::LIVE.daily.next_close_hour(0, 0, CloseRule::held_for(8)),
+        CloseRules::LIVE.daily.next_close_hour(0, 1, CloseRule::held_for(8)),
         crate::ids::HOURS_A_YEAR * 4 - 1,
         "daily multi-year close deadline must not clamp to one year"
+    );
+    assert_eq!(
+        CloseRules::LIVE.rare.next_close_hour(0, 0, CloseRule::held_for(8)),
+        Hour::MAX,
+        "unchanged epochs stay open indefinitely"
     );
 }
 

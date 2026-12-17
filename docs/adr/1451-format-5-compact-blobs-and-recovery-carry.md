@@ -1,38 +1,49 @@
-# ADR 1451: Format 5 compact row blobs and recovery-only carry tables
+# ADR 1451: Format 5 compact recordings and collector/spool runtime throughput
 
 ## Context
 
-Format 4 measurements on live `md2000`, `early1936`, and `late1945` captures showed two large remaining sources of avoidable size in published `.battleplan` files:
+Format 4 live measurements across `early1936`, `late1945`, and `md2000` identified remaining strictly lossless size reductions in `.battleplan` files alongside recording-path slowdown and finalization bottlenecks:
 
-1. Recorder-private recovery carry tables (`recorder.strings` and `recorder.texts`) were retained in finished run directories even though `rebuild_store` only resumes open runs. Across the measured captures, `recorder.strings` alone accounted for 6–10% of the entire `.battleplan` file (up to 1.05 MB in `md2000`).
-2. Several high-volume opaque row payloads still used fixed-width little-endian `value_struct!` layouts:
-   - `TemperatureFacts` (`TemperatureContent` ~210–250 KB compressed per capture, ~580 KB raw across 13,500+ provinces)
-   - `FuelDemandPart` and nested `AirInputs` / `Modifier` (`FuelDemandParts` ~260–270 KB in short captures, multi-MB in long campaigns, including 24-slot fixed arrays `sums`, `context_counts`, and `context_thresholds`)
-   - `LandCombatSideDetails` and nested commander presentation/traits (`LandCombatDetails`, hundreds of MB raw in multi-year wars)
-   - `AirCombatRecord`, `AirCombatDamage`, and `AirCombatEquipment` (`AirRegionCombat`, hundreds of MB raw in multi-year wars)
-   - `NavalResultSideDetails`, `NavalResultShip`, `NavalResultPlane`, `NavalCombatHit`, `NavalCombatAirHit`, `NavalShipModifierSource`, and `NavalShipModifierTerm` (`NavalCombatResultDetails`)
-   - `CharacterPortrait` (`CharacterPortraits`)
-   - `NameOperands`, `LandEquipmentLoss`, `DivisionAcclimatization`, `DivisionCamouflage`, `DivisionAttackStats`, `DivisionMovementStats`, `CommanderAttackStats`, `CommanderMovementStats`, `AttackStats`, `AttackTerrain`, `DivisionAttackInputs`, and `CommanderAttackInputs` (`DivisionStatus`, `DivisionPanelStats`, `DivisionMovement`)
-3. Snapshot payloads for `ColumnKind::Bytes` columns containing fixed-width `u32` or `u64` sequences (`DivisionMovement.path`, `SupplyNodes.path`, `ProvinceUnitOrder.mixed`/`naval`, `ArmyOrderPlans.assigned_divisions`) stored raw interleaved words rather than byte-plane transposed lanes.
-4. On live recording, frame-pool byte and parked-pack limits (`MAX_LIVE_BYTES = 260 MiB`, `LARGE_FRAME_PARK_BYTES = 88 MiB`, `LARGE_PARKED_DIRECT_RETIRE_BYTES = 16 MiB`, single-slot `parked_packs`) caused heavy frame eviction and synchronous rehydration thrashing on Millennium Dawn (`~92 MiB`/frame) and fast vanilla bursts (`early1936`), while spool conversion helpers were hard-clamped to 1 thread with an 80 ms activation threshold and `event_feed_provenance` re-read 9 scattered fields on each of the four sequential quiet decision passes inside `HourlyUpdate`.
+1. **Recovery-only and write-only tables in finished runs:** Recorder-private recovery carry tables (`recorder.strings`, `recorder.texts`) were retained in finished run directories even though `rebuild_store` only resumes open runs (`6–10%` of short captures). `recorder.timings` was written without any reader, and `Field::Slot` plus non-truncated `Field::Read` columns were kept after run close.
+2. **Fixed-width `Value` and opaque row blob encodings:** `Value` encoded integers and `Vec<T>` lengths as fixed-width little-endian fields, `value_struct!` wrote zero fields unconditionally across 235 row structs, and large opaque row blobs (`TemperatureFacts`, `FuelDemandPart`/`AirInputs`/`Modifier`, `LandCombatSideDetails`, `AirCombatRecord`, `NavalResultSideDetails`, `CharacterPortrait`, `DivisionAttackInputs`, `DivisionMovementStats`, etc.) stored fixed-width arrays and handles.
+3. **Epoch, bundle, and Zstd framing overhead:**
+   - `RUN_HOUR_MAJOR` serialized an unused `days` array.
+   - `CloseRule::closes` closed idle epochs on `ceiling` even with zero changes.
+   - `ColumnKind::Bytes` snapshots lacked a per-chunk front-coded value dictionary (`BYTES_SNAP_VDICT`) and byte-plane lane transposition (`BYTES_SPLIT_4`/`BYTES_SPLIT_8`), while numeric snapshots lacked delta coding (`DELTA_NUMS`).
+   - `SectionKind::Bundle` capped raw size at `1 MiB` and split columns on differing trailing quiet hours, leaving many numeric columns as separate Zstd frames.
+   - Settled Zstd sections used level 6 with a content-size header, and `Laying::run` copied already-compressed single-part `Role::Final` sections without recompressing them at the settled level.
+   - `LOG_BLOCK_ROWS` and `KEY_CHUNK_LEN` were sized at `4,096` rather than `16,384`.
+4. **Live recording slowdown and finalization latency:**
+   - Frame-pool limits (`MAX_LIVE_BYTES = 260 MiB`, `LARGE_FRAME_PARK_BYTES = 88 MiB`, `LARGE_PARKED_DIRECT_RETIRE_BYTES = 16 MiB`, single-slot `parked_packs`) and `large_frame_pool` pausing background build-ahead caused frame eviction and synchronous rehydration thrashing on large modded campaigns and fast vanilla bursts.
+   - Spool conversion helpers were clamped to 1 thread with an 80 ms activation threshold.
+   - High-frequency hooks (`combat_log_prune`, `raid_changes`, `event_feed_observer`, `script_event_observer`, `watch_registry`, `naval_management`, `fuel_awards`) and acquisition passes (`air::command_inputs::owners`, `ship_models`, `division_templates`, `naval_counters`, `division_presentation`, `intel`) performed avoidable full walks, lock contention, or unbatched reads.
 
 ## Decision
 
-Bump `recording_format::FORMAT` from 4 to 5 and combine the lossless format compaction with the collector/spool runtime fixes:
+Bump `recording_format::FORMAT` from 4 to 5 and land the strictly lossless format compaction together with the collector/spool runtime optimizations:
 
-1. **Drop recovery-only carry tables on run close:** `FileWriter::finish_run_dropping` and `close_run_dropping` skip settling and omit specified carry tables from the finished `RunDir`. Mid-run compaction keeps open-run `recorder.strings` and `recorder.texts` in `Role::Tail` so `table_droppable_above` and `cycles.end()` reclaim all earlier extents cleanly with zero superseded residue. `HourWriter::finish_run_inner` passes `recorder.strings` and `recorder.texts` when closing a run. Open runs continue to write both tables on `commit()` so crash recovery through `rebuild_store` is unchanged.
-2. **Compact canonical lossless codecs for large opaque row blobs:**
-   - Add shared helpers in `replay-rows::codec` for compact byte slices (`varint` length + bytes), split `(hi32, lo32)` varint `u64` handles, shared-prefix delta handle lists (`handle_list`), signed-delta `u32` lists (`u32_delta_list`), and sparse non-zero `i64` vectors (`sparse_i64_vec`), all with canonical decoding and pre-allocation bounds checks.
-   - Replace fixed-width `value_struct!` encodings with bitmask + varint/zigzag + handle-split + sparse codecs for `TemperatureFacts` (and child structs), `AirCombatRecord`/`AirCombatDamage`/`AirCombatEquipment`, `Modifier`/`AirInputs`, `FuelDemandUnit`/`Group`/`Fleet`/`Wing`/`Site`/`Context`, `LandCombatSideDetails` (and commander presentation/trait structs), `NavalResultSideDetails` (and ship/plane/hit/modifier structs), `CharacterPortrait`, `NameOperands`, `LandEquipmentLoss`, `DivisionAcclimatization`, `DivisionCamouflage`, `DivisionAttackStats`, `DivisionMovementStats`, `CommanderAttackStats`, `CommanderMovementStats`, `AttackStats`, `AttackTerrain`, `DivisionAttackInputs`, and `CommanderAttackInputs`.
-3. **Byte-plane lane transpose for `ColumnKind::Bytes` snapshots:** Add transparent `BYTES_SPLIT_4` and `BYTES_SPLIT_8` snapshot flags in `recording-format::epoch` that transpose predominantly zero-padded 4-byte or 8-byte aligned byte slices before Zstd compression without changing `ColumnKind` or public readers.
-4. **Collector frame-pool, spool-helper parallelism, and `HourlyUpdate` quiet-pass caching:**
-   - Raise `MAX_LIVE_BYTES` to `768 MiB`, `SURPLUS_CAP` to `STEADY + 5`, `LARGE_FRAME_PARK_BYTES` to `160 MiB`, `LARGE_PARKED_DIRECT_RETIRE_BYTES` to `128 MiB`, and `MAX_PARKED_PACKS` to `4` so Millennium Dawn and fast vanilla bursts keep steady frames hot without synchronous `VirtualAlloc`/`VirtualFree` thrashing while still draining to zero when idle.
-   - Unlock multi-helper spool parallelism in `collector-workers::spool_helper` (`(cpus / 4).clamp(1, 3)` up to `ENCODING_HELPERS = 3`) and lower the `collector-spool` `heavy` helper activation threshold from 80 ms to 8 ms.
-   - Cache the resolved `(status, country, owner, hour)` across sequential quiet decision passes inside a single `HourlyUpdate` scope in `collector-observers`, invalidated on any flush, script event, or non-quiet decision access.
+1. **Drop finished-run carry and dead metadata:**
+   - `FileWriter::finish_run_dropping` omits `recorder.strings` and `recorder.texts` on run close while keeping them in `Role::Tail` during open runs so `rebuild_store` crash recovery is unchanged and compaction reclaims all earlier extents cleanly.
+   - Compaction strips `Field::Slot` and non-truncated `Field::Read` columns (clearing `truncatable`) on finished runs once all their extents lie above `from`, and `splice()` matches tables by `TableId` and columns by `Field`.
+   - Remove the write-only `recorder.timings` carry table and the unused `days` array in `RUN_HOUR_MAJOR`.
+2. **Canonical lossless compact `Value` and opaque blob codecs:**
+   - Compact `Value` primitives in `replay-rows` (`u16`/`u32` varint, `i16`/`i32`/`i64` zigzag varint, split `(hi32, lo32)` varint `u64` handles, varint `Vec<T>` counts) and presence-bitmask field omission in `value_struct!`, keeping all manual `Value`, `CheckpointValue`, and `replay-frame` validators canonical.
+   - Shared `replay-rows::codec` helpers (`handle_list`, `u32_delta_list`, `sparse_i64_vec`, compact byte slices) and custom compact codecs for the largest opaque row families.
+3. **Epoch, snapshot, bundle, and settled Zstd compaction:**
+   - Add transparent snapshot flags `BYTES_SPLIT_4`, `BYTES_SPLIT_8`, `DELTA_NUMS`, and `BYTES_SNAP_VDICT` (per-chunk sorted front-coded `Bytes` dictionary with shared zero-copy spans decode).
+   - Keep zero-change epochs open across `ceiling` in `CloseRule::closes` / `next_close_hour`.
+   - Use a monotonic 6-byte hash matcher with a reusable generation-stamped `SparseScratch` and single-pass cache for `BYTES_KM_SPARSE` Tag 2, and select the true minimum cost among `BYTES_KM_*` codecs.
+   - Raise `LOG_BLOCK_ROWS` and `KEY_CHUNK_LEN` to `16,384`, group `SectionKind::Bundle` by `(first, last, keys)` up to `4 MiB` raw, and recompress settled `Role::Final` Zstd sections at `ZSTD_FINAL_LEVEL = 16` (`window_log = 22`, LDM `window_log = 24` for `>= 4 MiB`, content-size header disabled) across parallel `pipeline` workers (`WINDOW_A_THREAD = 4`).
+4. **Collector frame-pool, hook, acquisition, and spool-helper optimizations:**
+   - Raise `MAX_LIVE_BYTES` to `768 MiB`, `SURPLUS_CAP` to `STEADY + 5`, `LARGE_FRAME_PARK_BYTES` to `160 MiB`, `LARGE_PARKED_DIRECT_RETIRE_BYTES` to `256 MiB`, and `MAX_PARKED_PACKS` to `4`; track `free_unparked()`, keep background build-ahead running on large frames, and pre-hydrate parked free frames off the game thread.
+   - Unlock multi-helper spool parallelism (`(cpus / 4).clamp(1, 3)`) with an 8 ms heavy threshold.
+   - Switch `combat_log_prune` to O(1) deleted-group capture, shard hot counters (`raid_changes`, `combat_log_prune`), add lock-free quiet delayed ring and `HourlyUpdate` quiet-pass caching in `collector-observers`, add `notify_watched` / `touch_batch` in `watch_registry`, fix `fuel_awards` root slot distribution, and batch/balance the top acquisition stages.
 
 ## Consequences
 
-- Published `.battleplan` files drop `recorder.strings` and `recorder.texts` completely (saving ~6–10% on short recordings and skipping their compression on close) while preserving full crash-recovery semantics for open runs.
-- Every compacted opaque row payload and transposed byte snapshot round-trips losslessly with canonical decoding and smaller raw and Zstd-compressed footprints.
-- Live recording eliminates frame-pool/parking thrashing across Millennium Dawn and vanilla scenarios, parallelizes spool conversion/columnar encoding across up to 3 helpers, and removes redundant SEH reads from quiet hourly decision passes.
+- Verified on live 30 s paired captures across all three scenarios (strictly lossless, zero drops, zero gaps, finalization `< 5 s`):
+  - `early1936`: `52.39 h/s` (`-15.5%` vs baseline, down from `-34.2%` on Format 4), `5.08–5.26 MiB` across `1,680–1,819 h` (`~3.0–3.2 KB/h`, down from `5.97 KB/h`), finalization `1.22 s`.
+  - `late1945`: `7.05–11.33 h/s` (`-3.6%` vs paired baseline), `9.85 MiB` at `247 h` / `12.34 MiB` at `405 h` (`31.9 KB/h`, down from `52.6 KB/h`), finalization `4.34 s` (`stop_to_save_ready = 4.22 s` with `237 h` saved at end).
+  - `md2000`: `15.54–17.56 h/s` (`-5.3%` vs paired baseline, `0.01%` game CPU delta, down from `-28.3%` on Format 4), `8.84 MiB` at `519 h` / `9.30 MiB` at `601 h` (`~16–18 KB/h`, down from `32.0 KB/h`), finalization `3.14 s`.
+- Random-access per-section `.battleplan` files now sit within `2.2%–3.9%` of a solid Zstd-16 archive of all raw sections combined while preserving instant random-access seeking.
 - Pre-Format-5 recordings are refused cleanly under the pre-release format waiver.
