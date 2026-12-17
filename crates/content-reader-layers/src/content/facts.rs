@@ -3049,10 +3049,12 @@ mod tests {
             "changed mod must be reported in changed: {:?}",
             edited.changed
         );
-        assert!(
-            edited.notes.iter().any(|n| n.contains("overhaul.mod")),
-            "changed mod must be surfaced in notes: {:?}",
-            edited.notes
+        let mut warnings = Vec::new();
+        edited.append_changed_to(&mut warnings);
+        assert_eq!(
+            warnings.iter().filter(|w| w.contains("overhaul.mod")).count(),
+            1,
+            "mismatch warning must not be duplicated by append_changed_to: {warnings:?}"
         );
         let mut unproven_identity = identity.clone();
         let mod_roster = replay_identity::Roster { dlc: Vec::new(), mods: vec!["overhaul.mod".into()] };
@@ -3085,7 +3087,35 @@ mod tests {
                 .unwrap(),
             same_size_edit.as_bytes()
         );
-        write_file(user.join("overhaul/common/ideas/base.txt"), "ideas = { modded = {} }");
+        write_file(mod_file, "ideas = { modded = {} }");
+        let desc_file = user.join("mod/overhaul.mod");
+        let desc_prev = std::fs::metadata(&desc_file).unwrap().modified().unwrap();
+        write_file(
+            desc_file.clone(),
+            r#"name="Overhaul" path="overhaul" replace_path="common/ideas""#,
+        );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&desc_file)
+            .unwrap()
+            .set_modified(desc_prev + std::time::Duration::from_secs(2))
+            .unwrap();
+        let desc_edited = super::super::playback(
+            &identity,
+            Ok(Arc::clone(&pack)),
+            &super::super::ResolveOptions {
+                game_dir: game.clone(),
+                user_dir: user.clone(),
+                cache_dir: cache.clone(),
+            },
+        )
+        .unwrap();
+        assert!(
+            desc_edited.changed.iter().any(|c| c.kind == "Mod" && c.id == "overhaul.mod"),
+            "descriptor-only replace_path edit must be reported in changed: {:?}",
+            desc_edited.changed
+        );
+        write_file(desc_file, r#"name="Overhaul" path="overhaul""#);
         let scoped = super::super::with_install_dirs(game.clone(), user.clone(), || {
             super::super::playback(
                 &identity,

@@ -11,7 +11,6 @@ use std::{
     fmt,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -246,7 +245,7 @@ pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temp
     let options = ResolveOptions {
         game_dir,
         user_dir,
-        cache_dir: PathBuf::new(),
+        cache_dir: content_reader_layers::hash_cache_dir(),
     };
     let content = match playback(identity, Ok(Arc::clone(&opened)), &options) {
         Ok(content) => content,

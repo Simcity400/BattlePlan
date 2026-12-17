@@ -778,7 +778,11 @@ impl Seed {
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
         let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
-        let (recording, reader) = crate::io::open_watched_immediate_in(pictured, &Default::default(), cache_root, || Ok(())).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
+        let (recording, reader) = content_reader_layers::with_install_dirs(
+            game.clone().unwrap_or_default(),
+            user.clone().unwrap_or_default(),
+            || crate::io::open_watched_immediate_in(pictured, &Default::default(), cache_root, || Ok(())),
+        ).map_err(|why| data::open_failure(pictured, &why, data::Unopened::of_file(pictured)))?;
         let reader = Arc::new(reader);
         viewer_runtime::parallel::name_shared_pool();
         let instance = viewer::embed::instance();
@@ -787,11 +791,15 @@ impl Seed {
             let t_text = scope.spawn(Shell::shared_text);
             let t_reader = {
                 let reader = Arc::clone(&reader);
+                let game_dir = game.clone().unwrap_or_default();
+                let user_dir = user.clone().unwrap_or_default();
                 scope.spawn(move || {
-                    let countries = reader.countries(branch).ok().map(|c| (Arc::from(c.at(hour)), c.valid_range(hour)));
-                    let groups = Some(reader.groups(branch));
-                    let presets = reader.idea_presets(branch);
-                    (countries, groups, presets)
+                    content_reader_layers::with_install_dirs(game_dir, user_dir, || {
+                        let countries = reader.countries(branch).ok().map(|c| (Arc::from(c.at(hour)), c.valid_range(hour)));
+                        let groups = Some(reader.groups(branch));
+                        let presets = reader.idea_presets(branch);
+                        (countries, groups, presets)
+                    })
                 })
             };
             let t_art = match (&game, &user) {

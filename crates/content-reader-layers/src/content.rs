@@ -112,6 +112,8 @@ pub struct ResolveOptions {
 
 static INSTALL_DIRS: std::sync::RwLock<(PathBuf, PathBuf)> =
     std::sync::RwLock::new((PathBuf::new(), PathBuf::new()));
+static INSTALL_DIRS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HASH_CACHE_DIR: std::sync::RwLock<PathBuf> = std::sync::RwLock::new(PathBuf::new());
 
 thread_local! {
     static SCOPED_INSTALL_DIRS: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
@@ -120,7 +122,31 @@ thread_local! {
 
 pub fn set_install_dirs(game_dir: PathBuf, user_dir: PathBuf) {
     let mut guard = INSTALL_DIRS.write().unwrap_or_else(|error| error.into_inner());
-    *guard = (game_dir, user_dir);
+    let next = (game_dir, user_dir);
+    if *guard != next {
+        *guard = next;
+        INSTALL_DIRS_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+pub fn set_hash_cache_dir(cache_dir: PathBuf) {
+    let mut guard = HASH_CACHE_DIR.write().unwrap_or_else(|error| error.into_inner());
+    *guard = cache_dir;
+}
+
+pub fn hash_cache_dir() -> PathBuf {
+    HASH_CACHE_DIR
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+pub fn install_dirs_epoch() -> u64 {
+    INSTALL_DIRS_EPOCH.load(Ordering::Acquire)
+}
+
+pub fn scoped_install_dirs() -> Option<(PathBuf, PathBuf)> {
+    SCOPED_INSTALL_DIRS.with(|slot| slot.borrow().clone())
 }
 
 pub fn with_install_dirs<T>(game_dir: PathBuf, user_dir: PathBuf, body: impl FnOnce() -> T) -> T {
@@ -164,11 +190,14 @@ fn effective_playback_options(
 ) -> ResolveOptions {
     let install_backed = facts.as_ref().is_ok_and(|pack| pack.is_install_backed());
     if !install_backed
-        || (!options.game_dir.as_os_str().is_empty() && !options.user_dir.as_os_str().is_empty())
+        || (!options.game_dir.as_os_str().is_empty()
+            && !options.user_dir.as_os_str().is_empty()
+            && !options.cache_dir.as_os_str().is_empty())
     {
         return options.clone();
     }
     let (default_game, default_user) = install_dirs();
+    let default_cache = hash_cache_dir();
     ResolveOptions {
         game_dir: if options.game_dir.as_os_str().is_empty() {
             default_game
@@ -180,7 +209,11 @@ fn effective_playback_options(
         } else {
             options.user_dir.clone()
         },
-        cache_dir: options.cache_dir.clone(),
+        cache_dir: if options.cache_dir.as_os_str().is_empty() {
+            default_cache
+        } else {
+            options.cache_dir.clone()
+        },
     }
 }
 
@@ -6309,8 +6342,7 @@ impl HashCache<'_> {
             });
         }
         let (hash, size) = if generation::current().is_some() {
-            let bytes = generation::metadata(path)?;
-            (bytes.digest(), bytes.len() as u64)
+            generation::digest_file(path)?
         } else {
             let (hash, size) = digest_reader(&mut File::open(path)?)?;
             io_counts::external_digest(path, hash, size);
@@ -7119,9 +7151,19 @@ pub fn playback(
                 && let Ok(bytes) = generation::metadata(descriptor)
             {
                 let portable = if layer.role == LayerRole::Mod {
-                    parser::parse(&bytes)
-                        .ok()
-                        .and_then(|document| portable_descriptor(&document, &layer.replace_paths).ok())
+                    parser::parse(&bytes).ok().and_then(|document| {
+                        let installed_replaces = document
+                            .get_all(b"replace_path")
+                            .map(|value| {
+                                value
+                                    .scalar()
+                                    .ok_or_else(|| invalid("replace_path is not a scalar"))
+                                    .and_then(replace_path)
+                            })
+                            .collect::<io::Result<Vec<_>>>()
+                            .ok()?;
+                        portable_descriptor(&document, &installed_replaces).ok()
+                    })
                 } else {
                     None
                 };
@@ -7130,8 +7172,8 @@ pub fn playback(
                     portable,
                 });
             }
-            if let Ok(actual) = layer.hash(&mut cache, &mut stats) {
-                match layer.role {
+            match layer.hash(&mut cache, &mut stats) {
+                Ok(actual) => match layer.role {
                     LayerRole::Vanilla => {
                         vanilla_complete = true;
                         for (path, digest) in layer.hashes.iter() {
@@ -7164,9 +7206,18 @@ pub fn playback(
                         }
                     }
                     LayerRole::UserDirectory | LayerRole::Visual => {}
+                },
+                Err(error) => {
+                    if matches!(layer.role, LayerRole::Vanilla | LayerRole::Builtin | LayerRole::AboveMods) {
+                        vanilla_broken = true;
+                    }
+                    let why = format!("content verification failed: {error}");
+                    let name = layer.display_name().unwrap_or(&layer.id);
+                    notes.push(format!("Content verification of {name} failed: {error}"));
+                    if layer.unproven.is_none() {
+                        layer.unproven = Some(why.into());
+                    }
                 }
-            } else if matches!(layer.role, LayerRole::Vanilla | LayerRole::Builtin | LayerRole::AboveMods) {
-                vanilla_broken = true;
             }
         }
         if vanilla_complete && !vanilla_broken && let Ok(actual) = layer_hash(&vanilla_files) {
@@ -7192,9 +7243,6 @@ pub fn playback(
             "Game and mod files (definitions, localisation, the map and artwork) come from the game installed now, matched against the recording's recorded mod stack."
                 .to_owned(),
         );
-        for item in &changed {
-            notes.push(item.to_string());
-        }
         if !unshown.is_empty() {
             notes.push(format!(
                 "Game and mod files of {} are not installed, so definitions, names, the map and artwork from them cannot be read.",

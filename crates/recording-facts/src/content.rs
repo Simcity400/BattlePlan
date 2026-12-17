@@ -89,6 +89,7 @@ impl Heavy {
 
 struct Mounted {
     dirs: (PathBuf, PathBuf),
+    epoch: u64,
     install_backed: AtomicBool,
     opened: OnceLock<Result<Arc<Opened>, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
@@ -97,9 +98,10 @@ struct Mounted {
 }
 
 impl Mounted {
-    fn new(dirs: (PathBuf, PathBuf)) -> Self {
+    fn new(dirs: (PathBuf, PathBuf), epoch: u64) -> Self {
         Self {
             dirs,
+            epoch,
             install_backed: AtomicBool::new(false),
             opened: OnceLock::new(),
             localisation: OnceLock::new(),
@@ -130,30 +132,46 @@ impl Content {
             identity,
             cache_hold: Mutex::new(CacheHold { hold: false, initialized: false, loading: None }),
             holding: AtomicBool::new(false),
-            mounted: RwLock::new(Arc::new(Mounted::new(content_reader_layers::install_dirs()))),
+            mounted: RwLock::new(Arc::new(Mounted::new(
+                content_reader_layers::install_dirs(),
+                content_reader_layers::install_dirs_epoch(),
+            ))),
         }
     }
 
     fn mounted(&self) -> Arc<Mounted> {
-        let current = content_reader_layers::install_dirs();
+        let scoped = content_reader_layers::scoped_install_dirs();
+        let epoch = content_reader_layers::install_dirs_epoch();
+        let needs_rebind = |held: &Mounted| -> Option<(PathBuf, PathBuf)> {
+            if !held.install_backed.load(Ordering::Acquire)
+                && held.opened.get().is_some_and(Result::is_ok)
+            {
+                return None;
+            }
+            if scoped.is_some() {
+                let effective = content_reader_layers::install_dirs();
+                return (held.dirs != effective).then_some(effective);
+            }
+            if held.epoch != epoch {
+                let next = content_reader_layers::install_dirs();
+                if held.dirs != next {
+                    return Some(next);
+                }
+            }
+            None
+        };
         {
             let guard = self.mounted.read().unwrap_or_else(PoisonError::into_inner);
-            if guard.dirs == current
-                || (!guard.install_backed.load(Ordering::Acquire)
-                    && guard.opened.get().is_some_and(Result::is_ok))
-            {
+            if needs_rebind(&guard).is_none() {
                 return Arc::clone(&guard);
             }
         }
         let fresh = {
             let mut guard = self.mounted.write().unwrap_or_else(PoisonError::into_inner);
-            if guard.dirs == current
-                || (!guard.install_backed.load(Ordering::Acquire)
-                    && guard.opened.get().is_some_and(Result::is_ok))
-            {
+            let Some(next_dirs) = needs_rebind(&guard) else {
                 return Arc::clone(&guard);
-            }
-            let next = Arc::new(Mounted::new(current));
+            };
+            let next = Arc::new(Mounted::new(next_dirs, epoch));
             *guard = Arc::clone(&next);
             next
         };
