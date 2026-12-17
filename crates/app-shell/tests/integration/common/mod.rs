@@ -3,6 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
+pub mod recorder;
+#[cfg(windows)]
+pub mod recovery;
 pub mod rich;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);

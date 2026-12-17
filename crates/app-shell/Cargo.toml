@@ -118,6 +118,10 @@ dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
 replay = { workspace = true, features = ["test-support"] }
+replay-capture-spool.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+recorder-replay.workspace = true
 
 [lints]
 workspace = true

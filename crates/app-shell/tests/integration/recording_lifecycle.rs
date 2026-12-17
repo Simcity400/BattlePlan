@@ -1,0 +1,122 @@
+use crate::common::{self, recorder, recovery};
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+
+use replay::campaign::recorded::Recorded;
+
+const HOURS: i32 = 48;
+const STOPPED_AFTER: usize = 30;
+const LEAST_VALUED: usize = 20;
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("bp-lifecycle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("recordings")).unwrap();
+        Folder(dir)
+    }
+
+    fn recordings(&self) -> PathBuf {
+        self.0.join("recordings")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn the_one_published(output: &Path) -> PathBuf {
+    let published = recovery::published(output);
+    let [recording] = &published[..] else { panic!("the finished session publishes one recording in --out, not {published:?}") };
+    recording.clone()
+}
+
+fn answers_as_never_interrupted(root: &Path, campaign: &recorder::Campaign, recovered: &Path) {
+    let uninterrupted = root.join("uninterrupted").join("campaign.battleplan");
+    std::fs::create_dir_all(uninterrupted.parent().unwrap()).unwrap();
+    campaign.uninterrupted(&uninterrupted, 0..HOURS);
+    let at = [0, (HOURS - 1) / 2, HOURS - 1];
+    let datasets = recovery::datasets(root);
+    let expected = recovery::answers(root, &uninterrupted, &datasets, at);
+    let actual = recovery::answers(root, recovered, &datasets, at);
+    let valued = recovery::valued(&expected);
+    assert!(valued >= LEAST_VALUED, "only {valued} of {} datasets hold a recorded value in the uninterrupted recording, too few for its answers to prove anything", datasets.len());
+    let differ = recovery::differences(&expected, &actual, &root.join("answers"));
+    assert!(differ.is_empty(), "the recording the recorder recovered does not answer as one written without interruption does. {differ}");
+}
+
+#[test]
+fn a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_recording_answers_as_if_it_never_stopped() {
+    app_shell::install();
+    let root = Folder::new("stopped");
+    let output = root.recordings();
+    let campaign = recorder::Campaign::new(&root.0);
+    let session = campaign.spool(&output, 0..HOURS, true);
+
+    let settings = root.0.join("recorder-settings.json");
+    let naming = recorder_replay::replay_io::Naming { localisation: None, settings: &settings, report: None };
+    let mut live = recorder_replay::replay_io::Live::default();
+    live.cadence(4, 1);
+    let taken = Cell::new(0_usize);
+    let stop = || {
+        taken.set(taken.get() + 1);
+        taken.get() > STOPPED_AFTER
+    };
+    live.advance(&session, &output, &|_: &str| false, naming, &stop).unwrap_or_else(|why| panic!("the recorder could not write the session's hours: {why}"));
+    drop(live);
+
+    let unsaved = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the stopped recorder left the hours it wrote in an unsaved recording");
+    assert!(recorder_replay::replay_io::is_unsaved_recording(&unsaved), "a session that has not ended is not published: {}", unsaved.display());
+    assert!(recovery::published(&output).is_empty(), "nothing is published while the session is unfinished");
+    let span = {
+        let _serial = common::recording_readers();
+        Recorded::open_newest(&unsaved).expect("the unsaved recording opens at its newest revision").hour_span()
+    };
+    assert!(span.is_some_and(|(first, last)| first == 0 && last < HOURS - 1), "the recorder committed some hours, but not all, before it stopped: {span:?}");
+
+    recovery::finalize(&root.0, &session, &output);
+    let recovered = the_one_published(&output);
+    let located = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the campaign's recording is found in --out");
+    assert!(!recorder_replay::replay_io::is_unsaved_recording(&located), "the finished session's recording is published, not left unsaved: {}", located.display());
+    assert_eq!(located.file_name(), recovered.file_name(), "the published recording is the campaign's one recording");
+    let span = {
+        let _serial = common::recording_readers();
+        Recorded::open_path(&recovered).expect("the published recording opens at its saved revision").hour_span()
+    };
+    assert_eq!(span, Some((0, HOURS - 1)), "the published recording holds every hour of the session once");
+
+    answers_as_never_interrupted(&root.0, &campaign, &recovered);
+}
+
+#[test]
+fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers_to_every_whole_hour_and_names_the_stop() {
+    app_shell::install();
+    let root = Folder::new("torn");
+    let output = root.recordings();
+    let campaign = recorder::Campaign::new(&root.0);
+    let session = campaign.spool(&output, 0..HOURS + 1, false);
+    let segment = recovery::journal_segment(&session, 1);
+    let length = std::fs::metadata(&segment).unwrap_or_else(|why| panic!("the session's hours are in {}: {why}", segment.display())).len();
+    std::fs::OpenOptions::new().write(true).open(&segment).unwrap().set_len(length - 1).unwrap();
+
+    recovery::finalize(&root.0, &session, &output);
+    let recovered = the_one_published(&output);
+    let (span, stops, notes) = {
+        let _serial = common::recording_readers();
+        let recorded = Recorded::open_path(&recovered).expect("the recovered recording opens at its saved revision");
+        (recorded.hour_span(), recorded.stops.clone(), recorded.recovery_notes.clone())
+    };
+    assert_eq!(span, Some((0, HOURS - 1)), "every whole hour before the torn one is kept and the torn hour is not invented");
+    let stop = stops.iter().find(|stop| stop.reason.contains("the collector ended before finishing")).unwrap_or_else(|| panic!("the recording says why its capture stopped: {stops:?}"));
+    assert_eq!(stop.last_hour, Some(HOURS - 1), "the stop names the last whole hour: {stop:?}");
+    assert!(notes.iter().any(|note| note.reason.contains("end before its journal does")), "the torn end of the journal is named: {notes:?}");
+
+    answers_as_never_interrupted(&root.0, &campaign, &recovered);
+}
