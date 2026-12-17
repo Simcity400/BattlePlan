@@ -6,7 +6,7 @@ use super::{
     verify_digest,
 };
 use crate::availability::{Verified, Withheld};
-use crate::build::{BUILD_1_20_2, ExecutableIdentity};
+use crate::build::ExecutableIdentity;
 use crate::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic,
@@ -363,7 +363,7 @@ impl AuxiliaryTables {
         keywords: &KeywordTables,
         identity: &ExecutableIdentity,
     ) -> io::Result<Self> {
-        let build_1_20_2 = BUILD_1_20_2.matches(identity);
+        let build_1_20_2 = identity.postern_1_20_2();
         let anchors = Anchors::find(image);
         let (equipment_categories, category_names) = match part(EQUIPMENT_CATEGORIES, || {
             categories(image, &anchors, keywords)

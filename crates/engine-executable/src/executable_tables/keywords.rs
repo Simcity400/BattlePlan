@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{leak_string, pe::PeImage, verify_digest};
 use crate::fixed_tokens::FixedToken;
-use crate::build::{BUILD_1_19_4_2, BUILD_1_20_1, BUILD_1_20_2, ExecutableIdentity};
+use crate::build::{BUILD_1_19_4_2, BUILD_1_20_1, ExecutableIdentity};
 
 const MODIFIER_ALTERNATIVES: usize = 4;
 const KEYWORD_SHAPE: &[u8] = &[0x8b, 0x10, 0x48, 0x8d, 0x0d];
@@ -1058,7 +1058,7 @@ fn check_names(
 
 fn keyword_digest(identity: Option<&ExecutableIdentity>) -> Option<&'static str> {
     let identity = identity?;
-    if BUILD_1_20_2.matches(identity) {
+    if identity.postern_1_20_2() {
         Some(KEYWORDS_DIGEST_1_20_2)
     } else if BUILD_1_20_1.matches(identity) {
         Some(KEYWORDS_DIGEST_1_20_1)
@@ -1081,6 +1081,7 @@ fn canonical_rows(rows: &[(u32, impl AsRef<str>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::{BUILD_1_20_2, BUILD_1_20_2_1};
 
     const CODE: u32 = 0x1000;
     const DATA: u32 = 0x2000;
@@ -1099,6 +1100,7 @@ mod tests {
         for (build, digest) in [
             (BUILD_1_20_1, KEYWORDS_DIGEST_1_20_1),
             (BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2),
+            (BUILD_1_20_2_1, KEYWORDS_DIGEST_1_20_2),
         ] {
             let mut identity = ExecutableIdentity {
                 size: build.exe_size,
