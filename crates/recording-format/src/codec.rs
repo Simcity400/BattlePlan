@@ -11,6 +11,7 @@ static ZSTD_FAST_HOLDER: Holder = Holder::new("zstd: recording fast");
 thread_local! {
     static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
     static ZSTD_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
+    static ZSTD_SETTLED_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
     static ZSTD_FAST: RefCell<Option<Compressor>> = const { RefCell::new(None) };
 }
 
@@ -20,7 +21,9 @@ fn new_compressor(holder: &'static Holder, level: i32, window_log: u32) -> Optio
     Some(c)
 }
 
-pub(crate) const SETTLED_WINDOW_LOG: u32 = 18;
+pub(crate) const SETTLED_WINDOW_LOG: u32 = 22;
+
+pub const ZSTD_FINAL_LEVEL: i32 = 12;
 
 pub(crate) fn settled_compressor() -> Option<Compressor> {
     new_compressor(&ZSTD_WRITE, 19, SETTLED_WINDOW_LOG)
@@ -66,7 +69,20 @@ fn compress_parts_with(c: &mut Compressor, parts: &[&[u8]], total: usize) -> Opt
     Some(out)
 }
 
-fn zstd_compress_parts(parts: &[&[u8]], total: usize) -> Option<Vec<u8>> {
+fn zstd_compress_parts_level(parts: &[&[u8]], total: usize, level: i32) -> Option<Vec<u8>> {
+    if level == ZSTD_FINAL_LEVEL {
+        let kept = ZSTD_SETTLED_ENC.try_with(|held| {
+            let mut held = held.try_borrow_mut().ok()?;
+            if held.is_none() {
+                *held = new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG);
+            }
+            compress_parts_with(held.as_mut()?, parts, total)
+        });
+        return match kept.ok().flatten() {
+            Some(done) => Some(done),
+            None => compress_parts_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)?, parts, total),
+        };
+    }
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
@@ -80,7 +96,20 @@ fn zstd_compress_parts(parts: &[&[u8]], total: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
+fn zstd_compress_level(raw: &[u8], level: i32) -> Option<Vec<u8>> {
+    if level == ZSTD_FINAL_LEVEL {
+        let kept = ZSTD_SETTLED_ENC.try_with(|held| {
+            let mut held = held.try_borrow_mut().ok()?;
+            if held.is_none() {
+                *held = new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG);
+            }
+            compress_with(held.as_mut()?, raw)
+        });
+        return match kept.ok().flatten() {
+            Some(done) => Some(done),
+            None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)?, raw),
+        };
+    }
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
@@ -101,6 +130,11 @@ pub fn release_encoder() {
         }
     });
     let _ = ZSTD_ENC.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.take();
+        }
+    });
+    let _ = ZSTD_SETTLED_ENC.try_with(|held| {
         if let Ok(mut held) = held.try_borrow_mut() {
             held.take();
         }
@@ -175,6 +209,14 @@ impl Codec {
     }
 
     pub fn compress(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+        self.compress_at(raw, ZSTD_LEVEL)
+    }
+
+    pub fn compress_settled(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+        self.compress_at(raw, ZSTD_FINAL_LEVEL)
+    }
+
+    fn compress_at(self, raw: Vec<u8>, level: i32) -> (Codec, Vec<u8>) {
         let stored = match self {
             Codec::Packed => return (Codec::Packed, raw),
             Codec::Lz4 => lz4_flex::block::compress(&raw),
@@ -182,7 +224,7 @@ impl Codec {
                 if raw.len() < 48 {
                     return (Codec::Packed, raw);
                 }
-                match zstd_compress(&raw) {
+                match zstd_compress_level(&raw, level) {
                     Some(stored) => stored,
                     None => return (Codec::Packed, raw),
                 }
@@ -192,15 +234,23 @@ impl Codec {
     }
 
     pub fn compress_parts(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
+        self.compress_parts_at(parts, ZSTD_LEVEL)
+    }
+
+    pub fn compress_parts_settled(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
+        self.compress_parts_at(parts, ZSTD_FINAL_LEVEL)
+    }
+
+    fn compress_parts_at(self, parts: &[&[u8]], level: i32) -> (Codec, Vec<u8>) {
         let total: usize = parts.iter().map(|p| p.len()).sum();
-        if self == Codec::Zstd && total > (256 << 10) && let Some(stored) = zstd_compress_parts(parts, total) && stored.len() < total {
+        if self == Codec::Zstd && total > (256 << 10) && let Some(stored) = zstd_compress_parts_level(parts, total, level) && stored.len() < total {
             return (Codec::Zstd, stored);
         }
         let mut raw = Vec::with_capacity(total);
         for part in parts {
             raw.extend_from_slice(part);
         }
-        self.compress(raw)
+        self.compress_at(raw, level)
     }
 
     pub fn decompress(self, stored: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {

@@ -314,6 +314,15 @@ pub fn open_watched_immediate(
     joins: &app_state::session::Joins,
     between: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Recording, Reader), String> {
+    open_watched_immediate_in(path, joins, None, between)
+}
+
+pub fn open_watched_immediate_in(
+    path: &Path,
+    joins: &app_state::session::Joins,
+    cache_root: Option<&Path>,
+    between: impl FnOnce() -> Result<(), String>,
+) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
@@ -327,7 +336,7 @@ pub fn open_watched_immediate(
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
-    let read = open_native_immediate(path, id, joins)?;
+    let read = open_native_immediate_in(path, id, joins, cache_root)?;
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
@@ -355,9 +364,44 @@ pub fn refresh_analytics(
 ) -> io::Result<Result<(Recording, Reader), replay::campaign::recorded::Views>> {
     off_frame();
     match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
-        Ok((opened, _)) => Ok(Ok(wrap_opened(path, opened))),
+        Ok((opened, _)) => {
+            let (recording, refreshed) = wrap_opened(path, opened);
+            *refreshed.countries.lock().unwrap_or_else(PoisonError::into_inner) =
+                reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            *refreshed.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) =
+                reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Ok(Ok((recording, refreshed)))
+        }
         Err(views) => Ok(Err(views)),
     }
+}
+
+pub fn attach_overlay_path(
+    reader: &Reader,
+    shard_path: &Path,
+    groups: &[String],
+) -> Option<Reader> {
+    off_frame();
+    let native = reader.native.attach_overlay_path(shard_path, groups)?;
+    let countries = reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let idea_presets = reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let feed_counts = if groups.iter().any(|group| group == "politics.feed") {
+        std::collections::BTreeMap::new()
+    } else {
+        reader.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    };
+    Some(Reader {
+        id: reader.id.clone(),
+        path: std::sync::RwLock::new(reader.path()),
+        identity: reader.identity.clone(),
+        choices: reader.choices.clone(),
+        countries: Mutex::new(countries),
+        idea_presets: Mutex::new(idea_presets),
+        feed_counts: Mutex::new(feed_counts),
+        unheld: Arc::clone(&reader.unheld),
+        dlc: reader.dlc.clone(),
+        native,
+    })
 }
 
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
@@ -372,7 +416,16 @@ fn open_native_immediate(
     id: RecordingId,
     joins: &app_state::session::Joins,
 ) -> Result<(Recording, Reader), String> {
-    let opened = crate::native::Native::open_immediate(path, id, joins)?;
+    open_native_immediate_in(path, id, joins, None)
+}
+
+fn open_native_immediate_in(
+    path: &Path,
+    id: RecordingId,
+    joins: &app_state::session::Joins,
+    cache_root: Option<&Path>,
+) -> Result<(Recording, Reader), String> {
+    let opened = crate::native::Native::open_immediate_in(path, id, joins, cache_root)?;
     Ok(wrap_opened(path, opened))
 }
 

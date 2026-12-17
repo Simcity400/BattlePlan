@@ -400,7 +400,7 @@ enum Work {
     Raw(Vec<u8>),
 }
 
-fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spent>) -> io::Result<Item> {
+fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spent: Option<&Spent>) -> io::Result<Item> {
     let length = input.revision().length;
     match work {
         Work::Copy(extent) => {
@@ -440,33 +440,33 @@ fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spen
                 let head_bytes = head_raw.take().ok_or_else(|| io::Error::other("a merge of no parts"))?;
                 let (header, run_bytes) = encode_epoch_parts(kind, first, joined.through, keys as usize, snap_range.len(), &joined.run);
                 drop(joined);
-                raw_parts_item(codec, &[&header, &head_bytes[snap_range], &run_bytes], spent)
+                raw_parts_item(codec, settled, &[&header, &head_bytes[snap_range], &run_bytes], spent)
             } else {
                 let encoded_raw = encode_part(kind, joined.after, joined.through, &joined.run);
                 drop(joined);
-                raw_item(codec, encoded_raw, spent)
+                raw_item(codec, settled, encoded_raw, spent)
             }
         }
-        Work::Raw(raw) => raw_item(codec, raw, spent),
+        Work::Raw(raw) => raw_item(codec, settled, raw, spent),
     }
 }
 
-fn raw_parts_item(codec: Codec, parts: &[&[u8]], spent: Option<&Spent>) -> io::Result<Item> {
+fn raw_parts_item(codec: Codec, settled: bool, parts: &[&[u8]], spent: Option<&Spent>) -> io::Result<Item> {
     let total: usize = parts.iter().map(|p| p.len()).sum();
     let length = u32::try_from(total).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
     if let Some(spent) = spent {
         spent.encoded.fetch_add(u64::from(length), Ordering::Relaxed);
     }
-    let (codec, stored) = codec.compress_parts(parts);
+    let (codec, stored) = if settled { codec.compress_parts_settled(parts) } else { codec.compress_parts(parts) };
     Ok(Item::Data { stored, raw: length, codec })
 }
 
-fn raw_item(codec: Codec, raw: Vec<u8>, spent: Option<&Spent>) -> io::Result<Item> {
+fn raw_item(codec: Codec, settled: bool, raw: Vec<u8>, spent: Option<&Spent>) -> io::Result<Item> {
     let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
     if let Some(spent) = spent {
         spent.encoded.fetch_add(u64::from(length), Ordering::Relaxed);
     }
-    let (codec, stored) = codec.compress(raw);
+    let (codec, stored) = if settled { codec.compress_settled(raw) } else { codec.compress(raw) };
     Ok(Item::Data { stored, raw: length, codec })
 }
 
@@ -581,7 +581,7 @@ impl Laying<'_, '_> {
     fn raw(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
         let raw_bytes = raw.len() as u64;
         if raw_bytes >= 256 << 10 || self.queued_raw_bytes + raw_bytes > STAGE_RAM_LIMIT {
-            let item = raw_item(self.how.codec, raw, self.how.spent).map_err(Refused::from)?;
+            let item = raw_item(self.how.codec, false, raw, self.how.spent).map_err(Refused::from)?;
             let extent = self.image.slot(role, None);
             let at = tagged(&extent).expect("a slot just made");
             self.image.store_item(at, item).map_err(Refused::from)?;
@@ -857,6 +857,14 @@ pub fn layout_background(input: &RecordingFile, from: u64, how: &Layout<'_>, spa
 }
 
 pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<Image> {
+    layout_with(input, from, how, false)
+}
+
+pub fn layout_settled(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<Image> {
+    layout_with(input, from, how, true)
+}
+
+fn layout_with(input: &RecordingFile, from: u64, how: &Layout<'_>, settled: bool) -> io::Result<Image> {
     let from = from.max(HEADER_BYTES as u64);
     let root = input.root();
     let hours = input.runs().iter().map(|run| (i64::from(run.through) - i64::from(run.first) + 1).max(0) as u64).sum();
@@ -940,7 +948,7 @@ pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<
             if let Some(spent) = spent {
                 spent.pieces.fetch_add(1, Ordering::Relaxed);
             }
-            prepared(input, codec, work, spent)
+            prepared(input, codec, settled, work, spent)
         },
         |item| {
             let at = slots.next().ok_or_else(|| io::Error::other("a cycle laid more pieces than it took"))?;

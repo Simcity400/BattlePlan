@@ -958,7 +958,7 @@ fn step_column<'e>(
             *epoch = None;
             return None;
         };
-        let held = file.epoch(&entry, entry.chunks()).expect("a column");
+        let held = file.epoch(&entry, recording_format::ALL_CHUNKS).expect("a column");
         held.reset(values, hour);
         *epoch = Some(held);
     }

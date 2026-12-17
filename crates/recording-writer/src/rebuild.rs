@@ -214,6 +214,8 @@ impl Place<'_> {
                     OwnedCell::Unrecorded | OwnedCell::Absent => changes.unrecord(slot, field)?,
                     OwnedCell::Missing(_) if kind == Held::OptionalI64 => changes.write(slot, field, Put::OptionalI64(None))?,
                     OwnedCell::Missing(_) if kind == Held::OptionalU64 => changes.write(slot, field, Put::OptionalU64(None))?,
+                    OwnedCell::Missing(_) if kind == Held::OptionalI32 => changes.write(slot, field, Put::OptionalI32(None))?,
+                    OwnedCell::Missing(_) if kind == Held::OptionalU32 => changes.write(slot, field, Put::OptionalU32(None))?,
                     OwnedCell::Missing(_) => return Err(invalid(format!("table {table} holds a missing cell the recorder never writes"))),
                     &OwnedCell::Number(number) => {
                         let put = match kind {

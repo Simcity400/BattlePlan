@@ -197,16 +197,26 @@ impl Opened {
     }
 }
 
-fn needs_group(stale: &std::collections::BTreeSet<String>, instance: &Instance) -> bool {
-    if crate::details::reading::registered(instance.name())
-        .is_some_and(|registration| matches!(back::route(registration), Route::Form(_)))
-        && stale.contains(&recorder_forms::form_name(instance))
-    {
-        return true;
+fn required_groups(instance: &Instance) -> std::collections::BTreeSet<String> {
+    let mut groups = std::collections::BTreeSet::new();
+    let needs_own = match instance.descriptor.shape {
+        dataset::Shape::History | dataset::Shape::Log => recorder_forms::decl::written_of(instance.name()).is_some(),
+        dataset::Shape::Table | dataset::Shape::Series => crate::details::reading::registered(instance.name())
+            .is_some_and(|registration| matches!(back::route(registration), Route::Form(_))),
+    };
+    if needs_own && let Some(group) = recorder_forms::cache::group_for_instance(instance) {
+        groups.insert(group);
     }
     let uses_names = instance.descriptor.shape == dataset::Shape::Series
         || instance.descriptor.columns.iter().any(|column| column.key == views::series::SLOT);
-    uses_names && stale.contains(super::names_for(instance.descriptor).name)
+    if uses_names {
+        groups.extend(recorder_forms::cache::groups_for_dataset(super::names_for(instance.descriptor).name));
+    }
+    groups
+}
+
+fn needs_group(stale: &std::collections::BTreeSet<String>, instance: &Instance) -> bool {
+    required_groups(instance).iter().any(|group| stale.contains(group))
 }
 
 pub const NO_JOIN: &str = "the recording offers no such history choice";
@@ -261,31 +271,32 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
 
 pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use replay::campaign::recorded::{Refreshed, Threads, Views};
-    let immediate = Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?;
+    let immediate = Recorded::open_path_immediate_in(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
-    let stale_before = immediate
-        .reader()
-        .file()
-        .map(|file| recorder_forms::cache::stale_forms(file).groups)
-        .unwrap_or_default();
+    let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
     let should_refresh = matches!(immediate.views, Views::Stale { .. } | Views::Updating)
         && request.is_none_or(|(inst, [from, to])| from >= span.first() && to <= span.last() && needs_group(&stale_before, inst));
     let recorded = if should_refresh {
+        let mut narrow_control = control.clone();
+        if narrow_control.wanted_groups.is_none()
+            && let Some((inst, _)) = request
+        {
+            let wanted = required_groups(inst);
+            if !wanted.is_empty() {
+                narrow_control.wanted_groups = Some(wanted);
+            }
+        }
         drop(immediate);
-        let current = match Recorded::refresh_in_background(path, Threads::Global, control, on_waiting).map_err(Unread::opening)? {
+        let current = match Recorded::refresh_in_background(path, Threads::Global, &narrow_control, on_waiting).map_err(Unread::opening)? {
             Refreshed::Updated { recorded, .. } => *recorded,
-            Refreshed::Kept(_) => Recorded::open_path_immediate(path, Threads::Global).map_err(Unread::opening)?,
+            Refreshed::Kept(_) => Recorded::open_path_immediate_in(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
         current
     } else {
         immediate
     };
-    let stale_groups = recorded
-        .reader()
-        .file()
-        .map(|file| recorder_forms::cache::stale_forms(file).groups)
-        .unwrap_or_default();
+    let stale_groups = recorder_forms::local_cache::missing_groups(recorded.reader());
     let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
     let mut facts = dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() })));
@@ -297,6 +308,38 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
     Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
+}
+
+#[cfg(test)]
+mod required_group_tests {
+    use super::required_groups;
+
+    fn inst(name: &str) -> dataset::Instance {
+        let reg = crate::details::reading::registered(name).unwrap_or_else(|| panic!("unknown dataset {name}"));
+        let d = reg.descriptor();
+        d.instance(d.defaults())
+    }
+
+    #[test]
+    fn required_groups_covers_stream_histories_logs_and_named_series() {
+        let pacts = required_groups(&inst("diplomacy.pacts"));
+        assert!(pacts.contains("diplomacy.pacts"), "stream history must require its span form: {pacts:?}");
+
+        let peace = required_groups(&inst("diplomacy.peace-log"));
+        assert!(peace.contains("diplomacy.peace-log"), "stream log must require its log form: {peace:?}");
+
+        let div_log = required_groups(&inst("land.division-log"));
+        assert!(div_log.contains("land.division-log"), "counts log must require its counts form: {div_log:?}");
+
+        let factions = required_groups(&inst(dataset::factions::STRENGTH));
+        assert!(factions.contains(dataset::factions::FACTION_NAMES.name), "faction strength requires faction names: {factions:?}");
+
+        let produced = required_groups(&inst("production.produced"));
+        assert!(produced.iter().any(|g| g.starts_with("production.produced")), "form dataset requires its form: {produced:?}");
+
+        let raw = required_groups(&inst(dataset::holders::HOLDERS.name));
+        assert!(raw.is_empty(), "raw table dataset needs no derived form: {raw:?}");
+    }
 }
 
 #[cfg(test)]

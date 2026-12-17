@@ -184,11 +184,12 @@ impl<T> SingleFlight<T> {
     }
 }
 
-pub(crate) struct File {
+pub struct File {
     file: Arc<RecordingFile>,
     revision: Revision,
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
+    lexicon_lens: Vec<u32>,
     facts: Facts,
     log_blocks: Mutex<BlockLru<recording_format::LogRows>>,
     log_blocks_flight: SingleFlight<recording_format::LogRows>,
@@ -472,15 +473,18 @@ impl File {
             .collect();
         let mut runs = Vec::with_capacity(file.runs().len());
         let mut dirs = Vec::with_capacity(file.runs().len());
+        let mut lexicon_lens = Vec::with_capacity(file.runs().len());
         let mut fresh = Vec::new();
         for &listed in file.runs() {
             if let Some(&old) = reused.get(&listed) {
                 runs.push(previous.runs[old].clone());
                 dirs.push(previous.dirs[old].clone());
+                lexicon_lens.push(previous.lexicon_lens[old]);
                 continue;
             }
             let dir = file.run_dir(listed.run).map_err(refused)?;
             let lexicon = file.lexicon(&dir).map_err(refused)?;
+            lexicon_lens.push(u32::try_from(lexicon.len()).unwrap_or(u32::MAX));
             runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
             fresh.push(runs.len() - 1);
@@ -494,6 +498,7 @@ impl File {
             revision,
             runs,
             dirs,
+            lexicon_lens,
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
             log_blocks_flight: SingleFlight::default(),
@@ -510,9 +515,11 @@ impl File {
         let forms = &file.root().forms;
         let mut runs = Vec::with_capacity(file.runs().len());
         let mut dirs = Vec::with_capacity(file.runs().len());
+        let mut lexicon_lens = Vec::with_capacity(file.runs().len());
         for dir in run_directories(&file) {
             let dir = dir?;
             let lexicon = file.lexicon(&dir).map_err(refused)?;
+            lexicon_lens.push(u32::try_from(lexicon.len()).unwrap_or(u32::MAX));
             runs.push(run_info(&dir, &lexicon, forms));
             dirs.push(dir);
         }
@@ -525,6 +532,7 @@ impl File {
             revision,
             runs,
             dirs,
+            lexicon_lens,
             facts,
             log_blocks: Mutex::new(BlockLru::default()),
             log_blocks_flight: SingleFlight::default(),
@@ -532,6 +540,14 @@ impl File {
             amendments_flight: SingleFlight::default(),
             release_gen: AtomicU64::new(0),
         })
+    }
+
+    pub fn recording_file(&self) -> &RecordingFile {
+        &self.file
+    }
+
+    pub(crate) fn lexicon_len(&self, run: RunId) -> u32 {
+        self.runs.binary_search_by_key(&run, |held| held.id).map_or(0, |at| self.lexicon_lens[at])
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -685,7 +701,7 @@ impl File {
         })
     }
 
-    fn log_through_selected(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+    pub(crate) fn log_through_selected(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: Option<&[u16]>, reason_offset: u32) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
         let (_, held) = self.table(run, table)?;
         let kinds = &self.info(run, table)?.kinds;
         let columns = kinds.len();
@@ -729,7 +745,7 @@ impl File {
                         continue;
                     }
                     let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
-                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
+                    out_cells.push(Convert { kind, alive: false, run_first: 0, reason_offset }.owned(cell)?);
                 }
             }
         }
@@ -777,13 +793,13 @@ impl File {
                 } else if !seen_high.insert((index, field)) {
                     continue;
                 }
-                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
+                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0, reason_offset }.owned(decoded.cell(at))?;
             }
         }
         Ok((out_rows, out_cells, columns))
     }
 
-    fn log_through_rows_exact(&self, run: RunId, table: TableId, rows: &[u64], through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+    pub(crate) fn log_through_rows_exact(&self, run: RunId, table: TableId, rows: &[u64], through: Hour, reason_offset: u32) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
         let (_, held) = self.table(run, table)?;
         let kinds = &self.info(run, table)?.kinds;
         let columns = kinds.len();
@@ -818,7 +834,7 @@ impl File {
                 out_rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
                 for (field, &kind) in kinds.iter().enumerate() {
                     let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
-                    out_cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
+                    out_cells.push(Convert { kind, alive: false, run_first: 0, reason_offset }.owned(cell)?);
                 }
             }
         }
@@ -856,7 +872,7 @@ impl File {
                 } else if !seen_high.insert((index, field)) {
                     continue;
                 }
-                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))?;
+                out_cells[index * columns + usize::from(field)] = Convert { kind, alive: false, run_first: 0, reason_offset }.owned(decoded.cell(at))?;
             }
         }
         Ok((out_rows, out_cells, columns))
@@ -915,10 +931,20 @@ pub(crate) enum Read<'a> {
     State(u8, u32),
 }
 
+#[inline]
+fn shift_reason(id: u32, offset: u32) -> u32 {
+    if offset == 0 || id == NONE_REASON.0 {
+        id
+    } else {
+        id.saturating_add(offset)
+    }
+}
+
 pub(crate) struct Convert {
     pub kind: Kind,
     pub alive: bool,
     pub run_first: Hour,
+    pub reason_offset: u32,
 }
 
 impl Convert {
@@ -940,7 +966,7 @@ impl Convert {
                 other => return Err(damaged(format!("an optional 64-bit value holds {other} bytes"))),
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => Read::Bytes(bytes),
-            recording_format::Cell::Missing(reason) => Read::State(MISSING, reason.0),
+            recording_format::Cell::Missing(reason) => Read::State(MISSING, shift_reason(reason.0, self.reason_offset)),
             recording_format::Cell::Unrecorded => Read::State(UNRECORDED, 0),
             recording_format::Cell::Absent => Read::State(ABSENT, 0),
         })
@@ -998,14 +1024,14 @@ fn optional_word(number: i64) -> u64 {
     u64::from(number as u32)
 }
 
-fn plain_missing(state: u8, number: i64) -> Option<u32> {
-    (state == MISSING).then(|| recording_format::cell::reason_of(number).0)
+fn plain_missing_shifted(state: u8, number: i64, offset: u32) -> Option<u32> {
+    (state == MISSING).then(|| shift_reason(recording_format::cell::reason_of(number).0, offset))
 }
 
-fn optional_missing(state: u8, number: i64) -> Option<u32> {
+fn optional_missing_shifted(state: u8, number: i64, offset: u32) -> Option<u32> {
     match state {
         VALUE if number == OPTIONAL_NONE => Some(NONE_REASON.0),
-        _ => plain_missing(state, number),
+        _ => plain_missing_shifted(state, number, offset),
     }
 }
 
@@ -1049,10 +1075,11 @@ impl recording_format::EpochSink for Sink {
 
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        let offset = self.convert.reason_offset;
         if self.convert.bulk(&epoch.snapshot.words) {
             match optional(self.convert.kind) {
-                true => epoch.snapshot.extend_numbers(states, numbers, optional_word, optional_missing),
-                false => epoch.snapshot.extend_plain_numbers(states, numbers, plain_word, plain_missing),
+                true => epoch.snapshot.extend_numbers(states, numbers, optional_word, |s, n| optional_missing_shifted(s, n, offset)),
+                false => epoch.snapshot.extend_plain_numbers(states, numbers, plain_word, |s, n| plain_missing_shifted(s, n, offset)),
             }
             return Ok(());
         }
@@ -1067,7 +1094,7 @@ impl recording_format::EpochSink for Sink {
                 states,
                 numbers,
                 |number| if number == 0 { u64::from(run_first as u32) } else { u64::from((i64::from(run_first) + number - 1) as i32 as u32) },
-                plain_missing,
+                |s, n| plain_missing_shifted(s, n, offset),
             );
             return Ok(());
         }
@@ -1079,8 +1106,9 @@ impl recording_format::EpochSink for Sink {
 
     fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        let offset = self.convert.reason_offset;
         if matches!(epoch.snapshot.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
-            epoch.snapshot.extend_bytes_bulk(states, indices, heap, spans, plain_missing);
+            epoch.snapshot.extend_bytes_bulk(states, indices, heap, spans, |s, n| plain_missing_shifted(s, n, offset));
             return Ok(());
         }
         for (at, (&state, &idx)) in states.iter().zip(indices).enumerate() {
@@ -1101,10 +1129,11 @@ impl recording_format::EpochSink for Sink {
 
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
+        let offset = self.convert.reason_offset;
         if self.convert.bulk(&epoch.changes.words) {
             match optional(self.convert.kind) {
-                true => epoch.changes.extend_numbers(hour, ordinals, states, values, optional_word, optional_missing),
-                false => epoch.changes.extend_numbers(hour, ordinals, states, values, plain_word, plain_missing),
+                true => epoch.changes.extend_numbers(hour, ordinals, states, values, optional_word, |s, n| optional_missing_shifted(s, n, offset)),
+                false => epoch.changes.extend_numbers(hour, ordinals, states, values, plain_word, |s, n| plain_missing_shifted(s, n, offset)),
             }
             return Ok(());
         }
@@ -1211,10 +1240,11 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        let offset = self.convert.reason_offset;
         if self.convert.bulk(&self.plane.words) {
             match optional(self.convert.kind) {
-                true => self.plane.extend_numbers(states, numbers, optional_word, optional_missing),
-                false => self.plane.extend_plain_numbers(states, numbers, plain_word, plain_missing),
+                true => self.plane.extend_numbers(states, numbers, optional_word, |s, n| optional_missing_shifted(s, n, offset)),
+                false => self.plane.extend_plain_numbers(states, numbers, plain_word, |s, n| plain_missing_shifted(s, n, offset)),
             }
             return Ok(());
         }
@@ -1229,7 +1259,7 @@ impl recording_format::EpochSink for PlaneSink<'_> {
                 states,
                 numbers,
                 |number| if number == 0 { u64::from(run_first as u32) } else { u64::from((i64::from(run_first) + number - 1) as i32 as u32) },
-                plain_missing,
+                |s, n| plain_missing_shifted(s, n, offset),
             );
             return Ok(());
         }
@@ -1240,8 +1270,9 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 
     fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        let offset = self.convert.reason_offset;
         if matches!(self.plane.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
-            self.plane.extend_bytes_bulk(states, indices, heap, spans, plain_missing);
+            self.plane.extend_bytes_bulk(states, indices, heap, spans, |s, n| plain_missing_shifted(s, n, offset));
             return Ok(());
         }
         for (&state, &idx) in states.iter().zip(indices) {
@@ -1260,8 +1291,9 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 
     fn snapshot_bytes_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)]) -> Result<(), recording_format::Refused> {
+        let offset = self.convert.reason_offset;
         if matches!(self.plane.words, Words::Var(_)) && !matches!(self.convert.kind, Kind::OptionalI64 | Kind::OptionalU64) {
-            self.plane.extend_bytes_bulk_owned(states, indices, heap, spans, plain_missing);
+            self.plane.extend_bytes_bulk_owned(states, indices, heap, spans, |s, n| plain_missing_shifted(s, n, offset));
             return Ok(());
         }
         self.snapshot_bytes(&states, indices, &heap, spans)
@@ -1282,8 +1314,9 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 
     fn number_deltas(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], deltas: &[i64]) -> Result<(), recording_format::Refused> {
+        let offset = self.convert.reason_offset;
         if self.convert.bulk(&self.plane.words) && !optional(self.convert.kind) && !self.plane.recording_events() && self.undo.is_none() {
-            self.plane.put_number_deltas(ordinals, states, deltas, plain_missing);
+            self.plane.put_number_deltas(ordinals, states, deltas, |s, n| plain_missing_shifted(s, n, offset));
             return Ok(());
         }
         let mut at = 0;
@@ -1312,18 +1345,19 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        let offset = self.convert.reason_offset;
         if self.convert.bulk(&self.plane.words) {
             if let Some(undo) = self.undo.as_deref_mut() {
                 self.plane.save_undo_numbers(undo, hour, ordinals);
             }
             match optional(self.convert.kind) {
                 true => {
-                    self.plane.put_numbers(ordinals, states, values, optional_word, optional_missing);
-                    self.plane.record_numbers(hour, ordinals, states, values, optional_word, optional_missing);
+                    self.plane.put_numbers(ordinals, states, values, optional_word, |s, n| optional_missing_shifted(s, n, offset));
+                    self.plane.record_numbers(hour, ordinals, states, values, optional_word, |s, n| optional_missing_shifted(s, n, offset));
                 }
                 false => {
-                    self.plane.put_numbers(ordinals, states, values, plain_word, plain_missing);
-                    self.plane.record_numbers(hour, ordinals, states, values, plain_word, plain_missing);
+                    self.plane.put_numbers(ordinals, states, values, plain_word, |s, n| plain_missing_shifted(s, n, offset));
+                    self.plane.record_numbers(hour, ordinals, states, values, plain_word, |s, n| plain_missing_shifted(s, n, offset));
                 }
             }
             return Ok(());
@@ -1507,6 +1541,107 @@ impl Cursor for UnrecordedCursor {
     }
 }
 
+impl File {
+    pub(crate) fn epoch_shifted(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, reason_offset: u32) -> io::Result<Epoch> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            let mut snapshot = Plane::new(kind);
+            fill_unrecorded(&mut snapshot, entry.keys as usize);
+            return Ok(Epoch { first: entry.first, last: entry.last, snapshot, changes: Changes::new(kind) });
+        }
+        let run_first = self.dir(run)?.start.first;
+        let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset }, epoch: None };
+        match self.file.epoch_into(entry, chunks.first..chunks.end, &mut sink) {
+            Ok(()) => sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first))),
+            Err(error) => Err(damaged_epoch(error, &info.title, entry.first)),
+        }
+    }
+
+    pub(crate) fn cells_shifted(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32], reason_offset: u32) -> io::Result<Vec<Cell<'static>>> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            return Ok(wanted.iter().map(|&ordinal| if ordinal < entry.keys { Cell::Unrecorded } else { Cell::Absent }).collect());
+        }
+        let run_first = self.dir(run)?.start.first;
+        let mut sink = Points { convert: Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset }, wanted, hour, at: 0, held: vec![Cell::Absent; wanted.len()] };
+        self.file.epoch_into_chunks_upto(entry, chunks.first..chunks.end, hour, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        Ok(sink.held)
+    }
+
+    pub(crate) fn cursor_shifted(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool, reason_offset: u32) -> io::Result<Box<dyn Cursor>> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            if !skip_snapshot {
+                fill_unrecorded(plane, entry.keys as usize);
+            }
+            return Ok(Box::new(UnrecordedCursor { first: entry.first, keys: entry.keys as usize }));
+        }
+        let run_first = self.dir(run)?.start.first;
+        let convert = Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset };
+        let mut held = match reuse.map(|held| held.recycle().downcast::<FileCursor>()) {
+            Some(Ok(held)) => held,
+            _ => Box::new(FileCursor {
+                file: Arc::clone(&self.file),
+                entry: entry.clone(),
+                cursor: recording_format::EpochCursor::default(),
+                convert: Convert { kind, alive: false, run_first, reason_offset },
+                title: Arc::clone(&info.title),
+            }),
+        };
+        held.file = Arc::clone(&self.file);
+        held.entry = entry.clone();
+        held.convert = convert;
+        held.title = Arc::clone(&info.title);
+        let FileCursor { cursor, convert, .. } = &mut *held;
+        if skip_snapshot {
+            self.file.reopen_streaming(entry, cursor, &mut SkipSnapshot(convert.supports_plane_prior())).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        } else {
+            let mut sink = PlaneSink { convert, plane, undo: None };
+            self.file.reopen_streaming(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        }
+        Ok(held)
+    }
+
+    pub(crate) fn log_shifted(&self, run: RunId, table: TableId, rows: Range<u64>, reason_offset: u32) -> io::Result<LogRows> {
+        let (_, held) = self.table(run, table)?;
+        let kinds = &self.info(run, table)?.kinds;
+        let columns = kinds.len();
+        let mut out = LogRows { columns, rows: Vec::new(), cells: Vec::new(), amendments: Vec::new() };
+        let wanted: Vec<&LogBlockEntry> = held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start).collect();
+        for decoded in self.blocks(run, table, &wanted)? {
+            for at in 0..decoded.rows() {
+                let row = decoded.first_row + at as u64;
+                if !rows.contains(&row) {
+                    continue;
+                }
+                out.rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
+                for (field, &kind) in kinds.iter().enumerate() {
+                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
+                    out.cells.push(Convert { kind, alive: false, run_first: 0, reason_offset }.owned(cell)?);
+                }
+            }
+        }
+        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
+        for entry in held.amendments.iter().filter(|entry| entry.low < rows.end && entry.high >= rows.start) {
+            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
+            for at in 0..decoded.len() {
+                let row = decoded.rows[at];
+                if !rows.contains(&row) {
+                    continue;
+                }
+                let field = decoded.fields[at];
+                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
+                out.amendments.push(Amendment { hour: decoded.hours[at], row, column: field, cell: Convert { kind, alive: false, run_first: 0, reason_offset }.owned(decoded.cell(at))? });
+            }
+        }
+        out.amendments.sort_by_key(|amendment| amendment.hour);
+        Ok(out)
+    }
+}
+
 impl Source for File {
     fn revision(&self) -> Revision {
         self.revision
@@ -1577,19 +1712,7 @@ impl Source for File {
     }
 
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
-        let info = self.info(run, column.table)?;
-        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
-        if entry.parts.is_empty() {
-            let mut snapshot = Plane::new(kind);
-            fill_unrecorded(&mut snapshot, entry.keys as usize);
-            return Ok(Epoch { first: entry.first, last: entry.last, snapshot, changes: Changes::new(kind) });
-        }
-        let run_first = self.dir(run)?.start.first;
-        let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, epoch: None };
-        match self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink) {
-            Ok(()) => sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first))),
-            Err(error) => Err(damaged_epoch(error, &info.title, entry.first)),
-        }
+        self.epoch_shifted(run, column, entry, chunks, 0)
     }
 
     fn cursors(&self) -> bool {
@@ -1597,50 +1720,11 @@ impl Source for File {
     }
 
     fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
-        let info = self.info(run, column.table)?;
-        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
-        if entry.parts.is_empty() {
-            return Ok(wanted.iter().map(|&ordinal| if ordinal < entry.keys { Cell::Unrecorded } else { Cell::Absent }).collect());
-        }
-        let run_first = self.dir(run)?.start.first;
-        let mut sink = Points { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, wanted, hour, at: 0, held: vec![Cell::Absent; wanted.len()] };
-        self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
-        Ok(sink.held)
+        self.cells_shifted(run, column, entry, chunks, hour, wanted, 0)
     }
 
     fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
-        let info = self.info(run, column.table)?;
-        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
-        if entry.parts.is_empty() {
-            if !skip_snapshot {
-                fill_unrecorded(plane, entry.keys as usize);
-            }
-            return Ok(Box::new(UnrecordedCursor { first: entry.first, keys: entry.keys as usize }));
-        }
-        let run_first = self.dir(run)?.start.first;
-        let convert = Convert { kind, alive: column.field == Field::Alive, run_first };
-        let mut held = match reuse.map(|held| held.recycle().downcast::<FileCursor>()) {
-            Some(Ok(held)) => held,
-            _ => Box::new(FileCursor {
-                file: Arc::clone(&self.file),
-                entry: entry.clone(),
-                cursor: recording_format::EpochCursor::default(),
-                convert: Convert { kind, alive: false, run_first },
-                title: Arc::clone(&info.title),
-            }),
-        };
-        held.file = Arc::clone(&self.file);
-        held.entry = entry.clone();
-        held.convert = convert;
-        held.title = Arc::clone(&info.title);
-        let FileCursor { cursor, convert, .. } = &mut *held;
-        if skip_snapshot {
-            self.file.reopen_streaming(entry, cursor, &mut SkipSnapshot(convert.supports_plane_prior())).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
-        } else {
-            let mut sink = PlaneSink { convert, plane, undo: None };
-            self.file.reopen_streaming(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
-        }
-        Ok(held)
+        self.cursor_shifted(run, column, entry, plane, reuse, skip_snapshot, 0)
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
@@ -1658,51 +1742,19 @@ impl Source for File {
     }
 
     fn log(&self, run: RunId, table: TableId, rows: Range<u64>) -> io::Result<LogRows> {
-        let (_, held) = self.table(run, table)?;
-        let kinds = &self.info(run, table)?.kinds;
-        let columns = kinds.len();
-        let mut out = LogRows { columns, rows: Vec::new(), cells: Vec::new(), amendments: Vec::new() };
-        let wanted: Vec<&LogBlockEntry> = held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start).collect();
-        for decoded in self.blocks(run, table, &wanted)? {
-            for at in 0..decoded.rows() {
-                let row = decoded.first_row + at as u64;
-                if !rows.contains(&row) {
-                    continue;
-                }
-                out.rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
-                for (field, &kind) in kinds.iter().enumerate() {
-                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
-                    out.cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
-                }
-            }
-        }
-        let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
-        for entry in held.amendments.iter().filter(|entry| entry.low < rows.end && entry.high >= rows.start) {
-            let decoded = self.amendments_block(run, table, entry, &column_kinds)?;
-            for at in 0..decoded.len() {
-                let row = decoded.rows[at];
-                if !rows.contains(&row) {
-                    continue;
-                }
-                let field = decoded.fields[at];
-                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
-                out.amendments.push(Amendment { hour: decoded.hours[at], row, column: field, cell: Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))? });
-            }
-        }
-        out.amendments.sort_by_key(|amendment| amendment.hour);
-        Ok(out)
+        self.log_shifted(run, table, rows, 0)
     }
 
     fn log_through(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
-        self.log_through_selected(run, table, rows, through, None)
+        self.log_through_selected(run, table, rows, through, None, 0)
     }
 
     fn log_through_fields(&self, run: RunId, table: TableId, rows: Range<u64>, through: Hour, fields: &[u16]) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
-        self.log_through_selected(run, table, rows, through, Some(fields))
+        self.log_through_selected(run, table, rows, through, Some(fields), 0)
     }
 
     fn log_through_rows(&self, run: RunId, table: TableId, rows: &[u64], through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
-        self.log_through_rows_exact(run, table, rows, through)
+        self.log_through_rows_exact(run, table, rows, through, 0)
     }
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {

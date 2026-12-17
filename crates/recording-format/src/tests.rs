@@ -76,11 +76,130 @@ fn a_development_build_recording_is_refused_by_name() {
     layout.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(RecordingFile::open(Arc::new(layout)).err(), Some(Refused::DevelopmentBuild));
 
+    let mut older = MAGIC.to_vec();
+    older.extend_from_slice(&1_u32.to_le_bytes());
+    older.extend_from_slice(&[0; 64]);
+    assert_eq!(RecordingFile::open(Arc::new(older)).err(), Some(Refused::DevelopmentBuild));
+
     let mut newer = MAGIC.to_vec();
     newer.extend_from_slice(&(FORMAT + 1).to_le_bytes());
     assert_eq!(RecordingFile::open(Arc::new(newer)).err(), Some(Refused::NewerFormat { format: FORMAT + 1 }));
 
     assert_eq!(RecordingFile::open(Arc::new(b"PK not a recording".to_vec())).err(), Some(Refused::NotARecording));
+}
+
+#[test]
+fn format_2_codecs_roundtrip_key_major_varint_d2_bytes_dict_and_chunk_filter() {
+    use crate::epoch::{CHUNK, ChangeRun, encode_epoch, encode_snapshot, encode_snapshot_numbers, stored_run};
+    use crate::{Epoch, State, Value};
+
+    let keys = CHUNK + 20;
+    let mut states = vec![State::Value as u8; keys];
+    let mut snap_nums = vec![0i64; keys];
+    snap_nums[0] = 1_000_000_000_000;
+    snap_nums[CHUNK + 5] = -999_999_999_999;
+    states[5] = State::Absent as u8;
+    let snapshot = encode_snapshot_numbers(&states, |at| snap_nums[at]);
+
+    let mut run = ChangeRun::new(10);
+    let mut cur_state = states.clone();
+    let mut cur_val = snap_nums.clone();
+    let active: Vec<u32> = vec![0, 1, 5, 10, CHUNK as u32 + 2, CHUNK as u32 + 5];
+    let mut expected_changes: Vec<(Hour, u32, OwnedCell)> = Vec::new();
+    for step in 1..=30_i32 {
+        let hour = 10 + step;
+        for &ord in &active {
+            let idx = ord as usize;
+            let prior = match State::from_bits(cur_state[idx]) {
+                State::Value => Cell::Value(Value::Number(cur_val[idx])),
+                State::Missing => Cell::Missing(StringId(cur_val[idx] as u32)),
+                State::Unrecorded => Cell::Unrecorded,
+                State::Absent => Cell::Absent,
+            };
+            let next = if ord == 5 && step == 10 {
+                OwnedCell::Absent
+            } else if ord == 5 && step == 11 {
+                OwnedCell::Unrecorded
+            } else if ord == 5 && step == 12 {
+                OwnedCell::Missing(StringId(7))
+            } else if ord == 5 && step == 13 {
+                OwnedCell::Number(42)
+            } else if ord == 1 {
+                OwnedCell::Number(i64::from(step) * 10)
+            } else {
+                OwnedCell::Number(cur_val[idx] + i64::from(step) * 3 + i64::from(ord % 7))
+            };
+            run.push(hour, ord, next.as_cell(), prior);
+            match &next {
+                OwnedCell::Number(v) => {
+                    cur_state[idx] = State::Value as u8;
+                    cur_val[idx] = *v;
+                }
+                OwnedCell::Missing(id) => {
+                    cur_state[idx] = State::Missing as u8;
+                    cur_val[idx] = i64::from(id.0);
+                }
+                OwnedCell::Unrecorded => {
+                    cur_state[idx] = State::Unrecorded as u8;
+                    cur_val[idx] = 0;
+                }
+                OwnedCell::Absent => {
+                    cur_state[idx] = State::Absent as u8;
+                    cur_val[idx] = 0;
+                }
+                OwnedCell::Bytes(_) => unreachable!(),
+            }
+            expected_changes.push((hour, ord, next));
+        }
+    }
+    let raw = encode_epoch(ColumnKind::Number, 10, 40, keys, &snapshot, &run);
+    let full = Epoch::decode(&raw).expect("decode key-major epoch");
+    assert_eq!(full.snapshot_cell(0), Cell::Value(Value::Number(1_000_000_000_000)));
+    assert_eq!(full.snapshot_cell((CHUNK + 5) as u32), Cell::Value(Value::Number(-999_999_999_999)));
+    assert_eq!(full.changes.len(), expected_changes.len());
+    for (at, &(hour, ord, ref want)) in expected_changes.iter().enumerate() {
+        let (h, k, cell) = full.change(at);
+        assert_eq!((h, k, cell), (hour, ord, want.as_cell()));
+    }
+
+    let chunk1 = Epoch::decode_parts(&[&raw], 1..2).expect("decode chunk 1 only");
+    assert_eq!(chunk1.snapshot_cell(0), Cell::Absent);
+    assert_eq!(chunk1.snapshot_cell((CHUNK + 5) as u32), Cell::Value(Value::Number(-999_999_999_999)));
+    let expected_c1: Vec<_> = expected_changes.iter().filter(|&&(_, ord, _)| ord as usize >= CHUNK).collect();
+    assert_eq!(chunk1.changes.len(), expected_c1.len());
+    for (at, &&(hour, ord, ref want)) in expected_c1.iter().enumerate() {
+        let (h, k, cell) = chunk1.change(at);
+        assert_eq!((h, k, cell), (hour, ord, want.as_cell()));
+    }
+
+    let recovered = stored_run(&raw).expect("stored_run on key-major");
+    let reencoded = encode_epoch(ColumnKind::Number, 10, 40, keys, &snapshot, &recovered.run);
+    let again = Epoch::decode(&reencoded).expect("decode reencoded key-major");
+    assert_eq!(again, full);
+
+    let b_keys = 8;
+    let b_states = vec![State::Value as u8; b_keys];
+    let mut b_vals: Vec<Vec<u8>> = (0..b_keys).map(|_| b"weather:clear".to_vec()).collect();
+    let b_snap = encode_snapshot(ColumnKind::Bytes, &vec![0; b_keys], &b_states, &b_vals);
+    let mut b_run = ChangeRun::new(1);
+    let payloads = [b"weather:snow_heavy_blizzard".as_slice(), b"weather:mud_deep_season".as_slice()];
+    for step in 1..=10_i32 {
+        let hour = 1 + step;
+        for ord in 0..b_keys {
+            let next = payloads[(step as usize + ord) % payloads.len()];
+            b_run.push(hour, ord as u32, Cell::Value(Value::Bytes(next)), Cell::Value(Value::Bytes(&b_vals[ord])));
+            b_vals[ord] = next.to_vec();
+        }
+    }
+    let b_raw = encode_epoch(ColumnKind::Bytes, 1, 11, b_keys, &b_snap, &b_run);
+    let b_decoded = Epoch::decode(&b_raw).expect("decode dict bytes epoch");
+    let b_col = b_decoded.column_at(11);
+    for (ord, want) in b_vals.iter().enumerate() {
+        assert_eq!(b_col.get(ord as u32, &b_decoded), Cell::Value(Value::Bytes(want)));
+    }
+    let b_recovered = stored_run(&b_raw).expect("stored_run on dict bytes");
+    let b_reencoded = encode_epoch(ColumnKind::Bytes, 1, 11, b_keys, &b_snap, &b_recovered.run);
+    assert_eq!(Epoch::decode(&b_reencoded).expect("redecode dict bytes"), b_decoded);
 }
 
 #[test]
@@ -462,7 +581,7 @@ fn epochs_close_by_the_rule(changes: &[[bool; 2]], rule: CloseRule, commits: &[b
             prop_assert!(span >= rule.floor.max(1), "column {} closed before the floor: {:?}", value, entry);
             prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "column {} closed before the rule: {:?}", value, entry);
             if entry.last - 1 > entry.first {
-                let epoch = file.epoch(entry, entry.chunks()).expect("the epoch decodes");
+                let epoch = file.epoch(entry, crate::epoch::ALL_CHUNKS).expect("the epoch decodes");
                 let before = epoch.through(entry.last - 1) as u64;
                 let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
                 prop_assert!(!earlier, "column {} could have closed an hour earlier: {:?}", value, entry);

@@ -1,5 +1,7 @@
 # 1418. Recording format 1, raw-facts evolution, and versioned form cache
 
+> Superseded in part by [ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md): Format 2 (`FORMAT = 2`) moves derived forms and carry tables out of `.battleplan` files into a persistent, content-addressed local sidecar cache and replaces Format 1's epoch encodings (pre-release Format 1 files are refused as `Refused::DevelopmentBuild`). Raw-facts monotonic schema evolution (`schema-v1.json`) and the memory-budgeted streaming form builder remain in effect.
+
 Rebuilding derived forms across a long campaign (Spain: 65,107 hours across 8 runs, 934 MiB) previously took 61.5–76.6 minutes single-threaded (40–90 ms/hour, climbing over long runs) and rebuilt every form whenever any single form changed. Furthermore, BattlePlan requires full backwards compatibility for recordings from format 1, the first released format, onward: every released recording must open in every later BattlePlan version forever, with raw recorded facts remaining readable and stale derived forms rebuilding automatically on open in seconds.
 
 ## Measurements on Spain before changes

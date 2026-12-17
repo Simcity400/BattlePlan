@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout, layout_background};
+use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout, layout_background, layout_settled};
 use recording_format::{Codec, ReadAt, RecordingFile, Revision, Sink};
 
 use crate::records::RECORDS;
@@ -166,7 +166,7 @@ impl Cycles {
         let read = reader(writer.sink())?;
         match self.timing {
             Timing::Inline => {
-                let image = self.inline(read, length, from, self.threads)?;
+                let image = self.inline(read, length, from, self.threads, false)?;
                 self.install(writer, image)
             }
             Timing::Background => {
@@ -206,7 +206,7 @@ impl Cycles {
             Some(job) => self.finish(job),
             None => Err(io::Error::other("the cycle was laid out by a recorder that stopped")),
         };
-        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, self.threads)));
+        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, self.threads, false)));
         match image {
             Ok(image) => self.install(writer, image),
             Err(error) => {
@@ -223,7 +223,7 @@ impl Cycles {
         job.thread.join().unwrap_or_else(|_| Err(io::Error::other("its thread ended without an image")))
     }
 
-    fn inline(&self, read: Arc<dyn ReadAt + Send + Sync>, length: u64, from: u64, threads: usize) -> io::Result<Image> {
+    fn inline(&self, read: Arc<dyn ReadAt + Send + Sync>, length: u64, from: u64, threads: usize, settled: bool) -> io::Result<Image> {
         let (codec, budget, spent, pace) = (self.codec, self.budget, &*self.spent, Arc::clone(&self.pace));
         thread::scope(|scope| {
             scope
@@ -234,7 +234,8 @@ impl Cycles {
                     }
                     let out = (|| {
                         let input = open_at_length(read, length)?;
-                        layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) })
+                        let how = Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) };
+                        if settled { layout_settled(&input, from, &how) } else { layout(&input, from, &how) }
                     })();
                     engine_allocation::collect_now();
                     out
@@ -328,7 +329,7 @@ impl Cycles {
                 .map_or(self.threads, usize::from)
                 .div_ceil(2)
                 .clamp(self.threads.max(1), 8);
-            let image = self.inline(reader(writer.sink())?, length, from, end_threads)?;
+            let image = self.inline(reader(writer.sink())?, length, from, end_threads, true)?;
             self.install(writer, image)?;
             had_pending = false;
         }

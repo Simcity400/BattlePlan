@@ -78,11 +78,12 @@ pub(crate) struct CarryPriors {
 
 pub(crate) struct Inner {
     pub source: Arc<dyn Source>,
+    pub primary_file: Option<Arc<crate::file::File>>,
     pub revision: Revision,
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub branches: Branches,
-    pub cache: Cache,
+    pub cache: Arc<Cache>,
     pub lanes: Mutex<Lanes>,
     pub work: Work,
     pub lexicons: Vec<OnceLock<Lexicon>>,
@@ -120,18 +121,124 @@ impl Reader {
     }
 
     pub fn open_with(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, threads: Threads) -> Result<Reader, Refused> {
-        let source = crate::source::open(file)?;
-        Ok(Self::with_threads(source, limits, Arc::new(Wall), threads))
+        let primary = Arc::new(crate::file::File::open(file)?);
+        let source: Arc<dyn Source> = Arc::clone(&primary) as Arc<dyn Source>;
+        Ok(Self::with_threads_primary(source, Some(primary), limits, Arc::new(Wall), threads))
+    }
+
+    pub fn open_source(file: Arc<dyn ReadAt + Send + Sync>) -> Result<Arc<crate::file::File>, Refused> {
+        Ok(Arc::new(crate::file::File::open(file)?))
+    }
+
+    pub fn open_with_overlays(primary: Arc<crate::file::File>, overlays: Vec<Arc<crate::file::File>>, limits: Limits, threads: Threads) -> Reader {
+        let source: Arc<dyn Source> = if overlays.is_empty() {
+            Arc::clone(&primary) as Arc<dyn Source>
+        } else {
+            Arc::new(crate::overlay::OverlaySource::new(Arc::clone(&primary), overlays))
+        };
+        Self::with_threads_primary(source, Some(primary), limits, Arc::new(Wall), threads)
+    }
+
+    pub fn with_overlays(&self, overlays: Vec<Arc<crate::file::File>>) -> Option<Reader> {
+        let primary = self.inner.primary_file.as_ref()?;
+        let source: Arc<dyn Source> = if overlays.is_empty() {
+            Arc::clone(primary) as Arc<dyn Source>
+        } else {
+            Arc::new(crate::overlay::OverlaySource::new(Arc::clone(primary), overlays))
+        };
+        Some(Self::with_threads_primary(
+            source,
+            Some(Arc::clone(primary)),
+            self.inner.limits,
+            Arc::clone(&self.inner.clock),
+            self.inner.threads.clone(),
+        ))
+    }
+
+    pub fn attach_overlays(&self, added: Vec<Arc<crate::file::File>>) -> Option<Reader> {
+        let primary = self.inner.primary_file.as_ref()?;
+        let mut combined = self.inner.source.overlays().to_vec();
+        let stable_ids = primary.recording_file().root().forms.iter().all(|decl| !decl.derived);
+        let added_lex_runs: Vec<bool> = self
+            .inner
+            .source
+            .runs()
+            .iter()
+            .map(|run| added.iter().any(|ov| ov.lexicon_len(run.id) > 0))
+            .collect();
+        combined.extend(added);
+        let source: Arc<dyn Source> = if combined.is_empty() {
+            Arc::clone(primary) as Arc<dyn Source>
+        } else {
+            Arc::new(crate::overlay::OverlaySource::new(Arc::clone(primary), combined))
+        };
+        let reused_cache = stable_ids.then(|| Arc::clone(&self.inner.cache));
+        let lexicons: Vec<OnceLock<Lexicon>> = self
+            .inner
+            .lexicons
+            .iter()
+            .zip(added_lex_runs)
+            .map(|(old, lex_changed)| {
+                let cell = OnceLock::new();
+                if !lex_changed
+                    && let Some(lex) = old.get()
+                {
+                    let _ = cell.set(lex.clone());
+                }
+                cell
+            })
+            .collect();
+        let marks: Vec<OnceLock<Result<Option<Marks>, Refused>>> = self
+            .inner
+            .marks
+            .iter()
+            .map(|old| {
+                let cell = OnceLock::new();
+                if let Some(held) = old.get() {
+                    let _ = cell.set(held.clone());
+                }
+                cell
+            })
+            .collect();
+        Some(Self::with_threads_primary_cached(
+            source,
+            Some(Arc::clone(primary)),
+            self.inner.limits,
+            Arc::clone(&self.inner.clock),
+            self.inner.threads.clone(),
+            reused_cache,
+            Some(lexicons),
+            Some(marks),
+        ))
+    }
+
+    pub fn primary_file(&self) -> Option<Arc<crate::file::File>> {
+        self.inner.primary_file.as_ref().map(Arc::clone)
+    }
+
+    pub fn overlay_files(&self) -> &[Arc<crate::file::File>] {
+        self.inner.source.overlays()
     }
 
     pub fn reopen_with(&self, file: Arc<dyn ReadAt + Send + Sync>, threads: Threads) -> Result<Reader, Refused> {
+        if let Some(previous) = &self.inner.primary_file {
+            let primary = Arc::new(crate::file::File::open_from_previous(previous, file)?);
+            let existing = self.inner.source.overlays();
+            let source: Arc<dyn Source> = if primary.revision().root == previous.revision().root && !existing.is_empty() {
+                Arc::new(crate::overlay::OverlaySource::new(Arc::clone(&primary), existing.to_vec()))
+            } else {
+                Arc::clone(&primary) as Arc<dyn Source>
+            };
+            return Ok(Self::with_threads_primary(source, Some(primary), self.inner.limits, Arc::clone(&self.inner.clock), threads));
+        }
         let source = self.inner.source.reopen(file)?;
-        Ok(Self::with_threads(source, self.inner.limits, Arc::clone(&self.inner.clock), threads))
+        Ok(Self::with_threads_primary(source, None, self.inner.limits, Arc::clone(&self.inner.clock), threads))
     }
 
     pub fn open_clocked(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, clock: Arc<dyn Clock>) -> Result<Reader, Refused> {
-        let source = crate::source::open(file)?;
-        Ok(Self::with(source, limits, clock))
+        let primary = Arc::new(crate::file::File::open(file)?);
+        let source: Arc<dyn Source> = Arc::clone(&primary) as Arc<dyn Source>;
+        Ok(Self::with_threads_primary(source, Some(primary), limits, clock, Threads::Global))
     }
 
     #[doc(hidden)]
@@ -140,20 +247,47 @@ impl Reader {
     }
 
     pub(crate) fn with(source: Arc<dyn Source>, limits: Limits, clock: Arc<dyn Clock>) -> Reader {
-        Self::with_threads(source, limits, clock, Threads::Global)
+        Self::with_threads_primary(source, None, limits, clock, Threads::Global)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_threads(source: Arc<dyn Source>, limits: Limits, clock: Arc<dyn Clock>, threads: Threads) -> Reader {
+        Self::with_threads_primary(source, None, limits, clock, threads)
+    }
+
+    pub(crate) fn with_threads_primary(
+        source: Arc<dyn Source>,
+        primary_file: Option<Arc<crate::file::File>>,
+        limits: Limits,
+        clock: Arc<dyn Clock>,
+        threads: Threads,
+    ) -> Reader {
+        Self::with_threads_primary_cached(source, primary_file, limits, clock, threads, None, None, None)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal Reader constructor sharing optional caches across overlay attachment")]
+    fn with_threads_primary_cached(
+        source: Arc<dyn Source>,
+        primary_file: Option<Arc<crate::file::File>>,
+        limits: Limits,
+        clock: Arc<dyn Clock>,
+        threads: Threads,
+        cache: Option<Arc<Cache>>,
+        lexicons: Option<Vec<OnceLock<Lexicon>>>,
+        marks: Option<Vec<OnceLock<Result<Option<Marks>, Refused>>>>,
+    ) -> Reader {
         let runs = source.runs();
         let branches = Branches::of(runs);
-        let lexicons = runs.iter().map(|_| OnceLock::new()).collect();
-        let marks = runs.iter().map(|_| OnceLock::new()).collect();
+        let lexicons = lexicons.filter(|v| v.len() == runs.len()).unwrap_or_else(|| runs.iter().map(|_| OnceLock::new()).collect());
+        let marks = marks.filter(|v| v.len() == runs.len()).unwrap_or_else(|| runs.iter().map(|_| OnceLock::new()).collect());
+        let cache = cache.unwrap_or_else(|| Arc::new(Cache::new(limits.epoch_cache)));
         let inner = Inner {
             revision: source.revision(),
+            primary_file,
             limits,
             clock,
             branches,
-            cache: Cache::new(limits.epoch_cache),
+            cache,
             lanes: Mutex::new(Lanes::default()),
             work: Work::default(),
             lexicons,
@@ -241,9 +375,9 @@ impl Reader {
             TableId::Form(form) | TableId::Carry(form) if &*table.title == name => Some(form),
             TableId::Recorded(_) | TableId::Form(_) | TableId::Carry(_) => None,
         });
-        let declared = self.file().map(|file| file.root().forms.iter().find(|decl| decl.name == name));
+        let declared = self.inner.source.form_declaration(name);
         match (held, declared) {
-            (_, Some(Some(decl))) if decl.derived && decl.version != version => Stored::Stale,
+            (_, Some(Some((decl_version, derived)))) if derived && decl_version != version => Stored::Stale,
             (_, Some(None)) => Stored::Undeclared,
             (Some(form), _) => Stored::Current(form),
             (None, _) => Stored::Absent,
