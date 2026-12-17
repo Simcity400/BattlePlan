@@ -1667,7 +1667,7 @@ impl Shared {
         let built = match self.take_parked_pack() {
             Some((parked, bytes)) => match self.new_frame_parked() {
                 Ok(mut frame) => {
-                    frame.extended.install_parked_packs(parked);
+                    self.unpark_with(&mut frame, parked);
                     self.parked_total_bytes.fetch_sub(bytes, Ordering::Relaxed);
                     Ok((frame, bytes))
                 }
@@ -2218,6 +2218,14 @@ impl Shared {
         true
     }
 
+    fn unpark_with(&self, frame: &mut Captured, parked: Box<extended::ParkedPacks>) {
+        frame.extended.install_parked_packs(parked);
+        let mut capacities = self.frame_capacities.published();
+        frame.grow(&mut capacities.core);
+        // SAFETY: the caller exclusively owns this frame while observer storage stays live.
+        unsafe { frame.map.grow(&mut capacities.map) };
+    }
+
     fn take_parked_pack(&self) -> Option<(Box<extended::ParkedPacks>, u64)> {
         self.parked_packs.lock().ok().and_then(|mut slots| {
             let parked = slots.pop()?;
@@ -2233,11 +2241,7 @@ impl Shared {
             return true;
         }
         if let Some((parked, bytes)) = self.take_parked_pack() {
-            frame.extended.install_parked_packs(parked);
-            let mut capacities = self.frame_capacities.published();
-            frame.grow(&mut capacities.core);
-            // SAFETY: caller exclusively owns this frame while observer storage stays live.
-            unsafe { frame.map.grow(&mut capacities.map) };
+            self.unpark_with(frame, parked);
             self.unparked_frames.fetch_add(1, Ordering::AcqRel);
             self.frames.set_parked(index, false);
             let after = frame.allocated_bytes() as u64;
