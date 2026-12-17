@@ -106,7 +106,6 @@ pub static DEFAULT: View = View {
     kind: "national-spirits",
     view: "default",
     title: "National Spirits",
-    group: "Politics",
     label: "Cards",
     family: Family::Card,
     reads: READS,

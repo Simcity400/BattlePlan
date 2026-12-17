@@ -49,7 +49,6 @@ pub static DEFAULT: View = View {
     kind: "diplomatic-relations",
     view: "default",
     title: "Diplomatic Relations",
-    group: "Diplomacy",
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: READS,

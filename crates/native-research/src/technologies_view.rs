@@ -158,7 +158,6 @@ pub static TECHNOLOGIES_VIEW: View = View {
     kind: "research",
     view: "technologies",
     title: "Research History",
-    group: "Research",
     label: "Technologies",
     family: Family::Table,
     reads: crate::research_view::READS,

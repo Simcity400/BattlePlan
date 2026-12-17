@@ -302,7 +302,6 @@ pub static SHARES: View = View {
     kind: "naval-supremacy",
     view: "shares",
     title: "Naval Supremacy",
-    group: "Navy",
     label: "Shares",
     family: Family::Bars,
     reads: READS,

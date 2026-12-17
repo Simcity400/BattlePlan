@@ -155,7 +155,6 @@ pub static TABLE: View = View {
     kind: "territory-transfers",
     view: "default",
     title: "Territory Transfers",
-    group: "Diplomacy",
     label: "Table",
     family: Family::Table,
     reads: READS,

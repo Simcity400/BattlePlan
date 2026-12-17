@@ -123,7 +123,6 @@ pub static DEFAULT: View = View {
     kind: KIND,
     view: "default",
     title: "Design Comparison",
-    group: "Economy",
     label: "Table",
     family: Family::Table,
     reads: READS,

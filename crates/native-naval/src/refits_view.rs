@@ -69,7 +69,6 @@ pub static TABLE: View = View {
     kind: "refits",
     view: "default",
     title: "Refits",
-    group: "Navy",
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &REFITS, params: &[] }, views::series::HOLDERS],

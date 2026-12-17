@@ -62,7 +62,6 @@ pub static MIX: View = View {
     kind: "nuclear-arsenal",
     view: "mix",
     title: "Nuclear Arsenal",
-    group: "Research",
     label: "Mix",
     family: Family::Bars,
     reads: &[Read { dataset: &NUCLEAR_TYPES, params: &[] }],

@@ -48,7 +48,6 @@ pub static DEFAULT: View = View {
     kind: "command-power",
     view: "default",
     title: "Command Power",
-    group: "Politics",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &COMMAND_POWER, params: &[] }, HOLDERS],

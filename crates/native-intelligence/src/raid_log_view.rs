@@ -126,7 +126,6 @@ pub static DEFAULT: View = View {
     kind: "raid-log",
     view: "default",
     title: "Raid Log",
-    group: "Intelligence",
     label: "Table",
     family: Family::Table,
     reads: READS,

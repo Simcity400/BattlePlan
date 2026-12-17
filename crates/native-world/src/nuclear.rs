@@ -86,7 +86,6 @@ pub static RACE: View = View {
     kind: "nuclear-arsenal",
     view: "race",
     title: "Nuclear Arsenal",
-    group: "Research",
     label: "Race",
     family: Family::Bars,
     reads: &[Read { dataset: &NUCLEAR, params: &[] }, views::series::LABELS, Read { dataset: &NUCLEAR_TYPES, params: &[] }],

@@ -227,7 +227,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/recording-format/src/header.rs", "crates/recording-format/schema-v1.json", "tools/check-recording-schema.py"]
+inputs = ["crates/recording-format/schema-v1.json", "tools/check-recording-schema.py"]
 command = ["{python}", "tools/check-recording-schema.py", "--against", "{base}"]
 
 [[job]]
@@ -299,6 +299,17 @@ package = "scene-style"
 ci-only = true
 command = ["{python}", "tools/design_test.py"]
 warm = ["cargo", "test", "-p", "scene-style", "--lib", "--no-run"]
+
+[[job]]
+name = "recording-schema-test"
+group = "rust"
+tier = "check"
+toolchain = "rust"
+inputs = ["crates/recording-format/schema-v1.json"]
+package = "recording-format"
+ci-only = true
+command = ["cargo", "test", "-p", "recording-format", "--lib", "schema_tests"]
+warm = ["cargo", "test", "-p", "recording-format", "--lib", "--no-run"]
 
 [[job]]
 name = "release-signer"

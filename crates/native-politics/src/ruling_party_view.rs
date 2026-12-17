@@ -169,7 +169,6 @@ pub static DEFAULT: View = View {
     kind: "ruling-party",
     view: "default",
     title: "Ruling Party",
-    group: "Politics",
     label: "Lines",
     family: Family::TimeChart,
     reads: READS,

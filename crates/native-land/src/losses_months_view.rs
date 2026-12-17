@@ -40,7 +40,6 @@ pub static DEFAULT: View = View {
     kind: "army-losses-by-month",
     view: "default",
     title: "Army Losses",
-    group: "Army",
     label: "Manpower",
     family: Family::TimeChart,
     reads: &[Read { dataset: &LOSSES_MONTHS, params: &[] }, HOLDERS, Read { dataset: &LOSSES_MONTH_TOTALS, params: &[(STACK.name, Param::Option(MANPOWER_STACK.name))] }],
@@ -90,7 +89,6 @@ pub static EQUIPMENT: View = View {
     kind: "army-losses-by-month",
     view: "equipment",
     title: "Army Losses",
-    group: "Army",
     label: "Equipment",
     family: Family::TimeChart,
     reads: &[

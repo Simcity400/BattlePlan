@@ -10,42 +10,79 @@ const LEAST_ROWS: u16 = 7;
 const CARD_LEAST_ROWS: u16 = 5;
 const MAP_LEAST_ROWS: u16 = 8;
 
-const ONE_READING: &[&str] = &["national-focus", "general-career"];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Time {
+    Range,
+    Campaign,
+    Hour,
+}
 
-const SHORT: &[(&str, u16)] = &[
-    ("campaign-clock", 7),
-    ("clock-changes", 7),
-    ("command-power-spending", 7),
-    ("construction-spending", 8),
-    ("governments-in-exile", 8),
-    ("fuel-branches", 7),
-    ("faction-strength", 7),
-    ("war-goals", 7),
-    ("faction-pooled-strength", 8),
-    ("civil-wars", 7),
-    ("casualties-breakdown", 7),
-    ("air-statistics", 7),
-    ("bombing-damage", 8),
-    ("raid-tally", 7),
-    ("volunteers", 7),
-    ("nuclear-arsenal", 7),
-    ("minefields", 7),
-    ("refits", 7),
-    ("occupation-reserve-manpower", 7),
-    ("balance-of-power", 7),
-    ("resource-balance", 8),
-    ("international-market", 8),
-    ("dockyard-spending", 8),
-    ("war-contribution", 8),
-    ("air-missions", 8),
-    ("operatives-roster", 8),
-    ("espionage-log", 8),
-    ("raid-log", 8),
-    ("general-career", 8),
-    ("division-equipment", 8),
-    ("division-service-record", 8),
-    ("national-spirits", 11),
-];
+#[derive(Clone, Copy)]
+struct Shown {
+    view: &'static str,
+    time: Option<Time>,
+    switcher: Option<Icon>,
+    icon: Option<Icon>,
+}
+
+const fn shown(view: &'static str) -> Shown {
+    Shown { view, time: None, switcher: None, icon: None }
+}
+
+impl Shown {
+    const fn time(self, time: Time) -> Shown {
+        Shown { time: Some(time), ..self }
+    }
+
+    const fn switcher(self, icon: Icon) -> Shown {
+        Shown { switcher: Some(icon), ..self }
+    }
+
+    const fn icon(self, icon: Icon) -> Shown {
+        Shown { icon: Some(icon), ..self }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Kind {
+    kind: &'static str,
+    icon: Icon,
+    time: Time,
+    rows: Option<u16>,
+    one_reading: bool,
+    wide: bool,
+    views: &'static [Shown],
+}
+
+const fn kind(kind: &'static str, icon: Icon, time: Time) -> Kind {
+    Kind { kind, icon, time, rows: None, one_reading: false, wide: false, views: &[] }
+}
+
+impl Kind {
+    const fn rows(self, rows: u16) -> Kind {
+        Kind { rows: Some(rows), ..self }
+    }
+
+    const fn one_reading(self) -> Kind {
+        Kind { one_reading: true, ..self }
+    }
+
+    const fn wide(self) -> Kind {
+        Kind { wide: true, ..self }
+    }
+
+    fn view(&self, view: &str) -> Option<&'static Shown> {
+        self.views.iter().find(|shown| shown.view == view)
+    }
+}
+
+fn row(kind: &str) -> Option<(usize, usize, &'static Kind)> {
+    CATEGORIES.iter().enumerate().find_map(|(at, category)| category.kinds.iter().position(|row| row.kind == kind).map(|rank| (at, rank, &category.kinds[rank])))
+}
+
+fn shown_as(view: &views::View) -> Option<&'static Shown> {
+    row(view.kind).and_then(|(_, _, row)| row.view(view.view))
+}
 
 const SHORT_TITLES: &[(&str, &str)] = &[("Political Power Spending Breakdown", "PP Spending Breakdown")];
 
@@ -54,11 +91,11 @@ pub fn short_title(title: &str) -> Option<&'static str> {
 }
 
 fn least_rows(view: &views::View) -> u16 {
-    if view.family == views::Family::Card && ONE_READING.contains(&view.kind) { CARD_LEAST_ROWS } else { LEAST_ROWS }
+    if view.family == views::Family::Card && row(view.kind).is_some_and(|(_, _, row)| row.one_reading) { CARD_LEAST_ROWS } else { LEAST_ROWS }
 }
 
 fn rows(view: &views::View) -> u16 {
-    let usual = SHORT.iter().find(|(kind, _)| *kind == view.kind).map(|(_, rows)| *rows);
+    let usual = row(view.kind).and_then(|(_, _, row)| row.rows);
     usual.unwrap_or(if view.family == views::Family::HeatMatrix { MATRIX_ROWS } else { ROWS }).max(least_rows(view))
 }
 
@@ -181,7 +218,7 @@ struct Category {
     id: &'static str,
     label: &'static str,
     icon: Icon,
-    kinds: &'static [&'static str],
+    kinds: &'static [Kind],
 }
 
 const CATEGORIES: &[Category] = &[
@@ -190,15 +227,15 @@ const CATEGORIES: &[Category] = &[
         label: "Overview",
         icon: Icon::Grid,
         kinds: &[
-            "map",
-            "event-feed",
-            "scoreboard",
-            "world-tension",
-            "faction-strength",
-            "game-score",
-            "eapm",
-            "campaign-clock",
-            "clock-changes",
+            kind("map", Icon::Globe, Time::Campaign),
+            Kind { views: &[shown("default").switcher(Icon::List), shown("cards").switcher(Icon::Cards)], ..kind("event-feed", Icon::Clock, Time::Range).wide() },
+            kind("scoreboard", Icon::Table, Time::Hour),
+            Kind { views: &[shown("tension"), shown("race"), shown("lines"), shown("events")], ..kind("world-tension", Icon::ChartLine, Time::Range) },
+            Kind { views: &[shown("race"), shown("lines")], ..kind("faction-strength", Icon::Shield, Time::Range).rows(7) },
+            Kind { views: &[shown("table"), shown("race"), shown("lines")], ..kind("game-score", Icon::Grid, Time::Range) },
+            Kind { views: &[shown("table").icon(Icon::Table), shown("graph"), shown("players").icon(Icon::Table)], ..kind("eapm", Icon::ChartLine, Time::Range) },
+            kind("campaign-clock", Icon::Clock, Time::Range).rows(7),
+            kind("clock-changes", Icon::Clock, Time::Campaign).rows(7),
         ],
     },
     Category {
@@ -206,23 +243,23 @@ const CATEGORIES: &[Category] = &[
         label: "Politics",
         icon: Icon::Parliament,
         kinds: &[
-            "national-focus",
-            "ruling-party",
-            "stability",
-            "political-power",
-            "political-power-spending-breakdown",
-            "political-power-spending",
-            "command-power",
-            "command-power-spending",
-            "national-spirits",
-            "spirit-history",
-            "idea-timeline",
-            "balance-of-power",
-            "next-elections",
-            "event-choices",
-            "decisions",
-            "governments-in-exile",
-            "civil-wars",
+            kind("national-focus", Icon::Target, Time::Campaign).one_reading(),
+            kind("ruling-party", Icon::Palette, Time::Range),
+            Kind { views: &[shown("default"), shown("factors")], ..kind("stability", Icon::ChartLine, Time::Range) },
+            kind("political-power", Icon::ChartLine, Time::Range),
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("political-power-spending-breakdown", Icon::Sunburst, Time::Campaign) },
+            kind("political-power-spending", Icon::ChartLine, Time::Hour),
+            kind("command-power", Icon::ChartLine, Time::Range),
+            kind("command-power-spending", Icon::ChartLine, Time::Hour).rows(7),
+            kind("national-spirits", Icon::Star, Time::Campaign).rows(11),
+            kind("spirit-history", Icon::History, Time::Range),
+            kind("idea-timeline", Icon::Layers, Time::Range),
+            kind("balance-of-power", Icon::ChartLine, Time::Range).rows(7),
+            kind("next-elections", Icon::Ballot, Time::Hour),
+            kind("event-choices", Icon::Ballot, Time::Range),
+            kind("decisions", Icon::Ballot, Time::Range),
+            kind("governments-in-exile", Icon::Flag, Time::Hour).rows(8),
+            kind("civil-wars", Icon::FlagTorn, Time::Range).rows(7),
         ],
     },
     Category {
@@ -230,20 +267,20 @@ const CATEGORIES: &[Category] = &[
         label: "Diplomacy",
         icon: Icon::Handshake,
         kinds: &[
-            "factions",
-            "subjects",
-            "wars",
-            "autonomy",
-            "peace-deals",
-            "territory-transfers",
-            "war-goals",
-            "war-contribution",
-            "faction-goals",
-            "faction-upgrades",
-            "faction-pooled-strength",
-            "diplomatic-relations",
-            "volunteers",
-            "diplomatic-pacts",
+            kind("factions", Icon::Shield, Time::Range),
+            kind("subjects", Icon::Hierarchy, Time::Range),
+            Kind { views: &[shown("gantt"), shown("countries")], ..kind("wars", Icon::Shield, Time::Range) },
+            Kind { views: &[shown("meters"), shown("lines")], ..kind("autonomy", Icon::Link, Time::Range) },
+            kind("peace-deals", Icon::Dove, Time::Range),
+            kind("territory-transfers", Icon::Flows, Time::Hour),
+            kind("war-goals", Icon::Handshake, Time::Hour).rows(7),
+            Kind { views: &[shown("sides"), shown("measure")], ..kind("war-contribution", Icon::Swords, Time::Range).rows(8) },
+            kind("faction-goals", Icon::Globe, Time::Hour),
+            kind("faction-upgrades", Icon::History, Time::Range),
+            Kind { views: &[shown("resources"), shown("manpower"), shown("research"), shown("doctrine")], ..kind("faction-pooled-strength", Icon::Layers, Time::Hour).rows(8) },
+            kind("diplomatic-relations", Icon::Handshake, Time::Hour),
+            kind("volunteers", Icon::Flows, Time::Campaign).rows(7),
+            kind("diplomatic-pacts", Icon::Link, Time::Range),
         ],
     },
     Category {
@@ -251,54 +288,65 @@ const CATEGORIES: &[Category] = &[
         label: "Economy",
         icon: Icon::Factory,
         kinds: &[
-            "factories",
-            "production-lines",
-            "equipment-stockpile",
-            "equipment-produced",
-            "ships-produced",
-            "construction-spending",
-            "equipment-designs",
-            "design-comparison",
-            "resource-balance",
-            "trade-flows",
-            "fuel",
-            "construction-log",
-            "fuel-branches",
-            "lend-lease-balance",
-            "lend-lease-agreements",
-            "market-ledger",
-            "international-market",
-            "production-licences",
-            "industrial-organisations",
-            "convoy-health",
-            "dockyard-spending",
-            "military-factory-spending",
+            Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("country"), shown("sources")], ..kind("factories", Icon::Factory, Time::Range) },
+            kind("production-lines", Icon::Grid, Time::Hour),
+            Kind { views: &[shown("bars"), shown("time")], ..kind("equipment-stockpile", Icon::Grid, Time::Range) },
+            Kind { views: &[shown("mix"), shown("race"), shown("lines"), shown("table")], ..kind("equipment-produced", Icon::Factory, Time::Range) },
+            Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("table")], ..kind("ships-produced", Icon::Ship, Time::Range) },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("construction-spending", Icon::Sunburst, Time::Campaign).rows(8) },
+            kind("equipment-designs", Icon::Layers, Time::Hour).wide(),
+            kind("design-comparison", Icon::Table, Time::Hour),
+            Kind { views: &[shown("bars"), shown("time")], ..kind("resource-balance", Icon::Layers, Time::Range).rows(8) },
+            Kind { views: &[shown("flow"), shown("table"), shown("matrix")], ..kind("trade-flows", Icon::Flows, Time::Campaign) },
+            Kind { views: &[shown("default"), shown("day")], ..kind("fuel", Icon::ChartLine, Time::Range) },
+            kind("construction-log", Icon::Hammer, Time::Range),
+            Kind { views: &[shown("bars"), shown("time")], ..kind("fuel-branches", Icon::Droplet, Time::Range).rows(7) },
+            Kind { views: &[shown("default").switcher(Icon::ChartButterfly)], ..kind("lend-lease-balance", Icon::ChartBars, Time::Range) },
+            kind("lend-lease-agreements", Icon::Link, Time::Hour),
+            kind("market-ledger", Icon::History, Time::Range),
+            Kind { views: &[shown("contracts"), shown("requests"), shown("inventory")], ..kind("international-market", Icon::Globe, Time::Hour).rows(8) },
+            kind("production-licences", Icon::Factory, Time::Hour),
+            kind("industrial-organisations", Icon::Factory, Time::Hour),
+            kind("convoy-health", Icon::Anchor, Time::Range),
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic"), shown("months")], ..kind("dockyard-spending", Icon::Sunburst, Time::Range).rows(8) },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic"), shown("months")], ..kind("military-factory-spending", Icon::Sunburst, Time::Range) },
         ],
     },
-    Category { id: "research", label: "Research", icon: Icon::Flask, kinds: &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"] },
+    Category {
+        id: "research",
+        label: "Research",
+        icon: Icon::Flask,
+        kinds: &[
+            kind("active-research", Icon::Flask, Time::Campaign),
+            kind("research", Icon::Flask, Time::Campaign),
+            kind("doctrine-mastery", Icon::Flask, Time::Campaign),
+            Kind { views: &[shown("live"), shown("history")], ..kind("special-projects", Icon::Flask, Time::Range) },
+            Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("nuclear-arsenal", Icon::Target, Time::Range).rows(7) },
+        ],
+    },
     Category {
         id: "army",
         label: "Army",
         icon: Icon::Helmet,
         kinds: &[
-            "army-size",
-            "casualties",
-            "land-battles",
-            "casualties-between",
-            "supply-health",
-            "generals",
-            "general-career",
-            "casualties-breakdown",
-            "equipment-losses",
-            "division-log",
-            "experience",
-            "army-losses-by-month",
-            "training-queue",
-            "division-equipment",
-            "division-template",
-            "template-comparison",
-            "most-decorated-divisions",
-            "division-service-record",
+            Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("breakdown")], ..kind("army-size", Icon::Shield, Time::Range) },
+            Kind { views: &[shown("butterfly"), shown("race")], ..kind("casualties", Icon::Target, Time::Range) },
+            kind("land-battles", Icon::Swords, Time::Range),
+            Kind { views: &[shown("matrix"), shown("opponents")], ..kind("casualties-between", Icon::Target, Time::Campaign).wide() },
+            kind("supply-health", Icon::Shield, Time::Range),
+            kind("generals", Icon::Star, Time::Campaign),
+            Kind { views: &[shown("timeline"), shown("dossier")], ..kind("general-career", Icon::History, Time::Campaign).rows(8).one_reading() },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("casualties-breakdown", Icon::Sunburst, Time::Campaign).rows(7) },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("equipment-losses", Icon::Sunburst, Time::Campaign) },
+            kind("division-log", Icon::Shield, Time::Range),
+            kind("experience", Icon::ChartLine, Time::Range),
+            kind("army-losses-by-month", Icon::ChartLine, Time::Range),
+            kind("training-queue", Icon::Person, Time::Campaign),
+            Kind { views: &[shown("equipment"), shown("template")], ..kind("division-equipment", Icon::Cube, Time::Campaign).rows(8) },
+            kind("division-template", Icon::Grid, Time::Campaign).wide(),
+            kind("template-comparison", Icon::Table, Time::Hour),
+            kind("most-decorated-divisions", Icon::Star, Time::Campaign),
+            kind("division-service-record", Icon::Medal, Time::Campaign).rows(8),
         ],
     },
     Category {
@@ -306,15 +354,15 @@ const CATEGORIES: &[Category] = &[
         label: "Air",
         icon: Icon::Plane,
         kinds: &[
-            "air-force-size",
-            "air-kills-losses",
-            "air-superiority",
-            "bombing-damage",
-            "bombing-damage-breakdown",
-            "aces",
-            "air-missions",
-            "air-statistics",
-            "weather-by-region",
+            Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("air-force-size", Icon::Layers, Time::Range) },
+            Kind { views: &[shown("butterfly"), shown("lines"), shown("breakdown")], ..kind("air-kills-losses", Icon::Target, Time::Range) },
+            Kind { views: &[shown("region").time(Time::Hour), shown("timeline"), shown("timeline-sides")], ..kind("air-superiority", Icon::Plane, Time::Range) },
+            Kind { views: &[shown("default").switcher(Icon::ChartButterfly)], ..kind("bombing-damage", Icon::Target, Time::Range).rows(8) },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("bombing-damage-breakdown", Icon::Sunburst, Time::Campaign) },
+            kind("aces", Icon::Person, Time::Campaign),
+            kind("air-missions", Icon::ChartLine, Time::Hour).rows(8),
+            Kind { views: &[shown("default").switcher(Icon::ChartButterfly)], ..kind("air-statistics", Icon::Plane, Time::Campaign).rows(7) },
+            Kind { views: &[shown("default"), shown("temperature"), shown("modifiers")], ..kind("weather-by-region", Icon::Cloud, Time::Range) },
         ],
     },
     Category {
@@ -322,200 +370,43 @@ const CATEGORIES: &[Category] = &[
         label: "Navy",
         icon: Icon::Anchor,
         kinds: &[
-            "navy-size",
-            "naval-losses",
-            "naval-battles",
-            "ships-sunk",
-            "naval-supremacy",
-            "minefields",
-            "dockyards-and-repairs",
-            "refits",
+            Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("navy-size", Icon::Flows, Time::Range) },
+            Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("naval-losses", Icon::Shield, Time::Range) },
+            kind("naval-battles", Icon::Anchor, Time::Range),
+            kind("ships-sunk", Icon::Ship, Time::Range),
+            Kind { views: &[shown("shares"), shown("timeline")], ..kind("naval-supremacy", Icon::Anchor, Time::Range) },
+            kind("minefields", Icon::Anchor, Time::Campaign).rows(7),
+            kind("dockyards-and-repairs", Icon::Cube, Time::Campaign),
+            kind("refits", Icon::Cube, Time::Campaign).rows(7),
         ],
     },
-    Category { id: "occupation", label: "Occupation", icon: Icon::Flag, kinds: &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"] },
+    Category {
+        id: "occupation",
+        label: "Occupation",
+        icon: Icon::Flag,
+        kinds: &[
+            Kind { views: &[shown("race"), shown("lines"), shown("share")], ..kind("territory", Icon::Map, Time::Range) },
+            kind("occupied-states", Icon::Globe, Time::Campaign),
+            Kind { views: &[shown("lines"), shown("race"), shown("mix")], ..kind("occupation-trend", Icon::Globe, Time::Range) },
+            Kind { views: &[shown("main"), shown("breakdown")], ..kind("occupation-reserve-manpower", Icon::Flag, Time::Range).rows(7) },
+        ],
+    },
     Category {
         id: "intelligence",
         label: "Intelligence",
         icon: Icon::Eye,
         kinds: &[
-            "agency-comparison",
-            "agency-upgrades",
-            "decryption",
-            "who-spies-on-whom",
-            "operatives-roster",
-            "espionage-log",
-            "raid-tally",
-            "raid-log",
-            "intel-network-coverage",
+            kind("agency-comparison", Icon::Shield, Time::Hour),
+            kind("agency-upgrades", Icon::Shield, Time::Hour),
+            Kind { views: &[shown("ciphers"), shown("matrix")], ..kind("decryption", Icon::Lock, Time::Range) },
+            Kind { views: &[shown("matrix"), shown("pairs")], ..kind("who-spies-on-whom", Icon::Target, Time::Campaign) },
+            kind("operatives-roster", Icon::Spy, Time::Hour).rows(8),
+            kind("espionage-log", Icon::Eye, Time::Range).rows(8),
+            Kind { views: &[shown("race"), shown("lines")], ..kind("raid-tally", Icon::Target, Time::Range).rows(7) },
+            kind("raid-log", Icon::Target, Time::Range).rows(8),
+            kind("intel-network-coverage", Icon::Eye, Time::Campaign),
         ],
     },
-];
-
-const VIEW_ORDER: &[(&str, &[&str])] = &[
-    ("air-force-size", &["race", "lines", "mix"]),
-    ("air-kills-losses", &["butterfly", "lines", "breakdown"]),
-    ("air-superiority", &["region", "timeline", "timeline-sides"]),
-    ("army-size", &["race", "lines", "mix", "breakdown"]),
-    ("autonomy", &["meters", "lines"]),
-    ("casualties", &["butterfly", "race"]),
-    ("bombing-damage-breakdown", &["parts", "ring", "mosaic"]),
-    ("casualties-between", &["matrix", "opponents"]),
-    ("casualties-breakdown", &["parts", "ring", "mosaic"]),
-    ("construction-spending", &["parts", "ring", "mosaic"]),
-    ("decryption", &["ciphers", "matrix"]),
-    ("division-equipment", &["equipment", "template"]),
-    ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
-    ("eapm", &["table", "graph", "players"]),
-    ("equipment-losses", &["parts", "ring", "mosaic"]),
-    ("equipment-produced", &["mix", "race", "lines", "table"]),
-    ("equipment-stockpile", &["bars", "time"]),
-    ("event-feed", &["default", "cards"]),
-    ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
-    ("faction-strength", &["race", "lines"]),
-    ("factories", &["race", "lines", "mix", "country", "sources"]),
-    ("fuel", &["default", "day"]),
-    ("fuel-branches", &["bars", "time"]),
-    ("game-score", &["table", "race", "lines"]),
-    ("general-career", &["timeline", "dossier"]),
-    ("international-market", &["contracts", "requests", "inventory"]),
-    ("military-factory-spending", &["parts", "ring", "mosaic", "months"]),
-    ("naval-losses", &["race", "lines", "mix"]),
-    ("naval-supremacy", &["shares", "timeline"]),
-    ("weather-by-region", &["default", "temperature", "modifiers"]),
-    ("navy-size", &["race", "lines", "mix"]),
-    ("ships-produced", &["race", "lines", "mix", "table"]),
-    ("nuclear-arsenal", &["race", "lines", "mix"]),
-    ("occupation-reserve-manpower", &["main", "breakdown"]),
-    ("occupation-trend", &["lines", "race", "mix"]),
-    ("political-power-spending-breakdown", &["parts", "ring", "mosaic"]),
-    ("raid-tally", &["race", "lines"]),
-    ("resource-balance", &["bars", "time"]),
-    ("special-projects", &["live", "history"]),
-    ("stability", &["default", "factors"]),
-    ("territory", &["race", "lines", "share"]),
-    ("trade-flows", &["flow", "table", "matrix"]),
-    ("war-contribution", &["sides", "measure"]),
-    ("wars", &["gantt", "countries"]),
-    ("who-spies-on-whom", &["matrix", "pairs"]),
-    ("world-tension", &["tension", "race", "lines", "events"]),
-];
-
-const KIND_ICONS: &[(&str, Icon)] = &[
-    ("map", Icon::Globe),
-    ("event-feed", Icon::Clock),
-    ("scoreboard", Icon::Table),
-    ("game-score", Icon::Grid),
-    ("eapm", Icon::ChartLine),
-    ("campaign-clock", Icon::Clock),
-    ("clock-changes", Icon::Clock),
-    ("national-focus", Icon::Target),
-    ("ruling-party", Icon::Palette),
-    ("stability", Icon::ChartLine),
-    ("political-power", Icon::ChartLine),
-    ("political-power-spending-breakdown", Icon::Sunburst),
-    ("political-power-spending", Icon::ChartLine),
-    ("command-power", Icon::ChartLine),
-    ("command-power-spending", Icon::ChartLine),
-    ("national-spirits", Icon::Star),
-    ("spirit-history", Icon::History),
-    ("idea-timeline", Icon::Layers),
-    ("balance-of-power", Icon::ChartLine),
-    ("next-elections", Icon::Ballot),
-    ("event-choices", Icon::Ballot),
-    ("decisions", Icon::Ballot),
-    ("governments-in-exile", Icon::Flag),
-    ("civil-wars", Icon::FlagTorn),
-    ("factions", Icon::Shield),
-    ("subjects", Icon::Hierarchy),
-    ("wars", Icon::Shield),
-    ("world-tension", Icon::ChartLine),
-    ("autonomy", Icon::Link),
-    ("peace-deals", Icon::Dove),
-    ("territory-transfers", Icon::Flows),
-    ("war-goals", Icon::Handshake),
-    ("war-contribution", Icon::Swords),
-    ("faction-goals", Icon::Globe),
-    ("faction-upgrades", Icon::History),
-    ("faction-pooled-strength", Icon::Layers),
-    ("diplomatic-relations", Icon::Handshake),
-    ("volunteers", Icon::Flows),
-    ("diplomatic-pacts", Icon::Link),
-    ("faction-strength", Icon::Shield),
-    ("factories", Icon::Factory),
-    ("equipment-produced", Icon::Factory),
-    ("ships-produced", Icon::Ship),
-    ("production-lines", Icon::Grid),
-    ("equipment-stockpile", Icon::Grid),
-    ("equipment-designs", Icon::Layers),
-    ("design-comparison", Icon::Table),
-    ("resource-balance", Icon::Layers),
-    ("trade-flows", Icon::Flows),
-    ("fuel", Icon::ChartLine),
-    ("construction-spending", Icon::Sunburst),
-    ("construction-log", Icon::Hammer),
-    ("fuel-branches", Icon::Droplet),
-    ("lend-lease-balance", Icon::ChartBars),
-    ("lend-lease-agreements", Icon::Link),
-    ("market-ledger", Icon::History),
-    ("international-market", Icon::Globe),
-    ("production-licences", Icon::Factory),
-    ("industrial-organisations", Icon::Factory),
-    ("convoy-health", Icon::Anchor),
-    ("dockyard-spending", Icon::Sunburst),
-    ("military-factory-spending", Icon::Sunburst),
-    ("active-research", Icon::Flask),
-    ("research", Icon::Flask),
-    ("special-projects", Icon::Flask),
-    ("nuclear-arsenal", Icon::Target),
-    ("doctrine-mastery", Icon::Flask),
-    ("army-size", Icon::Shield),
-    ("casualties", Icon::Target),
-    ("land-battles", Icon::Swords),
-    ("casualties-between", Icon::Target),
-    ("supply-health", Icon::Shield),
-    ("generals", Icon::Star),
-    ("general-career", Icon::History),
-    ("casualties-breakdown", Icon::Sunburst),
-    ("equipment-losses", Icon::Sunburst),
-    ("division-log", Icon::Shield),
-    ("experience", Icon::ChartLine),
-    ("army-losses-by-month", Icon::ChartLine),
-    ("training-queue", Icon::Person),
-    ("division-equipment", Icon::Cube),
-    ("division-template", Icon::Grid),
-    ("template-comparison", Icon::Table),
-    ("most-decorated-divisions", Icon::Star),
-    ("division-service-record", Icon::Medal),
-    ("air-force-size", Icon::Layers),
-    ("air-kills-losses", Icon::Target),
-    ("air-superiority", Icon::Plane),
-    ("bombing-damage", Icon::Target),
-    ("bombing-damage-breakdown", Icon::Sunburst),
-    ("aces", Icon::Person),
-    ("air-missions", Icon::ChartLine),
-    ("air-statistics", Icon::Plane),
-    ("weather-by-region", Icon::Cloud),
-    ("navy-size", Icon::Flows),
-    ("naval-losses", Icon::Shield),
-    ("naval-battles", Icon::Anchor),
-    ("ships-sunk", Icon::Ship),
-    ("naval-supremacy", Icon::Anchor),
-    ("minefields", Icon::Anchor),
-    ("dockyards-and-repairs", Icon::Cube),
-    ("refits", Icon::Cube),
-    ("territory", Icon::Map),
-    ("occupied-states", Icon::Globe),
-    ("occupation-trend", Icon::Globe),
-    ("occupation-reserve-manpower", Icon::Flag),
-    ("agency-comparison", Icon::Shield),
-    ("agency-upgrades", Icon::Shield),
-    ("decryption", Icon::Lock),
-    ("who-spies-on-whom", Icon::Target),
-    ("operatives-roster", Icon::Spy),
-    ("espionage-log", Icon::Eye),
-    ("raid-tally", Icon::Target),
-    ("raid-log", Icon::Target),
-    ("intel-network-coverage", Icon::Eye),
 ];
 
 pub fn category_icon(category: &str) -> Icon {
@@ -527,28 +418,44 @@ pub fn page_icon(page: &PageId) -> Icon {
 }
 
 pub fn kind_icon(kind: &str) -> Icon {
-    KIND_ICONS.iter().find(|(name, _)| *name == kind).map_or(Icon::Grid, |(_, icon)| *icon)
+    row(kind).map_or(Icon::Grid, |(_, _, row)| row.icon)
 }
 
 pub fn icon(view: &ViewRef) -> Icon {
-    if view.kind == "eapm" && matches!(view.view.as_str(), "table" | "players") {
-        return Icon::Table;
+    row(&view.kind).map_or(Icon::Grid, |(_, _, row)| row.view(&view.view).and_then(|shown| shown.icon).unwrap_or(row.icon))
+}
+
+fn category(kind: &str) -> Option<&'static str> {
+    row(kind).map(|(at, _, _)| CATEGORIES[at].label)
+}
+
+type Place = (usize, usize, &'static str, usize, &'static str, &'static str, &'static str);
+
+fn place(view: &views::View) -> Place {
+    let (at, rank, order) = row(view.kind).map_or((CATEGORIES.len(), usize::MAX, usize::MAX), |(at, rank, row)| (at, rank, row.views.iter().position(|shown| shown.view == view.view).unwrap_or(usize::MAX)));
+    (at, rank, view.title, order, view.label, view.kind, view.view)
+}
+
+pub fn unplaced() -> Vec<String> {
+    let all: Vec<&'static views::View> = catalogue::views().collect();
+    let mut found: Vec<String> = all.iter().filter(|view| row(view.kind).is_none()).map(|view| format!("{}/{} has no row", view.kind, view.view)).collect();
+    if row(MAP_KIND).is_none() {
+        found.push(format!("{MAP_TITLE} ({MAP_KIND}/default) has no row"));
     }
-    kind_icon(&view.kind)
-}
-
-fn category<'a>(kind: &str, group: &'a str) -> &'a str {
-    CATEGORIES.iter().find(|named| named.kinds.contains(&kind)).map_or(group, |named| named.label)
-}
-
-type Place<'a> = (usize, &'a str, usize, &'a str, usize, &'a str, &'a str, &'a str);
-
-fn place<'a>(kind: &'a str, group: &'a str, title: &'a str, label: &'a str, view: &'a str) -> Place<'a> {
-    let group = category(kind, group);
-    let named = CATEGORIES.iter().position(|named| named.label == group);
-    let rank = named.and_then(|at| CATEGORIES[at].kinds.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
-    let order = VIEW_ORDER.iter().find(|(known, _)| *known == kind).and_then(|(_, views)| views.iter().position(|known| *known == view)).unwrap_or(usize::MAX);
-    (named.unwrap_or(CATEGORIES.len()), group, rank, title, order, label, kind, view)
+    for entry in CATEGORIES.iter().flat_map(|category| category.kinds) {
+        let kin: Vec<&str> = all.iter().filter(|view| view.kind == entry.kind).map(|view| view.view).collect();
+        let rows = CATEGORIES.iter().flat_map(|category| category.kinds).filter(|other| other.kind == entry.kind).count();
+        if rows > 1 {
+            found.push(format!("{} has {rows} rows", entry.kind));
+        }
+        if kin.is_empty() && entry.kind != MAP_KIND {
+            found.push(format!("the row {} names no widget kind", entry.kind));
+        }
+        found.extend(entry.views.iter().filter(|shown| !kin.contains(&shown.view)).map(|shown| format!("the row {} lists the view {}, which the kind does not have", entry.kind, shown.view)));
+    }
+    found.sort();
+    found.dedup();
+    found
 }
 
 pub fn view_label(view: &views::View) -> &'static str {
@@ -561,7 +468,7 @@ static KIN: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'st
         kin.entry(view.kind).or_default().push(view);
     }
     for views in kin.values_mut() {
-        views.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+        views.sort_by_key(|view| place(view));
     }
     kin
 });
@@ -621,16 +528,15 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
     })
 }
 
-const LONE_BUTTERFLIES: &[(&str, &str)] = &[("bombing-damage", "default"), ("air-statistics", "default"), ("lend-lease-balance", "default")];
-
 pub fn view_icon(view: &views::View) -> Icon {
     use views::Family;
+    if let Some(icon) = shown_as(view).and_then(|shown| shown.switcher) {
+        return icon;
+    }
     match view.family {
-        Family::Table if view.kind == "event-feed" && view.view == "cards" => Icon::Cards,
-        Family::Table if view.kind == "event-feed" => Icon::List,
         Family::Table => Icon::Table,
         Family::Bars if view.view == "mix" => Icon::Layers,
-        Family::Bars if view.view == "butterfly" || LONE_BUTTERFLIES.contains(&(view.kind, view.view)) => Icon::ChartButterfly,
+        Family::Bars if view.view == "butterfly" => Icon::ChartButterfly,
         Family::Bars => Icon::ChartBars,
         Family::TimeChart if matches!(view.view, "mix" | "breakdown" | "tension") => Icon::ChartArea,
         Family::TimeChart if view.view == "months" => Icon::ChartBars,
@@ -647,8 +553,10 @@ pub fn view_icon(view: &views::View) -> Icon {
 
 pub const MAP_TITLE: &str = "Campaign Map";
 
+const MAP_KIND: &str = "map";
+
 pub fn map_view() -> ViewRef {
-    ViewRef { kind: "map".to_owned(), view: "default".to_owned() }
+    ViewRef { kind: MAP_KIND.to_owned(), view: "default".to_owned() }
 }
 
 pub fn is_map(view: &ViewRef) -> bool {
@@ -659,7 +567,7 @@ fn map_entry() -> ViewEntry {
     ViewEntry {
         view: map_view(),
         title: MAP_TITLE.to_owned(),
-        category: category("map", "Overview").to_owned(),
+        category: category(MAP_KIND).unwrap_or_default().to_owned(),
         least_rows: MAP_LEAST_ROWS,
         size: Size { w: Share::new(7, 12), h: 11 },
         options: Vec::new(),
@@ -670,14 +578,14 @@ fn map_entry() -> ViewEntry {
 }
 
 pub fn build() -> Catalogue {
-    let mut ordered: Vec<&'static views::View> = catalogue::views().collect();
-    ordered.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+    let mut ordered: Vec<&'static views::View> = catalogue::views().filter(|view| row(view.kind).is_some()).collect();
+    ordered.sort_by_key(|view| place(view));
     let views: Vec<ViewEntry> = std::iter::once(map_entry())
         .chain(ordered.into_iter()
         .map(|view| ViewEntry {
             view: view_ref(view),
             title: view.title.to_owned(),
-            category: category(view.kind, view.group).to_owned(),
+            category: category(view.kind).unwrap_or_default().to_owned(),
             least_rows: least_rows(view),
             size: Size { w: Share::new(1, ACROSS), h: rows(view) },
             options: view.options.iter().map(option).chain(view.looks().into_iter().map(option)).collect(),
@@ -697,7 +605,7 @@ fn default_page(entries: &[ViewEntry]) -> Option<DefaultPage> {
     let mut page = DefaultPage { id: page_id(&label), label, views: Vec::with_capacity(starters.len()) };
     let mut remaining = starters.as_slice();
     while !remaining.is_empty() {
-        let wide = matches!(remaining[0].view.kind.as_str(), "event-feed" | "casualties-between" | "equipment-designs" | "division-template");
+        let wide = row(&remaining[0].view.kind).is_some_and(|(_, _, row)| row.wide);
         let pair = remaining.len() == 4 || (wide && remaining.len() > 3);
         let count = remaining.len().min(if pair { 2 } else { ACROSS as usize });
         let (row, rest) = remaining.split_at(count);
@@ -710,33 +618,6 @@ fn default_page(entries: &[ViewEntry]) -> Option<DefaultPage> {
         remaining = rest;
     }
     Some(page)
-}
-
-const RANGED: &[&str] = &[
-    "air-force-size", "air-kills-losses", "air-superiority", "army-losses-by-month", "army-size", "autonomy", "balance-of-power",
-    "bombing-damage", "campaign-clock", "casualties", "civil-wars", "command-power", "construction-log", "convoy-health", "decisions", "decryption",
-    "diplomatic-pacts", "division-log", "dockyard-spending", "eapm", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
-    "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
-    "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
-    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "raid-log", "raid-tally", "resource-balance",
-    "ruling-party", "ships-produced", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
-    "weather-by-region", "world-tension",
-];
-
-const FOLLOW_AND_PIN: &[&str] = &[
-    "agency-comparison", "agency-upgrades", "air-missions", "command-power-spending", "design-comparison", "diplomatic-relations", "equipment-designs", "faction-goals",
-    "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
-    "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "template-comparison", "territory-transfers", "war-goals",
-];
-
-const FOLLOW_AND_PIN_VIEWS: &[(&str, &str)] = &[("air-superiority", "region")];
-
-fn follows_and_pins(view: &views::View) -> bool {
-    FOLLOW_AND_PIN.contains(&view.kind) || FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
-}
-
-fn ranged(view: &views::View) -> bool {
-    RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
 }
 
 fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View, options: &std::collections::BTreeMap<String, OptionValue>) -> String {
@@ -832,12 +713,13 @@ pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
         let from_a_start = view.family == views::Family::Breakdown && view.starts().contains(&true);
         return if from_a_start { vec![TimeKind::Follow, TimeKind::Pin, TimeKind::Range] } else { vec![TimeKind::Follow, TimeKind::Pin] };
     }
+    let time = row(view.kind).map(|(_, _, row)| row.view(view.view).and_then(|shown| shown.time).unwrap_or(row.time));
     let mut kinds = vec![TimeKind::Follow];
-    if !follows_and_pins(view) {
+    if time != Some(Time::Hour) {
         kinds.push(TimeKind::Campaign);
     }
     kinds.push(TimeKind::Pin);
-    if ranged(view) || spans_time(view.program) {
+    if time == Some(Time::Range) || spans_time(view.program) {
         kinds.push(TimeKind::Range);
     }
     kinds

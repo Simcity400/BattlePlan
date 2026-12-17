@@ -91,7 +91,6 @@ pub static DEFAULT: View = View {
     kind: "governments-in-exile",
     view: "default",
     title: "Governments In Exile",
-    group: "Politics",
     label: "Table",
     family: Family::Table,
     reads: READS,

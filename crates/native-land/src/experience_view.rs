@@ -25,7 +25,6 @@ pub static DEFAULT: View = View {
     kind: "experience",
     view: "default",
     title: "Experience",
-    group: "Army",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &EXPERIENCE, params: &[] }, HOLDERS],

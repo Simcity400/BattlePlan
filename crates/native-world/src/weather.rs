@@ -356,7 +356,6 @@ pub static DEFAULT: View = View {
     kind: "weather-by-region",
     view: "default",
     title: "Weather By Region",
-    group: "Air",
     label: "Conditions",
     family: Family::HeatLanes,
     reads: READS,

@@ -21,7 +21,6 @@ pub static LINES: View = View {
     kind: "autonomy",
     view: "lines",
     title: "Autonomy",
-    group: "Diplomacy",
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &AUTONOMY, params: &[] }, HOLDERS],

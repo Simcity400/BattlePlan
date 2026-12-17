@@ -38,7 +38,6 @@ pub static LINES: View = View {
     kind: "raid-tally",
     view: "lines",
     title: "Raid Tally",
-    group: "Intelligence",
     label: "Lines",
     family: Family::TimeChart,
     reads: READS,

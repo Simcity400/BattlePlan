@@ -40,7 +40,6 @@ pub static CONTRACTS_VIEW: View = View {
     kind: "international-market",
     view: "contracts",
     title: "International Market",
-    group: "Economy",
     label: "Contracts",
     family: Family::Table,
     reads: READS,
