@@ -3433,6 +3433,13 @@ fn classify_terminal(
                 outcome.warnings.push(warning.to_owned());
             }
         }
+        let truncated = status["truncated_hours"].as_u64().unwrap_or(0);
+        if truncated > 0 {
+            outcome.warnings.push(format!(
+                "{truncated} of {} recorded hours have a table the collector could not read whole; the recording marks those tables as truncated at those hours",
+                status["hours"].as_u64().unwrap_or(0)
+            ));
+        }
         let captures = ["columnar", "columnar_finished"]
             .into_iter()
             .filter_map(|list| status["spool_work"][list].as_array())
@@ -4356,7 +4363,7 @@ fn print_status(path: &Path) {
             _ => String::new(),
         };
         println!(
-            "{}: {:.0} hours, last {:.3} ms, p95 {:.3} ms, {:.2} h/s, spool {:.1} MB, {:.0} dropped, {:.0} truncated{behind}",
+            "{}: {:.0} hours, last {:.3} ms, p95 {:.3} ms, {:.2} h/s, spool {:.1} MB, {:.0} dropped, {:.0} hours with a truncated table{behind}",
             value["state"].as_str().unwrap_or("recording"),
             number("hours"),
             number("total_ns") / 1e6,
@@ -4364,7 +4371,7 @@ fn print_status(path: &Path) {
             number("hours_per_second"),
             number("spool_bytes") / 1e6,
             number("dropped_frames"),
-            number("truncated_tables")
+            number("truncated_hours")
         );
     } else {
         println!("Attached; waiting for the first recorded game hour.");
