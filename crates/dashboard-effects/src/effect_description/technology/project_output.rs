@@ -585,19 +585,17 @@ impl Renderer<'_, '_, '_> {
             return Ok(Vec::new());
         }
         if kind == 0 {
-            return self
-                .technology_enabled_subunits(lists, refused)?
-                .into_iter()
-                .map(|name| {
-                    self.technology_country_name(
-                        name.as_bytes(),
-                        self.context.perspective,
-                        false,
-                        scopes,
-                    )
+            let mut names = Vec::new();
+            for name in self.technology_enabled_subunits(lists, refused)? {
+                match self
+                    .technology_country_name(name.as_bytes(), self.context.perspective, false, scopes)
                     .and_then(|shown| self.technology_entity(EntityKind::SubUnit, name.as_bytes(), shown))
-                })
-                .collect();
+                {
+                    Ok(name) => names.push(name),
+                    Err(why) => refused.push(why),
+                }
+            }
+            return Ok(names);
         }
         let mut names = Vec::new();
         for list in lists {
@@ -659,14 +657,18 @@ impl Renderer<'_, '_, '_> {
                         name
                     }
                 };
-                let shown =
-                    self.technology_country_name(name, self.context.perspective, false, scopes)?;
                 let entity = if kind == 1 {
                     EntityKind::Equipment
                 } else {
                     EntityKind::Module
                 };
-                names.push(self.technology_entity(entity, token, shown)?);
+                match self
+                    .technology_country_name(name, self.context.perspective, false, scopes)
+                    .and_then(|shown| self.technology_entity(entity, token, shown))
+                {
+                    Ok(name) => names.push(name),
+                    Err(why) => refused.push(why),
+                }
             }
         }
         Ok(names)

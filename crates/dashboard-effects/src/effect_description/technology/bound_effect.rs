@@ -177,26 +177,26 @@ impl Renderer<'_, '_, '_> {
         let equipment: Result<(), String> = (|| {
             let catalog = self.technology_catalog()?;
             let equipment = self.technology_enabled_equipment_noting(template, &mut refused)?;
-            if !equipment.is_empty() {
+            let mut shown = Vec::new();
+            for &index in &equipment {
+                let definition = &catalog.equipment.equipment[index];
+                if definition.duplicate {
+                    shown.push(None);
+                    continue;
+                }
+                match self
+                    .technology_country_name(&definition.name, self.context.perspective, false, scopes)
+                    .and_then(|name| self.technology_entity(EntityKind::Equipment, &definition.name, name))
+                {
+                    Ok(name) => shown.push(Some(name)),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if !shown.is_empty() {
                 let mut names = String::new();
-                for (ordinal, &index) in equipment.iter().enumerate() {
-                    let definition = &catalog.equipment.equipment[index];
-                    if definition.duplicate {
-                        continue;
-                    }
-                    let name = self.technology_country_name(
-                        &definition.name,
-                        self.context.perspective,
-                        false,
-                        scopes,
-                    )?;
-                    let name = self.technology_entity(EntityKind::Equipment, &definition.name, name)?;
-                    self.technology_join(
-                        &mut names,
-                        &name,
-                        ordinal + 1 == equipment.len(),
-                        scopes,
-                    )?;
+                for (ordinal, name) in shown.iter().enumerate() {
+                    let Some(name) = name else { continue };
+                    self.technology_join(&mut names, name, ordinal + 1 == shown.len(), scopes)?;
                 }
                 self.technology_unlock_header(
                     out,
@@ -235,15 +235,22 @@ impl Renderer<'_, '_, '_> {
                     modules.push(name);
                 }
             }
-            if !modules.is_empty() {
+            let mut shown = Vec::new();
+            for token in &modules {
+                if !self.technology_module_allowed(&catalog.equipment, token, country)? {
+                    shown.push(None);
+                    continue;
+                }
+                match self.technology_country_name(token, 0, false, scopes).and_then(|name| self.technology_entity(EntityKind::Module, token, name)) {
+                    Ok(name) => shown.push(Some(name)),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if !shown.is_empty() {
                 let mut names = String::new();
-                for (ordinal, token) in modules.iter().enumerate() {
-                    if !self.technology_module_allowed(&catalog.equipment, token, country)? {
-                        continue;
-                    }
-                    let name = self.technology_country_name(token, 0, false, scopes)?;
-                    let name = self.technology_entity(EntityKind::Module, token, name)?;
-                    self.technology_join(&mut names, &name, ordinal + 1 == modules.len(), scopes)?;
+                for (ordinal, name) in shown.iter().enumerate() {
+                    let Some(name) = name else { continue };
+                    self.technology_join(&mut names, name, ordinal + 1 == shown.len(), scopes)?;
                 }
                 if !names.is_empty() {
                     self.technology_unlock_header(
@@ -281,16 +288,17 @@ impl Renderer<'_, '_, '_> {
                         refused.extend(self.absent("buildings").err());
                     }
                     if let Some(building) = found {
-                        let name = self.localised(building.name.as_bytes(), &[], scopes, false)?;
-                        let name =
-                            self.technology_entity(EntityKind::Building, building.name.as_bytes(), name)?;
-                        let level = self.char_native_text(
-                            b"BUILDING_LEVEL",
-                            &[("LEVEL", Argument::Int32(*level))],
-                            scopes,
-                            false,
-                        )?;
-                        buildings.push((building, format!("\u{11}H{name}\u{11}! ({level})")));
+                        let named = self
+                            .localised(building.name.as_bytes(), &[], scopes, false)
+                            .and_then(|name| self.technology_entity(EntityKind::Building, building.name.as_bytes(), name))
+                            .and_then(|name| {
+                                self.char_native_text(b"BUILDING_LEVEL", &[("LEVEL", Argument::Int32(*level))], scopes, false)
+                                    .map(|level| format!("\u{11}H{name}\u{11}! ({level})"))
+                            });
+                        match named {
+                            Ok(named) => buildings.push((building, named)),
+                            Err(why) => refused.push(why),
+                        }
                     }
                 }
                 if !buildings.is_empty() {
@@ -321,22 +329,20 @@ impl Renderer<'_, '_, '_> {
         let mut refused = Vec::new();
         let sub_units: Result<(), String> = (|| {
             let sub_units = self.technology_enabled_subunits(&template.sub_units, &mut refused)?;
-            if !sub_units.is_empty() {
+            let mut shown = Vec::new();
+            for token in &sub_units {
+                match self
+                    .technology_country_name(token.as_bytes(), self.context.perspective, false, scopes)
+                    .and_then(|name| self.technology_entity(EntityKind::SubUnit, token.as_bytes(), name))
+                {
+                    Ok(name) => shown.push(name),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if !shown.is_empty() {
                 let mut names = String::new();
-                for (ordinal, token) in sub_units.iter().enumerate() {
-                    let name = self.technology_country_name(
-                        token.as_bytes(),
-                        self.context.perspective,
-                        false,
-                        scopes,
-                    )?;
-                    let name = self.technology_entity(EntityKind::SubUnit, token.as_bytes(), name)?;
-                    self.technology_join(
-                        &mut names,
-                        &name,
-                        ordinal + 1 == sub_units.len(),
-                        scopes,
-                    )?;
+                for (ordinal, name) in shown.iter().enumerate() {
+                    self.technology_join(&mut names, name, ordinal + 1 == shown.len(), scopes)?;
                 }
                 self.technology_unlock_header(
                     out,

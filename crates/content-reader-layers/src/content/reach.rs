@@ -18,9 +18,15 @@ pub struct Reach {
     hidden: Vec<(LayerPath, usize)>,
     uncarried: Vec<(LayerPath, usize)>,
     uncopied: Vec<(LayerPath, usize, String)>,
+    uncopied_roots: Vec<(LayerPath, usize, String)>,
     copies: Vec<(usize, usize, LayerPath)>,
     carried: BTreeMap<LayerPath, usize>,
     reasons: BTreeMap<usize, String>,
+}
+
+pub enum TextMiss<'a> {
+    File { path: &'a [u8], layer: usize, why: &'a str },
+    Folder { why: &'a str },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,7 +183,7 @@ impl Reach {
                     }
                 }
                 if after_packing && !texts && below(&root, b"localisation") {
-                    reach.uncopied.push((root.clone(), index, format!("{name} replaced {}, and what it hid is not recorded: {why}", display(&root))));
+                    reach.uncopied_roots.push((root.clone(), index, format!("{name} replaced {}, and what it hid is not recorded: {why}", display(&root))));
                 }
                 let records_definitions = SCRIPT.iter().any(|suffix| fact_class(&[root.as_slice(), b"/definitions", suffix.as_bytes()].concat()));
                 if !listed && records_definitions {
@@ -220,8 +226,10 @@ impl Reach {
         &self.copies
     }
 
-    pub fn text_misses(&self) -> impl Iterator<Item = (&[u8], usize, &str)> {
-        self.uncopied.iter().filter(|(path, _, _)| below(path, b"localisation")).map(|(path, layer, why)| (path.as_slice(), *layer, why.as_str()))
+    pub fn text_misses(&self) -> impl Iterator<Item = TextMiss<'_>> {
+        let files = self.uncopied.iter().filter(|(path, _, _)| text(path)).map(|(path, layer, why)| TextMiss::File { path, layer: *layer, why });
+        let roots = self.uncopied_roots.iter().map(|(_, _, why)| TextMiss::Folder { why });
+        files.chain(roots)
     }
 
     pub fn answer(&self, path: &[u8]) -> Option<(usize, &str)> {
@@ -240,8 +248,19 @@ impl Reach {
         if self.is_empty() {
             return catalogue;
         }
-        let under = |path: &[u8]| folders.iter().any(|folder| below(path, folder.trim_end_matches('/').as_bytes()));
-        if let Some((root, layer)) = self.uncarried.iter().find(|(root, _)| under(root)) {
+        let under = |path: &[u8]| {
+            folders.iter().any(|folder| match folder.strip_suffix("/*") {
+                Some(direct) => replaced_by(path, direct.as_bytes()),
+                None => below(path, folder.trim_end_matches('/').as_bytes()),
+            })
+        };
+        let covers = |root: &[u8]| {
+            folders.iter().any(|folder| match folder.strip_suffix("/*") {
+                Some(direct) => root == direct.as_bytes(),
+                None => below(root, folder.trim_end_matches('/').as_bytes()),
+            })
+        };
+        if let Some((root, layer)) = self.uncarried.iter().find(|(root, _)| covers(root)) {
             catalogue.whole = Some(format!("the whole catalogue is withheld: it replaces {}, whose earlier files the recording does not carry, and {}", display(root), self.reasons[layer]));
             return catalogue;
         }
@@ -329,6 +348,9 @@ mod tests {
         let copied = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap().as_loaded(&unproven).unwrap();
         let dropped = copied.unproven_reach().catalogue(&["common/ideas"]).key("dropped").unwrap_err();
         assert!(dropped.contains("utility could change it"), "a key the base file defines and the mod's copy of that file drops is withheld too: {dropped}");
+        let units = ["common/units/*"];
+        let equipment = stack("common/units/equipment");
+        assert!(equipment.unproven_reach().catalogue(&units).is_clear(), "a catalogue of direct files ignores a folder replaced beneath it");
         let interface = stack("interface");
         let whole = interface.unproven_reach().catalogue(&sprites).key("GFX_base").unwrap_err();
         assert!(whole.contains("interface/base.gfx") && whole.contains("utility could change it"), "{whole}");

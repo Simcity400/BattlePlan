@@ -644,6 +644,18 @@ fn an_uncertain_unlock_is_withheld_by_name_and_its_proven_siblings_still_show() 
 }
 
 #[test]
+fn a_withheld_unlock_name_refuses_that_unlock_and_keeps_its_named_siblings() {
+    game::enter();
+    let (mut fixture, _folder) = fixture();
+    fixture.catalogue.localisation = std::sync::Arc::new((*fixture.catalogue.localisation).clone().withholding("mod_store", "the text mod_store is withheld: Utility defines it"));
+    let content = fixture.catalogue.scripted_content().unwrap().effects().unwrap();
+    let output = fixture.render_native("custom_effect_tooltip=tech_effect|mod_repeated", &mut fresh(), content.view(None));
+    assert!(output.text.starts_with("Buildings:\u{11}HLab\u{11}! (Level 1)"), "the named buildings stay: {:?}", output.text);
+    assert!(output.text.contains("Lab\u{11}! (Level 4)") && !output.text.contains("Store"), "{:?}", output.text);
+    assert!(output.refusals.keys().any(|why| why.contains("building unlocks") && why.contains("mod_store")), "{:?}", output.refusals);
+}
+
+#[test]
 fn bound_technology_entity_links_mark_every_unlock_only_when_asked() {
     use crate::effect_description::{EntityKind, Span, spans};
     use content_reader_localisation::localisation::Piece;

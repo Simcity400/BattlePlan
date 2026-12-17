@@ -1656,11 +1656,23 @@ fn read_map(
         unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
     }
     let mut withheld = BTreeMap::new();
-    for (path, layer, why) in reach.text_misses() {
-        let this_language = !path.ends_with(b".yml") || layers.read_unproven(layer, path).map(|bytes| !parse(&bytes).entries.is_empty()).unwrap_or(true);
-        if this_language {
-            withheld.entry(String::new()).or_insert_with(|| format!("the text is not recorded: {why}"));
-        }
+    for missed in reach.text_misses() {
+        use content_reader_layers::content::reach::TextMiss;
+        let why = match missed {
+            TextMiss::Folder { why } => why,
+            TextMiss::File { path, layer, why } => {
+                let this_language = layers.read_unproven(layer, path).map_or(true, |bytes| {
+                    let mut headers = Vec::new();
+                    scan_file(&bytes, language, &mut headers);
+                    headers.iter().any(|header| header.strip_prefix("l_") == Some(language))
+                });
+                if !this_language {
+                    continue;
+                }
+                why
+            }
+        };
+        withheld.entry(String::new()).or_insert_with(|| format!("the text is not recorded: {why}"));
     }
     for (layer, keys) in unproven {
         let name = layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id));
@@ -2043,6 +2055,50 @@ mod tests {
         after_packing.keep(&mut kept);
         let (back, _) = super::Localisation::from_kept(&std::sync::Arc::new(kept), 0).unwrap();
         assert_eq!(back.get("DROPPED"), Some(super::WITHHELD_TEXT), "a kept table keeps withholding its misses");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mod_packed_proven_withholds_missing_texts_only_for_the_languages_its_files_hold() {
+        use content_reader_layers::content::{LayerRole, ResolveOptions, ResolvedLayers, facts, fixtures::folder_of, playback};
+        use replay_identity::{Identity, Loaded, Mod, Roster, Verification};
+        let root = std::env::temp_dir().join(format!("hoi4_localisation_languages_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let after_packing = |name: &str, files: &[(&str, &[u8])]| {
+            let mut vanilla = folder_of("vanilla", &root.join(format!("{name}_vanilla")), &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n DROPPED:0 \"Dropped\"\n".as_bytes())]);
+            vanilla.role = LayerRole::Vanilla;
+            let mut utility = folder_of("utility", &root.join(format!("{name}_utility")), files);
+            utility.role = LayerRole::Mod;
+            let mut identity = Identity {
+                game_version: "synthetic".into(),
+                exe_hash: [5; 32],
+                exe_size: 1,
+                vanilla_hash: [6; 32],
+                dlc: Vec::new(),
+                mods: vec![Mod { id: "utility".into(), display_name: "Utility".into(), declared_version: String::new(), hash: [7; 32] }],
+                coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+                language: "l_english".into(),
+                recorder_version: "test".into(),
+                collector_hash: [0; 32],
+                verification: Verification::Unchecked,
+            };
+            let layers = ResolvedLayers::from_test_layers(vec![vanilla, utility]).unwrap();
+            let source = facts::Source { layers: &layers, withheld: Default::default(), loaded: Loaded::default() };
+            let (bytes, stats) = facts::write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+            let pack = std::sync::Arc::new(facts::Pack::open(std::sync::Arc::new(bytes), 0, stats.pack_bytes).unwrap());
+            let utility_only = Roster { dlc: Vec::new(), mods: vec!["utility".into()] };
+            identity.verification = Verification::Partial { reason: "sessions differ".into(), launcher: identity.roster(), memory: identity.roster(), loaded: Loaded { unproven: utility_only.clone(), shadowed: utility_only, ..Loaded::default() } };
+            let options = ResolveOptions { game_dir: root.join("no game"), user_dir: root.join("no user"), cache_dir: cache.clone() };
+            super::read_packed(&playback(&identity, Ok(pack), &options).unwrap().layers, "english").unwrap()
+        };
+        let header_only = after_packing("header", &[("localisation/english/base_l_english.yml", "\u{feff}l_english:\n".as_bytes())]);
+        assert_eq!(header_only.get("DROPPED"), Some(super::WITHHELD_TEXT), "a copy holding only the English header can still have dropped English texts");
+        let readme = after_packing("readme", &[("localisation/README.txt", b"notes")]);
+        assert_eq!(readme.get("NEVER"), None, "a file that holds no texts withholds nothing");
+        let german = after_packing("german", &[("localisation/german/base_l_german.yml", "\u{feff}l_german:\n".as_bytes())]);
+        assert_eq!(german.get("NEVER"), None, "a file in another language withholds no English text");
         let _ = std::fs::remove_dir_all(&root);
     }
 
