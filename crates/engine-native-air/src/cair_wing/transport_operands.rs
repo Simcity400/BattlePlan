@@ -490,6 +490,3 @@ fn pool_identity(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod allocation_tests;

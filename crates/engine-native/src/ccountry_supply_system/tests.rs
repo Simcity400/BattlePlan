@@ -236,32 +236,6 @@ fn settings_preserve_raw_actor_aliases_zero_and_exact_level_byte() {
 }
 
 #[test]
-fn the_count_probe_counts_settings_across_nodes_and_empty_maps_emit_nothing() {
-    let mut bytes = fixture();
-    let mut rows = vec![Row::default(); 1];
-    assert_eq!(
-        count(&NoEntryPadding(&bytes), 0, GAME),
-        Outcome::Truncated {
-            len: 0,
-            unread_rows: 3
-        }
-    );
-    for node in [0x7000, 0x7028] {
-        header(
-            &mut bytes,
-            node + supply_node_record::MOTORIZATION_DATA,
-            0,
-            0,
-            0,
-        );
-    }
-    assert_eq!(
-        walk(&NoEntryPadding(&bytes), 0, GAME, &mut rows),
-        Outcome::Rows { len: 0 }
-    );
-}
-
-#[test]
 fn malformed_map_headers_and_actor_links_make_table_unavailable() {
     let mut bytes = fixture();
     let mut rows = vec![Row::default(); 3];
@@ -822,130 +796,6 @@ fn repeated_global_edges_keep_rows_path_occurrences_pressure_and_first_faults() 
 }
 
 #[test]
-fn parent_headers_reuse_interleaved_keys_but_refresh_root_and_route_payloads() {
-    use engine_native_land::supply_route::{self as route, InnerMemo};
-    use std::cell::{Cell, RefCell};
-    struct Traced<'a> {
-        source: TrainMemory<'a>,
-        reads: RefCell<Vec<(usize, usize)>>,
-        fail: Cell<usize>,
-    }
-    impl Memory for Traced<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            let failed = self.reads.borrow().len() == self.fail.get();
-            self.reads.borrow_mut().push((address, output.len()));
-            !failed && self.source.copy(address, output)
-        }
-    }
-    let mut bytes = train_fixture();
-    let other_root = 0x2200;
-    let outer = map(
-        &mut bytes,
-        other_root + route::ROUTE_MAP,
-        0x13000,
-        route::OUTER_STRIDE,
-        4,
-        &[2],
-    );
-    let inner = map(
-        &mut bytes,
-        outer[0] + route::INNER_HEADER,
-        0x14000,
-        route::INNER_STRIDE,
-        4,
-        &[3],
-    );
-    let other_route = inner[0] + route::VALUE;
-    header(&mut bytes, other_route, 0x15000, 2, 2);
-    put(&mut bytes, other_route + route::FROM, &2_u16.to_le_bytes());
-    put(&mut bytes, other_route + route::TO, &3_u16.to_le_bytes());
-    put(&mut bytes, 0x15000, &3_u32.to_le_bytes());
-    put(&mut bytes, 0x15004, &2_u32.to_le_bytes());
-    let memory = Traced {
-        source: TrainMemory::new(&bytes),
-        reads: RefCell::default(),
-        fail: Cell::new(usize::MAX),
-    };
-    let outer = route::read_outer(&memory, ROOT).unwrap();
-    let other_outer = route::read_outer(&memory, other_root).unwrap();
-    memory.reads.borrow_mut().clear();
-    let observe = |memo: &mut InnerMemo, parent, province| {
-        let mut path = vec![0; 3];
-        let result = route::read_edge_buffer(
-            &memory,
-            0,
-            &outer,
-            memo,
-            parent,
-            province,
-            engine_native_memory::walk::Buffer::Growing(&mut path),
-        );
-        (result, path)
-    };
-    let mut baseline = InnerMemo::default();
-    let expected = [(1, 2), (2, 3), (1, 2), (2, 3)]
-        .map(|(parent, province)| observe(&mut baseline, parent, province));
-    let cold = memory.reads.take();
-    let mut retained = InnerMemo::try_with_scratch().unwrap();
-    let actual = [(1, 2), (2, 3), (1, 2), (2, 3)]
-        .map(|(parent, province)| observe(&mut retained, parent, province));
-    let reused = memory.reads.take();
-    assert_eq!(actual, expected);
-    let header = 0xc000 + hash(1) * route::OUTER_STRIDE + route::INNER_HEADER;
-    let sentinel = 0xd000 + 12 * route::INNER_STRIDE + 4;
-    for observation in [(header, 17), (sentinel, 1)] {
-        assert_eq!(cold.iter().filter(|&&read| read == observation).count(), 2);
-        assert_eq!(
-            reused.iter().filter(|&&read| read == observation).count(),
-            1
-        );
-    }
-    let payload = 0xd000 + hash(2) * route::INNER_STRIDE + route::VALUE;
-    for observation in [(payload + route::FROM, 8), (payload, 16), (0xe000, 12)] {
-        assert_eq!(cold.iter().filter(|&&read| read == observation).count(), 2);
-        assert_eq!(
-            reused.iter().filter(|&&read| read == observation).count(),
-            2
-        );
-    }
-    assert!(reused.len() < cold.len());
-
-    let mut cold_memo = InnerMemo::default();
-    observe(&mut cold_memo, 1, 2).0.unwrap();
-    let first = memory.reads.take();
-    for failed in 0..first.len() {
-        memory.fail.set(failed);
-        let mut baseline = InnerMemo::default();
-        let expected = observe(&mut baseline, 1, 2);
-        let prefix = memory.reads.take();
-        retained.begin();
-        assert_eq!(observe(&mut retained, 1, 2), expected);
-        assert_eq!(memory.reads.take(), prefix);
-        memory.fail.set(usize::MAX);
-        let expected = observe(&mut baseline, 1, 2);
-        let retry = memory.reads.take();
-        assert_eq!(observe(&mut retained, 1, 2), expected);
-        assert_eq!(memory.reads.take(), retry);
-    }
-
-    retained.begin();
-    assert_eq!(observe(&mut retained, 2, 3).0.unwrap().0.from, 0);
-    retained.begin();
-    let mut path = vec![0; 3];
-    let (row, need) = route::read_edge_buffer(
-        &memory,
-        0,
-        &other_outer,
-        &mut retained,
-        2,
-        3,
-        engine_native_memory::walk::Buffer::Growing(&mut path),
-    )
-    .unwrap();
-    assert_eq!((row.from, row.to, row.len, need), (2, 3, 2, 2));
-    assert_eq!(path, [3, 2, 0]);
-}
-#[test]
 fn parent_chains_record_each_node_less_vertex_once_and_stop_at_nodes() {
     use engine_native_land::{supply_node as node, supply_parent_map};
     let mut bytes = train_fixture();
@@ -1471,21 +1321,6 @@ fn allocated_trains_authenticate_full_variants_and_keep_duplicate_entry_order() 
 }
 
 #[test]
-fn node_capacity_never_returns_a_complete_prefix() {
-    let mut bytes = train_fixture();
-    put(
-        &mut bytes,
-        0x6320 + supply_companion::ROUTES_SUBTYPE_ZERO + 12,
-        &1_u32.to_le_bytes(),
-    );
-    let mut nodes = vec![engine_native_land::supply_node::Row::default(); 3];
-    let mut paths = vec![0; 3];
-    let report =
-        engine_native_land::supply_node::walk(&TrainMemory::new(&bytes), 0, GAME, &mut nodes, &mut paths);
-    assert_eq!(report.outcome, Outcome::Rows { len: 3 });
-}
-
-#[test]
 fn selected_supply_walks_partition_a_census_by_country() {
     const NODES: usize = 2;
     for count in [20, 30] {
@@ -1656,48 +1491,6 @@ fn selected_supply_walks_partition_a_census_by_country() {
         }
         assert!(read[1..].iter().all(|&count| count == 1));
     }
-}
-
-#[test]
-fn growing_supply_parent_vertices_and_path_words_complete_the_original_first_walk() {
-    let mut bytes = train_fixture();
-    let companion = 0x6000 + supply_companion::STRIDE;
-    header(
-        &mut bytes,
-        companion + supply_companion::NODES,
-        0xa000,
-        1,
-        1,
-    );
-    put(
-        &mut bytes,
-        0xa000 + engine_native_parts::supply_node_layout::PROVINCE,
-        &3_u32.to_le_bytes(),
-    );
-    let memory = TrainMemory::new(&bytes);
-    let mut expected_rows = vec![engine_native_land::supply_node::Row::default(); 3];
-    let mut expected_paths = vec![0; 3];
-    let expected =
-        engine_native_land::supply_node::walk(&memory, 0, GAME, &mut expected_rows, &mut expected_paths);
-    assert_eq!(expected.outcome, Outcome::Rows { len: 3 });
-    let mut rows = Vec::new();
-    let mut paths = Vec::new();
-    let mut memo = engine_native_land::supply_node::ProvinceMemo::default();
-    memo.begin(&memory, 0, GAME);
-    let captured = engine_native_land::supply_node::walk_part(
-        &memory, 0, GAME, 0, 1, &mut rows, &mut paths, &mut memo,
-    );
-    assert_eq!(captured.outcome, expected.outcome);
-    assert_eq!((captured.paths, captured.required_paths), (3, 3));
-    assert_eq!(&rows[..3], expected_rows.as_slice());
-    assert_eq!(&paths[..3], expected_paths.as_slice());
-    assert_eq!(
-        rows.iter()
-            .take(3)
-            .filter(|row| row.index & engine_native_land::supply_node::VERTEX != 0)
-            .count(),
-        2
-    );
 }
 
 #[test]

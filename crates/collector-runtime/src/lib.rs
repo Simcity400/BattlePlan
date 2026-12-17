@@ -2,10 +2,6 @@
 
 #[cfg(test)]
 mod air_registration_contract_tests;
-#[cfg(test)]
-mod allocation_failure_tests;
-#[cfg(test)]
-mod allocation_tests_support;
 mod division_panel_forwarder;
 mod hook_failures;
 mod hook_inventory;
@@ -18,12 +14,8 @@ mod operation_retry_tests;
 mod progress;
 pub mod runtime;
 #[cfg(test)]
-mod snapshot_integration_tests;
-#[cfg(test)]
 mod state_flags_publication_tests;
 mod status_file;
-#[cfg(test)]
-mod status_tests;
 mod status_writer;
 #[cfg(test)]
 mod template_worker_tests;

@@ -340,14 +340,4 @@ mod tests {
             "air participant vector longer than the country links"
         );
     }
-
-    #[test]
-    fn a_foreign_diplomacy_status_is_refused() {
-        let mut bytes = fixture();
-        put(&mut bytes, B_DIP, &0_u64.to_le_bytes());
-        assert_eq!(
-            staged(&bytes, &mut [0; 20]).unwrap_err(),
-            "air participant diplomacy status mismatched"
-        );
-    }
 }

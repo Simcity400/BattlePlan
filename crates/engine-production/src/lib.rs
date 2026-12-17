@@ -1,8 +1,6 @@
 
 use engine_dlc_features::dlc_feature_state;
 use engine_executable::modifier_keys;
-#[cfg(test)]
-use engine_land_inputs::carmy_attrition;
 use engine_allocation as allocation;
 
 pub mod attrition_modifier_breakdown;

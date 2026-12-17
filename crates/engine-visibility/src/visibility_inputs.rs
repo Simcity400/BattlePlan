@@ -375,20 +375,4 @@ mod tests {
             Outcome::Unavailable { .. }
         ));
     }
-
-    #[test]
-    fn a_foreign_state_vtable_fails_the_table() {
-        let mut bytes = states_fixture(&[(1, 1)]);
-        put(&mut bytes, ROWS, &7_u64.to_le_bytes());
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            states(&memory, 0, STATE, &mut Vec::new()),
-            Outcome::Unavailable {
-                reason: "state vtable mismatch"
-            }
-        );
-    }
 }

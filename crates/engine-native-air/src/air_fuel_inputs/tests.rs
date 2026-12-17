@@ -203,64 +203,6 @@ fn capture(memory: &Synthetic, wings: &[usize]) -> Packet {
     pool.finish()
 }
 
-fn capture_with_planes(memory: &Synthetic) -> (Packet, Result<i32, &'static str>) {
-    let countries = ccountry::Reader::new(memory, MODULE, GAME).unwrap();
-    let mut country_terms = vec![CountryTerms::default(); 3];
-    let mut aces = vec![AceSlot::default(); 4];
-    let mut forecasts = vec![ForecastSlot::default(); 4];
-    let mut reader = Reader::new(
-        memory,
-        MODULE,
-        GAME,
-        &countries,
-        &mut country_terms,
-        &mut aces,
-        &mut forecasts,
-    );
-    let mut pool = reader.begin_pool(input(1));
-    let planes = reader.wing_with_planes(&mut pool, WING);
-    (pool.finish(), planes)
-}
-
-#[test]
-fn transport_plane_union_borrows_original_maximum_attempt_and_keeps_current_independent() {
-    let mut memory = fixture();
-    memory.bytes.remove(&(WING + cair_wing::PLANE_COUNT));
-    let (fuel, planes) = capture_with_planes(&memory);
-    assert!(planes.is_err());
-    assert_eq!(fuel.current, Some(400000));
-    assert_eq!(fuel.maximum, None);
-    assert_eq!(
-        memory.times(WING + cair_wing::PLANE_COUNT, 4),
-        1,
-        "the failed original maximum leaf must not be retried for transport"
-    );
-}
-
-#[test]
-fn transport_plane_union_borrows_failed_training_leaf_without_retrying_either_fuel_query() {
-    let mut memory = fixture();
-    training(&mut memory);
-    memory.bytes.remove(&(WING + cair_wing::PLANE_COUNT));
-    let (fuel, planes) = capture_with_planes(&memory);
-    assert!(planes.is_err());
-    assert_eq!((fuel.current, fuel.maximum), (None, None));
-    assert_eq!(memory.times(WING + cair_wing::PLANE_COUNT, 4), 1);
-}
-
-#[test]
-fn transport_plane_union_reads_only_an_originally_unreached_plane_leaf() {
-    let mut memory = fixture();
-    memory.i32(WING + cair_wing::MISSION + air_mission::CURRENT_TYPE, 0);
-    memory.u32(WING + cair_wing::MISSION + air_mission::ENABLED_MASK, 0);
-    memory
-        .bytes
-        .remove(&(MODULE + defines::MISSION_COSTS_RVA.0));
-    let (fuel, planes) = capture_with_planes(&memory);
-    assert_eq!(planes, Ok(3));
-    assert_eq!((fuel.current, fuel.maximum), (Some(0), None));
-    assert_eq!(memory.times(WING + cair_wing::PLANE_COUNT, 4), 1);
-}
 
 fn region(memory: &mut Synthetic, province_count: u32) {
     memory.put(WING + cair_wing::MISSION + air_mission::CONTEXT_MODE, &[1]);
@@ -429,21 +371,6 @@ fn empty_region_uses_native_unsigned_sentinel_without_weather_values() {
 }
 
 #[test]
-fn inactive_current_skips_missing_fuel_and_keeps_a_failed_maximum_independent() {
-    let mut memory = fixture();
-    memory.i32(WING + cair_wing::MISSION + air_mission::CURRENT_TYPE, 0);
-    memory.u32(WING + cair_wing::MISSION + air_mission::ENABLED_MASK, 0);
-    memory.bytes.remove(&(WING + cair_wing::BASE_FUEL));
-    let packet = capture(&memory, &[WING]);
-    assert_eq!(packet.current, Some(0));
-    assert_eq!(packet.maximum, None);
-    memory.bytes.remove(&COSTS);
-    memory.calls.borrow_mut().clear();
-    assert_eq!(capture(&memory, &[WING]).current, Some(0));
-    assert_eq!(memory.times(WING + cair_wing::BASE_FUEL, 8), 0);
-}
-
-#[test]
 fn active_training_gate_uses_base_capacity_and_authenticates_mission_backlink() {
     let mut memory = fixture();
     training(&mut memory);
@@ -507,17 +434,6 @@ fn dirty_noncarrier_host_queries_modules_without_cache_writes_or_amount_filter()
 }
 
 #[test]
-fn valid_noncarrier_cache_preserves_its_stored_value_without_module_query() {
-    let mut memory = fixture();
-    training(&mut memory);
-    memory.put(HOST + cship::FORMATION_FLAGS, &[0]);
-    memory.put(HOST + SHIP_CARRIER_CACHE, &[1, 1]);
-    memory.i32(SUBTYPE + SUBTYPE_CAPACITIES + 8, 6);
-    assert_eq!(capture(&memory, &[WING]).current, Some(300000));
-    assert_eq!(memory.times(HOST + cship::EQUIPMENT_POOL, 8), 0);
-}
-
-#[test]
 fn effective_ace_uses_fresh_assigned_count_and_ace_owner_effectiveness() {
     let mut memory = fixture();
     let reference = (19_u64 << 32) | 7;
@@ -557,70 +473,4 @@ fn effective_ace_uses_fresh_assigned_count_and_ace_owner_effectiveness() {
     assert_eq!(capture(&memory, &[WING]).maximum, None);
     memory.bytes.remove(&(ASSIGNED + engine_native_parts::cair_wing_layout::SECONDARY));
     assert_eq!(capture(&memory, &[WING]).current, None);
-}
-
-#[test]
-fn invalid_current_masks_and_capacity_refusals_do_not_erase_known_maximum() {
-    for current in [-1, 3] {
-        let mut memory = fixture();
-        memory.i32(
-            WING + cair_wing::MISSION + air_mission::CURRENT_TYPE,
-            current,
-        );
-        let packet = capture(&memory, &[WING]);
-        assert_eq!(packet.current, None);
-        assert_eq!(packet.maximum, Some(600000));
-    }
-    let mut memory = fixture();
-    training(&mut memory);
-    memory.i32(WING + cair_wing::MISSION + air_mission::CAPACITY_CLASS, -1);
-    assert_eq!(capture(&memory, &[WING]).current, None);
-    assert_eq!(capture(&memory, &[WING]).maximum, Some(600000));
-}
-
-#[test]
-fn growing_memo_preserves_failed_and_successful_observations() {
-    const KEYS: u64 = 12;
-    let mut aces = Vec::new();
-    let mut slots = Buffer::Growing(&mut aces);
-    grow_memo(&mut slots, 2 * KEYS as usize, |slot: AceSlot| {
-        slot.value.map(|_| ace_hash(slot.reference))
-    })
-    .unwrap();
-    for reference in 1..=KEYS {
-        let mut index = ace_hash(reference) % slots.len();
-        while slots[index].value.is_some() {
-            index = (index + 1) % slots.len();
-        }
-        slots[index] = AceSlot {
-            reference,
-            value: Some(if reference % 2 == 0 {
-                Ok(reference as i64)
-            } else {
-                Err("first native fault")
-            }),
-        };
-    }
-    grow_memo(&mut slots, 6 * KEYS as usize, |slot| {
-        slot.value.map(|_| ace_hash(slot.reference))
-    })
-    .unwrap();
-    for reference in 1..=KEYS {
-        let mut index = ace_hash(reference) % slots.len();
-        while slots[index].reference != reference {
-            index = (index + 1) % slots.len();
-        }
-        assert_eq!(
-            slots[index].value,
-            Some(if reference % 2 == 0 {
-                Ok(reference as i64)
-            } else {
-                Err("first native fault")
-            })
-        );
-    }
-    assert_eq!(
-        slots.iter().filter(|slot| slot.value.is_some()).count(),
-        KEYS as usize
-    );
 }

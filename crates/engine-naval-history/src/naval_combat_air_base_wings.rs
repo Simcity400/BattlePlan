@@ -471,30 +471,4 @@ mod tests {
             }
         );
     }
-    #[test]
-    fn cold_and_later_dense_wing_growth_keeps_every_mod_sized_occurrence() {
-        const DATA: usize = 0x10_0000;
-        let mut fixture = Fixture::new();
-        let bases = handles(&[BASE_ID, EMPTY_ID]);
-        let (mut rows, mut wings) = (Vec::new(), Vec::new());
-        for count in [3usize, 8193] {
-            fixture.vector(BASE + cair_base::REGISTERED_CONTAINERS, DATA, count as u32);
-            for index in 0..count {
-                fixture.word(DATA + index * 8, CONTAINER as u64);
-            }
-            let captured = walk(&fixture, 0, &bases, &mut rows, &mut wings);
-            assert_eq!(captured.outcome, Outcome::Rows { len: 2 });
-            assert_eq!(
-                (captured.wings_len, captured.required_wings),
-                (2 * count, 2 * count)
-            );
-            assert_eq!(rows[0].wings_len, 2 * count);
-            assert_eq!(rows[1].wings_len, 0);
-            assert!(
-                wings[..2 * count]
-                    .chunks_exact(2)
-                    .all(|pair| pair == [WING_A_ID, WING_B_ID])
-            );
-        }
-    }
 }

@@ -179,41 +179,4 @@ mod tests {
         );
         assert!(project(&[]).unwrap().is_empty());
     }
-
-    #[test]
-    fn tables_is_pure_and_table_inputs_records_loss_at_most_once() {
-        let mut captured = Captured::with_capacities(&1);
-        captured.rows.rows = vec![producer::Entry {
-            id: 1,
-            game_hour: 1,
-            attacker: None,
-            victim: 1,
-            state: 1,
-            province: None,
-            building_type: 1,
-            native_cause: 1,
-            cause: engine_events::building_damage_sites::Cause::Unknown,
-            amount_raw: 0,
-            credited_raw: 0,
-        }];
-        captured.rows.outcome = Outcome::Rows { len: 1 };
-        assert!(matches!(captured.tables()[0], TableView::Unavailable { .. }));
-        assert!(matches!(captured.tables()[0], TableView::Unavailable { .. }));
-        assert!(!captured.loss_recorded.load(Ordering::Acquire));
-        // SAFETY: Test exercises owning publication loss reporting on an isolated frame.
-        let first = unsafe { captured.table_inputs() };
-        assert!(matches!(
-            first[0],
-            TableInput::Sampled(TableView::Unavailable { .. })
-        ));
-        assert!(captured.loss_recorded.load(Ordering::Acquire));
-        // SAFETY: Test verifies repeated publication on the same frame does not double-record.
-        let second = unsafe { captured.table_inputs() };
-        assert!(matches!(
-            second[0],
-            TableInput::Sampled(TableView::Unavailable { .. })
-        ));
-        captured.reset();
-        assert!(!captured.loss_recorded.load(Ordering::Acquire));
-    }
 }

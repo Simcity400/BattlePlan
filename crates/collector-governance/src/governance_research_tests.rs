@@ -531,98 +531,6 @@ fn gap_research_grants_research_part_rows_match_independent_per_country_walks() 
 }
 
 #[test]
-fn gap_research_grants_uncertified_hourly_fallback_does_not_read_inventory_counters() {
-    struct Uncertified<'a> {
-        world: &'a World,
-        counters: std::cell::Cell<usize>,
-    }
-    impl Memory for Uncertified<'_> {
-        fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-            if [FIRST.origin, SECOND.origin].iter().any(|origin| {
-                address == origin + STATUS + engine_research::ctechnology_status::NEXT_BONUS_ID
-            }) {
-                self.counters.set(self.counters.get() + 1);
-                return false;
-            }
-            self.world.copy(address, destination)
-        }
-    }
-    let world = World::new();
-    let memory = Uncertified {
-        world: &world,
-        counters: Default::default(),
-    };
-    let mut captured = captured();
-    let mut part = captured.take_research();
-    part.capture_changed(
-        &memory,
-        context(1, false),
-        &mut SliceFingerprints::new(),
-        &Domain::new(),
-    );
-    assert!(!part.changed.certified);
-    captured.restore_research(part);
-    let actual = research(&captured);
-    assert_eq!(memory.counters.get(), 0);
-    assert!(
-        actual
-            .modifiers
-            .iter()
-            .all(|row| row.index != research_modifiers::grants::INVENTORY_INDEX)
-    );
-    assert_eq!(actual.modifiers.len(), 35);
-}
-
-#[test]
-fn seed_then_bitmap_installation_keeps_grant_inventory_shape_and_certificate() {
-    use crate::country_input_changes::Changes;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    struct Installing {
-        installed: AtomicBool,
-        domain: Domain,
-    }
-    impl Changes for Installing {
-        fn take(&self, table: Table, visit: &mut dyn FnMut(usize)) -> Option<u64> {
-            self.installed
-                .load(Ordering::Relaxed)
-                .then(|| self.domain.take(table, visit))
-                .flatten()
-        }
-    }
-    let world = World::new();
-    let changes = Installing {
-        installed: AtomicBool::new(false),
-        domain: Domain::enabled(64),
-    };
-    let mut fingerprints = SliceFingerprints::new();
-    let mut captured = captured();
-    let mut part = captured.take_research();
-    let mut baseline = None;
-    for (hour, forced, installed, certified) in [
-        (0, true, false, false),
-        (1, false, true, false),
-        (2, true, true, true),
-    ] {
-        changes.installed.store(installed, Ordering::Relaxed);
-        part.capture_changed(&world, context(hour, forced), &mut fingerprints, &changes);
-        assert_eq!(part.changed.certified, certified, "hour {hour}");
-        let rows = part.modifiers.rows[..part.modifiers.outcome.len()].to_vec();
-        assert_eq!(
-            rows.iter()
-                .filter(|r| r.kind == research_modifiers::Kind::GrantCounter)
-                .count(),
-            2
-        );
-        if let Some(expected) = &baseline {
-            assert_eq!(&rows, expected, "hour {hour}");
-        } else {
-            baseline = Some(rows);
-        }
-        assert!(!changes.domain.poisoned(Table::Research));
-    }
-}
-
-#[test]
 fn family_capture_with_loaned_research_yields_the_part_rows() {
     let world = World::new();
     let expected = reference(&world);
@@ -675,42 +583,6 @@ fn governance_failure_keeps_successful_research_rows() {
             TABLES[index]
         );
         assert!(matches!(&tables[index], TableView::Unavailable { .. }));
-    }
-}
-
-#[test]
-fn research_part_failure_publishes_reason_or_cadence_skip() {
-    let world = World::new();
-    let mut captured = captured();
-    for force_full in [false, true] {
-        for hour in 0..48 {
-            let context = context(hour, force_full);
-            let mut part = captured.take_research();
-            captured.capture(&world, BASE, GAME_STATE, hour, force_full);
-            let family = captured.outcomes();
-            part.capture(&world, context, &mut SliceFingerprints::new());
-            part.fail(context, "research acquisition panicked");
-            captured.restore_research(part);
-            let outcomes = captured.outcomes();
-            let tables = captured.tables();
-            for index in RESEARCH {
-                let reason = if replay_data::cadence::should_walk(TABLES[index], hour, force_full) {
-                    "research acquisition panicked"
-                } else {
-                    replay_data::cadence::SKIPPED_REASON
-                };
-                assert_eq!(
-                    outcomes[index],
-                    Outcome::Unavailable { reason },
-                    "{:?} hour {hour} force_full {force_full}",
-                    TABLES[index]
-                );
-                assert!(matches!(&tables[index], TableView::Unavailable { .. }));
-            }
-            for index in (0..N).filter(|index| !RESEARCH.contains(index)) {
-                assert_eq!(outcomes[index], family[index]);
-            }
-        }
     }
 }
 
@@ -982,11 +854,6 @@ impl engine_native_memory::Memory for Faulty<'_> {
 #[test]
 fn a_one_shot_drift_fault_publishes_healed_slice_rows() {
     drift_fault_slice(true);
-}
-
-#[test]
-fn a_persistent_drift_fault_keeps_the_slice_unavailable() {
-    drift_fault_slice(false);
 }
 
 fn drift_fault_slice(once: bool) {

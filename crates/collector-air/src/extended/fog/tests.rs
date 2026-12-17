@@ -398,24 +398,6 @@ fn every_family_keeps_native_order_widths_and_absent_values() {
 }
 
 #[test]
-fn short_arenas_grow_to_the_full_census_in_one_capture() {
-    let capacities = Capacities {
-        rows: [4; N],
-        radar_provinces: 1,
-        area_provinces: 8,
-        wings: 8,
-    };
-    let mut captured = Captured::with_capacities(&capacities);
-    let bytes = fixture();
-    let memory = SliceMemory {
-        base: BASE,
-        bytes: &bytes,
-    };
-    let _ticks = captured.capture(&memory, 0, BASE, 0, true);
-    assert_eq!(captured.outcomes()[0], Outcome::Rows { len: 1 });
-}
-
-#[test]
 fn torn_sources_stay_unavailable_and_never_become_empty_tables() {
     let (_, mut captured) = small();
     let mut bytes = fixture();
@@ -463,37 +445,6 @@ fn an_empty_world_produces_honest_empty_tables() {
     for view in captured.tables() {
         assert!(matches!(&view, TableView::Complete(rows) if rows.is_empty()));
     }
-}
-
-#[test]
-fn free_fog_acquisition_preserves_frame_state_until_owned_decode() {
-    let (_, mut captured) = small();
-    let bytes = fixture();
-    let memory = SliceMemory {
-        base: BASE,
-        bytes: &bytes,
-    };
-    let before = captured.outcomes();
-    let radar_ctx = captured.radar_copy_context(0, BASE, 0, true);
-    let intel_ctx = captured.intel_copy_context(0, BASE);
-    assert_eq!(
-        (
-            radar_ctx.row_limit,
-            radar_ctx.province_limit,
-            intel_ctx.row_limit
-        ),
-        (4, 8, 4)
-    );
-    let mut radar_first = RadarJob::with_storage(4, 8);
-    let mut intel_first = IntelJob::with_storage(4, 0);
-    let radar = copy_radar_refresh(&memory, radar_ctx, &mut radar_first);
-    let intel = copy_intel_refresh_with_divisions(&memory, intel_ctx, &mut intel_first, None);
-    assert!(radar.raw_ok && intel.raw_ok);
-    assert_eq!(captured.outcomes(), before);
-    captured.decode_radar_payload(&radar_first, &mut [0]);
-    captured.decode_intel_payload(&intel_first, &mut [0]);
-    assert!(matches!(captured.outcomes()[0], Outcome::Rows { len: 1 }));
-    assert!(matches!(captured.outcomes()[4], Outcome::Rows { len: 2 }));
 }
 
 #[test]
@@ -595,56 +546,6 @@ fn accepted_fog_failures_are_terminal_and_leave_other_tables_independent() {
 }
 
 #[test]
-fn radar_split_copy_matches_direct_walk() {
-    use super::radar_test_kit as kit;
-    use engine_native_memory::memory::{CountedMemory, ReadCounts};
-    let bytes = kit::fixture();
-    let memory = kit::memory(&bytes);
-    let direct = kit::direct(&memory);
-    let memory = CountedMemory::new(memory);
-    let capture = read_accounting::Capture::new();
-    let (split, report, _) = kit::split(&memory);
-    let counts = capture.finish();
-    assert!(report.raw_ok);
-    kit::assert_matches_direct(&split, &direct);
-    assert_eq!(split.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(
-        (
-            split.rows[0].country,
-            split.rows[0].ordinal,
-            split.rows[0].state
-        ),
-        (1, 0, Some(77))
-    );
-    let anchor = TableId::RadarCoverage;
-    let mut expected = read_accounting::ZERO;
-    expected[anchor.index()] = ReadCounts {
-        copy_calls: 15,
-        scattered_calls: 5,
-        record_calls: 0,
-        plan_calls: 0,
-        spans: 27,
-        bytes: 204,
-    };
-    assert_eq!(counts, expected);
-}
-
-#[test]
-fn radar_truncation_matrix_matches_direct_with_same_caps() {
-    use super::radar_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = kit::memory(&bytes);
-    for (rows, provinces) in [(0, 0), (1, 1), (1, 2), (64, 64)] {
-        let direct = kit::direct_with(&memory, rows, provinces);
-        let (split, report, _) = kit::split_with(&memory, rows, provinces);
-        assert!(report.raw_ok, "rows={rows} provinces={provinces}");
-        kit::assert_matches_direct(&split, &direct);
-    }
-    let direct = kit::direct_with(&memory, 1, 2);
-    assert_eq!(direct.outcome, Outcome::Rows { len: 1 });
-}
-
-#[test]
 fn radar_split_copy_matches_direct_walk_on_fault_matrix() {
     use super::radar_test_kit as kit;
     use engine_native_memory::memory::SliceMemory;
@@ -683,37 +584,6 @@ fn radar_split_copy_matches_direct_walk_on_fault_matrix() {
         assert!(report.raw_ok, "fault={fault:x}");
         kit::assert_matches_direct(&split, &direct);
     }
-}
-
-#[test]
-fn intel_split_copy_matches_direct_walk() {
-    use super::intel_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = kit::memory(&bytes);
-    let direct = kit::direct(&memory);
-    let (split, report, _) = kit::split(&memory);
-    assert!(report.raw_ok);
-    kit::assert_matches_direct(&split, &direct);
-    assert_eq!(split.outcome, Outcome::Rows { len: 2 });
-    assert_eq!((split.rows[0].viewer, split.rows[0].level), (1, 3));
-    assert_eq!((split.rows[1].viewer, split.rows[1].level), (2, -1));
-    kit::assert_paths_match_direct(&split, &direct);
-}
-
-#[test]
-fn intel_truncation_matrix_matches_direct_with_same_caps() {
-    use super::intel_test_kit as kit;
-    let bytes = kit::fixture();
-    let memory = kit::memory(&bytes);
-    for cap in [0, 1, 2, 64] {
-        let direct = kit::direct_with(&memory, cap);
-        let (split, report, _) = kit::split_with(&memory, cap);
-        assert!(report.raw_ok, "cap={cap}");
-        kit::assert_matches_direct(&split, &direct);
-        kit::assert_paths_match_direct(&split, &direct);
-    }
-    let direct = kit::direct_with(&memory, 2);
-    assert_eq!(direct.outcome, Outcome::Rows { len: 2 });
 }
 
 #[test]

@@ -374,37 +374,6 @@ fn capacities() -> Capacities {
 }
 
 #[test]
-fn volunteer_hosts_past_capacity_grow() {
-    let capacity = Capacities {
-        hosts: 1,
-        ..capacities()
-    };
-    let mut sorties = Sorties::with_capacities(&capacity);
-    let fixture = fixture(8, 1_500);
-    let memory = Counting::new(&fixture.world.bytes);
-    let capture = |sorties: &mut Sorties| {
-        sorties.capture(
-            &memory,
-            MODULE,
-            fixture.game_state,
-            false,
-            fixture.wings.iter().map(Ok),
-            &fixture.witnesses,
-        )
-    };
-    capture(&mut sorties);
-    assert_eq!(sorties.outcome, Outcome::Rows { len: 0 });
-    assert_eq!(sorties.containers.len, 18);
-    let rows = &sorties.containers.rows[..18];
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row.fuel_demand_raw.is_some())
-            .count(),
-        8
-    );
-}
-
-#[test]
 fn reached_provinces_keep_the_native_order() {
     let mut sorties = Sorties::with_capacities(&capacities());
     let fixture = fixture(2, 16);

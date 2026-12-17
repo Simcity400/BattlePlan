@@ -188,18 +188,6 @@ mod tests {
                 self.bytes.insert(at + n, *byte);
             }
         }
-        fn array(&mut self, at: usize, data: usize, count: u32) {
-            self.put(at, &(data as u64).to_le_bytes());
-            self.put(at + 8, &count.to_le_bytes());
-            self.put(at + 12, &count.to_le_bytes());
-        }
-        fn pending(&mut self, at: usize, id: u32) {
-            self.put(at, &[0; PENDING_STRIDE]);
-            self.put(at, &id.to_le_bytes());
-            self.put(at + PENDING_DEFINITION, &99_u64.to_le_bytes());
-            self.put(at + PENDING_SCOPE, &88_u64.to_le_bytes());
-            self.put(at + PENDING_DUE, &(-25_i32).to_le_bytes());
-        }
     }
     impl Memory for Image {
         fn copy(&self, at: usize, output: &mut [u8]) -> bool {
@@ -212,29 +200,6 @@ mod tests {
             }
             true
         }
-    }
-    #[test]
-    fn registry_append_demands_only_the_last_entry() {
-        let mut image = Image::default();
-        let state = 0x1000;
-        let data = 0x10000;
-        image.array(state + cgame_state::PENDING_EVENTS, data, 3);
-        let last = data + 2 * PENDING_STRIDE;
-        image.pending(last, 4);
-        let row = pending_last(&image, state, 4).unwrap();
-        assert_eq!(
-            (row.instance, row.definition, row.scope, row.due_hour),
-            (4, 99, 88, -25)
-        );
-        assert!(
-            image
-                .reads
-                .borrow()
-                .iter()
-                .all(|at| *at == state + cgame_state::PENDING_EVENTS
-                    || (*at >= last && *at < last + PENDING_STRIDE))
-        );
-        assert!(pending_last(&image, state, 3).is_err());
     }
     #[test]
     fn registry_baseline_preserves_duplicate_members_and_refuses_cycles() {

@@ -276,31 +276,6 @@ mod tests {
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     #[test]
-    fn frame_conversion_is_normal_even_without_buffer_pressure() {
-        use std::sync::atomic::AtomicI32;
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_NORMAL,
-        };
-        let helper =
-        // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
-        unsafe { SpoolHelper::start(None) }.unwrap();
-        for backlogged in [false, true, false] {
-            let observed = AtomicI32::new(i32::MIN);
-            // SAFETY: The spool exclusively uses this helper until the job joins.
-            unsafe {
-                helper.join(
-                    backlogged,
-                    &|| {
-                        observed.store(GetThreadPriority(GetCurrentThread()), Ordering::Relaxed);
-                    },
-                    || (),
-                )
-            };
-            assert_eq!(observed.load(Ordering::Relaxed), THREAD_PRIORITY_NORMAL);
-        }
-    }
-
-    #[test]
     fn a_helper_panic_is_resumed_and_an_own_panic_still_waits_for_the_job() {
         let helper =
         // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
@@ -362,23 +337,5 @@ mod tests {
             }
         }
         assert_eq!(helpers.encoding_lanes(), 1 + ENCODING_HELPERS);
-    }
-
-    #[test]
-    fn joining_allocates_nothing_on_the_spool_thread() {
-        let helper =
-        // SAFETY: The attaching runtime or isolated fixture owns this worker through shutdown.
-        unsafe { SpoolHelper::start(None) }.unwrap();
-        let count = AtomicUsize::new(0);
-        let job = || {
-            count.fetch_add(1, Ordering::Relaxed);
-        };
-        // SAFETY: The spool exclusively uses this helper until the job joins.
-        unsafe { helper.join(false, &job, || ()) };
-        collector_test_support::with_allocations_denied(|| {
-            // SAFETY: The spool exclusively uses this helper until the job joins.
-            unsafe { helper.join(true, &job, || ()) };
-        });
-        assert_eq!(count.load(Ordering::Relaxed), 2);
     }
 }

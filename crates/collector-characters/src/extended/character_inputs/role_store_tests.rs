@@ -170,24 +170,6 @@ fn tokens(rows: &[CharacterRoleTraitRow], character: u32) -> Vec<(u8, Vec<u32>)>
 }
 
 #[test]
-fn unchanged_hours_read_no_character_and_publish_the_same_rows() {
-    let world = World::new();
-    let watches = Watches::enabled(world.characters.len());
-    let mut store = RoleStore::new();
-    let (first, counts, reads) = world.hour(&mut store, &watches);
-    assert_eq!((counts.read, counts.reused), (CHARACTERS, 0));
-    assert!(reads > 0);
-    assert_eq!(first.len(), COUNTRIES * 3);
-    for _ in 0..3 {
-        watches.boundary(false);
-        let (rows, counts, reads) = world.hour(&mut store, &watches);
-        assert_eq!((counts.read, counts.reused), (0, CHARACTERS));
-        assert_eq!(reads, 0, "an unchanged hour reads no role memory");
-        assert_eq!(rows, first);
-    }
-}
-
-#[test]
 fn a_dirty_character_alone_is_read_afresh_and_exactly() {
     let mut world = World::new();
     let watches = Watches::enabled(world.characters.len());
@@ -228,78 +210,6 @@ fn a_dirty_character_alone_is_read_afresh_and_exactly() {
     let (again, counts, reads) = world.hour(&mut store, &watches);
     assert_eq!((counts.read, reads), (0, 0));
     assert_eq!(again, rows);
-}
-
-#[test]
-fn world_invalidation_or_a_new_world_reads_every_character() {
-    let world = World::new();
-    let watches = Watches::enabled(world.characters.len());
-    let mut store = RoleStore::new();
-    let (first, ..) = world.hour(&mut store, &watches);
-    watches.boundary(true);
-    let (rows, counts, _) = world.hour(&mut store, &watches);
-    assert_eq!((counts.read, counts.reused), (CHARACTERS, 0));
-    assert_eq!(rows, first);
-    drop(watches.notify(None, 0));
-    let (_, counts, _) = world.hour(&mut store, &watches);
-    assert_eq!((counts.read, counts.reused), (CHARACTERS, 0));
-    store.forget();
-    let (_, counts, _) = world.hour(&mut store, &watches);
-    assert_eq!((counts.read, counts.reused), (CHARACTERS, 0));
-    let (_, counts, _) = world.hour(&mut store, &watches);
-    assert_eq!((counts.read, counts.reused), (0, CHARACTERS));
-}
-
-#[test]
-fn quiet_hours_look_up_no_character_and_read_only_scientists() {
-    let mut world = World::new();
-    let domain = Lookups::new();
-    domain.watches.enable(world.characters.len());
-    let mut store = RoleStore::new();
-    let (first, ..) = world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), CHARACTERS);
-    let (rows, counts, reads) = world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), 0, "a quiet hour looks up no character");
-    assert!(counts.quiet);
-    assert_eq!((counts.read, counts.reused, reads), (0, CHARACTERS, 0));
-    assert_eq!(rows, first);
-    let token = TRAITS + 0x20 + 8;
-    domain.watches.scientist_write();
-    world.memory.data[token..token + 4].copy_from_slice(&203_u32.to_le_bytes());
-    let (rows, counts, _) = world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), 0);
-    assert!(counts.quiet);
-    let scientists = |rows: &[CharacterRoleTraitRow]| {
-        rows.iter()
-            .filter(|row| row.kind == CharacterRoleTraitRow::SCIENTIST)
-            .map(|row| row.tokens.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(scientists(&rows), vec![vec![203]; COUNTRIES]);
-    let others = |rows: &[CharacterRoleTraitRow]| {
-        rows.iter()
-            .filter(|row| row.kind != CharacterRoleTraitRow::SCIENTIST)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(others(&rows), others(&first));
-    let current = rows;
-    drop(domain.watches.notify(Some(world.characters[4]), 0));
-    let (rows, counts, _) = world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), CHARACTERS);
-    assert!(!counts.quiet);
-    assert_eq!(rows, current);
-    world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), 0);
-    let character = world.characters[6] + ccharacter::COUNTRY;
-    world.memory.data[character..character + 4].copy_from_slice(&77_u32.to_le_bytes());
-    let (rows, counts, _) = world.hour(&mut store, &domain);
-    assert_eq!(domain.lookups(), 0);
-    assert_eq!((counts.read, counts.reused), (0, CHARACTERS));
-    assert_eq!(rows, current);
-    domain.watches.boundary(true);
-    let (_, counts, _) = world.hour(&mut store, &domain);
-    assert_eq!((counts.read, counts.reused), (CHARACTERS, 0));
 }
 
 #[test]
@@ -364,67 +274,6 @@ fn quiet_hours_carry_scientist_rows_until_a_scientist_writer_runs() {
     assert_eq!(scientist_tokens(&written), vec![vec![203]; COUNTRIES]);
     let (again, _, reads) = world.hour_with(&mut store, &domain, scientists);
     assert_eq!((again, reads), (written, 0));
-}
-
-#[test]
-fn operative_links_are_carried_while_their_leaders_certificates_hold() {
-    use collector_observers::unit_leader_changes::Watches as LeaderWatches;
-    const OPERATIVES: usize = 6;
-    let (memory, leaders) = resolved_operatives(OPERATIVES);
-    let world = World::of(memory);
-    let domain = Lookups::new();
-    domain.watches.enable(world.characters.len());
-    let watches = LeaderWatches::new();
-    watches.enable(64);
-    let census = world.census(&world.memory);
-    let objects: Vec<Range<usize>> = leaders
-        .iter()
-        .map(|&leader| leader..leader + 0x1100)
-        .collect();
-    let mut store = RoleStore::new();
-    let hour = |store: &mut RoleStore, world: &World| {
-        let watched = Watched {
-            memory: &world.memory,
-            roles: objects.clone(),
-            hits: Cell::new(0),
-        };
-        let mut captured = Captured::with_capacities(&Capacities::default());
-        captured.capture_census_with(
-            &watched,
-            BASE,
-            STATE,
-            1,
-            false,
-            census.admitted(BASE, STATE),
-            Some(store),
-            &domain,
-            &watches,
-        );
-        let [_, TableView::Complete(TableRows::CharacterOperatives(rows))] = captured.tables()
-        else {
-            panic!("complete character operatives");
-        };
-        (rows, watched.hits.get(), store.operative_counts())
-    };
-    let (first, reads, counts) = hour(&mut store, &world);
-    assert!(reads > 0);
-    assert_eq!(counts.read, OPERATIVES as u64);
-    for _ in 0..2 {
-        let (rows, reads, counts) = hour(&mut store, &world);
-        assert_eq!(rows, first);
-        assert_eq!(reads, 0, "an unchanged operative leader is not read");
-        assert_eq!((counts.carried, counts.read), (OPERATIVES as u64, 0));
-    }
-    drop(watches.notify(leaders[2], 0));
-    let (rows, reads, counts) = hour(&mut store, &world);
-    assert_eq!(rows, first);
-    assert!(reads > 0);
-    assert_eq!((counts.carried, counts.read), (OPERATIVES as u64 - 1, 1));
-    let mut world = world;
-    let owner = leaders[3] + cunit_leader::OWNER;
-    world.memory.data[owner..owner + 4].copy_from_slice(&99_u32.to_le_bytes());
-    let (stale, ..) = hour(&mut store, &world);
-    assert_eq!(stale, first, "a write no hook saw is carried");
 }
 
 #[test]

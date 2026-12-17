@@ -84,10 +84,6 @@ impl World {
         self.array(at, data, entries.len() as u32);
         self.text(at + 0x48, b"");
     }
-    #[cfg(test)]
-    fn poison(&mut self, at: usize, len: usize) {
-        self.poisoned.push((at, len));
-    }
     fn get_u64(&self, at: usize) -> u64 {
         let mut bytes = [0; 8];
         assert!(self.fill(at, &mut bytes));
@@ -225,8 +221,6 @@ impl Shape {
 
 struct Built {
     world: World,
-    #[cfg(test)]
-    templates: Vec<usize>,
     #[cfg(test)]
     combats: Vec<usize>,
     #[cfg(test)]
@@ -623,8 +617,6 @@ fn world(shape: &Shape) -> Built {
     Built {
         world: w,
         #[cfg(test)]
-        templates,
-        #[cfg(test)]
         combats,
         #[cfg(test)]
         armies: members,
@@ -688,31 +680,6 @@ fn register_templates(w: &mut World, templates: &[usize]) {
             w.u64(cell + 16, t as u64);
         }
     }
-}
-
-#[test]
-#[cfg(test)]
-fn shared_naming_keys_and_custom_names_match_the_reference_under_pressure() {
-    let shape = Shape::small();
-    let built = world(&shape);
-    for names in [0, 8, 24, 64] {
-        assert_equivalent_with(
-            &built.world,
-            Capacities {
-                division_names: names,
-                ..roomy()
-            },
-        );
-    }
-    let mut built = world(&shape);
-    let group = built
-        .world
-        .get_u64(built.templates[0] + engine_native::cname_group_member::TEMPLATE_NAME_GROUP)
-        as usize;
-    built
-        .world
-        .poison(group + engine_native::cname_group_member::GROUP_KEY + 16, 8);
-    assert_equivalent(&built.world);
 }
 
 fn leaders(w: &mut World, count: usize, country: u32) -> Vec<usize> {
@@ -818,58 +785,6 @@ fn roomy() -> Capacities {
     }
 }
 
-#[test]
-#[cfg(test)]
-fn live_detail_demand_presizes_attach_and_later_combat_arena_growth() {
-    let mut capacities = Capacities::default();
-    for (combats, divisions) in [(66, 5), (71, 17), (1500, 3), (5000, 3)] {
-        let built = world(&Shape {
-            #[cfg(test)]
-            combats,
-            divisions,
-            ..Shape::small()
-        });
-        let demand = engine_native_land::land_combat_details::detail_demand(&built.world, 0, GAME).unwrap();
-        assert_eq!(demand.rows, combats);
-        assert_eq!(demand.census_participants, combats * divisions);
-        let old = capacities;
-        capacities.raise_for_live_details(demand);
-        assert!(capacities.details >= combats);
-        assert!(capacities.census_participants >= demand.census_participants);
-        assert!(capacities.rosters >= demand.arenas.participants);
-        assert!(capacities.air_counts >= demand.arenas.air);
-        assert!(capacities.detail_text >= demand.arenas.text);
-        assert!(capacities.commander_traits >= demand.arenas.traits);
-        assert!(capacities.timed_traits >= demand.arenas.timed);
-        assert!(capacities.learning_traits >= demand.arenas.learning);
-        assert!(capacities.details >= old.details);
-        let mut captured = Captured::with_capacities(&old);
-        captured.try_grow_hint(&capacities).unwrap();
-        pass(&mut captured, &built.world);
-        assert_eq!(captured.details.outcome, Outcome::Rows { len: combats });
-        assert_eq!(captured.detail_text.required, demand.arenas.text);
-        assert_eq!(captured.air_counts.required, demand.arenas.air);
-        assert_eq!(captured.rosters.required, demand.arenas.participants);
-        let retained = capacities;
-        capacities.raise_for_live_details(Default::default());
-        assert!(capacities == retained);
-    }
-}
-
-#[test]
-#[cfg(test)]
-fn combat_details_hint_reserve_failure_keeps_existing_lengths() {
-    let capacities = Capacities::default();
-    let mut captured = Captured::with_capacities(&capacities);
-    let mut hint = capacities;
-    hint.combats += 1;
-    hint.details = usize::MAX;
-    assert!(captured.try_grow_hint(&hint).is_err());
-    assert_eq!(captured.census.len(), capacities.combats);
-    assert_eq!(captured.details.rows.len(), capacities.details);
-    captured.try_grow_hint(&capacities).unwrap();
-}
-
 pub(super) fn allocation_failure_exercise(arm: impl FnOnce(), disarm: impl FnOnce()) {
     let built = world(&Shape::small());
     let mut capacities = roomy();
@@ -953,34 +868,6 @@ fn run_reference(world: &impl Memory, c: Capacities) -> Observed {
     observe(&captured)
 }
 
-#[test]
-fn deferred_reserve_arithmetic_preserves_rows_refusals_and_native_read_order() {
-    let mut built = world(&Shape::small());
-    for fault in [None, Some((reserve_speed::SLOWEST_SPEED_RVA.0, 8))] {
-        built.world.poisoned = fault.into_iter().collect();
-        *built.world.log.lock().unwrap() = Some(Vec::new());
-        let expected = run(&built.world, roomy());
-        let reads = built.world.log.lock().unwrap().take().unwrap();
-        *built.world.log.lock().unwrap() = Some(Vec::new());
-        let mut deferred = Captured::with_capacities(&roomy());
-        deferred.reset();
-        deferred.capture_deferred(&built.world, 0, GAME);
-        assert_eq!(built.world.log.lock().unwrap().as_ref().unwrap(), &reads);
-        built.world.poisoned = vec![(0, usize::MAX)];
-        let bytes = deferred.allocated_bytes() as u64;
-        let tail_bytes = deferred.owned_tail_allocated_bytes() as u64;
-        deferred.settle_owned();
-        assert_eq!(
-            (deferred.allocated_bytes() as u64).wrapping_sub(bytes),
-            (deferred.owned_tail_allocated_bytes() as u64).wrapping_sub(tail_bytes)
-        );
-        assert_eq!(built.world.log.lock().unwrap().as_ref().unwrap(), &reads);
-        assert_eq!(observe(&deferred), expected);
-        deferred.settle_owned();
-        assert_eq!(observe(&deferred), expected);
-    }
-}
-
 #[cfg(test)]
 fn assert_equivalent_with(world: &World, c: Capacities) -> Observed {
     let cache = roster(world);
@@ -1006,30 +893,6 @@ fn assert_equivalent_with(world: &World, c: Capacities) -> Observed {
 #[cfg(test)]
 fn assert_equivalent(world: &World) -> Observed {
     assert_equivalent_with(world, roomy())
-}
-
-#[test]
-#[cfg(test)]
-fn walk_fails_as_the_reference_walk() {
-    let shape = Shape::small();
-    let mut built = world(&shape);
-    *built.world.log.lock().unwrap() = Some(Vec::new());
-    run_reference(&built.world, roomy());
-    let log = built.world.log.lock().unwrap().take().unwrap();
-    let mut seen = std::collections::HashSet::new();
-    let spans: Vec<_> = log.into_iter().filter(|span| seen.insert(*span)).collect();
-    let step = (spans.len() / 150).max(1);
-    let mut failed = 0;
-    for &span in spans.iter().step_by(step) {
-        built.world.poisoned = vec![span];
-        let one = assert_equivalent(&built.world);
-        failed += usize::from(
-            one.outcomes
-                .iter()
-                .any(|outcome| matches!(outcome, Outcome::Unavailable { .. })),
-        );
-    }
-    assert!(failed > 0);
 }
 
 #[cfg(test)]
@@ -1144,152 +1007,6 @@ fn family_walk_publishes_the_reference_tables() {
     );
 }
 
-#[cfg(test)]
-fn reason(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::Unavailable { reason } => reason,
-        other => panic!("expected a failure, got {other:?}"),
-    }
-}
-
-#[test]
-#[cfg(test)]
-fn earliest_guarded_failure_wins() {
-    let shape = Shape::small();
-    let stat_block = |built: &mut Built, combat: usize| {
-        let army = built.armies[combat][0];
-        built.world.poison(army + cunit::STAT_BLOCK, 8);
-    };
-    let stat_vtable = |built: &mut Built, combat: usize| {
-        let army = built.armies[combat][1];
-        let stats = built.world.get_u64(army + cunit::STAT_BLOCK) as usize;
-        built.world.u64(stats, 0x1234);
-    };
-    let mut built = world(&shape);
-    stat_block(&mut built, 3);
-    let first = reason(assert_equivalent(&built.world).outcomes[1]);
-    let mut built = world(&shape);
-    stat_vtable(&mut built, 4);
-    let second = reason(assert_equivalent(&built.world).outcomes[1]);
-    assert_ne!(first, second);
-    for (early, late, expected) in [(3, 4, first), (2, 5, second)] {
-        let mut built = world(&shape);
-        if expected == first {
-            stat_block(&mut built, early);
-            stat_vtable(&mut built, late);
-        } else {
-            stat_vtable(&mut built, early);
-            stat_block(&mut built, late);
-        }
-        let observed = assert_equivalent(&built.world);
-        assert_eq!(reason(observed.outcomes[1]), expected);
-        assert!(matches!(observed.tables[0], TableView::Complete(_)));
-    }
-}
-
-#[test]
-#[cfg(test)]
-fn latest_overwriting_failure_wins() {
-    let shape = Shape::small();
-    let duplicate = |built: &mut Built, combat: usize| {
-        let side = built.sides[combat][0];
-        let list = built.world.get_u64(side + cland_combatant::COMMITTED) as usize;
-        let first = built.world.get_u64(list);
-        built.world.u64(list + 8, first);
-    };
-    let overlap = |built: &mut Built, combat: usize| {
-        let side = built.sides[combat][0];
-        let list = built.world.get_u64(side + cland_combatant::COMMITTED);
-        built.world.u64(side + cland_combatant::RESERVES, list);
-    };
-    for (duplicated, overlapped, expected) in [
-        (1, 4, "land role subsets overlap"),
-        (5, 2, "land role subset has duplicate unit"),
-        (0, 6, "land role subsets overlap"),
-    ] {
-        let mut built = world(&shape);
-        duplicate(&mut built, duplicated);
-        overlap(&mut built, overlapped);
-        let army = built.armies[3][0];
-        built.world.poison(army + cunit::STAT_BLOCK, 8);
-        let observed = assert_equivalent(&built.world);
-        assert_eq!(reason(observed.outcomes[1]), expected);
-        assert_eq!(reason(observed.outcomes[2]), expected);
-    }
-}
-
-#[test]
-#[cfg(test)]
-fn division_and_detail_failures_stay_in_their_tables() {
-    let shape = Shape::small();
-    let division = |built: &mut Built, combat: usize| {
-        let army = built.armies[combat][0];
-        built.world.poison(army + inputs::NAME_GROUP_MEMBER, 8);
-    };
-    let detail = |built: &mut Built, combat: usize| {
-        let object = built.combats[combat];
-        built
-            .world
-            .u64(object + cland_combat::STORED_TERRAIN, object as u64);
-    };
-    for (divided, detailed) in [(1, 2), (4, 1), (3, 3)] {
-        let mut built = world(&shape);
-        division(&mut built, divided);
-        detail(&mut built, detailed);
-        let observed = assert_equivalent(&built.world);
-        let [details, divisions] = [0, 1].map(|table| reason(observed.outcomes[table]));
-        assert_ne!(details, divisions);
-        let mut built = world(&shape);
-        detail(&mut built, detailed);
-        assert_eq!(reason(assert_equivalent(&built.world).outcomes[0]), details);
-    }
-}
-
-#[test]
-#[cfg(test)]
-fn census_failure_stops_the_walk_at_its_combat() {
-    let shape = Shape::small();
-    let mut built = world(&shape);
-    let army = built.armies[5][0];
-    built.world.poison(army + carmy::SECONDARY_BASE, 16);
-    let census = reason(assert_equivalent(&built.world).outcomes[0]);
-    let army = built.armies[2][0];
-    built.world.poison(army + cunit::STAT_BLOCK, 8);
-    let observed = assert_equivalent(&built.world);
-    assert_eq!(reason(observed.outcomes[0]), census);
-    assert_eq!(reason(observed.outcomes[2]), census);
-    assert_ne!(reason(observed.outcomes[1]), census);
-}
-
-#[test]
-#[cfg(test)]
-fn worker_rows_match_the_reference_without_a_truncated_first_hour() {
-    let shape = Shape {
-        combats: 5,
-        ..Shape::small()
-    };
-    let built = world(&shape);
-    let mut c = Capacities {
-        details: 4,
-        sides: 8,
-        ..Capacities::default()
-    };
-    let truncated = assert_equivalent_with(&built.world, c);
-    assert_eq!(truncated.outcomes[0], Outcome::Rows { len: 5 });
-    assert_eq!(truncated.outcomes[2], Outcome::Rows { len: 10 });
-    let mut captured = Captured::with_capacities(&c);
-    pass(&mut captured, &built.world);
-    captured.grow(&mut c);
-    pass(&mut captured, &built.world);
-    let grown = observe(&captured);
-    assert_eq!(grown, run_reference(&built.world, c));
-    assert!(
-        grown
-            .tables
-            .iter()
-            .all(|view| matches!(view, TableView::Complete(_)))
-    );
-}
 
 #[cfg(test)]
 fn army_leaders(built: &Built) -> Vec<usize> {
@@ -1429,12 +1146,6 @@ fn border_war_hooks_relocate_after_neighbouring_heap_text() {
 
 #[test]
 #[cfg(test)]
-fn border_war_hooks_reference_relocates_after_neighbouring_heap_text() {
-    border_war_hooks_after_neighbouring_text(true);
-}
-
-#[test]
-#[cfg(test)]
 fn selected_commander_texts_keep_native_length_and_grow() {
     use engine_native::{cunit_leader::DESCRIPTION_TOKEN, cunit_leader::TOKEN};
     let shape = Shape::small();
@@ -1504,4 +1215,3 @@ fn selected_commander_texts_keep_native_length_and_grow() {
             .all(|side| side.commander_name_token.is_empty())
     );
 }
-

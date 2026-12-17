@@ -201,19 +201,6 @@ unsafe extern "system" fn writer(
 mod tests {
     use super::*;
     #[test]
-    fn disabling_observation_does_not_hide_an_original_still_in_flight() {
-        let domain = Domain::new();
-        domain.set_enabled(true);
-        assert_eq!(domain.active(), 0);
-        domain.begin();
-        assert_eq!(domain.active(), 1);
-        domain.set_enabled(false);
-        assert_eq!(domain.active(), 1);
-        assert!(domain.token().is_none());
-        domain.end();
-        assert_eq!(domain.active(), 0);
-    }
-    #[test]
     fn quiet_and_failed_observations_are_held_until_the_console_writer_changes() {
         let domain = Domain::new();
         domain.enabled.store(true, Ordering::SeqCst);

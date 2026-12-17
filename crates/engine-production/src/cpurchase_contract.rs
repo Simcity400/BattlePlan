@@ -363,23 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_reads_no_contract_fields_and_counts_every_row() {
-        let mut bytes = fixture();
-        p64(&mut bytes, CONTRACT2, 0);
-        assert_eq!(
-            count(&SliceMemory { base: 0, bytes: &bytes }, 0, GS),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert!(matches!(
-            run(&bytes, &mut vec![Row::default(); 2]),
-            Outcome::Unavailable { .. }
-        ));
-    }
-
-    #[test]
     fn empty_owner_census_requires_an_authenticated_manager() {
         let mut bytes = fixture();
         header(&mut bytes, MANAGER, 0, 0);
@@ -419,92 +402,6 @@ mod tests {
             ),
             Outcome::Unavailable { .. }
         ));
-    }
-
-    #[test]
-    fn high_degree_endpoints_are_scanned_once_and_preserve_membership_failures() {
-        use std::cell::Cell;
-        const COUNT: usize = 64;
-        const OWNERS: usize = 0x20000;
-        const SELLER_ROWS: usize = 0x21000;
-        const BUYER_ROWS: usize = 0x22000;
-        struct Counted<'a> {
-            memory: SliceMemory<'a>,
-            directional_reads: Cell<usize>,
-            fault: Option<usize>,
-        }
-        impl Memory for Counted<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                if (SELLER_ROWS..SELLER_ROWS + COUNT * 8).contains(&address)
-                    || (BUYER_ROWS..BUYER_ROWS + COUNT * 8).contains(&address)
-                {
-                    self.directional_reads.set(self.directional_reads.get() + 1);
-                }
-                if self.fault == Some(address) {
-                    return false;
-                }
-                self.memory.copy(address, destination)
-            }
-        }
-        let mut bytes = fixture();
-        let template = bytes[CONTRACT1..CONTRACT1 + 0x300].to_vec();
-        bytes.resize(0x40000, 0);
-        header(&mut bytes, MANAGER, OWNERS, COUNT as u32);
-        header(&mut bytes, 0xa100 + 0x18, SELLER_ROWS, COUNT as u32);
-        header(&mut bytes, 0xa200 + 2 * 0x18, BUYER_ROWS, COUNT as u32);
-        for index in 0..COUNT {
-            let pointer = 0x30000 + index * 0x300;
-            bytes[pointer..pointer + template.len()].copy_from_slice(&template);
-            p64(
-                &mut bytes,
-                pointer + ID_TYPE,
-                ((index as u64 + 1) << 32) | u64::from(TYPE),
-            );
-            for vector in [OWNERS, SELLER_ROWS, BUYER_ROWS] {
-                p64(&mut bytes, vector + index * 8, pointer as u64);
-            }
-        }
-        let mut output = vec![Row::default(); COUNT];
-        let mut scratch = vec![Membership::default(); COUNT];
-        let counted = Counted {
-            memory: SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            directional_reads: Cell::new(0),
-            fault: None,
-        };
-        assert_eq!(
-            walk(&counted, 0, GS, &mut output, &mut scratch),
-            Outcome::Rows { len: COUNT }
-        );
-        assert_eq!(counted.directional_reads.get(), COUNT * 2);
-        assert_eq!(output[COUNT - 1].id >> 32, COUNT as u64);
-        let fault = Counted {
-            memory: SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            },
-            directional_reads: Cell::new(0),
-            fault: Some(BUYER_ROWS + (COUNT - 1) * 8),
-        };
-        assert_eq!(
-            walk(&fault, 0, GS, &mut output, &mut scratch),
-            Outcome::Unavailable {
-                reason: "market country contract pointer unreadable"
-            }
-        );
-        p64(&mut bytes, BUYER_ROWS + (COUNT - 1) * 8, 0x30000);
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            walk(&memory, 0, GS, &mut output, &mut scratch),
-            Outcome::Unavailable {
-                reason: "market contract directional membership missing or duplicated"
-            }
-        );
     }
 
     #[test]

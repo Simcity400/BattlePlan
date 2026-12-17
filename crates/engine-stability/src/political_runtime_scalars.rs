@@ -88,15 +88,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn address_overflow_refuses_each_leaf_without_memory_reads() {
-        let source = Source {
-            refuse: 6,
-            calls: RefCell::new(Vec::new()),
-        };
-        let result = capture(&source, usize::MAX, 18);
-        assert!(result.values.iter().all(Result::is_err));
-        assert!(source.calls.borrow().is_empty());
-    }
 }

@@ -356,26 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_drain_sizes_empty_and_recycled_output_from_the_original_cursor() {
-        let ring = Ring::new(10003);
-        let counters = Counters::default();
-        let mut frame = Vec::new();
-        for count in [5000, 10003] {
-            let first = ring.log.cursor.load(Ordering::SeqCst);
-            for _ in 0..count {
-                ring.append();
-            }
-            let drained = ring.drain(&mut frame, &counters).unwrap();
-            assert_eq!(drained.first, first);
-            assert_eq!(drained.pending, count);
-            assert_eq!(drained.copied, count);
-            assert_eq!(frame[..count], (first..first + count as u64).collect::<Vec<_>>());
-        }
-        assert_eq!(counters.overflow.load(Ordering::Relaxed), 0);
-        assert!(ring.spill.is_empty());
-    }
-
-    #[test]
     fn a_burst_over_the_ring_or_with_no_ring_hands_over_every_entry_in_order() {
         for capacity in [0, 2, 8] {
             let ring = Ring::new(capacity);

@@ -1,7 +1,5 @@
 use crate::peace_settlements::{Capacities, Storage};
-#[path = "../../engine-peace/tests/native/support/peace_world.rs"]
-pub mod fixture;
-use fixture::Fixture;
+use crate::peace_fixture::Fixture;
 
 #[test]
 fn owned_log_copies_multiple_conferences_and_retains_failures() {

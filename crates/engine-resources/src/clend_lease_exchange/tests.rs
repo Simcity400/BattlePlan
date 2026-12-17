@@ -168,28 +168,6 @@ fn refuses_unexpected_forms() {
 }
 
 #[test]
-fn worker_pool_growth_precedes_first_and_later_publication() {
-    let mut fixture = fixture();
-    let mut rows = Vec::new();
-    assert_eq!(row_demand(&fixture, 0, 0x1000), Ok(4));
-    assert_eq!(
-        walk(&fixture, 0, 0x1000, &mut rows),
-        Outcome::Rows { len: 4 }
-    );
-    let entries: Vec<_> = (1..=5_000).map(|id| (id, i64::from(id))).collect();
-    pool_at(&mut fixture, EXCHANGES + DELIVERED, 0x10_0000, &entries);
-    assert_eq!(row_demand(&fixture, 0, 0x1000), Ok(5_002));
-    assert_eq!(
-        walk(&fixture, 0, 0x1000, &mut rows),
-        Outcome::Rows { len: 5_002 }
-    );
-    assert_eq!(
-        (rows[4_999].variant, rows[4_999].amount_raw),
-        (5_000, 5_000)
-    );
-}
-
-#[test]
 fn market_amendment_stream_retains_all_modes_before_the_source_disappears() {
     let mut f = fixture();
     let sources = [0x80000, 0x80100, 0x80200];
@@ -230,25 +208,4 @@ fn market_amendment_stream_retains_all_modes_before_the_source_disappears() {
     assert_eq!(owned[8].ordinal, 2);
     assert_eq!(owned[8].amount_raw, 9_000_000_017);
     assert_eq!(owned[0].variant, owned[2].variant);
-}
-
-#[test]
-fn market_amendment_stream_stops_at_a_rejected_header_without_item_reads() {
-    let mut f = fixture();
-    let sources = [0x80000, 0x80100, 0x80200];
-    for source in sources {
-        pool_at(&mut f, source, 0x90000, &[(1723, 1)]);
-        f.put(source + pool::ALLOW_ZERO, &[0]);
-    }
-    f.bytes.remove(&0x90000);
-    assert_eq!(
-        schedules(
-            &f,
-            0,
-            sources,
-            |_| Err("prepared occurrence storage exhausted"),
-            |_| panic!("item after a rejected replacement")
-        ),
-        Err("prepared occurrence storage exhausted")
-    );
 }

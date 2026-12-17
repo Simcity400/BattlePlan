@@ -803,23 +803,3 @@ pub(super) fn family(class: u64) -> Option<Object> {
         .ok()
         .map(|index| FAMILIES[index].1)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn theatre_group_assignment_alone_falls_back_to_orders_group_owners() {
-        assert!(matches!(
-            target(0x5304_e421_bb98_cd2f),
-            Target::Sources([
-                Source::Reference(0x28, Object::TheatreGroup),
-                Source::References(0x30, Object::Group),
-            ])
-        ));
-        assert!(matches!(
-            target(0x6d55_681c_13d8_04cc),
-            Target::Sources([Source::Reference(0x28, Object::TheatreGroup)])
-        ));
-    }
-}

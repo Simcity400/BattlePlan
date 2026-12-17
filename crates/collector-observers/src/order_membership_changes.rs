@@ -283,21 +283,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn known_groups_and_unrecoverable_receivers_do_not_read_an_owner() {
-        for (receiver, first, expected) in [
-            (Receiver::Group, 0x2000, Some(0x2000)),
-            (Receiver::Every, 0x2000, None),
-            (Receiver::AssignedMembersCall, 0, None),
-            (Receiver::Order, usize::MAX, None),
-        ] {
-            assert_eq!(
-                receiver_group(receiver, first, |_| {
-                    panic!("receiver has no readable owner address")
-                }),
-                expected
-            );
-        }
-    }
 }

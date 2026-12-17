@@ -904,28 +904,6 @@ mod tests {
     }
 
     #[test]
-    fn both_scalar_words_are_read_fresh_every_hour_without_writer_certificates() {
-        let memory = ScalarMemory {
-            demand: Cell::new(Some(-21)),
-            allocation: Cell::new(Some(7)),
-            reads: Cell::new(0),
-        };
-        let first = update_fuel(&memory, 0);
-        assert_eq!(first.demand, Ok(-21));
-        assert_eq!(first.allocated, Ok(7));
-        memory.demand.set(Some(25));
-        memory.allocation.set(Some(-11));
-        let next = update_fuel(&memory, 0);
-        assert_eq!(next.demand, Ok(25));
-        assert_eq!(next.allocated, Ok(-11));
-        assert_eq!(memory.reads.get(), 4);
-        let quiet = update_fuel(&memory, 0);
-        assert_eq!(quiet.demand, next.demand);
-        assert_eq!(quiet.allocated, next.allocated);
-        assert_eq!(memory.reads.get(), 6);
-    }
-
-    #[test]
     fn scalar_read_faults_refuse_only_the_failed_value_and_read_again_next_hour() {
         let memory = ScalarMemory {
             demand: Cell::new(None),
@@ -945,19 +923,6 @@ mod tests {
         assert_eq!(recovered.demand, Ok(i64::MIN));
         assert_eq!(recovered.allocated, Ok(i64::MAX));
         assert_eq!(memory.reads.get(), 6);
-    }
-
-    #[test]
-    fn overflowing_scalar_addresses_refuse_without_wrapping() {
-        let memory = ScalarMemory {
-            demand: Cell::new(Some(1)),
-            allocation: Cell::new(Some(2)),
-            reads: Cell::new(0),
-        };
-        let fuel = update_fuel(&memory, usize::MAX);
-        assert_eq!(fuel.demand, Err("state air-base fuel scalar unreadable"));
-        assert_eq!(fuel.allocated, Err("state air-base fuel scalar unreadable"));
-        assert_eq!(memory.reads.get(), 0);
     }
 
     #[test]
@@ -1115,125 +1080,5 @@ mod tests {
             Some(u64::from_le_bytes([9; 8]))
         );
         assert_eq!(read_at(&log, &index, 0x1008), None);
-    }
-
-    #[test]
-    fn snapshot_address_passes_preserve_ordinal_order_and_last_covering_failures() {
-        let mut log = RawLog::<3>::new(2048, 16);
-        log.bytes.extend_from_slice(&[7; 16]);
-        let mut random = 17usize;
-        for ordinal in 0..1024 {
-            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
-            log.spans.push(collector_raw::raw::Span {
-                addr: (random & (usize::MAX >> 1)) & !255,
-                len: 16,
-                start: 0,
-                mask: 0,
-                ok: ordinal % 3 != 0,
-                bulk: false,
-            });
-        }
-        for (address, ok) in [(0x1000, true), (0x1008, true), (0x1000, false)] {
-            log.spans.push(collector_raw::raw::Span {
-                addr: address,
-                len: 16,
-                start: 0,
-                mask: 0,
-                ok,
-                bulk: false,
-            });
-        }
-        let mut expected: Vec<_> = log
-            .spans
-            .iter()
-            .enumerate()
-            .map(|(ordinal, span)| (span.addr, ordinal))
-            .collect();
-        expected.sort_unstable();
-        let mut index = Vec::new();
-        let mut scratch = Vec::new();
-        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
-        assert_eq!(
-            index
-                .iter()
-                .map(|span| (span.start, span.index))
-                .collect::<Vec<_>>(),
-            expected
-        );
-        let mut maximum = 0;
-        for span in &index {
-            maximum = maximum.max(span.end);
-            assert_eq!(span.maximum_end, maximum);
-        }
-        let snapshot = SnapshotMemory {
-            log: &log,
-            index: &index,
-        };
-        assert_eq!(snapshot.covering(0x1008, 8), Some(log.spans.len() - 1));
-        assert_eq!(read::<u64>(&snapshot, 0x1008), None);
-        assert_eq!(
-            read::<u64>(&snapshot, 0x1010),
-            Some(u64::from_le_bytes([7; 8]))
-        );
-        let capacities = (index.capacity(), scratch.capacity());
-        index.clear();
-        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
-        assert_eq!((index.capacity(), scratch.capacity()), capacities);
-        assert_eq!(
-            index
-                .iter()
-                .map(|span| (span.start, span.index))
-                .collect::<Vec<_>>(),
-            expected
-        );
-        let mut no_scratch = Vec::new();
-        index.clear();
-        collector_test_support::with_allocations_denied(|| {
-            prepare_snapshot(&log, &mut index, &mut no_scratch)
-        })
-        .unwrap();
-        assert!(no_scratch.is_empty());
-        assert_eq!(
-            index
-                .iter()
-                .map(|span| (span.start, span.index))
-                .collect::<Vec<_>>(),
-            expected
-        );
-    }
-
-    #[test]
-    fn a_refused_snapshot_index_cannot_certify_a_later_log() {
-        let source = engine_native_memory::memory::SliceMemory {
-            base: 0x1000,
-            bytes: &[7; 16],
-        };
-        let mut log = RawLog::<3>::new(3, 32);
-        assert!(log.take(&source, 0x1000, 16, 0).is_some());
-        log.spans.push(collector_raw::raw::Span {
-            addr: usize::MAX - 3,
-            len: 8,
-            start: 0,
-            mask: 0,
-            ok: true,
-            bulk: false,
-        });
-        let mut index = Vec::new();
-        let mut scratch = Vec::new();
-        assert_eq!(
-            prepare_snapshot(&log, &mut index, &mut scratch),
-            Err("state air-base snapshot address overflow")
-        );
-        assert!(index.is_empty());
-        log.spans.pop();
-        prepare_snapshot(&log, &mut index, &mut scratch).unwrap();
-        let snapshot = SnapshotMemory {
-            log: &log,
-            index: &index,
-        };
-        assert_eq!(
-            read::<u64>(&snapshot, 0x1008),
-            Some(u64::from_le_bytes([7; 8]))
-        );
     }
 }

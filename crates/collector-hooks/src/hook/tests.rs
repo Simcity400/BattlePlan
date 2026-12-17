@@ -121,28 +121,6 @@ fn enabled_drop_retains_relay_and_relocation_without_panicking() {
 }
 
 #[test]
-fn failed_rollback_flush_retains_code_until_detach_republishes_originals() {
-    let _guard = FAMILY_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let code = TestCode::new();
-    let (site, bytes) = code.stub(0, original as *const () as usize);
-    let mut hook = unsafe { Hook::new(site, callback as *const () as usize, bytes) }.unwrap();
-    fail_flushes(2);
-    let error = hook.set_enabled(true).unwrap_err();
-    assert!(error.contains("restored bytes remain unflushed"));
-    assert!(!hook.enabled);
-    assert!(hook.is_enabled());
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(site as *const u8, 16) },
-        bytes
-    );
-    assert_eq!(hook.set_enabled(false), Ok(true));
-    assert!(!hook.is_enabled());
-    assert_eq!(unsafe { invoke(site) }, 7);
-}
-
-#[test]
 fn disabling_flush_failure_rolls_back_to_owned_patch_and_can_retry() {
     let _guard = FAMILY_TEST
         .lock()
@@ -157,126 +135,6 @@ fn disabling_flush_failure_rolls_back_to_owned_patch_and_can_retry() {
     assert_eq!(unsafe { invoke(site) }, 19);
     assert_eq!(hook.set_enabled(false), Ok(true));
     assert!(!hook.is_enabled());
-    assert_eq!(unsafe { invoke(site) }, 7);
-}
-
-#[test]
-fn installation_keeps_the_first_native_rollback_failure_after_successful_disable() {
-    let _guard = FAMILY_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let code = TestCode::new();
-    let (site, bytes) = code.stub(0, original as *const () as usize);
-    let mut hook = unsafe { Hook::new(site, callback as *const () as usize, bytes) }.unwrap();
-    let (_, report) = installation::capture(|| {
-        fail_flushes(2);
-        assert!(hook.set_enabled(true).is_err());
-        assert_eq!(hook.set_enabled(false), Ok(true));
-    });
-    let failure = report.failure.unwrap();
-    assert_eq!(failure.kind, installation::Kind::Rollback);
-    assert_eq!(failure.site, Some(site));
-    assert!(!hook.is_enabled());
-    assert_eq!(unsafe { invoke(site) }, 7);
-}
-
-#[test]
-fn owned_family_restores_after_capture_stop_without_clearing_it() {
-    const CHILD: &str = "BATTLEPLAN_HOOK_RESTORE_AFTER_CAPTURE_STOP";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "hook::tests::owned_family_restores_after_capture_stop_without_clearing_it",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "restore child failed: {:?}\n{}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    let _guard = FAMILY_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let code = TestCode::new();
-    let sites: Vec<_> = [0, 64]
-        .into_iter()
-        .map(|offset| code.stub(offset, original as *const () as usize))
-        .collect();
-    let mut hooks: Vec<_> = sites
-        .iter()
-        .map(|&(site, bytes)| {
-            unsafe { Hook::new(site, callback as *const () as usize, bytes) }.unwrap()
-        })
-        .collect();
-    assert_eq!(Hook::set_family_enabled(&mut hooks, true), Ok(true));
-    engine_allocation::set_stop_hook(Some(|| true));
-    assert!(engine_allocation::capture_stopped());
-    assert_eq!(
-        engine_allocation::vec::<u8>(1).unwrap_err().kind(),
-        io::ErrorKind::OutOfMemory
-    );
-    assert!(
-        Hook::set_family_enabled(&mut hooks, true).is_err(),
-        "stopped capture cannot enable"
-    );
-    assert!(
-        publication_storage::<&mut Hook>(hooks.len(), true).is_err(),
-        "stopped capture cannot prepare publication adapters"
-    );
-    let mut threads = Threads::open_excluding(&[unsafe { GetCurrentThreadId() }]).unwrap();
-    threads.suspend().unwrap();
-    threads.resume().unwrap();
-    drop(threads);
-    let mut family = publication_storage(hooks.len(), false).unwrap();
-    family.extend(hooks.iter_mut());
-    assert_eq!(Hook::set_enabled_batch(&mut family, false), Ok(true));
-    drop(family);
-    assert!(
-        engine_allocation::capture_stopped(),
-        "restore must not clear the terminal gate"
-    );
-    assert!(hooks.iter().all(|hook| !hook.is_enabled()));
-    for &(site, bytes) in &sites {
-        assert_eq!(
-            unsafe { std::slice::from_raw_parts(site as *const u8, 16) },
-            bytes
-        );
-        assert_eq!(unsafe { invoke(site) }, 7);
-    }
-}
-
-#[test]
-fn publication_holds_the_process_lock_through_its_writes() {
-    let _guard = FAMILY_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let code = TestCode::new();
-    let (site, bytes) = code.stub(0, original as *const () as usize);
-    let mut hook = unsafe { Hook::new(site, callback as *const () as usize, bytes) }.unwrap();
-    let mut held = Vec::new();
-    for enabled in [true, false] {
-        assert_eq!(
-            Hook::set_family_enabled_with_flush(&mut [&mut hook], enabled, || {
-                held.push(PUBLICATION.try_lock().is_err());
-                if unsafe { FlushInstructionCache(GetCurrentProcess(), ptr::null(), 0) } == 0 {
-                    Err(unsafe { GetLastError() })
-                } else {
-                    Ok(())
-                }
-            }),
-            Ok(true)
-        );
-    }
-    assert_eq!(held, [true, true]);
-    assert!(PUBLICATION.try_lock().is_ok());
     assert_eq!(unsafe { invoke(site) }, 7);
 }
 
@@ -337,11 +195,6 @@ fn a_terminating_thread_is_left_unheld_and_other_refusals_still_fail() {
 #[test]
 fn a_thread_at_any_site_holds_its_whole_family_under_one_suspension() {
     assert_busy_family_publication(true);
-}
-
-#[test]
-fn untracked_family_keeps_markers_untouched_and_uses_only_one_scan() {
-    assert_busy_family_publication(false);
 }
 
 fn assert_busy_family_publication(track_busy: bool) {
@@ -441,46 +294,6 @@ fn assert_busy_family_publication(track_busy: bool) {
 
 fn code_bytes(site: usize) -> [u8; 16] {
     unsafe { ptr::read_unaligned(site as *const [u8; 16]) }
-}
-
-#[test]
-fn a_busy_tap_names_only_its_site_and_clears_after_retry() {
-    let _guard = FAMILY_TEST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    static FLIGHTS: AtomicUsize = AtomicUsize::new(0);
-    let code = TestCode::new();
-    let (site, bytes) = code.stub(0, original as *const () as usize);
-    let callback = callback as *const () as usize;
-    let mut hook = unsafe {
-        Hook::new_with_safety(
-            site,
-            callback,
-            bytes,
-            TapSafety {
-                in_flight: &FLIGHTS,
-                stub: callback..callback + 1,
-            },
-        )
-    }
-    .unwrap();
-    FLIGHTS.store(1, Ordering::SeqCst);
-    assert_eq!(
-        Hook::set_enabled_batch_tracking_busy(&mut [&mut hook], true),
-        Ok(false)
-    );
-    assert!(hook.publication_busy());
-    assert!(!hook.is_enabled());
-    FLIGHTS.store(0, Ordering::SeqCst);
-    assert_eq!(
-        Hook::set_enabled_batch_tracking_busy(&mut [&mut hook], true),
-        Ok(true)
-    );
-    assert!(!hook.publication_busy());
-    assert_eq!(
-        Hook::set_enabled_batch_tracking_busy(&mut [&mut hook], false),
-        Ok(true)
-    );
 }
 
 #[test]

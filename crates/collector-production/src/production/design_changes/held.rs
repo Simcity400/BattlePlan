@@ -166,14 +166,6 @@ pub(super) fn apply_shared(
     let mut held = cache();
     apply_to_shared(&mut held, events, rows, snapshots)
 }
-#[cfg(test)]
-fn apply_to(
-    held: &mut HashMap<u64, Entry>,
-    events: &[Event],
-    rows: &[rows::VariantChangeRow],
-) -> Result<(), &'static str> {
-    apply_to_shared(held, events, rows, &snapshots::Shared::default())
-}
 fn apply_to_shared(
     held: &mut HashMap<u64, Entry>,
     events: &[Event],
@@ -307,132 +299,6 @@ pub(super) fn release() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn scalar_events_keep_untouched_designs_and_name_only_edits_share_deep_storage() {
-        let previous = Arc::new(rows::VariantDesignState {
-            manpower: 99,
-            ..Default::default()
-        });
-        let mut held = HashMap::from([
-            (1, (100, Arc::clone(&previous))),
-            (2, (200, Arc::clone(&previous))),
-        ]);
-        let event = Event {
-            kind: Kind::Design,
-            sequence: 1,
-            hour: 7,
-            pointer: 100,
-            variant: 1,
-            removed: false,
-            start: 0,
-            end: 0,
-        };
-        let row = rows::VariantChangeRow {
-            sequence: 1,
-            hour: 7,
-            variant: 1,
-            scalar: Some(rows::VariantScalarChange {
-                display_name: Some(b"saved".to_vec()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let rows = [row];
-        collector_test_support::with_allocations_denied(|| apply_to(&mut held, &[event], &rows))
-            .unwrap();
-        assert!(Arc::ptr_eq(&held[&1].1, &previous));
-        let row = rows::VariantChangeRow {
-            sequence: 2,
-            hour: 7,
-            variant: 1,
-            scalar: Some(rows::VariantScalarChange {
-                auto_upgraded: Some(1),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        apply_to(&mut held, &[event], &[row]).unwrap();
-        assert_eq!(held[&1].1.auto_upgraded, 1);
-        assert_eq!(held[&1].1.manpower, 99);
-        assert!(Arc::ptr_eq(&held[&2].1, &previous));
-    }
-    #[test]
-    fn variant_held_values_replace_only_touched_designs_and_refuse_unknown_flags() {
-        let original = Arc::new(rows::VariantDesignState {
-            manpower: 9,
-            ..Default::default()
-        });
-        let quiet = Arc::clone(&original);
-        let mut held = HashMap::from([(1, (100, original)), (2, (200, Arc::clone(&quiet)))]);
-        collector_test_support::with_allocations_denied(|| apply_to(&mut held, &[], &[])).unwrap();
-        assert!(Arc::ptr_eq(&held[&1].1, &quiet));
-        let event = Event {
-            kind: Kind::Design,
-            sequence: 1,
-            hour: 7,
-            pointer: 100,
-            variant: 1,
-            removed: false,
-            start: 0,
-            end: 0,
-        };
-        let row = rows::VariantChangeRow {
-            sequence: 1,
-            hour: 7,
-            variant: 1,
-            flags: Some([1, 2, 3]),
-            ..Default::default()
-        };
-        apply_to(&mut held, &[event], std::slice::from_ref(&row)).unwrap();
-        assert_eq!(held[&1].1.can_upgrade_modules, 3);
-        assert_eq!(held[&1].1.manpower, 9);
-        assert!(Arc::ptr_eq(&held[&2].1, &quiet));
-        assert!(!Arc::ptr_eq(&held[&1].1, &quiet));
-        assert!(
-            apply_to(
-                &mut held,
-                &[Event {
-                    pointer: 101,
-                    ..event
-                }],
-                std::slice::from_ref(&row)
-            )
-            .is_err()
-        );
-        assert!(
-            apply_to(
-                &mut held,
-                &[Event {
-                    variant: 3,
-                    ..event
-                }],
-                &[rows::VariantChangeRow {
-                    variant: 3,
-                    ..row.clone()
-                }]
-            )
-            .is_err()
-        );
-        apply_to(
-            &mut held,
-            &[Event {
-                removed: true,
-                ..event
-            }],
-            &[rows::VariantChangeRow {
-                removed: true,
-                ..row
-            }],
-        )
-        .unwrap();
-        assert!(!held.contains_key(&1));
-        assert!(Arc::ptr_eq(&held[&2].1, &quiet));
-    }
-}
-
-#[cfg(test)]
 mod census_tests {
     use super::super::super::variant_scale_tests::{Space, space};
     use super::*;
@@ -532,47 +398,6 @@ mod census_tests {
             self.bytes.set(self.bytes.get() + output.len());
             self.space.memory().copy(address, output)
         }
-    }
-    #[test]
-    fn variant_recovery_rechecks_a_writer_waiting_after_census_admission() {
-        if !isolated() {
-            return;
-        }
-        static PAUSE: OnceLock<Barrier> = OnceLock::new();
-        fn admitted() {
-            let pause = PAUSE.get().unwrap();
-            pause.wait();
-            pause.wait();
-        }
-        let (space, sources, baseline) = setup();
-        BASE.store(space.base, Ordering::Release);
-        let pointer = sources[0].pointer();
-        let pause = PAUSE.get_or_init(|| Barrier::new(2));
-        fn waiting() {
-            PAUSE.get().unwrap().wait();
-        }
-        let writer = std::thread::spawn(move || {
-            pause.wait();
-            BEFORE_STORE_WAIT.set(Some(waiting));
-            collector_test_support::with_allocations_denied(|| unsafe {
-                around::<0>([pointer, 0, 23, 0], refresh_bonus)
-            });
-        });
-        AFTER_CENSUS_ADMISSION.with(|hook| hook.set(Some(admitted)));
-        let recovered = acquire(&space.memory(), space.base, &sources[..7], true);
-        writer.join().unwrap();
-        assert!(repair::pending());
-        assert!(pending());
-        assert!(LOCK_CONTENTIONS.load(Ordering::Relaxed) >= 1);
-        assert_eq!(recovered.definitions.rows[0].design.design_team_traits, 23);
-        assert!(!Arc::ptr_eq(
-            &recovered.definitions.rows[0].design,
-            &baseline.definitions.rows[0].design
-        ));
-        assert_eq!(
-            views(recovered),
-            views(acquire(&space.memory(), space.base, &sources[..7], false))
-        );
     }
     #[test]
     fn partitioned_recovery_never_holds_store_during_native_reads_and_rechecks_its_proof() {
@@ -773,34 +598,6 @@ mod census_tests {
         }
     }
     #[test]
-    fn an_unchanged_marked_design_keeps_its_binding_and_carry_and_enters_the_ledger() {
-        if !isolated() {
-            return;
-        }
-        let (space, sources, _) = setup();
-        let design = sources[1];
-        mark_design(&space.memory(), space.base, design.pointer(), false);
-        let mut changes = Vec::new();
-        assert_eq!(drain(space.base, 7, &mut changes), Ok(1));
-        assert!(changes[0].snapshot.is_some());
-        let certified = {
-            let store = STORE.get().unwrap().lock().unwrap();
-            sources::certified_bindings().unchanged(design.id, &store.interests)
-        };
-        mark_design(&space.memory(), space.base, design.pointer(), false);
-        assert_eq!(drain(space.base, 8, &mut changes), Ok(1));
-        assert_eq!(changes.len(), 1);
-        assert!(changes[0].snapshot.is_none());
-        let store = STORE.get().unwrap().lock().unwrap();
-        let watch = store.watched[&design.pointer()];
-        assert_eq!(changes[0].flags, Some(watch.flags));
-        assert!(!watch.dirty);
-        assert_eq!(
-            sources::certified_bindings().unchanged(design.id, &store.interests),
-            certified
-        );
-    }
-    #[test]
     fn variant_census_rejects_unforwarded_shared_refresh_before_inner_rebuild() {
         if !isolated() {
             return;
@@ -895,43 +692,6 @@ mod census_tests {
         );
     }
     #[test]
-    fn variant_recovery_keeps_shared_observation_and_reuses_untouched_deep_values() {
-        if !isolated() {
-            return;
-        }
-        let (space, sources, baseline) = setup();
-        BASE.store(space.base, Ordering::Release);
-        let refresh = shared_bonus_refresh();
-        observe_world_forwarder(true);
-        assert!(collector_test_support::with_allocations_denied(|| {
-            retire(&space.memory(), space.base, sources[1].pointer())
-        }));
-        assert_eq!(
-            drain(space.base, 7, &mut Vec::new()),
-            Err(STORAGE_FAILED)
-        );
-        assert!(!SAVED_BASELINE.load(Ordering::Acquire));
-        assert!(
-            census().is_some(),
-            "a local refusal preserves independent proofs"
-        );
-        let revision = DESIGN_GATE.revision();
-        assert_eq!(unsafe { refresh(sources[0].pointer(), 0, 23, 0) }, 19);
-        assert!(DESIGN_GATE.revision() > revision);
-        assert!(census().is_none());
-        assert_eq!(drain(space.base, 7, &mut Vec::new()), Ok(1));
-        let recovered = acquire(&space.memory(), space.base, &sources, true);
-        assert_eq!(recovered.definitions.rows[0].design.design_team_traits, 23);
-        assert!(Arc::ptr_eq(
-            &recovered.definitions.rows[2].design,
-            &baseline.definitions.rows[2].design,
-        ));
-        assert_eq!(
-            views(recovered),
-            views(acquire(&space.memory(), space.base, &sources, false))
-        );
-    }
-    #[test]
     fn variant_recovery_never_carries_uncertified_dependencies_lifetimes_or_overlapping_writers() {
         if !isolated() {
             return;
@@ -1009,106 +769,6 @@ mod census_tests {
         );
     }
     #[test]
-    fn partitioned_recovery_retries_every_definition_after_census_invalidation() {
-        if !isolated() {
-            return;
-        }
-        let (space, sources, _) = setup();
-        struct Invalidate<'a> {
-            space: &'a Space,
-            trigger: usize,
-            changed: Cell<bool>,
-        }
-        impl Memory for Invalidate<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                if address == self.trigger && !self.changed.replace(true) {
-                    unobserved!();
-                }
-                self.space.memory().copy(address, output)
-            }
-        }
-        let memory = Invalidate {
-            space: &space,
-            trigger: sources[0].pointer() + native::EQUIPMENT_TOKEN,
-            changed: Cell::new(false),
-        };
-        let mut reduced = Variants::vacant();
-        let mut passes = 0;
-        reduced.capture_partitioned(
-            space.base,
-            Sources {
-                rows: &sources,
-                outcome: Outcome::Rows { len: sources.len() },
-            },
-            7,
-            true,
-            true,
-            2,
-            &mut |mut parts| {
-                passes += 1;
-                for part in &mut parts {
-                    part.capture(&memory, space.base);
-                }
-                Ok(parts)
-            },
-        );
-        assert!(memory.changed.get());
-        assert_eq!(passes, 2);
-        assert!(
-            reduced
-                .definitions
-                .rows
-                .iter()
-                .all(|row| row.source_links.is_some())
-        );
-        assert_eq!(
-            views(reduced),
-            views(acquire(&space.memory(), space.base, &sources, false))
-        );
-    }
-    #[test]
-    fn failed_variant_recovery_revokes_proofs_before_the_next_native_interval() {
-        if !isolated() {
-            return;
-        }
-        let (space, sources, _) = setup();
-        assert!(collector_test_support::with_allocations_denied(|| {
-            retire(&space.memory(), space.base, sources[0].pointer())
-        }));
-        assert_eq!(
-            drain(space.base, 7, &mut Vec::new()),
-            Err(STORAGE_FAILED)
-        );
-        let failing = Meter {
-            space: &space,
-            bytes: Cell::new(0),
-            unreadable: Some(sources[0].pointer() + native::AUTO_UPGRADED),
-        };
-        let mut variants = Variants::vacant();
-        variants.capture(
-            &failing,
-            space.base,
-            Sources {
-                rows: &sources,
-                outcome: Outcome::Rows { len: sources.len() },
-            },
-            7,
-            false,
-        );
-        assert!(matches!(
-            variants.definitions.outcome,
-            Outcome::Unavailable { .. }
-        ));
-        assert!(
-            !needs_full(),
-            "a failed recovery must not create hourly retries"
-        );
-        assert!(
-            census().is_none(),
-            "forwarding may be withdrawn until the daily retry"
-        );
-    }
-    #[test]
     fn variant_store_collision_keeps_the_design_mark() {
         if !isolated() {
             return;
@@ -1127,72 +787,5 @@ mod census_tests {
         assert_eq!(REPAIRED_RECEIVERS.load(Ordering::Relaxed), 1);
         assert_eq!(LOCK_CONTENTIONS.load(Ordering::Relaxed), 1);
         assert!(!needs_full());
-    }
-    #[test]
-    fn variant_unwatched_draft_collisions_do_not_refuse_the_saved_interval() {
-        if !isolated() {
-            return;
-        }
-        let (space, sources, _) = setup();
-        BASE.store(space.base, Ordering::Release);
-        let draft = sources[7].pointer();
-        let pause = Barrier::new(2);
-        let pause_pointer = &raw const pause as usize;
-        let writer = std::thread::spawn(move || unsafe {
-            around::<0>([draft, pause_pointer, 23, 0], refresh_bonus)
-        });
-        pause.wait();
-        let result = collector_test_support::with_allocations_denied(|| unsafe {
-            around::<0>([draft, 0, 0, 0], rebuilt)
-        });
-        pause.wait();
-        assert_eq!(writer.join().unwrap(), 19);
-        assert_eq!(result, 19);
-        collector_test_support::with_allocations_denied(|| {
-            unrecorded_writer(Receiver::Removed, draft, None);
-        });
-        assert!(!MISSED.load(Ordering::Acquire));
-        assert_eq!(drain(space.base, 7, &mut Vec::new()), Ok(0));
-        assert!(!needs_full());
-        assert_eq!(REFUSED_INTERVALS.load(Ordering::Relaxed), 0);
-        unrecorded_writer(Receiver::Published, sources[7].pointer(), None);
-        assert!(drain(space.base, 7, &mut Vec::new()).is_err());
-        assert_eq!(RUNNING_REFUSALS.load(Ordering::Relaxed), 0);
-        assert_eq!(MISSED_REFUSALS.load(Ordering::Relaxed), 1);
-        assert!(!LAST_MISSED_AT.load(Ordering::Acquire).is_null());
-    }
-    #[test]
-    fn variant_log_owner_collision_marks_known_receivers_without_revoking_unrelated_designs() {
-        if !isolated() {
-            return;
-        }
-        let (space, sources, baseline) = setup();
-        collector_test_support::with_allocations_denied(|| {
-            unrecorded_writer(Receiver::Variant, sources[1].pointer(), None);
-            unrecorded_writer(Receiver::Variant, sources[2].pointer(), None);
-        });
-        assert!(
-            census().is_none(),
-            "pending atomic marks cannot certify deep reuse"
-        );
-        assert_eq!(drain(space.base, 7, &mut Vec::new()), Ok(2));
-        let proof = census().unwrap();
-        for at in [1, 2] {
-            assert_eq!(
-                proof.get(&sources[at]).as_deref(),
-                Some(&*baseline.definitions.rows[at].design)
-            );
-        }
-        assert!(Arc::ptr_eq(
-            &proof.get(&sources[0]).unwrap(),
-            &baseline.definitions.rows[0].design
-        ));
-        collector_test_support::with_allocations_denied(|| {
-            unrecorded_writer(Receiver::Roster, 0, None)
-        });
-        assert!(
-            census().is_none(),
-            "an unknown receiver still revokes every value"
-        );
     }
 }

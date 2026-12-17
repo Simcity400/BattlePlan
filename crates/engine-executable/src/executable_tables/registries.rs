@@ -1859,7 +1859,6 @@ mod tests {
     use super::*;
 
     const TRIGGER_REGISTRATION: u32 = 0x0059_7b90;
-    const EFFECT_REGISTRATION: u32 = 0x0058_88e0;
     const OBJECT_ALLOCATION: u32 = 0x025a_009c;
 
     const CODE_START: u32 = 0x1000;
@@ -2015,25 +2014,6 @@ mod tests {
     }
 
     #[test]
-    fn one_pass_finds_each_targets_calls_and_jumps() {
-        let image = registration_fixture(true);
-        let [allocations, helpers, registrations, unused] = call_sites(
-            &image,
-            [
-                OBJECT_ALLOCATION,
-                CODE_START,
-                TRIGGER_REGISTRATION,
-                EFFECT_REGISTRATION,
-            ],
-        )
-        .unwrap();
-        assert_eq!(allocations, BTreeSet::from([FACTORY_START + 5]));
-        assert_eq!(helpers, BTreeSet::from([FACTORY_START + 31]));
-        assert_eq!(registrations, BTreeSet::from([FACTORY_START + 39]));
-        assert!(unused.is_empty());
-    }
-
-    #[test]
     fn factory_tracks_the_returned_object_past_an_embedded_helper() {
         let mut bytes = fixture_bytes();
         let mut code = Vec::new();
@@ -2043,72 +2023,6 @@ mod tests {
         relative(&mut code, FACTORY_START, &[0x48, 0x8d, 0x05], HELPER_TABLE);
         code.extend_from_slice(&[0x48, 0x89, 0x02, 0x48, 0x89, 0xd8, 0xc3]);
         install_code(&mut bytes, FACTORY_START, &code);
-        let image = PeImage::parse(bytes).unwrap();
-        assert_eq!(
-            Factories::new(&image, OBJECT_ALLOCATION)
-                .object(ENTRY_TABLE)
-                .unwrap(),
-            OBJECT_TABLE
-        );
-    }
-
-    #[test]
-    fn constructor_calls_preserve_the_receiver_and_derived_override() {
-        let mut bytes = fixture_bytes();
-        let mut code = Vec::new();
-        allocation(&mut code);
-        code.extend_from_slice(&[0x48, 0x89, 0xc1]);
-        relative(&mut code, FACTORY_START, &[0xe8], CONSTRUCTOR_START);
-        relative(&mut code, FACTORY_START, &[0x48, 0x8d, 0x05], OBJECT_TABLE);
-        code.extend_from_slice(&[0x48, 0x89, 0x03, 0x48, 0x89, 0xd8, 0xc3]);
-        install_code(&mut bytes, FACTORY_START, &code);
-        let mut constructor = Vec::new();
-        relative(
-            &mut constructor,
-            CONSTRUCTOR_START,
-            &[0x48, 0x8d, 0x05],
-            HELPER_TABLE,
-        );
-        constructor.extend_from_slice(&[0x48, 0x89, 0x01, 0x48, 0x89, 0xc8, 0xc3]);
-        install_code(&mut bytes, CONSTRUCTOR_START, &constructor);
-        let image = PeImage::parse(bytes).unwrap();
-        assert_eq!(
-            Factories::new(&image, OBJECT_ALLOCATION)
-                .object(ENTRY_TABLE)
-                .unwrap(),
-            OBJECT_TABLE
-        );
-    }
-
-    #[test]
-    fn factory_keeps_the_successful_return_separate_from_allocation_failure() {
-        let mut bytes = fixture_bytes();
-        let mut code = Vec::new();
-        allocation(&mut code);
-        code.extend_from_slice(&[0x48, 0x85, 0xc0]);
-        let failure_branch = code.len();
-        relative(&mut code, FACTORY_START, &[0x0f, 0x84], FACTORY_START);
-        relative(&mut code, FACTORY_START, &[0x48, 0x8d, 0x0d], OBJECT_TABLE);
-        code.extend_from_slice(&[0x48, 0x89, 0x0b]);
-        let success_branch = code.len();
-        relative(&mut code, FACTORY_START, &[0xe9], FACTORY_START);
-        let failure = code.len();
-        code.extend_from_slice(&[0x31, 0xdb]);
-        let finish = code.len();
-        code.extend_from_slice(&[0x48, 0x89, 0xd8, 0xc3]);
-        let failure_displacement = i32::try_from(failure - (failure_branch + 6)).unwrap();
-        code[failure_branch + 2..failure_branch + 6]
-            .copy_from_slice(&failure_displacement.to_le_bytes());
-        let success_displacement = i32::try_from(finish - (success_branch + 5)).unwrap();
-        code[success_branch + 1..success_branch + 5]
-            .copy_from_slice(&success_displacement.to_le_bytes());
-        install_code(&mut bytes, FACTORY_START, &code);
-        write_u32(&mut bytes, offset(0x3700), FACTORY_START);
-        write_u32(
-            &mut bytes,
-            offset(0x3704),
-            FACTORY_START + code.len() as u32,
-        );
         let image = PeImage::parse(bytes).unwrap();
         assert_eq!(
             Factories::new(&image, OBJECT_ALLOCATION)

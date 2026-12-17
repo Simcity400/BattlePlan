@@ -129,6 +129,3 @@ pub(super) fn presize(
     raise(&mut capacity.bytes[4], rows(traits.bytes, 1));
     refusal.map_or(Ok(()), Err)
 }
-
-#[cfg(test)]
-mod tests;

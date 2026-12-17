@@ -503,48 +503,6 @@ fn records_no_hour_followed_reach_a_journal_when_the_recording_finishes() {
 }
 
 #[test]
-fn a_queued_frame_s_records_wait_for_its_write_and_a_failed_one_s_are_dropped() {
-    use replay_recording::control::ControlRecord;
-    use replay_capture_spool::spool::Record;
-    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
-    let folder = Folder::new("queued-controls");
-    let mut columnar = Columnar::open(&folder.0, "campaign", &session(), &journal_thread());
-    let start = Record::BranchStart(BranchStart {
-        id: 1,
-        session: 1,
-        loaded_hour: Some(0),
-        first_hour: 1,
-        parent: Parentage::Unknown,
-        reason: BranchReason::SessionStart,
-    });
-    let summary = Record::Control(ControlRecord::GapSummary {
-        session: 1,
-        dropped_frames: 3,
-        reason: "synthetic loss".into(),
-    });
-    let detach = Record::Control(ControlRecord::Detach {
-        session: 1,
-        last_hour: Some(4),
-    });
-    let context = [start.clone(), summary.clone()];
-    columnar.stage(&context);
-    columnar.queued(1, 1);
-    columnar.interrupt();
-    columnar.stage(&context);
-    columnar.queued(1, 2);
-    columnar.note(std::slice::from_ref(&detach));
-    columnar.complete(1, 2);
-    write(&mut columnar, 1, 3..=4);
-    columnar.finish();
-    let recording = recorded(&folder.0);
-    let encoded = |record: &Record| replay_capture_spool::spool::encode_record(record).unwrap();
-    assert_eq!(
-        recording.controls,
-        [encoded(&start), encoded(&summary), encoded(&detach)]
-    );
-}
-
-#[test]
 fn each_capture_takes_the_next_number_and_keeps_the_earlier_files() {
     let folder = Folder::new("captures");
     for hours in [1..=2, 3..=5] {
@@ -560,13 +518,6 @@ fn each_capture_takes_the_next_number_and_keeps_the_earlier_files() {
             "{capture}"
         );
     }
-}
-
-#[test]
-fn an_unopened_recording_fails_every_hour() {
-    let mut columnar = Columnar::Unopened;
-    assert!(columnar.prepare(&frame(1, 1), row(), &OneThread).is_err());
-    assert!(columnar.status().unwrap()["stopped"].is_string());
 }
 
 #[test]

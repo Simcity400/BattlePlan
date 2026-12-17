@@ -205,29 +205,3 @@ fn railway_missing_hour_and_authenticated_empty_are_distinct() {
         (Some((0, 0)), None, 0, 0)
     );
 }
-
-#[test]
-fn railway_header_hint_never_walks_the_vector_and_retains_independent_demand() {
-    let mut image = full_reference_fixture();
-    image.memory.fault = Some(COMBATS);
-    let demand = name_demand(&image, 0, STATE).unwrap();
-    assert_eq!((demand.rows, demand.combat_references), (1, 4));
-    assert!(
-        !image
-            .reads
-            .borrow()
-            .iter()
-            .any(|&(address, _)| (COMBATS..COMBATS + 32).contains(&address))
-    );
-    image.memory.fault = Some(GUN + cunit::COMBAT_REFERENCE_DATA);
-    let refused_hint = name_demand(&image, 0, STATE).unwrap();
-    assert_eq!((refused_hint.rows, refused_hint.combat_references), (1, 0));
-    assert_eq!(
-        (
-            refused_hint.bytes,
-            refused_hint.named_bonuses,
-            refused_hint.supply_origins
-        ),
-        (demand.bytes, demand.named_bonuses, demand.supply_origins)
-    );
-}

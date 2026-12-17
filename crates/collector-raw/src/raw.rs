@@ -226,10 +226,6 @@ impl RawBytes {
         self.used = len;
     }
 
-    #[cfg(test)]
-    fn truncate(&mut self, len: usize) {
-        self.used = self.used.min(len);
-    }
 }
 
 impl std::ops::Deref for RawBytes {

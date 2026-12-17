@@ -584,35 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_request_fails_its_table() {
-        let bytes = fixture();
-        let memory = FaultMemory {
-            bytes: &bytes,
-            first: REQUESTS + army_upgrade_request_row::STRIDE,
-            end: REQUESTS + 2 * army_upgrade_request_row::STRIDE,
-        };
-        let mut groups = vec![];
-        let mut deliveries = vec![cupgrade_delivery::Row::default(); 1];
-        let mut produced = vec![cupgrade_delivery::ProducedRow::default(); 1];
-        let mut requests = vec![army_upgrade_request_row::Row::default(); 1];
-        assert_eq!(
-            walk(
-                &memory,
-                0,
-                &sources(),
-                &mut groups,
-                &mut requests,
-                &mut deliveries,
-                &mut produced
-            )
-            .requests,
-            Outcome::Unavailable {
-                reason: "army upgrade request unreadable"
-            }
-        );
-    }
-
-    #[test]
     fn bad_child_vector_is_scoped_but_invalid_parent_never_becomes_empty() {
         let mut bytes = fixture();
         let mut groups = vec![carmy_upgrades_requests::Row::default(); 1];

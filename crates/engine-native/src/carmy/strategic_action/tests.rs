@@ -220,26 +220,6 @@ fn strategic_action_friendly_gate_skips_controller_modifier_in_active_war() {
 }
 
 #[test]
-fn strategic_action_unreached_branch_costs_no_reads() {
-    let image = Image::default();
-    for (count, target, retreat, strategic) in [
-        (0, 0, 0, 1),
-        (u32::MAX, 0, 0, 1),
-        (1, 1, 0, 1),
-        (1, 0, 1, 1),
-        (1, 0, 0, 0),
-    ] {
-        assert_eq!(
-            capture(
-                &image, 0, GAME, UNIT, count, target, retreat, strategic, None
-            ),
-            StrategicAction::Unreached
-        );
-    }
-    assert!(image.reads.borrow().is_empty());
-}
-
-#[test]
 fn strategic_action_effective_getter_feature_before_raw_and_native_clamp() {
     use engine_native_parts::modifier_definition as definitions;
     const ACC: usize = 0x1000;

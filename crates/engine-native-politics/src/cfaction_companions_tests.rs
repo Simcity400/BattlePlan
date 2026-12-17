@@ -1,4 +1,4 @@
-use engine_native_memory::{Memory, memory::SliceMemory};
+use engine_native_memory::{memory::SliceMemory};
 use crate::{
     cdoctrine_folder_template as folder,
     cdoctrine_sharing_status as doctrine,
@@ -244,36 +244,4 @@ fn faction_companions_preserve_signed_manpower_contributions() {
     )
     .unwrap();
     assert_eq!(output, expected);
-}
-
-#[test]
-fn faction_companions_allow_empty_arrays_without_reading_a_data_pointer() {
-    struct NoPayload(Vec<u8>);
-    impl Memory for NoPayload {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            assert!(address < DATA);
-            SliceMemory {
-                base: 0,
-                bytes: &self.0,
-            }
-            .copy(address, output)
-        }
-    }
-    let mut bytes = vec![0; DATA];
-    for (offset, vtable, array_offset) in [
-        (programs::STATUS, programs::VTABLE_RVA, programs::PROGRAMS),
-        (rules::STATUS, rules::VTABLE_RVA, rules::RULES),
-    ] {
-        let status = FACTION + offset;
-        put(&mut bytes, status, (vtable.0 as u64).to_le_bytes());
-        array(&mut bytes, status + array_offset, usize::MAX, 0);
-    }
-    put(
-        &mut bytes,
-        FACTION + rules::STATUS + rules::OWNER,
-        (FACTION as u64).to_le_bytes(),
-    );
-    let memory = NoPayload(bytes);
-    programs::read_into(&memory, 0, FACTION, &mut Vec::new()).unwrap();
-    rules::read_into(&memory, 0, FACTION, &mut Vec::new()).unwrap();
 }

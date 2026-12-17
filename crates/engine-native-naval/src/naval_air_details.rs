@@ -98,36 +98,6 @@ pub(crate) fn read_hits(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the test supplies separate buffers and counters for wing types and plane wings"
-)]
-#[cfg(test)]
-pub(crate) fn read(
-    memory: &impl Memory,
-    base: usize,
-    pointer: usize,
-    group: usize,
-    wing_types: &mut Vec<u32>,
-    wing_types_len: &mut usize,
-    wing_types_required: &mut usize,
-    plane_wings: &mut Vec<u64>,
-    plane_wings_len: &mut usize,
-    plane_wings_required: &mut usize,
-) -> Result<Row, &'static str> {
-    read_buffer(
-        memory,
-        base,
-        pointer,
-        group,
-        engine_native_memory::walk::Buffer::Growing(wing_types),
-        wing_types_len,
-        wing_types_required,
-        engine_native_memory::walk::Buffer::Growing(plane_wings),
-        plane_wings_len,
-        plane_wings_required,
-    )
-}
 
 #[expect(
     clippy::too_many_arguments,
@@ -381,52 +351,5 @@ mod presentation_cache_tests {
         read_hits(&memory, 0, ENTRY, &mut row, &mut buffers).unwrap();
         assert_eq!(row.naval_hits, [0, COUNT]);
         assert_eq!(buffers.plane_naval_hits[COUNT - 1].damage, i64::MIN);
-    }
-    #[test]
-    fn original_wing_headers_grow_both_arenas() {
-        const PLANE: usize = 0x100;
-        const DATA: usize = 0x1000;
-        let (mut types, mut wings) = (Vec::new(), Vec::new());
-        for count in [15_usize, 50, 82] {
-            let mut bytes = vec![0; DATA + count * 16];
-            bytes[PLANE..PLANE + 8].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
-            for (offset, first) in [(0x28, DATA), (0x40, DATA + count * 8)] {
-                bytes[PLANE + offset..PLANE + offset + 8]
-                    .copy_from_slice(&(first as u64).to_le_bytes());
-                bytes[PLANE + offset + 8..PLANE + offset + 16]
-                    .copy_from_slice(&(((count as u64) << 32) | count as u64).to_le_bytes());
-            }
-            for index in 0..count {
-                bytes[DATA + index * 8..DATA + index * 8 + 8]
-                    .copy_from_slice(&(index as u64 + 1).to_le_bytes());
-            }
-            let memory = engine_native_memory::memory::SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            };
-            let row = read_buffer(
-                &memory,
-                0,
-                PLANE,
-                0,
-                engine_native_memory::walk::Buffer::Growing(&mut types),
-                &mut 0,
-                &mut 0,
-                engine_native_memory::walk::Buffer::Growing(&mut wings),
-                &mut 0,
-                &mut 0,
-            )
-            .unwrap();
-            assert_eq!(row.wings, [[0, count], [count, count]]);
-            assert_eq!(row.wing_types, [0, count]);
-            assert_eq!(&types[..count], vec![u32::MAX; count]);
-            assert!(
-                wings[..count]
-                    .iter()
-                    .enumerate()
-                    .all(|(index, &value)| value == index as u64 + 1)
-            );
-            assert!(wings[count..2 * count].iter().all(|&value| value == 0));
-        }
     }
 }

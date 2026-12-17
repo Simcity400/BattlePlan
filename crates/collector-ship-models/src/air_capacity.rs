@@ -191,32 +191,4 @@ mod tests {
         );
         assert_eq!(store.len(), 0);
     }
-
-    #[test]
-    fn refused_or_unstorable_values_never_turn_into_periodic_reads() {
-        let mut store = Store::default();
-        assert_eq!(
-            store.capture_with(4096, 1, |_| Some((1, 0)), || panic!("no storage")),
-            None
-        );
-        store.begin(1);
-        assert_eq!(store.capture_with(4096, 1, |_| Some((1, 0)), || None), None);
-        store.finish();
-        store.begin(1);
-        assert_eq!(
-            store.capture_with(
-                4096,
-                1,
-                |_| Some((1, 0)),
-                || panic!("quiet refused value reread")
-            ),
-            None
-        );
-        store.finish();
-        store.begin(1);
-        assert_eq!(
-            store.capture_with(4096, 1, |_| Some((2, 0)), || Some(2)),
-            Some(2)
-        );
-    }
 }

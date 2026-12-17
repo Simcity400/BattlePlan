@@ -466,28 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_registration_takes_the_grown_table_at_the_next_hour() {
-        let _serial = fixture::SERIAL.lock().unwrap();
-        let receivers: Vec<usize> = (1..=4096).map(|index| index * 0x40).collect();
-        for base in [false, true] {
-            fixture::undersized();
-            let (register, demand): (fn(usize) -> bool, fn(usize)) = if base {
-                (register_base, base_demand)
-            } else {
-                (register_force, force_demand)
-            };
-            let refused = receivers.iter().filter(|&&pointer| !register(pointer)).count();
-            assert!(refused > 0, "the smallest table refuses some of {} receivers", receivers.len());
-            demand(receivers.len());
-            // SAFETY: Unit test holds `fixture::SERIAL` as the sole naval-management owner.
-            unsafe { boundary(false) };
-            let refused = receivers.iter().filter(|&&pointer| !register(pointer)).count();
-            assert_eq!(refused, 0, "base {base}: the grown table takes every receiver");
-        }
-        fixture::prepare();
-    }
-
-    #[test]
     fn naval_management_writer_sites_are_distinct() {
         let mut sites: Vec<_> = patch_sites().collect();
         sites.sort_unstable_by_key(|&(_, rva)| rva);

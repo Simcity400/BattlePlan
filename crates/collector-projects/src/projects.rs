@@ -2131,8 +2131,6 @@ mod cold_parts;
 mod owned;
 mod runtime;
 pub use cold_parts::{ProjectDispatch, ProjectPart};
-#[cfg(test)]
-use owned::{CensusEntry, M_PROGRAMS, ProjectCensus, copy_program_row, span};
 pub use owned::{ProjectsCopyContext, ProjectsCopyReport, ProjectsJob, copy_projects_refresh};
 
 fn capture_rows<R>(captured: &mut CaptureRows<R>, walk: impl FnOnce(&mut Vec<R>) -> Outcome) {

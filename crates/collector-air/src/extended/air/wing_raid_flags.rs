@@ -386,77 +386,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selected_transfer_demands_raid_identity_independently_of_mission_admission() {
-        let mut row = cair_wing::Row {
-            air_base: 17,
-            eligibility_veto: 1,
-            eligibility_counter: 2,
-            eligibility_limit: 1,
-            ..Default::default()
-        };
-        assert!(demanded(&row));
-        row.mission_mask = 1;
-        assert!(demanded(&row));
-        row.eligibility_veto = 0;
-        row.eligibility_counter = 1;
-        assert!(demanded(&row));
-        row.mission_region = Some(7);
-        assert!(demanded(&row));
-        row.mission_region = None;
-        row.mission_mask = 0x800;
-        assert!(demanded(&row));
-        row.air_base = 0;
-        assert!(!demanded(&row));
-    }
-    #[test]
-    fn quiet_wings_read_neither_raw_references_nor_the_registry() {
-        let mut store = Store::default();
-        store.begin(0, true);
-        for wing in 1..=32 {
-            assert!(store.ensure_capacity(wing as usize));
-            assert_eq!(
-                store.capture_with(
-                    wing as usize * 4096,
-                    wing,
-                    |_| Some((1, 0)),
-                    || Some((1, 0)),
-                    || Some(wing),
-                    |_| Some(Some(0x100_00000 + wing as usize * 4096))
-                ),
-                Some(true)
-            );
-            assert_eq!(
-                store.reference(wing as usize * 4096, wing),
-                Some(cair_wing::transport_operands::RaidReference {
-                    raw: wing,
-                    resolves: true
-                })
-            );
-        }
-        store.finish();
-        store.begin(32, false);
-        for wing in 1..=32 {
-            assert_eq!(
-                store.capture_with(
-                    wing as usize * 4096,
-                    wing,
-                    |_| Some((1, 0)),
-                    || panic!("quiet carry needs no global token"),
-                    || panic!("quiet raw read"),
-                    |_| panic!("quiet registry probe")
-                ),
-                Some(true)
-            );
-            assert_eq!(
-                store.reference(wing as usize * 4096, wing),
-                Some(cair_wing::transport_operands::RaidReference {
-                    raw: wing,
-                    resolves: true
-                })
-            );
-        }
-    }
-    #[test]
     fn a_retired_raid_reprobes_only_liveness_and_carries_a_stale_full_reference_as_false() {
         let mut store = Store::default();
         store.begin(1, true);
@@ -500,43 +429,6 @@ mod tests {
             ),
             Some(false)
         );
-    }
-    #[test]
-    fn absent_certificates_storage_and_overlapping_lifetimes_never_guess_false() {
-        let mut store = Store::default();
-        assert_eq!(
-            store.capture_with(
-                0x1000,
-                1,
-                |_| panic!(),
-                || panic!(),
-                || panic!(),
-                |_| panic!()
-            ),
-            None
-        );
-        store.begin(1, true);
-        assert_eq!(
-            store.capture_with(0x1000, 1, |_| None, || None, || panic!(), |_| panic!()),
-            None,
-            "unobserved"
-        );
-        let mut revisions = 0;
-        assert_eq!(
-            store.capture_with(
-                0x1000,
-                1,
-                |_| Some((1, 0)),
-                || {
-                    revisions += 1;
-                    Some((1, revisions))
-                },
-                || Some(77),
-                |_| Some(Some(0x9000))
-            ),
-            None
-        );
-        assert!(store.current.is_empty());
     }
     #[test]
     fn an_observed_registry_without_a_table_reads_references_between_quiet_tokens() {

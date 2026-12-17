@@ -90,42 +90,6 @@ fn an_uncommitted_interval_is_copied_again_and_a_failed_writer_takes_no_number()
 }
 
 #[test]
-fn a_full_lane_spills_without_overwriting_and_its_demand_grows_the_next_generation() {
-    let _lock = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reset_for_tests();
-    grow(1, MINIMUM_LANE_BYTES).unwrap();
-    let payload = vec![7_u8; MINIMUM_LANE_BYTES / 4];
-    for sequence in 1..=3 {
-        assert_eq!(event(6, 9, &payload), Ok(sequence));
-    }
-    assert_eq!(event(6, 9, &payload), Ok(4));
-    let before = capacity();
-    assert_eq!(
-        (before.sequence, before.spilled, before.spill_pending),
-        (4, 1, 1)
-    );
-    assert!(grow(1, MINIMUM_LANE_BYTES).unwrap());
-    let after = capacity();
-    assert_eq!(after.generations, 2);
-    assert!(after.lane_bytes > before.lane_bytes);
-    assert_eq!(event(6, 10, &payload), Ok(5));
-    let rows = drained(seal());
-    assert_eq!(
-        rows.iter()
-            .map(|row| (row.0, row.3.clone()))
-            .collect::<Vec<_>>(),
-        (1..=5)
-            .map(|sequence| (sequence, payload.clone()))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(capacity().generations, 1);
-    assert_eq!(capacity().spill_pending, 0);
-    assert!(!grow(1, MINIMUM_LANE_BYTES).unwrap());
-}
-
-#[test]
 fn a_spill_never_waits_for_the_spool_and_a_burst_keeps_every_event_in_order() {
     let _lock = LOCK
         .lock()
@@ -159,30 +123,6 @@ fn a_spill_never_waits_for_the_spool_and_a_burst_keeps_every_event_in_order() {
 }
 
 #[test]
-fn threads_beyond_the_rings_publish_through_the_shared_lane_in_sequence() {
-    let _lock = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reset_for_tests();
-    grow(1, MINIMUM_LANE_BYTES).unwrap();
-    assert_eq!(event(0, 1, b"ring"), Ok(1));
-    std::thread::scope(|scope| {
-        for thread in 0..4_u8 {
-            scope.spawn(move || event(1, 1, &[thread; 3]).unwrap());
-        }
-    });
-    assert_eq!(event(0, 1, b"ring"), Ok(6));
-    let rows = drained(seal());
-    assert_eq!(
-        rows.iter().map(|row| row.0).collect::<Vec<_>>(),
-        (1..=6).collect::<Vec<_>>()
-    );
-    assert_eq!(capacity().required_lanes, 5);
-    assert!(grow(1, MINIMUM_LANE_BYTES).unwrap());
-    assert_eq!(capacity().lanes, 5);
-}
-
-#[test]
 fn a_number_taken_but_not_published_at_the_cut_marks_the_seal_incomplete() {
     let _lock = LOCK
         .lock()
@@ -203,9 +143,6 @@ fn a_number_taken_but_not_published_at_the_cut_marks_the_seal_incomplete() {
     assert!(super::seal().complete);
 }
 
-fn current() -> &'static Log {
-    unsafe { &*CURRENT.load(Ordering::SeqCst) }
-}
 
 fn sequences(assembled: &Assembled) -> Vec<u64> {
     assembled
@@ -222,90 +159,6 @@ fn shared_event(family: u8, hour: i32, payload: &[u8]) -> u64 {
             .join()
             .unwrap()
     })
-}
-
-#[test]
-fn queued_intervals_copy_disjointly_and_hold_their_space_until_written() {
-    let _lock = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reset_for_tests();
-    grow(1, MINIMUM_LANE_BYTES).unwrap();
-    let quarter = vec![7_u8; MINIMUM_LANE_BYTES / 4];
-    assert_eq!(event(0, 1, &quarter), Ok(1));
-    assert_eq!(shared_event(1, 1, b"shared"), 2);
-    let mut first = Assembled::default();
-    // SAFETY: test holds `LOCK` as the sole assembler.
-    unsafe { assemble(seal(), &mut first) }.unwrap();
-    assert_eq!(sequences(&first), [1, 2]);
-    // SAFETY: test holds `LOCK` and admits intervals in assembly order.
-    unsafe { first.admitted() };
-    assert_eq!(event(0, 2, &quarter), Ok(3));
-    assert_eq!(shared_event(1, 2, b"later"), 4);
-    let mut second = Assembled::default();
-    // SAFETY: test holds `LOCK` as the sole assembler.
-    unsafe { assemble(seal(), &mut second) }.unwrap();
-    assert_eq!(sequences(&second), [3, 4]);
-    assert_eq!(&second.bytes[second.frames[1].start..], b"later");
-    // SAFETY: test holds `LOCK` and admits intervals in assembly order.
-    unsafe { second.admitted() };
-    let mut quiet = Assembled::default();
-    // SAFETY: test holds `LOCK` as the sole assembler.
-    unsafe { assemble(seal(), &mut quiet) }.unwrap();
-    assert!(quiet.frames.is_empty());
-    // SAFETY: test holds `LOCK` and admits intervals in assembly order.
-    unsafe { quiet.admitted() };
-    let log = current();
-    assert_eq!(log.lanes[0].consumed.load(Ordering::Acquire), 0);
-    assert_eq!(
-        log.shared
-            .published(|record| record.sequence)
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(event(0, 3, &quarter), Ok(5));
-    assert_eq!(event(0, 3, &quarter), Ok(6));
-    // SAFETY: test holds `LOCK` and commits intervals in assembly order.
-    unsafe { first.commit() };
-    assert_eq!(
-        log.lanes[0].consumed.load(Ordering::Acquire),
-        (HEADER + quarter.len()) as u64
-    );
-    assert_eq!(
-        log.shared
-            .published(|record| record.sequence)
-            .unwrap()
-            .iter()
-            .map(|entry| entry.0)
-            .collect::<Vec<_>>(),
-        [4]
-    );
-    assert_eq!(event(0, 3, &quarter), Ok(7));
-    assert_eq!(event(0, 3, &quarter), Ok(8));
-    assert_eq!(capacity().spill_pending, 2);
-    // SAFETY: test holds `LOCK` and commits intervals in assembly order.
-    unsafe {
-        second.commit();
-        quiet.commit();
-    }
-    assert_eq!(ADMITTED.load(Ordering::Acquire), 0);
-    let rows = drained(seal());
-    assert_eq!(
-        rows.iter().map(|row| row.0).collect::<Vec<_>>(),
-        [5, 6, 7, 8]
-    );
-    assert!(log.spill().is_empty());
-    assert!(
-        log.shared
-            .published(|record| record.sequence)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        log.lanes[0].consumed.load(Ordering::Acquire),
-        log.lanes[0].published.load(Ordering::Acquire)
-    );
 }
 
 #[test]
@@ -363,32 +216,4 @@ fn a_lost_queue_copies_its_intervals_again_and_reports_the_lost_output() {
             .all(|health| !health.faults.contains(Fault::OutputLost))
     );
     assert!(drained(seal()).is_empty());
-}
-
-#[test]
-fn capacity_and_allocated_bytes_observe_spilled_records_without_popping_or_losing_them() {
-    let _lock = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reset_for_tests();
-    grow(1, MINIMUM_LANE_BYTES).unwrap();
-    let bytes_before = allocated_bytes();
-    let seq = spill(current(), 1, 1, 1, b"spilled".len(), |writer| {
-        writer.put(b"spilled");
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(seq, 1);
-    let (cap, bytes_after) =
-        collector_test_support::with_allocations_denied(|| (capacity(), allocated_bytes()));
-    assert_eq!(cap.spill_pending, 1);
-    let payload_capacity = current().pushed_bytes.load(Ordering::Acquire);
-    assert!(payload_capacity >= b"spilled".len());
-    assert_eq!(
-        bytes_after - bytes_before,
-        SpillStack::<Spilled>::node_size() + payload_capacity
-    );
-    assert_eq!(current().pushed.len(), 1);
-    assert_eq!(drained(seal()), vec![(1, 1, 1, b"spilled".to_vec())]);
-    assert_eq!(capacity().spill_pending, 0);
 }

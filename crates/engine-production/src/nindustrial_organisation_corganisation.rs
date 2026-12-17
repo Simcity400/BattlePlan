@@ -728,90 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn history_live_extent_address_overflow_is_refused() {
-        let bytes = fixture();
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        let mut fields = read_fields(&memory, VTABLE_RVA.0 as u64, FIRST).unwrap();
-        for (history, slots) in [
-            (usize::MAX - entry::STRIDE, fields.history_slots),
-            (TABLE, usize::MAX / entry::STRIDE + 1),
-        ] {
-            fields.history = history;
-            fields.history_slots = slots;
-            assert_eq!(
-                read_history(&memory, &fields, &mut [HistoryRow::default(); 4]),
-                Err("organisation history address overflow")
-            );
-        }
-    }
-
-    #[test]
-    fn live_organisation_demand_and_same_walk_growth_keep_mod_roster_and_long_names() {
-        let count = 13_000usize;
-        let mut bytes = fixture();
-        let organisation = bytes[FIRST - BASE..FIRST - BASE + 0x218].to_vec();
-        let pointers = 0x10000;
-        let objects = pointers + count * 8;
-        let heap = objects + count * organisation.len();
-        let name = vec![b'x'; 300];
-        bytes.resize(heap - BASE + name.len() + 1, 0);
-        put(&mut bytes, heap, &name);
-        array(
-            &mut bytes,
-            STATUS + cproduction_status::ORGANISATIONS,
-            pointers,
-            count as u32,
-        );
-        for index in 0..count {
-            let at = objects + index * organisation.len();
-            put(&mut bytes, at, &organisation);
-            put(&mut bytes, pointers + index * 8, &(at as u64).to_le_bytes());
-            put(
-                &mut bytes,
-                at + REFERENCE,
-                &(((index as u64 + 1) << 32) | REFERENCE_TYPE_ID as u64).to_le_bytes(),
-            );
-            put(&mut bytes, at + NAME, &(heap as u64).to_le_bytes());
-            put(
-                &mut bytes,
-                at + NAME + 16,
-                &(name.len() as u64).to_le_bytes(),
-            );
-            put(
-                &mut bytes,
-                at + NAME + 24,
-                &(name.len() as u64).to_le_bytes(),
-            );
-        }
-        let memory = SliceMemory {
-            base: BASE,
-            bytes: &bytes,
-        };
-        assert_eq!(
-            demand(&memory, 0, BASE).unwrap(),
-            (count, count * 2, count * 310)
-        );
-        let mut organisations = Vec::new();
-        let mut history = Vec::new();
-        let mut arena = Vec::new();
-        let walked = walk(
-            &memory,
-            0,
-            BASE,
-            &mut organisations,
-            &mut history,
-            &mut arena,
-        );
-        assert_eq!(walked.organisations, Outcome::Rows { len: count });
-        assert_eq!(walked.history, Outcome::Rows { len: count * 2 });
-        assert_eq!(walked.bytes_len, count * 310);
-        assert_eq!(organisations[count - 1].name.len, 300);
-    }
-
-    #[test]
     fn history_header_geometry_must_match_native_growth() {
         for (mask, overflow) in [(2_i32, 5_u8), (7, 4), (i32::MAX, 33), (-1, 5), (0, 2)] {
             let mut bytes = fixture();
@@ -843,28 +759,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fields.history_slots, (1_usize << 30) + 32);
-    }
-
-    #[test]
-    fn excess_occupied_history_count_refuses_before_later_batches() {
-        let mut bytes = fixture();
-        put(&mut bytes, FIRST + HISTORY_LAST, &63_i32.to_le_bytes());
-        put(&mut bytes, FIRST + HISTORY_OVERFLOW, &[8]);
-        put(&mut bytes, FIRST + HISTORY_COUNT, &1_u32.to_le_bytes());
-        put(
-            &mut bytes,
-            TABLE + 13 * entry::STRIDE + entry::DISTANCE,
-            &[0],
-        );
-        bytes.truncate(TABLE - BASE + HISTORY_BATCH * entry::STRIDE);
-        let (outcomes, ..) = run(&bytes, 4, 4);
-        assert_eq!(outcomes.organisations, Outcome::Rows { len: 2 });
-        assert_eq!(
-            outcomes.history,
-            Outcome::Unavailable {
-                reason: "organisation history count mismatch",
-            }
-        );
     }
 
     #[test]

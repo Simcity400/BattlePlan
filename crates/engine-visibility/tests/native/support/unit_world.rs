@@ -29,23 +29,6 @@ pub struct Shape {
     pub ships: usize,
 }
 
-impl Shape {
-    pub const DESIGN: Self = Self {
-        countries: 1_500,
-        divisions: 50_000,
-        wings: 50_000,
-        planes: 500_000,
-        ships: 20_000,
-    };
-    pub const STRESS: Self = Self {
-        countries: 1_500,
-        divisions: 100_000,
-        wings: 100_000,
-        planes: 1_000_000,
-        ships: 50_000,
-    };
-}
-
 pub struct World {
     pub bytes: Vec<u8>,
     pub base: usize,
@@ -405,13 +388,4 @@ pub fn time(mut work: impl FnMut()) -> (f64, f64) {
     }
     samples.sort_by(f64::total_cmp);
     (samples[10], samples[19])
-}
-
-pub fn shapes() -> Vec<Shape> {
-    match std::env::var("BATTLEPLAN_UNIT_SHAPE").as_deref() {
-        Ok("design") => vec![Shape::DESIGN],
-        Ok("stress") => vec![Shape::STRESS],
-        Err(_) => vec![Shape::DESIGN, Shape::STRESS],
-        Ok(value) => panic!("unknown BATTLEPLAN_UNIT_SHAPE: {value}"),
-    }
 }

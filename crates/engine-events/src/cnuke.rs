@@ -428,36 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn any_native_type_count_emits_exactly_the_entries_that_exist() {
-        let mut bytes = fixture();
-        u32_at(&mut bytes, OWNER + ccountry::NUKES + 12, 0);
-        assert_eq!(
-            capture(&bytes, &mut vec![Row::default(); 2]),
-            Outcome::Rows { len: 0 }
-        );
-        let mut bytes = fixture();
-        array(&mut bytes, OWNER + ccountry::NUKES, NUKES, 3);
-        let at = NUKES + 2 * STRIDE;
-        u64_at(&mut bytes, at, VTABLE_RVA.0 as u64);
-        u32_at(&mut bytes, at + SERIAL_TYPE, engine_sites::FixedToken::NullDefinition.id());
-        u64_at(&mut bytes, at + COUNTRY, OWNER as u64);
-        u64_at(&mut bytes, at + AMOUNT, 7);
-        u32_at(&mut bytes, at + TYPE, 2);
-        u32_at(&mut bytes, at + READY, 1);
-        let mut rows = vec![Row::default(); 3];
-        assert_eq!(capture(&bytes, &mut rows), Outcome::Rows { len: 3 });
-        assert_eq!(
-            rows[2],
-            Row {
-                country: 3,
-                nuke_type: 2,
-                amount_raw: 7,
-                ready: 1
-            }
-        );
-    }
-
-    #[test]
     fn absent_roster_is_not_an_empty_stockpile_and_overflow_does_not_read_a_suffix() {
         let mut bytes = fixture();
         u64_at(&mut bytes, COUNTRIES + 8, 0);

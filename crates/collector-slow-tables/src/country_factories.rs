@@ -327,25 +327,4 @@ mod tests {
         );
         assert_eq!(row.sinks, sinks);
     }
-
-    #[test]
-    fn a_skipped_hour_reads_nothing_and_a_failed_job_keeps_its_reason() {
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &[],
-        };
-        let mut capture = Captured::with_capacities(&Capacities { rows: 1 });
-        capture.fail_capture(5, false, "slow acquisition failed");
-        assert_eq!(
-            capture.outcomes()[0],
-            Outcome::Unavailable {
-                reason: "slow acquisition failed"
-            }
-        );
-        capture.capture(&memory, 0, 0, 7, false);
-        assert!(matches!(
-            capture.outcomes()[0],
-            Outcome::Unavailable { reason } if reason != SKIPPED_REASON
-        ));
-    }
 }

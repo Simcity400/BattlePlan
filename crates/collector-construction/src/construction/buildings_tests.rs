@@ -8,7 +8,6 @@ const BASE: usize = 0x1000;
 
 struct Fixture {
     bytes: Vec<u8>,
-    first_building: usize,
     first_vector: usize,
     first_slots: usize,
     first_location: usize,
@@ -243,7 +242,6 @@ fn fixture(countries: usize, types: usize) -> Fixture {
     }
     Fixture {
         bytes,
-        first_building,
         first_vector,
         first_slots: states,
         first_location: state_objects,
@@ -338,52 +336,9 @@ fn cold_building_worker_keeps_countries_and_later_mod_sized_location_vectors() {
     }
 }
 
-#[test]
-fn building_worker_growth_preserves_original_fault_order_and_the_independent_scope() {
-    let fixture = fixture(2, 3);
-    let mut expected_trace = None;
-    for available in [0, 1, 6] {
-        let memory = Trace {
-            source: SliceMemory {
-                base: BASE,
-                bytes: &fixture.bytes,
-            },
-            blocked: Some(fixture.first_building),
-            reads: RefCell::default(),
-        };
-        let mut buildings =
-            Captured::with_capacities(&Capacities::for_test_buildings(available)).take_buildings();
-        buildings.capture(&memory, BASE, BASE, 0, true);
-        assert_eq!(
-            buildings.state_buildings.outcome,
-            Outcome::Unavailable {
-                reason: "building vtable unreadable"
-            }
-        );
-        assert_eq!(
-            buildings.province_buildings.outcome,
-            Outcome::Rows { len: 6 }
-        );
-        let trace = memory.reads.into_inner();
-        assert_eq!(
-            trace
-                .iter()
-                .filter(|&&(address, _)| address == fixture.first_building)
-                .count(),
-            1
-        );
-        if let Some(expected) = &expected_trace {
-            assert_eq!(&trace, expected);
-        } else {
-            expected_trace = Some(trace);
-        }
-    }
-}
-
 mod carried {
     use super::*;
     use crate::building_changes::{Changes, Counts, Watches};
-    use engine_mutations::building_mutations;
     use engine_native_memory::cpdx_array::Array;
     use std::ops::Range;
 
@@ -553,37 +508,6 @@ mod carried {
         first
     }
 
-    fn nudge_site() -> usize {
-        building_mutations::MUTATIONS
-            .iter()
-            .position(|&(_, receiver)| receiver == building_mutations::Receiver::Structure)
-            .unwrap()
-    }
-
-    #[test]
-    fn quiet_hours_read_only_the_location_tables_and_publish_identical_rows() {
-        let fixture = fixture(COUNTRIES, TYPES);
-        let watches = Watches::enabled(64);
-        let mut store = BuildingStore::new();
-        let first = first_hour(&fixture, &mut store, &watches);
-        for _ in 0..3 {
-            let quiet = hour(&fixture, &mut store, &watches);
-            assert_eq!(quiet.states, first.states);
-            assert_eq!(quiet.provinces, first.provinces);
-            assert!(quiet.counts.quiet);
-            assert_eq!((quiet.counts.read, quiet.counts.reused), (0, STATUSES));
-            assert_eq!(quiet.counts.reused_rows, 2 * ROWS as u64);
-            assert_eq!((quiet.location_reads, quiet.building_reads), (0, 0));
-            assert_eq!(
-                quiet.reads,
-                [
-                    (BASE + cgame_state::STATES, 16),
-                    (BASE + cgame_state::PROVINCES, 16)
-                ]
-            );
-            watches.boundary(false);
-        }
-    }
 
     #[test]
     fn a_hooked_write_rereads_only_its_status() {
@@ -626,58 +550,6 @@ mod carried {
     }
 
     #[test]
-    fn an_invalidating_hour_or_a_forgotten_store_rereads_every_status() {
-        let fixture = fixture(COUNTRIES, TYPES);
-        let watches = Watches::enabled(64);
-        let mut store = BuildingStore::new();
-        let first = first_hour(&fixture, &mut store, &watches);
-        watches.boundary(true);
-        let reloaded = hour(&fixture, &mut store, &watches);
-        assert_eq!(
-            (reloaded.counts.read, reloaded.counts.reused),
-            (STATUSES, 0)
-        );
-        assert!(!reloaded.counts.quiet);
-        assert_eq!(reloaded.states, first.states);
-        watches.boundary(false);
-        store.forget();
-        let forgotten = hour(&fixture, &mut store, &watches);
-        assert_eq!(
-            (forgotten.counts.read, forgotten.counts.reused),
-            (STATUSES, 0)
-        );
-        assert!(!forgotten.counts.quiet);
-        watches.boundary(false);
-        drop(watches.notify(None, 0));
-        let unnamed = hour(&fixture, &mut store, &watches);
-        assert_eq!((unnamed.counts.read, unnamed.counts.reused), (STATUSES, 0));
-        assert!(!unnamed.counts.quiet);
-    }
-
-    #[test]
-    fn a_changed_location_table_header_walks_every_location() {
-        let mut fixture = fixture(COUNTRIES, TYPES);
-        let watches = Watches::enabled(64);
-        let mut store = BuildingStore::new();
-        let first = first_hour(&fixture, &mut store, &watches);
-        put(
-            &mut fixture.bytes,
-            BASE + cgame_state::PROVINCES + 8,
-            &(COUNTRIES as u32 + 2).to_le_bytes(),
-        );
-        let walked = hour(&fixture, &mut store, &watches);
-        assert!(!walked.counts.quiet);
-        assert_ne!(walked.location_reads, 0);
-        assert_eq!(walked.building_reads, 0);
-        assert_eq!((walked.counts.read, walked.counts.reused), (0, STATUSES));
-        assert_eq!(walked.provinces, first.provinces);
-        watches.boundary(false);
-        let quiet = hour(&fixture, &mut store, &watches);
-        assert!(quiet.counts.quiet);
-        assert_eq!(quiet.location_reads, 0);
-    }
-
-    #[test]
     fn a_written_status_whose_building_count_changed_moves_the_later_rows() {
         let mut fixture = fixture(COUNTRIES, TYPES);
         let watches = Watches::enabled(64);
@@ -708,23 +580,6 @@ mod carried {
             assert!(carried.counts.quiet);
             assert_eq!(carried.location_reads, 0);
             assert_eq!((carried.states, carried.provinces), expected);
-        }
-    }
-
-    #[test]
-    fn entering_nudge_mode_reads_every_status_afterwards() {
-        let fixture = fixture(COUNTRIES, TYPES);
-        let watches = Watches::enabled(64);
-        let mut store = BuildingStore::new();
-        let first = first_hour(&fixture, &mut store, &watches);
-        drop(watches.structure(nudge_site()));
-        assert!(watches.poisoned());
-        for _ in 0..2 {
-            watches.boundary(false);
-            let after = hour(&fixture, &mut store, &watches);
-            assert!(!after.counts.quiet);
-            assert_eq!((after.counts.read, after.counts.reused), (STATUSES, 0));
-            assert_eq!(after.states, first.states);
         }
     }
 

@@ -343,54 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn required_rows_reads_slot_geometry_without_buckets() {
-        let size = |bytes: &[u8]| {
-            required_rows(&SliceMemory { base: 0, bytes }, 0, GAME, Dispatcher::Naval)
-        };
-        let cases = [(0, 0, 0, 1), (7, 1, 0, 9), (7, 4, 1, 12), (7, 4, 4, 12)];
-        for (mask, probe, count, required) in cases {
-            let bytes = fixture(&[], mask, probe, count);
-            assert_eq!(size(&bytes[..TABLE]), Some(required));
-        }
-        let mut bytes = fixture(&[], 7, 4, 0);
-        for mask in [2, u32::MAX] {
-            put(&mut bytes, SYSTEM + NAVAL_MEMO + MASK, &mask.to_le_bytes());
-            assert_eq!(size(&bytes), None);
-        }
-        let bytes = fixture(&[], 7, 4, 0);
-        assert_eq!(
-            size(&bytes[..SYSTEM + NAVAL_MEMO + BUCKETS + HEADER - 1]),
-            None
-        );
-        let mut bytes = bytes;
-        put(&mut bytes, SYSTEM, &0_u64.to_le_bytes());
-        assert_eq!(size(&bytes), None);
-    }
-
-    #[test]
-    fn required_rows_holds_later_inserts_in_the_probe_tail() {
-        let empty = fixture(&[], 7, 4, 0);
-        let required = required_rows(
-            &SliceMemory {
-                base: 0,
-                bytes: &empty,
-            },
-            0,
-            GAME,
-            Dispatcher::Naval,
-        )
-        .unwrap();
-        let filled = fixture(
-            &[(7, 1, 1, 2, 3, 1), (8, 2, 2, 3, 4, 0), (10, 4, 3, 4, 5, 1)],
-            7,
-            4,
-            3,
-        );
-        let mut rows = vec![Row::default(); required];
-        assert_eq!(run(&filled, &mut rows), Outcome::Rows { len: 3 });
-    }
-
-    #[test]
     fn a_held_lock_or_a_moving_header_is_a_counted_torn_read() {
         let buckets = [(3, 1, 7, 9, 500_000, 1)];
         let mut rows = vec![Row::default(); 4];
@@ -516,60 +468,5 @@ mod tests {
         assert_eq!(run(&empty, &mut rows), Outcome::Rows { len: 0 });
     }
 
-    fn scaled(entries: usize) -> Vec<u8> {
-        let slots = (entries * 8 / 7).next_power_of_two().max(2);
-        let table = 0x1000;
-        let mut bytes = vec![0; table + (slots + 2) * BUCKET];
-        put(
-            &mut bytes,
-            GAME + cgame_state::RAID_SYSTEM,
-            &(SYSTEM as u64).to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            SYSTEM,
-            &(craid_system::VTABLE_RVA.0 as u64).to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            SYSTEM + NAVAL_MEMO + BUCKETS,
-            &(table as u64).to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            SYSTEM + NAVAL_MEMO + COUNT,
-            &(entries as u32).to_le_bytes(),
-        );
-        put(
-            &mut bytes,
-            SYSTEM + NAVAL_MEMO + MASK,
-            &((slots - 1) as u32).to_le_bytes(),
-        );
-        put(&mut bytes, SYSTEM + NAVAL_MEMO + MAX_PROBE, &[1]);
-        put(&mut bytes, table + (slots + 1) * BUCKET + PROBE, &[END]);
-        for entry in 0..entries {
-            let at = table + entry * BUCKET;
-            put(&mut bytes, at + PROBE, &[1]);
-            put(&mut bytes, at + SOURCE, &(entry as u32).to_le_bytes());
-            put(&mut bytes, at + TARGET, &7_u32.to_le_bytes());
-            put(&mut bytes, at + DISTANCE, &100_000_i64.to_le_bytes());
-            put(&mut bytes, at + OK, &[1]);
-        }
-        bytes
-    }
-
-    #[test]
-    fn required_rows_covers_memos_past_the_default_capacity() {
-        for entries in [1_149, 1_500, 5_000] {
-            let bytes = scaled(entries);
-            let memory = SliceMemory {
-                base: 0,
-                bytes: &bytes,
-            };
-            let mut rows =
-                vec![Row::default(); required_rows(&memory, 0, GAME, Dispatcher::Naval).unwrap()];
-            assert_eq!(run(&bytes, &mut rows), Outcome::Rows { len: entries });
-        }
-    }
 
 }

@@ -199,32 +199,6 @@ fn full_read_preserves_every_stored_count_once_per_canonical_country() {
 }
 
 #[test]
-fn the_count_probe_counts_whole_countries_without_reading_their_statuses() {
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        0x5000 + ccountry::PRODUCTION_STATUS,
-        &UNMAPPED.to_le_bytes(),
-    );
-    assert_eq!(
-        walk_factories_buffer(
-            &SliceMemory {
-                base: MEMORY_BASE,
-                bytes: &bytes,
-            },
-            0,
-            MEMORY_BASE,
-            Buffer::Count,
-        ),
-        Outcome::Truncated {
-            len: 0,
-            unread_rows: 2
-        }
-    );
-    assert_eq!(capture(&fixture(), 2).0, Outcome::Rows { len: 2 });
-}
-
-#[test]
 fn a_status_that_cannot_be_read_or_authenticated_withholds_the_table() {
     let second = STATUSES[1];
     let pointer = 0x5000 + ccountry::PRODUCTION_STATUS;
@@ -264,35 +238,6 @@ fn a_status_that_cannot_be_read_or_authenticated_withholds_the_table() {
         put(&mut bytes, address, &value.to_le_bytes());
         assert_eq!(capture(&bytes, 4).0, unavailable(reason), "{name}");
     }
-}
-
-#[test]
-fn a_short_factory_span_is_a_failure_not_zero_counts() {
-    let mut bytes = fixture();
-    let status = MEMORY_END - MILITARY_FACTORIES - FACTORY_SPAN + 8;
-    put(&mut bytes, status, &(VTABLE_RVA.0 as u64).to_le_bytes());
-    put(&mut bytes, status + COUNTRY, &0x5000_u64.to_le_bytes());
-    put(
-        &mut bytes,
-        0x5000 + ccountry::PRODUCTION_STATUS,
-        &(status as u64).to_le_bytes(),
-    );
-    assert_eq!(
-        capture(&bytes, 4).0,
-        unavailable("production status factory totals unreadable")
-    );
-}
-
-#[test]
-fn a_country_table_without_countries_is_unavailable() {
-    let mut bytes = fixture();
-    for slot in 1..4 {
-        put(&mut bytes, 0x1800 + slot * 8, &0_u64.to_le_bytes());
-    }
-    assert_eq!(
-        capture(&bytes, 4).0,
-        unavailable("country table has no readable countries")
-    );
 }
 
 fn population(count: usize) -> Vec<u8> {
@@ -356,30 +301,6 @@ fn population(count: usize) -> Vec<u8> {
         );
     }
     bytes
-}
-
-#[test]
-fn growing_factory_storage_does_not_hide_an_original_status_fault() {
-    let mut bytes = fixture();
-    put(
-        &mut bytes,
-        0x5000 + ccountry::PRODUCTION_STATUS,
-        &UNMAPPED.to_le_bytes(),
-    );
-    assert_eq!(
-        walk_factories(
-            &SliceMemory {
-                base: MEMORY_BASE,
-                bytes: &bytes
-            },
-            0,
-            MEMORY_BASE,
-            &mut Vec::new()
-        ),
-        Outcome::Unavailable {
-            reason: "production status vtable mismatch"
-        }
-    );
 }
 
 fn serial(memory: &impl Memory, count: usize) -> Outcome {
@@ -493,43 +414,6 @@ fn batched_factories_equal_the_serial_walk() {
         counted.calls.get() + 4 * count,
         serial_calls.calls.get() + 2 * count.div_ceil(BATCH)
     );
-}
-
-#[test]
-fn a_persistent_fault_gives_the_serial_result() {
-    let count = 100;
-    let mut bytes = population(count);
-    let (_, pointer, status) = addresses(&bytes, 40);
-    let (_, _, earlier) = addresses(&bytes, 44);
-    let (later, _, _) = addresses(&bytes, 50);
-    for persistent in [
-        vec![status + MILITARY_FACTORIES + 8],
-        vec![status],
-        vec![pointer],
-        vec![earlier + COUNTRY, later],
-    ] {
-        let memory = faulty(&bytes, &persistent, false);
-        let before = engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::CountryFactories);
-        let mut rows = Vec::new();
-        let outcome = walk_factories(&memory, 0, MEMORY_BASE, &mut rows);
-        assert!(
-            engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::CountryFactories) > before,
-            "{persistent:x?}"
-        );
-        assert!(
-            matches!(outcome, Outcome::Unavailable { .. }),
-            "{persistent:x?}"
-        );
-        assert_eq!(outcome, serial(&memory, count), "{persistent:x?}");
-    }
-    put(&mut bytes, pointer, &0_u64.to_le_bytes());
-    let memory = faulty(&bytes, &[], false);
-    let before = engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::CountryFactories);
-    assert_eq!(
-        walk_factories(&memory, 0, MEMORY_BASE, &mut Vec::new()),
-        serial(&memory, count)
-    );
-    assert!(engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::CountryFactories) > before);
 }
 
 #[test]

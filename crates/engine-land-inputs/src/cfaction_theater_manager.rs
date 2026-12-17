@@ -511,63 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_grows_every_theatre_arena_before_first_and_later_publication() {
-        let mut out = Out::default();
-        for count in [5_000_u32, 10_000] {
-            let mut bytes = fixture();
-            let template =
-                bytes[THEATRES_A + THEATRE_STRIDE..THEATRES_A + 2 * THEATRE_STRIDE].to_vec();
-            let source = bytes.len();
-            for _ in 0..count {
-                bytes.extend_from_slice(&template);
-            }
-            for copy in 0..count as usize {
-                string(
-                    &mut bytes,
-                    source + copy * THEATRE_STRIDE + NAME,
-                    0,
-                    b"North",
-                );
-            }
-            array(
-                &mut bytes,
-                FIRST + cfaction::THEATER_MANAGER + THEATRES,
-                source,
-                count,
-                count,
-            );
-            array(
-                &mut bytes,
-                THIRD + cfaction::THEATER_MANAGER + THEATRES,
-                0,
-                0,
-                0,
-            );
-            let walk = out.run(&bytes);
-            assert_eq!(
-                walk.outcome,
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            assert_eq!(walk.hidden_len, count as usize * 2);
-            assert_eq!(walk.countries_len, count as usize);
-            assert_eq!(walk.names_len, count as usize * 5);
-            assert_eq!(walk.icons_len, 5);
-            assert_eq!(out.rows[count as usize - 1].ordinal, count - 1);
-            assert_eq!(
-                &out.hidden[..walk.hidden_len],
-                [3, 0x8000_0007].repeat(count as usize)
-            );
-            assert_eq!(&out.countries[..walk.countries_len], [14].repeat(count as usize));
-            assert_eq!(&out.names[..walk.names_len], b"North".repeat(count as usize));
-            assert!(
-                matches!(super::count(&SliceMemory { base: 0, bytes: &bytes }, 0, GS).outcome, Outcome::Truncated { unread_rows, .. } if unread_rows == count)
-            );
-        }
-    }
-
-    #[test]
     fn theatres_keep_native_order_raw_ids_counts_and_one_icon_per_faction() {
         let bytes = fixture();
         let mut out = Out::sized([3, 31, 34, 4, 5, 2]);

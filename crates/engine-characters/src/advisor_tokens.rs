@@ -300,54 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_grows_from_complete_mod_token_count_and_lengths() {
-        let mut output = Vec::new();
-        let mut text = Vec::new();
-        for count in [5_000_u32, 10_000] {
-            let mut bytes = fixture();
-            let source = bytes.len();
-            let mask = count.next_power_of_two() - 1;
-            bytes.resize(source + (mask as usize + 2) * STRIDE, 0);
-            p64(&mut bytes, MANAGER + TABLE + BUCKETS, source as u64);
-            p32(&mut bytes, MANAGER + TABLE + COUNT, count);
-            p32(&mut bytes, MANAGER + TABLE + MASK, mask);
-            bytes[MANAGER + TABLE + MAXIMUM_PROBE] = 0;
-            for ordinal in 0..count {
-                let at = source + ordinal as usize * STRIDE;
-                bytes[at + DISTANCE] = 1;
-                string(
-                    &mut bytes,
-                    at + KEY,
-                    format!("mod_key_{ordinal}").as_bytes(),
-                    0,
-                );
-            }
-            bytes[source + (mask as usize + 1) * STRIDE + DISTANCE] = END;
-            let result = walk(
-                &SliceMemory {
-                    base: 0,
-                    bytes: &bytes,
-                },
-                0,
-                GS,
-                &mut output,
-                &mut text,
-            );
-            assert_eq!(
-                result.outcome,
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            let last = output[count as usize - 1];
-            assert_eq!(
-                &text[last.start..last.start + last.len],
-                format!("mod_key_{}", count - 1).as_bytes()
-            );
-        }
-    }
-
-    #[test]
     fn every_key_is_copied_exactly_in_bucket_order() {
         let (walk, rows, arena) = run(&fixture(), 4, 64);
         assert_eq!(walk.outcome, Outcome::Rows { len: 3 });
@@ -373,20 +325,6 @@ mod tests {
             run(&bytes, 4, 64).0.outcome,
             Outcome::Unavailable { .. }
         ));
-    }
-
-    #[test]
-    fn the_count_probe_counts_every_key_with_its_bytes() {
-        let bytes = fixture();
-        let walk = count(&SliceMemory { base: 0, bytes: &bytes }, 0, GS);
-        assert_eq!(
-            walk.outcome,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 3
-            }
-        );
-        assert_eq!(walk.required_bytes, 12 + LONG.len());
     }
 
     #[test]

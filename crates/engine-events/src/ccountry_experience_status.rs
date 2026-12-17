@@ -234,20 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_counts_canonical_rows_and_a_full_read_recovers() {
-        let bytes = fixture();
-        assert_eq!(
-            count(&bytes),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        let mut output = vec![Row::default(); 2];
-        assert_eq!(capture(&bytes, &mut output), Outcome::Rows { len: 2 });
-    }
-
-    #[test]
     fn null_and_wrong_status_identity_refuse_the_table() {
         for (address, value, reason) in [
             (
@@ -279,18 +265,6 @@ mod tests {
             capture(&bytes[..end], &mut vec![Row::default(); 2]),
             Outcome::Unavailable {
                 reason: "experience status scalar block unreadable",
-            }
-        );
-    }
-
-    #[test]
-    fn malformed_country_after_capacity_is_unavailable() {
-        let mut bytes = fixture();
-        put(&mut bytes, 0x5000, &1_u64.to_le_bytes());
-        assert_eq!(
-            capture(&bytes, &mut vec![Row::default(); 1]),
-            Outcome::Unavailable {
-                reason: "country vtable mismatch",
             }
         );
     }

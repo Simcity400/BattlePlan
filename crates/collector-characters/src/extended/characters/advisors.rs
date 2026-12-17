@@ -1552,14 +1552,6 @@ impl Modifiers {
         self.update_charge();
     }
 
-    #[cfg(test)]
-    fn capture<'a>(
-        &mut self,
-        memory: &impl Memory,
-        rows: impl Iterator<Item = &'a cadvisor::Row> + Clone,
-    ) {
-        self.capture_mode(memory, rows.map(|row| (None, row)))
-    }
 
     fn capture_mode_parallel<'a>(
         &mut self,
@@ -2058,13 +2050,6 @@ impl Cache {
             },
         );
         true
-    }
-    #[cfg(test)]
-    pub(super) fn observe_roles(
-        &mut self,
-        changes: &'static dyn collector_observers::character_changes::Changes,
-    ) {
-        self.modifiers.roles = RoleObservation::with(changes);
     }
     pub fn needs_growth(&self) -> bool {
         self.sections.iter().any(Section::needs_growth) || self.modifiers.needs_growth()

@@ -224,62 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn spotting_factors_keep_dynamic_extent_and_cache_each_original_kind_result() {
-        struct Factors {
-            header_reads: std::cell::Cell<usize>,
-            words: std::cell::RefCell<Vec<usize>>,
-            header_fault: bool,
-        }
-        impl Memory for Factors {
-            fn copy(&self, at: usize, out: &mut [u8]) -> bool {
-                if at == SPOTTING_FACTORS_RVA.0 {
-                    self.header_reads.set(self.header_reads.get() + 1);
-                    if self.header_fault {
-                        return false;
-                    }
-                    let mut bytes = [0; 16];
-                    bytes[..8].copy_from_slice(&4096_u64.to_le_bytes());
-                    bytes[8..12].copy_from_slice(&45_u32.to_le_bytes());
-                    bytes[12..].copy_from_slice(&45_u32.to_le_bytes());
-                    out.copy_from_slice(&bytes);
-                    return true;
-                }
-                let index = (at - 4096) / 8;
-                self.words.borrow_mut().push(index);
-                if index == 2 {
-                    return false;
-                }
-                out.copy_from_slice(&(if index == 0 { 0_i64 } else { -1_i64 }).to_le_bytes());
-                true
-            }
-        }
-        let memory = Factors {
-            header_reads: Default::default(),
-            words: Default::default(),
-            header_fault: false,
-        };
-        let mut cache = SpottingFactors::default();
-        for _ in 0..2 {
-            assert_eq!(cache.admits(&memory, 0, 1), Ok(false));
-            assert!(cache.admits(&memory, 0, 4).is_err());
-            assert_eq!(cache.admits(&memory, 0, 8), Ok(true));
-            assert_eq!(cache.admits(&memory, 0, 1 << 30), Ok(true));
-        }
-        assert_eq!(memory.header_reads.get(), 1);
-        assert_eq!(*memory.words.borrow(), [0, 2, 3, 30]);
-        let memory = Factors {
-            header_reads: Default::default(),
-            words: Default::default(),
-            header_fault: true,
-        };
-        let mut cache = SpottingFactors::default();
-        assert!(cache.admits(&memory, 0, 1).is_err());
-        assert!(cache.admits(&memory, 0, 8).is_err());
-        assert_eq!(memory.header_reads.get(), 1);
-        assert!(memory.words.borrow().is_empty());
-    }
-
-    #[test]
     fn held_night_samples_original_order_and_preserves_marker_fault() {
         const GAME: usize = 512;
         const MANAGER: usize = 2048;

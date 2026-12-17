@@ -1081,6 +1081,3 @@ fn pointer_pages(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod serial;

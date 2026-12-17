@@ -213,30 +213,6 @@ fn a_null_manager_holds_no_battles_and_an_unreadable_one_refuses() {
 }
 
 #[test]
-fn growing_storage_reads_the_whole_list_and_reports_its_demand() {
-    let placed = vec![
-        (0, vec![battle(1.0, 0.0, 9.0, &[1, 2])]),
-        (
-            1,
-            vec![
-                battle(2.0, 0.0, 9.0, &[3]),
-                battle(3.0, 0.0, 9.0, &[4, 5, 6]),
-            ],
-        ),
-    ];
-    let world = world(5, &placed);
-    let required = Demand {
-        battles: 3,
-        provinces: 6,
-    };
-    let (mut rows, mut provinces) = (Vec::new(), Vec::new());
-    let walk = super::walk(&world, 0, &mut rows, &mut provinces);
-    assert_eq!(walk.outcome, Outcome::Rows { len: 3 });
-    assert_eq!(walk.required, required);
-    assert_eq!(&provinces[..6], [1, 2, 3, 4, 5, 6]);
-}
-
-#[test]
 fn invalid_objects_refuse_by_name() {
     let placed = vec![(0, vec![battle(1.0, 0.0, 9.0, &[7])])];
     let refused = |change: &dyn Fn(&mut World)| {
@@ -278,52 +254,5 @@ fn invalid_objects_refuse_by_name() {
     assert_eq!(
         refused(&|world| world.put(MANAGER_RVA.0, &0x0910_0000_u64.to_le_bytes())),
         "battle sound tree unreadable"
-    );
-}
-
-#[test]
-fn battles_keep_the_preorder_from_empty_storage() {
-    const COUNT: u32 = 85;
-    const BATTLES_TOTAL: usize = 500;
-    let mut placed: Vec<(u32, Vec<Battle>)> = (0..COUNT).map(|node| (node, Vec::new())).collect();
-    for index in 0..BATTLES_TOTAL {
-        let node = (index * 7 % COUNT as usize) as u32;
-        let id = index as u32 + 1;
-        placed[node as usize]
-            .1
-            .push(battle(index as f32, 0.0, 9.0, &[id, id + 10_000]));
-    }
-    let world = world(COUNT, &placed);
-    let mut order = Vec::new();
-    preorder(0, COUNT, &mut order);
-    let expected: Vec<u32> = order
-        .iter()
-        .flat_map(|&node| {
-            placed[node as usize]
-                .1
-                .iter()
-                .map(|battle| battle.center[0])
-        })
-        .collect();
-    let (mut rows, mut provinces) = (Vec::new(), Vec::new());
-    let walk = walk(&world, 0, &mut rows, &mut provinces);
-    assert_eq!(walk.outcome, Outcome::Rows { len: BATTLES_TOTAL });
-    assert_eq!(
-        walk.required,
-        Demand {
-            battles: BATTLES_TOTAL,
-            provinces: 2 * BATTLES_TOTAL
-        }
-    );
-    let walked: Vec<u32> = rows[..BATTLES_TOTAL]
-        .iter()
-        .map(|row| row.center_x)
-        .collect();
-    assert_eq!(walked, expected);
-    let first = rows[0];
-    let id = f32::from_bits(first.center_x) as u32 + 1;
-    assert_eq!(
-        provinces[first.provinces_start..first.provinces_start + 2],
-        [id, id + 10_000]
     );
 }

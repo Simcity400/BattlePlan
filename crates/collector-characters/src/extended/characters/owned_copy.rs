@@ -575,15 +575,6 @@ impl ViewCopy {
     }
 }
 
-#[cfg(test)]
-pub(super) fn copy_view(
-    job: &mut CharactersJob,
-    memory: &impl Memory,
-    base: usize,
-    pointer: usize,
-) -> Option<ViewCopy> {
-    copy_view_carrying(job, memory, base, pointer, false)
-}
 
 const CARRIED_SPANS: [usize; 3] = [2, 3, 7];
 

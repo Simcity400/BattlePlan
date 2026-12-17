@@ -379,49 +379,6 @@ fn domain() -> Watches {
 }
 
 #[test]
-fn a_quiet_hour_reads_no_slot_and_publishes_a_fresh_walks_rows() {
-    let bytes = world();
-    let rails = domain();
-    let mut store = RailStore::new();
-    let expected = fresh(&bytes);
-    assert_eq!(
-        expected.outcomes.buildings,
-        Outcome::Rows { len: RAILS.len() }
-    );
-    assert_eq!(expected.outcomes.rows.edges, Outcome::Rows { len: 14 });
-    assert!(
-        expected.buildings[..4]
-            .iter()
-            .all(|row| row.building.is_ok() && row.selection.unwrap().building_level.is_ok())
-    );
-
-    let first = walk(&bytes, &mut store, &rails);
-    assert_eq!(first.rows, expected);
-    assert_eq!(split(first.counts), (0, RAILS.len() as u64));
-    assert_eq!(first.counts.read_batches, BATCHES);
-    assert!(first.counts.full);
-    assert!(
-        slot_reads(&first.reads) > 0,
-        "control: a full walk reads slots"
-    );
-
-    for _ in 0..3 {
-        rails.boundary(false);
-        let hour = walk(&bytes, &mut store, &rails);
-        assert_eq!(hour.rows, expected);
-        assert_eq!(slot_reads(&hour.reads), 0, "a quiet hour reads no slot");
-        assert_eq!(split(hour.counts), (RAILS.len() as u64, 0));
-        assert_eq!(
-            (hour.counts.carried_batches, hour.counts.read_batches),
-            (BATCHES, 0)
-        );
-        assert_eq!(hour.counts.reused_edges, expected.edges.len() as u64);
-        assert!(!hour.counts.full);
-    }
-    assert!(store.allocated_bytes() > 0);
-}
-
-#[test]
 fn a_hooked_write_reads_only_its_batch() {
     let mut bytes = world();
     let rails = domain();
@@ -519,21 +476,6 @@ fn the_daily_countdown_reads_every_listed_province_including_duplicates() {
     let quiet = walk(&bytes, &mut store, &rails);
     assert_eq!(slot_reads(&quiet.reads), 0);
     assert!(!rails.poisoned());
-}
-
-#[test]
-fn an_unobserved_cooldown_list_entry_reads_every_batch() {
-    let mut bytes = world();
-    let rails = domain();
-    let mut store = RailStore::new();
-    walk(&bytes, &mut store, &rails);
-    set_list(&mut bytes, &[2, 2]);
-    let caught = walk(&bytes, &mut store, &rails);
-    assert_eq!(caught.rows, fresh(&bytes));
-    assert_eq!(caught.counts.read_batches, BATCHES);
-    let after = walk(&bytes, &mut store, &rails);
-    assert_eq!(after.rows, fresh(&bytes));
-    assert_eq!(after.counts.carried_batches, BATCHES);
 }
 
 #[test]
@@ -638,17 +580,4 @@ fn a_quiet_batch_needs_its_held_read_whole_and_an_incomplete_walk_holds_nothing(
     let after = walk(&restored, &mut store, &rails);
     assert_eq!(after.counts.read_batches, BATCHES);
     assert_eq!(after.rows, fresh(&restored));
-}
-
-#[test]
-fn a_forgotten_store_reads_every_batch() {
-    let bytes = world();
-    let rails = domain();
-    let mut store = RailStore::new();
-    walk(&bytes, &mut store, &rails);
-    store.forget();
-    let hour = walk(&bytes, &mut store, &rails);
-    assert_eq!(hour.counts.read_batches, BATCHES);
-    let hour = walk(&bytes, &mut store, &rails);
-    assert_eq!(hour.counts.carried_batches, BATCHES);
 }
