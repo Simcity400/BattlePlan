@@ -112,7 +112,7 @@ impl Operands {
         suffix: &str,
         localisation: &Localisation,
     ) -> Option<String> {
-        self.choose(base, suffix, |key| localisation.get(key).is_some())
+        self.choose(base, suffix, |key| localisation.defines(key))
     }
 
     fn keys(&self, base: &str, suffix: &str) -> Vec<String> {
@@ -447,9 +447,11 @@ impl<'a> CountryNames<'a> {
             Some(Err(reason)) => return self.built(identity, Err(reason.clone()), walk),
             None => return self.built(identity, Err(format!("country slot {slot} has no naming operands")), walk),
         };
-        let exists = |key: &str| self.localisation.get(key).is_some();
+        let exists = |key: &str| self.localisation.defines(key);
         let Some(key) = input.name_key(suffix, exists) else {
-            let result = if self.localisation.is_empty() {
+            let result = if let Some(why) = self.localisation.withheld(&format!("{}{suffix}", input.tag)) {
+                Err(why.to_owned())
+            } else if self.localisation.is_empty() {
                 Err(format!("no localisation key names {}{suffix}", input.tag))
             } else {
                 Ok(CountryName::Plain(format!("{}{suffix}", input.tag)))
@@ -1185,6 +1187,18 @@ mod tests {
             names.name_with(2, "_DEF").as_deref(),
             Ok("India of the United Kingdom")
         );
+    }
+
+    #[test]
+    fn a_name_variant_a_mod_might_have_dropped_falls_back_to_the_generic_name_while_plain_texts_stay_withheld() {
+        let dropped = "the text is not recorded: Utility replaced localisation/english/countries_l_english.yml, and what it dropped is not recorded";
+        let held = localisation(&[("ZZA", "Alpha"), ("ZZA_DEF", "the Alpha"), ("ZZB_fascism", "Fascist Bravia")]).withholding("", dropped);
+        let named = names(&held, vec![(1, Operands { group_suffix: "_fascism".into(), ..input("ZZA") }), (2, Operands { group_suffix: "_fascism".into(), ..input("ZZB") })]);
+        assert_eq!(named.name(1).as_deref(), Ok("Alpha"), "a country-specific variant the mod might have dropped falls back to the generic name");
+        assert_eq!(named.name_with(1, "_DEF").as_deref(), Ok("the Alpha"));
+        assert_eq!(named.name(2).as_deref(), Ok("Fascist Bravia"), "a variant that is there is used");
+        assert!(named.name_with(2, "_DEF").is_err_and(|why| why.contains("not recorded")), "with neither a variant nor a generic text, the name is withheld, never the bare tag");
+        assert_eq!(held.get("UNIT_TEXT"), Some(content_reader_localisation::localisation::WITHHELD_TEXT), "a plain text the mod might have dropped stays withheld");
     }
 
     #[test]

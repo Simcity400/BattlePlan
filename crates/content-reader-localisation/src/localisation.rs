@@ -189,6 +189,10 @@ impl Localisation {
         !self.withheld.is_empty()
     }
 
+    pub fn defines(&self, key: &str) -> bool {
+        self.entries.get(key).is_some() || (!key.is_empty() && self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)).is_ok())
+    }
+
     pub fn withheld(&self, key: &str) -> Option<&str> {
         if key.is_empty() {
             return None;
