@@ -78,6 +78,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::BranchStart,
     open: |_, facts| Box::new(LossesMonths::new(Start::new(&facts.definitions))),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
 
 const START: u8 = handover::OWN + 1;

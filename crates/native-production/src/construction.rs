@@ -47,7 +47,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ConstructionSpend, columns: &SPEND_FIELDS, keyed: false },
         Input { table: TableId::LexicalTokens, columns: &LITERAL, keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Construction::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

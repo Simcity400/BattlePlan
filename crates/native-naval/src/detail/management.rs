@@ -178,7 +178,7 @@ const INPUTS: [Input; 33] = [
 pub static QUERY: Dataset = Dataset {
     descriptor: &NAVAL_MANAGEMENT,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Management::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),

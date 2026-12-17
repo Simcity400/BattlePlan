@@ -113,6 +113,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::BranchStart,
     open: |instance, facts| Box::new(Produced::new(instance, Arc::clone(&facts.definitions))),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
 
 pub(crate) fn unknown_reason(code: u8) -> &'static str {

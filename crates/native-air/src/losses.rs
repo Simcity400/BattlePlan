@@ -85,7 +85,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::AirLossEvents, columns: &["region", "native_cause"], keyed: false },
         fold::LINKS,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: true,
     open: |instance, facts| fold::lent(AirLosses::filtered(Filter::of(instance)), facts, DATASET.inputs),

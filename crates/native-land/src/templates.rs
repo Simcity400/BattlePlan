@@ -96,7 +96,7 @@ pub static DATASET: Dataset = Dataset {
         template_stats::INPUTS[5],
         template_stats::INPUTS[6],
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {

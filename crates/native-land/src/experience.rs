@@ -80,6 +80,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Experience::new()),
+    stored: dataset::Stored::Rows(|_| SERIES),
 };
 
 pub fn q15_to_points(raw: i64) -> Option<i64> {

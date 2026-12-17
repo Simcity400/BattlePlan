@@ -86,7 +86,7 @@ pub static FOLDERS: Descriptor = Descriptor {
 pub static FOLDERS_DATASET: Dataset = Dataset {
     descriptor: &FOLDERS,
     inputs: &[],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(ResearchFolders::new(facts)),
@@ -124,7 +124,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ResearchAssignments, columns: &ASSIGNMENT_FIELDS, keyed: false },
         Input { table: TableId::ResearchModifiers, columns: &MODIFIER_FIELDS, keyed: false },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(Slots::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

@@ -76,7 +76,7 @@ pub static CLOCK_CHANGES: Descriptor = Descriptor {
     missing: "Withheld when player commands were not recorded or the command index is unreadable; seven days holding hours pause and speed were not recorded for, or with incomplete coverage, keep their rows and name what was not recorded and for which hours; a change made in unrecorded time is not listed; a change no player's command was seen making names no player, never a guessed one; where a recording predates game speed, its speed changes are not listed and its pauses name no player",
 };
 
-pub static DATASET: Dataset = Dataset { descriptor: &CLOCK_CHANGES, inputs: &[], stored: Stored::Chain, seed: Seed::RunStart, series: false, open };
+pub static DATASET: Dataset = Dataset { descriptor: &CLOCK_CHANGES, inputs: &[], stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked("Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them")), seed: Seed::RunStart, series: false, open };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
     Box::new(ChangesFold::new(Arc::clone(&facts.commands)))

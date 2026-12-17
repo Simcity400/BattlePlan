@@ -5,7 +5,7 @@ use recording::{Reader, Stored};
 use recording_format::{FormDecl, FormKind, RecordingFile};
 
 use crate::decl::{self, Shape};
-use crate::{CHILDREN, COUNTS, SERIES, TABLE, carried, form_name, instances, kind_of, logs, registration};
+use crate::{CHILDREN, COUNTS, SERIES, TABLE, carried, form_name, instances, kind_of, logs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormGroup {
@@ -24,8 +24,7 @@ impl FormGroup {
 
 pub fn expected_groups() -> Vec<FormGroup> {
     let mut groups = Vec::new();
-    for decl in decl::written() {
-        let Some(registration) = registration(decl.name) else { continue };
+    for (decl, registration) in decl::written() {
         let descriptor = registration.descriptor();
         let version = crate::version_of_dataset(registration);
         let kind = kind_of(decl, registration);
@@ -97,20 +96,17 @@ pub fn groups_for_dataset(dataset: &str) -> Vec<String> {
     if dataset == engagement_fold::form::NAME {
         return vec![engagement_fold::form::NAME.to_owned()];
     }
-    let Some(decl) = decl::written().find(|d| d.name == dataset) else {
+    let Some((_, registration)) = decl::written().find(|(decl, _)| decl.name == dataset) else {
         return Vec::new();
     };
-    let Some(reg) = registration(decl.name) else {
-        return Vec::new();
-    };
-    instances(reg.descriptor()).into_iter().map(|instance| form_name(&instance)).collect()
+    instances(registration.descriptor()).into_iter().map(|instance| form_name(&instance)).collect()
 }
 
 pub fn group_for_instance(instance: &dataset::Instance) -> Option<String> {
     if instance.name() == engagement_fold::form::NAME {
         return Some(engagement_fold::form::NAME.to_owned());
     }
-    if decl::written().any(|d| d.name == instance.name()) {
+    if decl::written_of(instance.name()).is_some() {
         Some(form_name(instance))
     } else {
         None

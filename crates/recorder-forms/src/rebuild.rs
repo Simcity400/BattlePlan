@@ -29,7 +29,7 @@ use crate::decl;
 use crate::drive::{Driver, Folding};
 use crate::engaged::EngagedForm;
 use crate::logs;
-use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration};
+use crate::{Recorded, RecordedForms, Writer, form_name, instances};
 
 pub(crate) mod batch;
 
@@ -2337,8 +2337,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     if stale.groups.contains(engagement_fold::form::NAME) {
         tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 99, engaged: true, forms: Vec::new() });
     }
-    for decl in decl::written() {
-        let Some(reg) = registration(decl.name) else { continue };
+    for (decl, reg) in decl::written() {
         for instance in instances(reg.descriptor()) {
             let name = form_name(&instance);
             if !stale.groups.contains(&name) {

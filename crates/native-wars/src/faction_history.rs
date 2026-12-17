@@ -20,6 +20,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::History,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(FactionHistory::new()),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
 const MEMBERS_AT: usize = 0;

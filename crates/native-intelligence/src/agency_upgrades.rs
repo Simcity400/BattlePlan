@@ -56,7 +56,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::IntelligenceAgencies, columns: &WORK_FIELDS, keyed: false },
         LEXICON,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(AgencyUpgrades::new(), facts, DATASET.inputs),

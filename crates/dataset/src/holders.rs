@@ -33,7 +33,7 @@ const INPUTS: [Input; 1] = [HOLDER_TABLES[0]];
 pub static DATASET: Dataset = Dataset {
     descriptor: &HOLDERS,
     inputs: &INPUTS,
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |_, facts| Box::new(HolderHistory::new(Arc::clone(&facts.tenures), Arc::clone(&facts.identities))),

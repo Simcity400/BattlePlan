@@ -72,7 +72,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryDeployedManpower, columns: &["air"], keyed: true },
         Input { table: TableId::VariantStats, columns: &[COST], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
     seed: Seed::HourBefore,
     series: true,
     open: |instance, facts| fold::lent(AirForceParts::new(facts, instance), facts, DATASET.inputs),

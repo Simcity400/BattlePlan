@@ -82,7 +82,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DivisionEvents, columns: &EVENT_FIELDS, keyed: false },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["template", "level-name", "awards"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

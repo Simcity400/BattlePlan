@@ -32,7 +32,7 @@ const INPUTS: [Input; 5] = [
     Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &CIVIL_WARS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &CIVIL_WARS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
 pub const UNREADABLE_WAR: &str = "The country a civil war targets was not recorded at this hour";
 pub const UNREADABLE_STATES: &str = "A country's owned states were not recorded at this hour";

@@ -78,7 +78,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProductionLines, columns: &["active_factories"], keyed: true },
         dataset::campaign::INPUT,
     ],
-    stored: Stored::Chain,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key", "type", "from", "to"])),
     seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Conversions::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

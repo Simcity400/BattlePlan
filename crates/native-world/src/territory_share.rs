@@ -41,7 +41,7 @@ pub static TERRITORY_SHARE: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &TERRITORY_SHARE,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::TerritoryTotals, columns: &ALL_TOTAL_COLUMNS, keyed: false }],
-    stored: Stored::Chain,
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {
