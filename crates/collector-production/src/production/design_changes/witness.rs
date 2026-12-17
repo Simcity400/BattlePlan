@@ -31,23 +31,130 @@ impl Hasher for PointerHasher {
 
 type PointerMap<V> = HashMap<usize, V, BuildHasherDefault<PointerHasher>>;
 
-pub(super) const MAX_WITNESS_BYTES: usize = 48 * 1024 * 1024;
+pub(super) const MAX_WITNESS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COALESCED_SPAN: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct FastDigest {
+    h0: u64,
+    h1: u64,
+    len: u64,
+    buf: [u8; 16],
+    buffered: usize,
+}
+
+impl FastDigest {
+    const P0: u64 = 0xa076_1d64_78bd_642f;
+    const P1: u64 = 0xe703_7ed1_a0b4_28db;
+
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            h0: 0x243f_6a88_85a3_08d3,
+            h1: 0x1319_8a2e_0370_7344,
+            len: 0,
+            buf: [0; 16],
+            buffered: 0,
+        }
+    }
+
+    #[inline]
+    fn mix16(h0: &mut u64, h1: &mut u64, block: &[u8]) {
+        let a = u64::from_le_bytes(block[..8].try_into().unwrap());
+        let b = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        *h0 = (*h0 ^ a).wrapping_mul(Self::P0).rotate_left(27) ^ b;
+        *h1 = (*h1 ^ b).wrapping_mul(Self::P1).rotate_left(31) ^ a;
+    }
+
+    #[inline]
+    fn update(&mut self, mut bytes: &[u8]) {
+        self.len = self.len.wrapping_add(bytes.len() as u64);
+        let mut h0 = self.h0;
+        let mut h1 = self.h1;
+        if self.buffered != 0 {
+            let need = 16 - self.buffered;
+            if bytes.len() < need {
+                self.buf[self.buffered..self.buffered + bytes.len()].copy_from_slice(bytes);
+                self.buffered += bytes.len();
+                return;
+            }
+            self.buf[self.buffered..16].copy_from_slice(&bytes[..need]);
+            Self::mix16(&mut h0, &mut h1, &self.buf);
+            self.buffered = 0;
+            bytes = &bytes[need..];
+        }
+        let mut chunks = bytes.chunks_exact(16);
+        for chunk in &mut chunks {
+            Self::mix16(&mut h0, &mut h1, chunk);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buffered = rem.len();
+        }
+        self.h0 = h0;
+        self.h1 = h1;
+    }
+
+    #[inline]
+    fn finalize(self) -> [u64; 2] {
+        let mut h0 = self.h0;
+        let mut h1 = self.h1;
+        let rem = &self.buf[..self.buffered];
+        if rem.len() >= 8 {
+            let a = u64::from_le_bytes(rem[..8].try_into().unwrap());
+            h0 = (h0 ^ a).wrapping_mul(Self::P0).rotate_left(27);
+            let mut tail = 0_u64;
+            for (i, &byte) in rem[8..].iter().enumerate() {
+                tail |= u64::from(byte) << (i * 8);
+            }
+            h1 = (h1 ^ tail).wrapping_mul(Self::P1).rotate_left(31);
+        } else if !rem.is_empty() {
+            let mut tail = 0_u64;
+            for (i, &byte) in rem.iter().enumerate() {
+                tail |= u64::from(byte) << (i * 8);
+            }
+            h0 = (h0 ^ tail).wrapping_mul(Self::P0).rotate_left(27);
+            h1 = (h1 ^ tail.rotate_left(13)).wrapping_mul(Self::P1).rotate_left(31);
+        }
+        h0 ^= self.len;
+        h1 ^= self.len.rotate_left(32);
+        h0 ^= h0 >> 30;
+        h0 = h0.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h0 ^= h0 >> 27;
+        h0 = h0.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h0 ^= h0 >> 31;
+        h1 ^= h1 >> 30;
+        h1 = h1.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h1 ^= h1 >> 27;
+        h1 = h1.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h1 ^= h1 >> 31;
+        [h0 ^ h1.rotate_left(19), h1 ^ h0.rotate_left(41)]
+    }
+
+    #[inline]
+    fn hash_bytes(bytes: &[u8]) -> [u64; 2] {
+        let mut d = Self::new();
+        d.update(bytes);
+        d.finalize()
+    }
+}
 
 pub(super) struct Witness {
     pub id: u64,
     spans: Box<[(usize, u32, bool)]>,
-    bytes: Box<[u8]>,
+    digest: [u64; 2],
+    byte_len: usize,
     longest: usize,
     pub team: (u64, bool),
     stamp: u64,
 }
 impl Witness {
     pub(super) fn retained_bytes(&self) -> usize {
-        self.spans.len() * std::mem::size_of::<(usize, u32, bool)>() + self.bytes.len()
+        self.spans.len() * std::mem::size_of::<(usize, u32, bool)>()
     }
     pub(super) fn unchanged(&self, memory: &impl Memory, scratch: &mut Vec<u8>) -> bool {
-        const BATCH: usize = 16;
+        const BATCH: usize = 32;
         let ensure_scratch = |scratch: &mut Vec<u8>, needed: usize| -> bool {
             if scratch.len() < needed {
                 let short = needed - scratch.len();
@@ -63,8 +170,9 @@ impl Witness {
         if !ensure_scratch(scratch, self.longest) {
             return false;
         }
+        let mut hasher = FastDigest::new();
         let mut index = 0;
-        let mut at = 0;
+        let mut at: usize = 0;
         while index < self.spans.len() {
             let (address, len, ok) = self.spans[index];
             if !ok || address == 0 {
@@ -74,10 +182,14 @@ impl Witness {
                     return false;
                 }
                 if ok {
-                    if self.bytes.get(at..at + len) != Some(&*read) {
+                    let Some(next) = at.checked_add(len) else {
+                        return false;
+                    };
+                    if next > self.byte_len {
                         return false;
                     }
-                    at += len;
+                    hasher.update(read);
+                    at = next;
                 }
                 index += 1;
                 continue;
@@ -95,15 +207,19 @@ impl Witness {
                 total = next;
                 count += 1;
             }
-            let Some(expected) = self.bytes.get(at..at + total) else {
+            let Some(next_at) = at.checked_add(total) else {
                 return false;
             };
+            if next_at > self.byte_len {
+                return false;
+            }
             if count == 1 {
                 let len = len as usize;
                 let read = &mut scratch[..len];
-                if !memory.copy(address, read) || read != expected {
+                if !memory.copy(address, read) {
                     return false;
                 }
+                hasher.update(read);
             } else {
                 if !ensure_scratch(scratch, total) {
                     return false;
@@ -113,19 +229,21 @@ impl Witness {
                 let copied = match count {
                     2..=4 => copy_scattered_batch::<4>(memory, spans, out),
                     5..=8 => copy_scattered_batch::<8>(memory, spans, out),
+                    9..=16 => copy_scattered_batch::<16>(memory, spans, out),
                     _ => copy_scattered_batch::<BATCH>(memory, spans, out),
                 };
-                if !copied || &*out != expected {
+                if !copied {
                     return false;
                 }
+                hasher.update(out);
             }
-            at += total;
+            at = next_at;
             index += count;
         }
-        at == self.bytes.len()
+        at == self.byte_len && hasher.finalize() == self.digest
     }
     pub(super) fn size(&self) -> (usize, usize) {
-        (self.spans.len(), self.bytes.len())
+        (self.spans.len(), self.byte_len)
     }
 }
 
@@ -149,8 +267,14 @@ fn copy_scattered_batch<const N: usize>(
     memory.copy_scattered_prefetched(addresses, &mut destinations) == N
 }
 
-static WITNESSES: Mutex<Option<PointerMap<Witness>>> = Mutex::new(None);
-fn witnesses() -> std::sync::MutexGuard<'static, Option<PointerMap<Witness>>> {
+#[derive(Default)]
+struct WitnessStore {
+    map: PointerMap<Witness>,
+    total_bytes: usize,
+}
+
+static WITNESSES: Mutex<Option<WitnessStore>> = Mutex::new(None);
+fn witnesses() -> std::sync::MutexGuard<'static, Option<WitnessStore>> {
     WITNESSES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -163,7 +287,11 @@ pub(super) fn take(watches: &[Watch], removed: &[usize]) -> Vec<Option<Witness>>
     for watch in watches {
         let witness = held
             .as_mut()
-            .and_then(|held| held.remove(&watch.pointer))
+            .and_then(|store| {
+                let witness = store.map.remove(&watch.pointer)?;
+                store.total_bytes = store.total_bytes.saturating_sub(witness.retained_bytes());
+                Some(witness)
+            })
             .filter(|witness| {
                 witness.id == watch.id && removed.binary_search(&watch.pointer).is_err()
             });
@@ -177,37 +305,45 @@ static WITNESS_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 pub(super) fn keep_all(kept: Vec<(usize, Witness)>) {
     let mut held = witnesses();
-    let held = held.get_or_insert_with(PointerMap::default);
+    let store = held.get_or_insert_with(WitnessStore::default);
     let stamp = WITNESS_STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if engine_allocation::advisory(|| engine_allocation::reserve_map(held, kept.len())).is_ok() {
+    if engine_allocation::advisory(|| engine_allocation::reserve_map(&mut store.map, kept.len()))
+        .is_ok()
+    {
         for (pointer, mut witness) in kept {
+            let bytes = witness.retained_bytes();
             witness.stamp = stamp;
-            held.insert(pointer, witness);
+            if let Some(prev) = store.map.insert(pointer, witness) {
+                store.total_bytes = store.total_bytes.saturating_sub(prev.retained_bytes());
+            }
+            store.total_bytes = store.total_bytes.saturating_add(bytes);
         }
     }
-    let mut total: usize = held.values().map(Witness::retained_bytes).sum();
-    if total > MAX_WITNESS_BYTES {
+    if store.total_bytes > MAX_WITNESS_BYTES {
         let mut order: Vec<(u64, usize, usize)> = Vec::new();
-        if engine_allocation::advisory(|| engine_allocation::reserve(&mut order, held.len())).is_ok()
+        if engine_allocation::advisory(|| engine_allocation::reserve(&mut order, store.map.len()))
+            .is_ok()
         {
-            for (&pointer, witness) in held.iter() {
+            for (&pointer, witness) in store.map.iter() {
                 order.push((witness.stamp, pointer, witness.retained_bytes()));
             }
             order.sort_unstable_by_key(|&(stamp, _, _)| stamp);
             for (_, pointer, bytes) in order {
-                if total <= MAX_WITNESS_BYTES {
+                if store.total_bytes <= MAX_WITNESS_BYTES {
                     break;
                 }
-                if held.remove(&pointer).is_some() {
-                    total = total.saturating_sub(bytes);
+                if store.map.remove(&pointer).is_some() {
+                    store.total_bytes = store.total_bytes.saturating_sub(bytes);
                 }
             }
         }
     }
 }
 pub(super) fn remove(pointer: usize) {
-    if let Some(held) = witnesses().as_mut() {
-        held.remove(&pointer);
+    if let Some(store) = witnesses().as_mut()
+        && let Some(prev) = store.map.remove(&pointer)
+    {
+        store.total_bytes = store.total_bytes.saturating_sub(prev.retained_bytes());
     }
 }
 pub(super) fn release() {
@@ -306,24 +442,19 @@ fn build_witness(
     team: (u64, bool),
 ) -> Option<Witness> {
     let normalized = engine_allocation::advisory(|| normalize(spans, bytes));
-    let (copied_spans, copied_bytes) = if let Some((norm_spans, norm_bytes)) = normalized {
+    let (copied_spans, digest, byte_len) = if let Some((norm_spans, norm_bytes)) = normalized {
         let copied_spans =
             engine_allocation::advisory(|| engine_allocation::boxed_slice(norm_spans)).ok()?;
-        let copied_bytes =
-            engine_allocation::advisory(|| engine_allocation::boxed_slice(norm_bytes)).ok()?;
-        (copied_spans, copied_bytes)
+        let digest = FastDigest::hash_bytes(&norm_bytes);
+        (copied_spans, digest, norm_bytes.len())
     } else {
         let copied_spans = engine_allocation::advisory(|| {
             let copy = engine_allocation::copy_vec(spans)?;
             engine_allocation::boxed_slice(copy)
         })
         .ok()?;
-        let copied_bytes = engine_allocation::advisory(|| {
-            let copy = engine_allocation::copy_vec(bytes)?;
-            engine_allocation::boxed_slice(copy)
-        })
-        .ok()?;
-        (copied_spans, copied_bytes)
+        let digest = FastDigest::hash_bytes(bytes);
+        (copied_spans, digest, bytes.len())
     };
     let longest = copied_spans
         .iter()
@@ -333,7 +464,8 @@ fn build_witness(
     Some(Witness {
         id,
         spans: copied_spans,
-        bytes: copied_bytes,
+        digest,
+        byte_len,
         longest,
         team,
         stamp: 0,

@@ -45,7 +45,6 @@ pub struct RowCells {
     staging: Staging,
     batch: Batch,
     keys: Vec<u128>,
-    entries: Vec<Entry>,
     bytes: Vec<u8>,
     u32s: Vec<u32>,
     u64s: Vec<u64>,
@@ -64,15 +63,11 @@ impl RowCells {
     }
 
     pub fn release_scratch(&mut self) {
-        const LIMIT: usize = 4 * 1024 * 1024;
+        const LIMIT: usize = 256 * 1024;
         self.batch.release_scratch();
         self.keys.clear();
         if self.keys.capacity().saturating_mul(size_of::<u128>()) > LIMIT {
             self.keys = Vec::new();
-        }
-        self.entries.clear();
-        if self.entries.capacity().saturating_mul(size_of::<Entry>()) > LIMIT {
-            self.entries = Vec::new();
         }
         self.bytes.clear();
         if self.bytes.capacity() > LIMIT {
@@ -184,23 +179,23 @@ impl RowCells {
         key: u128,
         kept: u64,
     ) -> io::Result<()> {
-        self.entries.clear();
+        let mut entries = [Entry::Unrecorded; MAX_FIELDS];
+        let mut entries_len = 0_usize;
         self.bytes.clear();
         self.u32s.clear();
         self.u64s.clear();
         rows.wire(row, &mut |index, field| {
-            if index != self.entries.len() || index >= MAX_FIELDS {
+            if index != entries_len || index >= MAX_FIELDS {
                 return Err(invalid_static(
                     "Row fields are not visited once each in schema order",
                 ));
             }
-            let entry = self.take(field)?;
-            engine_allocation::reserve(&mut self.entries, 1)?;
-            self.entries.push(entry);
+            entries[entries_len] = self.take(field)?;
+            entries_len += 1;
             Ok(())
         })?;
         let mut inputs = [Input::Unrecorded; MAX_FIELDS];
-        for (input, &entry) in inputs.iter_mut().zip(&self.entries) {
+        for (input, &entry) in inputs.iter_mut().zip(&entries[..entries_len]) {
             *input = match entry {
                 Entry::Cell(cell) => Input::Value(cell),
                 Entry::Text(start, len) => Input::Text(at(&self.bytes, (start, len))),
@@ -216,12 +211,14 @@ impl RowCells {
                 Entry::Unrecorded => Input::Unrecorded,
             };
         }
-        for (column, input) in inputs.iter_mut().enumerate().take(self.entries.len()) {
-            if kept >> column & 1 != 0 {
-                *input = Input::Kept;
+        if kept != 0 {
+            for (column, input) in inputs.iter_mut().enumerate().take(entries_len) {
+                if kept >> column & 1 != 0 {
+                    *input = Input::Kept;
+                }
             }
         }
-        hour.row(key, &inputs[..self.entries.len()])
+        hour.row(key, &inputs[..entries_len])
     }
 
     fn row_masked(
@@ -238,7 +235,8 @@ impl RowCells {
         if columns > MAX_FIELDS {
             return self.row(hour, rows, row, rows.key(row), kept);
         }
-        self.entries.clear();
+        let mut entries = [Entry::Unrecorded; MAX_FIELDS];
+        let mut entries_len = 0_usize;
         self.bytes.clear();
         self.u32s.clear();
         self.u64s.clear();
@@ -252,9 +250,8 @@ impl RowCells {
                         "Row fields are not visited once each in schema order",
                     ));
                 }
-                let entry = self.take(field)?;
-                engine_allocation::reserve(&mut self.entries, 1)?;
-                self.entries.push(entry);
+                entries[entries_len] = self.take(field)?;
+                entries_len += 1;
                 present[index] = true;
                 Ok(())
             })?;
@@ -263,7 +260,7 @@ impl RowCells {
                 if !present[column] {
                     continue;
                 }
-                *input = match self.entries[next] {
+                *input = match entries[next] {
                     Entry::Cell(cell) => Input::Value(cell),
                     Entry::Text(start, len) => Input::Text(at(&self.bytes, (start, len))),
                     Entry::Opaque(start, len) => {
@@ -284,23 +281,44 @@ impl RowCells {
     }
 }
 
+#[inline]
 fn put(batch: &mut Batch, column: usize, field: Field<'_>) -> io::Result<()> {
     match field {
         Field::Empty => Err(invalid_static("A row field is missing")),
         Field::NotRecorded => batch.unrecorded(column),
-        Field::U8(value) => batch.value(column, Cell::U8(value)),
-        Field::I8(value) => batch.value(column, Cell::I8(value)),
-        Field::U16(value) => batch.value(column, Cell::U16(value)),
-        Field::I16(value) => batch.value(column, Cell::I16(value)),
-        Field::U32(value) => batch.value(column, Cell::U32(value)),
-        Field::I32(value) => batch.value(column, Cell::I32(value)),
-        Field::U64(value) => batch.value(column, Cell::U64(value)),
-        Field::I64(value) => batch.value(column, Cell::I64(value)),
-        Field::Bool(value) => batch.value(column, Cell::Bool(value)),
-        Field::OptionalI32(value) => batch.value(column, Cell::OptionalI32(value)),
-        Field::OptionalU32(value) => batch.value(column, Cell::OptionalU32(value)),
-        Field::OptionalI64(value) => batch.value(column, Cell::OptionalI64(value)),
-        Field::OptionalU64(value) => batch.value(column, Cell::OptionalU64(value)),
+        Field::U8(value) => batch.put_scalar(column, Column::U8, u64::from(value)),
+        Field::I8(value) => batch.put_scalar(column, Column::I8, value as i64 as u64),
+        Field::U16(value) => batch.put_scalar(column, Column::U16, u64::from(value)),
+        Field::I16(value) => batch.put_scalar(column, Column::I16, value as i64 as u64),
+        Field::U32(value) => batch.put_scalar(column, Column::U32, u64::from(value)),
+        Field::I32(value) => batch.put_scalar(column, Column::I32, value as i64 as u64),
+        Field::U64(value) => batch.put_scalar(column, Column::U64, value),
+        Field::I64(value) => batch.put_scalar(column, Column::I64, value as u64),
+        Field::Bool(value) => batch.put_scalar(column, Column::Bool, u64::from(value)),
+        Field::OptionalI32(value) => batch.put_optional(
+            column,
+            Column::OptionalI32,
+            value.map_or(0, |v| v as i64 as u64),
+            value.is_some(),
+        ),
+        Field::OptionalU32(value) => batch.put_optional(
+            column,
+            Column::OptionalU32,
+            value.map_or(0, u64::from),
+            value.is_some(),
+        ),
+        Field::OptionalI64(value) => batch.put_optional(
+            column,
+            Column::OptionalI64,
+            value.map_or(0, |v| v as u64),
+            value.is_some(),
+        ),
+        Field::OptionalU64(value) => batch.put_optional(
+            column,
+            Column::OptionalU64,
+            value.unwrap_or(0),
+            value.is_some(),
+        ),
         Field::Bytes(bytes) => batch.text(column, bytes),
         Field::Opaque(Opaque::Native(value)) => {
             batch.opaque_with(column, |bytes| value.encode_value(bytes))

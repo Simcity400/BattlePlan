@@ -1078,7 +1078,7 @@ impl<'a> ScriptedText<'a> {
             .slot(row.owner)
             .ok_or("country links lacks industrial organisation owner")?;
         let tagged = format!("{}_{name}", self.country_tag(owner)?);
-        let key = if owner > 0 && self.localisation.get(&tagged).is_some() {
+        let key = if owner > 0 && self.localisation.defines(&tagged) {
             tagged.as_str()
         } else {
             name
@@ -2352,7 +2352,7 @@ impl<'a> ScriptedText<'a> {
             original_tag: None,
             key: None,
         };
-        let defines = |key: &str| self.localisation.get(key).is_some();
+        let defines = |key: &str| self.localisation.defines(key);
         let key = match crate::party_names::party_key(&naming, defines) {
             Some(key) => key,
             None => {

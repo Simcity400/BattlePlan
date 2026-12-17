@@ -34,6 +34,8 @@ fn store(text: &str) -> String {
     out
 }
 
+pub const WITHHELD_TEXT: &str = "\u{2039}withheld\u{203a}";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Localisation {
     pub language: String,
@@ -41,6 +43,7 @@ pub struct Localisation {
     pub logged: Vec<String>,
     pub refused: Vec<String>,
     pub duplicates: Vec<String>,
+    withheld: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -159,7 +162,39 @@ impl Localisation {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.entries.get(key)
+        self.entries.get(key).or_else(|| self.withheld(key).map(|_| WITHHELD_TEXT))
+    }
+
+    pub fn withholding(mut self, key: &str, reason: &str) -> Self {
+        self.withheld.retain(|(held, _)| held != key);
+        self.withheld.push((key.to_owned(), reason.to_owned()));
+        self.withheld.sort();
+        self
+    }
+
+    pub fn withholds_any(&self) -> bool {
+        !self.withheld.is_empty()
+    }
+
+    pub fn defines(&self, key: &str) -> bool {
+        self.entries.get(key).is_some() || (!key.is_empty() && self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)).is_ok())
+    }
+
+    pub fn reaches_withheld(&self, key: &str) -> bool {
+        matches!(self.localise(key.as_bytes()), Err(Unlocalised { cause: Cause::Withheld(_), .. }))
+    }
+
+    pub fn withheld(&self, key: &str) -> Option<&str> {
+        if key.is_empty() {
+            return None;
+        }
+        if let Ok(at) = self.withheld.binary_search_by(|(held, _)| held.as_str().cmp(key)) {
+            return Some(self.withheld[at].1.as_str());
+        }
+        match self.withheld.first() {
+            Some((missed, why)) if missed.is_empty() && self.entries.get(key).is_none() => Some(why.as_str()),
+            _ => None,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -167,7 +202,7 @@ impl Localisation {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.len() == 0
+        self.entries.len() == 0 && self.withheld.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -184,6 +219,7 @@ impl Localisation {
         put_texts(out, &self.logged);
         put_texts(out, &self.refused);
         put_texts(out, &self.duplicates);
+        put_withheld(out, &self.withheld);
         match &self.entries {
             Entries::Compressed(table) => table.write(out),
             _ => {
@@ -206,6 +242,7 @@ impl Localisation {
         let logged = input.texts()?;
         let refused = input.texts()?;
         let duplicates = input.texts()?;
+        let withheld = take_withheld(&mut input)?;
         let (table, end) = content_reader_layers::kept::CompressedTable::read(&shared, input.at())?;
         Ok((
             Self {
@@ -214,6 +251,7 @@ impl Localisation {
                 logged,
                 refused,
                 duplicates,
+                withheld,
             },
             at + end,
         ))
@@ -225,6 +263,7 @@ impl Localisation {
         put_texts(out, &self.logged);
         put_texts(out, &self.refused);
         put_texts(out, &self.duplicates);
+        put_withheld(out, &self.withheld);
         let entries: Vec<(&str, &str)> = self.iter().collect();
         Table::write(
             out,
@@ -240,6 +279,7 @@ impl Localisation {
         let logged = input.texts()?;
         let refused = input.texts()?;
         let duplicates = input.texts()?;
+        let withheld = take_withheld(&mut input)?;
         let (table, end) = content_reader_layers::kept::Table::read(bytes, input.at())?;
         Ok((
             Self {
@@ -248,6 +288,7 @@ impl Localisation {
                 logged,
                 refused,
                 duplicates,
+                withheld,
             },
             end,
         ))
@@ -389,9 +430,13 @@ impl Localisation {
         out: &mut Output,
         required_arguments: &[&str],
     ) {
+        if let Some(why) = std::str::from_utf8(key).ok().and_then(|key| self.withheld(key)) {
+            out.cause.get_or_insert_with(|| Cause::Withheld(why.to_owned()));
+            return;
+        }
         let Some(text) = std::str::from_utf8(key)
             .ok()
-            .and_then(|key| self.entries.get(key))
+            .and_then(|key| self.get(key))
         else {
             if let Some(fallbacks) = &mut out.fallbacks {
                 fallbacks.insert(format!(
@@ -477,6 +522,7 @@ pub enum Cause {
     CutInsideCharacter,
     NotText,
     Float32Precision { precision: u8 },
+    Withheld(String),
 }
 
 impl std::fmt::Display for Unlocalised {
@@ -487,6 +533,7 @@ impl std::fmt::Display for Unlocalised {
                 f.write_str(": the game's 0x1800-byte buffer ends inside a multi-byte character")
             }
             Cause::NotText => f.write_str(": its text is not UTF-8"),
+            Cause::Withheld(why) => write!(f, ": {why}"),
             Cause::Float32Precision { precision } => write!(
                 f,
                 ": Float32 precision {precision} selects an uninitialized native format"
@@ -1296,6 +1343,22 @@ fn load_order(path: impl AsRef<[u8]>, layer: usize) -> (bool, usize, Vec<u8>) {
     (is_replace(path), layer, path.to_vec())
 }
 
+fn put_withheld(out: &mut Vec<u8>, withheld: &[(String, String)]) {
+    use content_reader_layers::kept::put_texts;
+    let (keys, reasons): (Vec<String>, Vec<String>) = withheld.iter().cloned().unzip();
+    put_texts(out, &keys);
+    put_texts(out, &reasons);
+}
+
+fn take_withheld(input: &mut content_reader_layers::kept::Input<'_>) -> io::Result<Vec<(String, String)>> {
+    let keys = input.texts()?;
+    let reasons = input.texts()?;
+    if keys.len() != reasons.len() {
+        return Err(invalid("kept localisation withholds texts without their reasons"));
+    }
+    Ok(keys.into_iter().zip(reasons).collect())
+}
+
 pub fn read(layers: &ResolvedLayers, language: &str) -> io::Result<Localisation> {
     let language = carried(layers, language);
     read_with(layers, language, &|bytes| parse_file(bytes, language))
@@ -1412,7 +1475,9 @@ fn localisation_files(
         return Err(invalid(format!("unsupported language name {language:?}")));
     }
     let mut files = Vec::new();
-    for (path, layer) in layers.effective_paths()? {
+    let unproven = layers.unproven_paths();
+    let listed = layers.effective_paths()?.chain(unproven.iter().map(|(path, layer)| (path.as_slice(), *layer)));
+    for (path, layer) in listed {
         if path.len() < 17
             || !path[..13].eq_ignore_ascii_case(b"localisation/")
             || !path[path.len() - 4..].eq_ignore_ascii_case(b".yml")
@@ -1428,8 +1493,11 @@ fn localisation_files(
 pub fn observe_files(layers: &ResolvedLayers, language: &str) -> io::Result<()> {
     let language = carried(layers, language);
     let files = localisation_files(layers, language)?;
-    let read = content_reader_layers::parallel::map(&files, |(_, _, path)| {
+    let read = content_reader_layers::parallel::map(&files, |(_, layer, path)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if layers.unproven_layer(*layer).is_some() {
+                return io::Result::Ok(());
+            }
             let bytes = layers.read_path(&normalize_path(path)?)?;
             content_reader_layers::content::Generation::release_source(&bytes);
             io::Result::Ok(())
@@ -1458,10 +1526,15 @@ fn read_map(
         ..Localisation::default()
     };
     let mut map: BTreeMap<Box<str>, (Option<u32>, Box<str>)> = BTreeMap::new();
+    let mut unproven: BTreeMap<usize, BTreeSet<Box<str>>> = BTreeMap::new();
     for (chunk_idx, chunk) in files.chunks(16).enumerate() {
         let base_idx = chunk_idx * 16;
-        let read = content_reader_layers::parallel::map(chunk, |(_, _, path)| {
+        let read = content_reader_layers::parallel::map(chunk, |(_, layer, path)| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if layers.unproven_layer(*layer).is_some() {
+                    let bytes = layers.read_unproven(*layer, &normalize_path(path)?)?;
+                    return io::Result::Ok(parse(&bytes));
+                }
                 let bytes = layers.read_path(&normalize_path(path)?)?;
                 let parsed = parse(&bytes);
                 content_reader_layers::content::Generation::release_source(&bytes);
@@ -1474,10 +1547,14 @@ fn read_map(
                 ))
             })
         });
-        for (offset, ((replace, _, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
+        for (offset, ((replace, layer, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
             let file_idx = (base_idx + offset) as u32;
             let parsed = parsed_res?;
             let current = String::from_utf8_lossy(path);
+            if layers.unproven_layer(*layer).is_some() {
+                unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
+                continue;
+            }
             for (key, value) in parsed.entries {
                 let key = key.into_boxed_str();
                 let value = value.into_boxed_str();
@@ -1522,6 +1599,40 @@ fn read_map(
             }
         }
     }
+    let reach = layers.unproven_reach();
+    for (layer, below, path) in reach.text_copies() {
+        let parsed = parse(&layers.read_copy(*below, path)?);
+        unproven.entry(*layer).or_default().extend(parsed.entries.into_iter().map(|(key, _)| key.into_boxed_str()));
+    }
+    let mut withheld = BTreeMap::new();
+    for missed in reach.text_misses() {
+        use content_reader_layers::content::reach::TextMiss;
+        let why = match missed {
+            TextMiss::Folder { why } => why,
+            TextMiss::File { path, layer, why } => {
+                let this_language = layers.read_unproven(layer, path).map_or(true, |bytes| {
+                    let mut headers = Vec::new();
+                    scan_file(&bytes, language, &mut headers);
+                    headers.is_empty() || headers.iter().any(|header| header.strip_prefix("l_") == Some(language))
+                });
+                if !this_language {
+                    continue;
+                }
+                why
+            }
+        };
+        withheld.entry(String::new()).or_insert_with(|| format!("the text is not recorded: {why}"));
+    }
+    for (layer, keys) in unproven {
+        let name = layers.layers.get(layer).map_or("", |layer| layer.display_name().unwrap_or(&layer.id));
+        let why = layers.unproven_layer(layer).unwrap_or_default();
+        for key in &keys {
+            map.remove(key);
+            withheld.entry(key.to_string()).or_insert_with(|| format!("the text {key} is withheld: {name} defines it, and {why}"));
+        }
+        localisation.refused.push(format!("{} texts that {name} defines are withheld: {why}", keys.len()));
+    }
+    localisation.withheld = withheld.into_iter().collect();
     Ok((localisation, map))
 }
 
@@ -1541,7 +1652,7 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
-const PACKED_LOC_VERSION: u32 = 2;
+const PACKED_LOC_VERSION: u32 = 4;
 
 fn packed_cache_key(
     context: &[u8; 32],

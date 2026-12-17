@@ -33,12 +33,16 @@ static LIVE: AtomicPtr<Buffer> = AtomicPtr::new(std::ptr::null_mut());
 static NAME_STRIDE: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_ENTRIES: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_NAMES: AtomicUsize = AtomicUsize::new(0);
-static ENTRY_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static ENTRY_ATTEMPTS: collector_observers::opinion_changes::Padded<AtomicU64> =
+    collector_observers::opinion_changes::Padded(AtomicU64::new(0));
 static ENTRY_CONSUMED: AtomicU64 = AtomicU64::new(0);
-static NAME_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static NAME_ATTEMPTS: collector_observers::opinion_changes::Padded<AtomicU64> =
+    collector_observers::opinion_changes::Padded(AtomicU64::new(0));
 static NAME_CONSUMED: AtomicU64 = AtomicU64::new(0);
-static ENTRY_DEMAND: AtomicUsize = AtomicUsize::new(0);
-static NAME_DEMAND: AtomicUsize = AtomicUsize::new(0);
+static ENTRY_DEMAND: collector_observers::opinion_changes::Padded<AtomicUsize> =
+    collector_observers::opinion_changes::Padded(AtomicUsize::new(0));
+static NAME_DEMAND: collector_observers::opinion_changes::Padded<AtomicUsize> =
+    collector_observers::opinion_changes::Padded(AtomicUsize::new(0));
 static APPEND_REFUSALS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static APPEND_CAUSES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 const SETTLED_NAMES: [&str; 8] = [
@@ -544,6 +548,12 @@ enum CandidateName<'a> {
     Range(usize, usize),
 }
 
+#[derive(Clone, Copy)]
+enum Coalesce {
+    Hit(bool),
+    Absent(Option<usize>),
+}
+
 #[derive(Default)]
 struct PendingBatch {
     items: Vec<BatchedRecipient>,
@@ -588,27 +598,28 @@ impl PendingBatch {
         pointer: usize,
         host_ptr: usize,
         amount: i64,
-    ) -> Option<bool> {
+    ) -> Coalesce {
         let len = self.table.len();
         if len == 0 {
-            return None;
+            return Coalesce::Absent(None);
         }
         let mask = len - 1;
         let mut slot = Self::hash(kind, pointer, host_ptr) & mask;
+        let mut saw_matching_key = false;
         loop {
             let entry = self.table[slot];
             if entry == 0 {
-                return None;
+                return Coalesce::Absent((!saw_matching_key).then_some(slot));
             }
             let item = &mut self.items[(entry - 1) as usize];
-            if item.kind == kind
-                && item.pointer == pointer
-                && item.host_ptr == host_ptr
-                && item.name_reason.is_none()
-                && let Some(sum) = item.amount.checked_add(amount)
-            {
-                item.amount = sum;
-                return Some(item.taken);
+            if item.kind == kind && item.pointer == pointer && item.host_ptr == host_ptr {
+                if item.name_reason.is_none()
+                    && let Some(sum) = item.amount.checked_add(amount)
+                {
+                    item.amount = sum;
+                    return Coalesce::Hit(item.taken);
+                }
+                saw_matching_key = true;
             }
             slot = (slot + 1) & mask;
         }
@@ -709,25 +720,27 @@ impl PendingBatch {
         clippy::too_many_arguments,
         reason = "batched recipient carries key fields, decoded recipient, amount, name and live memory"
     )]
-    fn push(
+    fn push_with_slot(
         &mut self,
         kind: u32,
         pointer: usize,
         host_ptr: usize,
         recipient: native::Recipient,
         amount: i64,
-        stored_name: Option<&native::StoredName>,
+        stored_name: Option<&native::LoadedName<'_>>,
         mut name_reason: Option<&'static str>,
         taken: bool,
+        absent_slot: Option<usize>,
         memory: &impl Memory,
     ) -> bool {
-        let name_required = stored_name.map_or(0, native::StoredName::byte_len);
-        let mut stack_buf = [0_u8; 128];
+        let name_required = stored_name.map_or(0, native::LoadedName::byte_len);
+        let mut stack_buf;
         let mut copied_start = None;
         let candidate = if let Some(stored) = stored_name {
             if let Some(loaded) = stored.loaded_bytes() {
                 CandidateName::Slice(loaded)
-            } else if name_required <= 128 {
+            } else if absent_slot.is_none() && name_required <= 128 {
+                stack_buf = [0_u8; 128];
                 let dst = &mut stack_buf[..name_required];
                 match stored.copy(memory, dst) {
                     Ok(()) => CandidateName::Slice(dst),
@@ -761,15 +774,17 @@ impl PendingBatch {
         } else {
             CandidateName::None
         };
-        if self.try_coalesce_decoded(
-            kind,
-            pointer,
-            host_ptr,
-            recipient,
-            amount,
-            candidate,
-            name_reason,
-        ) {
+        if absent_slot.is_none()
+            && self.try_coalesce_decoded(
+                kind,
+                pointer,
+                host_ptr,
+                recipient,
+                amount,
+                candidate,
+                name_reason,
+            )
+        {
             if let Some(start) = copied_start {
                 self.names.truncate(start);
             }
@@ -815,11 +830,17 @@ impl PendingBatch {
             if self.table.is_empty() || self.items.len().saturating_mul(2) >= self.table.len() {
                 self.rehash();
             } else {
-                let mask = self.table.len() - 1;
-                let mut slot = Self::hash(kind, pointer, host_ptr) & mask;
-                while self.table[slot] != 0 {
-                    slot = (slot + 1) & mask;
-                }
+                let slot = match absent_slot {
+                    Some(slot) => slot,
+                    None => {
+                        let mask = self.table.len() - 1;
+                        let mut slot = Self::hash(kind, pointer, host_ptr) & mask;
+                        while self.table[slot] != 0 {
+                            slot = (slot + 1) & mask;
+                        }
+                        slot
+                    }
+                };
                 self.table[slot] = (idx + 1) as u32;
                 if !self.touched_overflow {
                     if self.touched.len() == self.touched.capacity() {
@@ -862,21 +883,52 @@ impl std::hash::Hasher for PtrHasher {
     }
 }
 
-#[derive(Default)]
 struct ThreadState {
     pending: Option<Pending>,
     batch: PendingBatch,
     registry: native::Registry,
     located_epoch: u64,
     located_generation: u64,
+    registry_hour: u64,
     located: std::collections::HashMap<usize, native::Located, std::hash::BuildHasherDefault<PtrHasher>>,
     unit_hints: std::collections::HashMap<usize, native::UnitHint, std::hash::BuildHasherDefault<PtrHasher>>,
     air_hints: std::collections::HashMap<(usize, usize), native::AirHint, std::hash::BuildHasherDefault<PtrHasher>>,
+    name_scratch: [u8; native::EAGER_NAME_BYTES],
+    held_counts: [u64; 3],
     root_next: u64,
     root_end: u64,
 }
 
+impl Default for ThreadState {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            batch: PendingBatch::default(),
+            registry: native::Registry::default(),
+            located_epoch: 0,
+            located_generation: 0,
+            registry_hour: 0,
+            located: Default::default(),
+            unit_hints: Default::default(),
+            air_hints: Default::default(),
+            name_scratch: [0_u8; native::EAGER_NAME_BYTES],
+            held_counts: [0; 3],
+            root_next: 0,
+            root_end: 0,
+        }
+    }
+}
+
 impl ThreadState {
+    #[inline]
+    fn flush_held_counts(&mut self) {
+        for (site, count) in self.held_counts.iter_mut().enumerate() {
+            if *count != 0 {
+                HELD.add(site, *count);
+                *count = 0;
+            }
+        }
+    }
     #[inline]
     fn next_root(&mut self) -> u64 {
         if self.root_next >= self.root_end {
@@ -1234,26 +1286,26 @@ fn flush_batch_orphans(_call: &Call<'_>, batch: &mut PendingBatch, root: u64, co
         attempted_since(attempted, &ENTRY_CONSUMED),
         Ordering::Release,
     );
-    let attempted = if batch.total_name_bytes != 0 {
+    if batch.total_name_bytes != 0 {
         let bytes = batch.total_name_bytes as u64;
         raise(&NAME_STRIDE, batch.max_name_len, Ordering::Release);
-        NAME_ATTEMPTS
+        let attempted = NAME_ATTEMPTS
             .fetch_add(bytes, Ordering::Relaxed)
-            .wrapping_add(bytes)
-    } else {
-        NAME_ATTEMPTS.load(Ordering::Relaxed)
-    };
-    raise(
-        &NAME_DEMAND,
-        attempted_since(attempted, &NAME_CONSUMED),
-        Ordering::Release,
-    );
+            .wrapping_add(bytes);
+        raise(
+            &NAME_DEMAND,
+            attempted_since(attempted, &NAME_CONSUMED),
+            Ordering::Release,
+        );
+    }
     let buffer = (unsafe { LIVE.load(Ordering::Acquire).as_ref() }).and_then(publishing);
     let base_index = LOG.cursor.fetch_add(count as u64, Ordering::AcqRel);
     if let Some(ref buffer) = buffer {
         let buf = buffer.0;
-        buf.cursor
-            .fetch_max(base_index + count as u64, Ordering::Relaxed);
+        let end_cursor = base_index + count as u64;
+        if buf.cursor.load(Ordering::Relaxed) < end_cursor {
+            buf.cursor.fetch_max(end_cursor, Ordering::Relaxed);
+        }
         let pending_entries = (base_index + count as u64 - 1)
             .wrapping_sub(
                 LOG.consumed
@@ -1364,20 +1416,18 @@ fn append_batch(
         attempted_since(attempted, &ENTRY_CONSUMED),
         Ordering::Release,
     );
-    let attempted = if batch.total_name_bytes != 0 {
+    if batch.total_name_bytes != 0 {
         let bytes = batch.total_name_bytes as u64;
         raise(&NAME_STRIDE, batch.max_name_len, Ordering::Release);
-        NAME_ATTEMPTS
+        let attempted = NAME_ATTEMPTS
             .fetch_add(bytes, Ordering::Relaxed)
-            .wrapping_add(bytes)
-    } else {
-        NAME_ATTEMPTS.load(Ordering::Relaxed)
-    };
-    raise(
-        &NAME_DEMAND,
-        attempted_since(attempted, &NAME_CONSUMED),
-        Ordering::Release,
-    );
+            .wrapping_add(bytes);
+        raise(
+            &NAME_DEMAND,
+            attempted_since(attempted, &NAME_CONSUMED),
+            Ordering::Release,
+        );
+    }
     let root_entry = Entry {
         root: pending.root,
         country: pending.started.country,
@@ -1393,8 +1443,10 @@ fn append_batch(
     let mut published_fast = false;
     if let Some(buffer) = &buffer {
         let buf = buffer.0;
-        buf.cursor
-            .fetch_max(base_index + count as u64, Ordering::Relaxed);
+        let end_cursor = base_index + count as u64;
+        if buf.cursor.load(Ordering::Relaxed) < end_cursor {
+            buf.cursor.fetch_max(end_cursor, Ordering::Relaxed);
+        }
         let pending_entries = root_index
             .wrapping_sub(
                 LOG.consumed
@@ -1417,7 +1469,7 @@ fn append_batch(
             && max_start.is_some_and(|m| u32::try_from(m).is_ok() && m < NO_NAME as usize);
         if fast {
             let root_count = buf.roots.len();
-            let start_pos = buf.root_cursor.fetch_add(1, Ordering::Relaxed) % root_count;
+            let start_pos = (pending.root as usize) % root_count;
             let owner = root_index + 1;
             let mut claimed = None;
             for step in 0..root_count {
@@ -1800,15 +1852,22 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
         THREAD_STATE.with(|state| {
             let state = &mut *state.borrow_mut();
             let generation = stamp_now.0;
+            let hour = stamp_now.1;
             let cached_located =
                 if state.located_epoch != epoch_now || state.located_generation != generation {
                     state.located.clear();
                     state.unit_hints.clear();
                     state.air_hints.clear();
+                    state.registry = native::Registry::default();
                     state.located_epoch = epoch_now;
                     state.located_generation = generation;
+                    state.registry_hour = hour;
                     None
                 } else {
+                    if state.registry_hour != hour {
+                        state.registry = native::Registry::default();
+                        state.registry_hour = hour;
+                    }
                     state.located.get(&registers.rsi).copied()
                 };
             match native::start_held(&memory, base, registers.rsi, cached_located.as_ref()) {
@@ -1834,6 +1893,7 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     }
                     let old = state.begin_distribution(next);
                     if let Some(prev) = old {
+                        state.flush_held_counts();
                         flush_batch_orphans(
                             &call,
                             &mut state.batch,
@@ -1853,6 +1913,7 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     REFUSAL.record(reason);
                     state.registry = native::Registry::default();
                     if let Some(prev) = state.pending.take() {
+                        state.flush_held_counts();
                         flush_batch_orphans(
                             &call,
                             &mut state.batch,
@@ -1889,10 +1950,11 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
             )
             .map(|(settled, taken)| {
                 if taken {
-                    HELD.increment(0);
+                    state.held_counts[0] += 1;
                 }
                 settled
             });
+            state.flush_held_counts();
             if let Err(reason) = &settled {
                 pending.cause.get_or_insert(6);
                 REFUSAL.record(reason);
@@ -1936,14 +1998,19 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
             }
         };
         pending.received[kind as usize] = pending.received[kind as usize].wrapping_add(amount);
-        if epoch_current
-            && let Some(taken) = state.batch.try_coalesce_pointer(kind, pointer, host_ptr, amount)
-        {
-            if taken {
-                HELD.increment(if kind == 1 { 1 } else { 2 });
+        let absent_slot = if epoch_current {
+            match state.batch.try_coalesce_pointer(kind, pointer, host_ptr, amount) {
+                Coalesce::Hit(taken) => {
+                    if taken {
+                        state.held_counts[if kind == 1 { 1 } else { 2 }] += 1;
+                    }
+                    return;
+                }
+                Coalesce::Absent(slot) => slot,
             }
-            return;
-        }
+        } else {
+            None
+        };
         let recipient_and_name = {
             let located = held_ref(pending, epoch_current);
             if kind == 1 {
@@ -1997,23 +2064,25 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                 .map(|(recipient, taken)| (recipient, None, taken))
             } else if located.is_some() {
                 if let Some(slot) = state.unit_hints.get_mut(&pointer) {
-                    native::unit_with_name_hinted(
+                    native::unit_with_name_hinted_into(
                         &memory,
                         base,
                         pointer,
                         kind,
                         Some(&mut state.registry),
                         Some(slot),
+                        &mut state.name_scratch,
                     )
                 } else {
                     let mut hint = native::UnitHint::default();
-                    let res = native::unit_with_name_hinted(
+                    let res = native::unit_with_name_hinted_into(
                         &memory,
                         base,
                         pointer,
                         kind,
                         Some(&mut state.registry),
                         Some(&mut hint),
+                        &mut state.name_scratch,
                     );
                     if res.is_ok()
                         && hint.cell != 0
@@ -2029,21 +2098,29 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                 }
                 .map(|(recipient, name, taken)| (recipient, Some(name), taken))
             } else {
-                native::unit_with_name(&memory, base, pointer, kind, None)
-                    .map(|(recipient, name, taken)| (recipient, Some(name), taken))
+                native::unit_with_name_hinted_into(
+                    &memory,
+                    base,
+                    pointer,
+                    kind,
+                    None,
+                    None,
+                    &mut state.name_scratch,
+                )
+                .map(|(recipient, name, taken)| (recipient, Some(name), taken))
             }
         };
         match recipient_and_name {
             Ok((recipient, name, taken)) => {
                 if taken {
-                    HELD.increment(if kind == 1 { 1 } else { 2 });
+                    state.held_counts[if kind == 1 { 1 } else { 2 }] += 1;
                 }
                 let (name, name_reason) = match name {
                     Some(Ok(n)) => (Some(n), None),
                     Some(Err(reason)) => (None, Some(reason)),
                     None => (None, None),
                 };
-                let buffered = state.batch.push(
+                let buffered = state.batch.push_with_slot(
                     kind,
                     pointer,
                     host_ptr,
@@ -2052,6 +2129,7 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                     name.as_ref(),
                     name_reason,
                     taken,
+                    absent_slot,
                     &memory,
                 );
                 if !buffered
@@ -2065,7 +2143,7 @@ unsafe extern "system-unwind" fn observe(registers: &Registers, tag: usize) {
                             name_reason,
                             ..Default::default()
                         },
-                        name,
+                        name.map(|n| n.to_stored()),
                         &memory,
                     )
                 {

@@ -111,7 +111,7 @@ pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<
     let (scripted, hour) = held;
     let Some(tag) = owner else { return (names.text(key), false) };
     let own = format!("{tag}_{key}");
-    if names.get(&own).is_ok_and(|text| text.is_some()) || names.is_scripted(&own) {
+    if names.holds(&own) || names.is_scripted(&own) {
         return (names.text_in(&own, scripted, Scope::Tag(tag), hour), names.is_scripted(&own));
     }
     (names.text_in(key, scripted, Scope::Tag(tag), hour), names.is_scripted(key))
@@ -193,7 +193,7 @@ pub(crate) fn warm_org_name(names: &Names, held: (&Scripted, i32), key: &NameKey
         let own = format!("{tag}_{key_str}");
         if names.is_scripted(&own) {
             let _ = names.text_in(&own, held.0, Scope::Tag(tag), held.1);
-        } else if names.is_scripted(key_str) && !names.get(&own).is_ok_and(|text| text.is_some()) {
+        } else if names.is_scripted(key_str) && !names.holds(&own) {
             let _ = names.text_in(key_str, held.0, Scope::Tag(tag), held.1);
         }
     }

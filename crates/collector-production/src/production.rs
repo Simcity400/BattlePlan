@@ -335,6 +335,9 @@ impl Variants {
     }
 
     fn release_daily(&mut self) {
+        if self.daily_released {
+            return;
+        }
         self.last_capacity.rows[3] = self.last_capacity.rows[3].max(self.definitions.rows.len());
         self.last_capacity.rows[4] = self.last_capacity.rows[4].max(self.modules.rows.len());
         self.last_capacity.rows[5] = self.last_capacity.rows[5].max(self.stats.rows.len());
@@ -351,7 +354,7 @@ impl Variants {
                     base: self.last_base,
                     stats: std::mem::take(&mut self.stats.rows),
                     organisation_holds: std::mem::take(&mut self.organisation_holds),
-                    part_pool: std::mem::take(&mut self.part_pool),
+                    part_pool: Vec::new(),
                 });
             }
         }
@@ -639,7 +642,11 @@ impl Variants {
                 self.liveness = design_changes::liveness::observation()
                     .unwrap_or_else(|_| design_changes::liveness::Observation::refused());
             }
-            prune_stat_cache(&registry[..len]);
+            if self.baseline_admitted {
+                clear_stat_cache();
+            } else {
+                prune_stat_cache(&registry[..len]);
+            }
             mark(VariantPhase::Setup, prepared, qpc());
         } else if full {
             design_changes::refuse_census();
@@ -827,15 +834,61 @@ pub enum VariantPhase {
     Setup,
 }
 
+const _: () = assert!(cequipment_variant::STAT_LANE_COUNT <= 16);
+
 struct CachedStats {
     pointer: usize,
-    design: std::sync::Arc<rows::VariantDesignState>,
+    design: std::sync::Weak<rows::VariantDesignState>,
     mio_token: (u64, u64),
     fingerprint: cequipment_variant::VariantStatFingerprint,
     raw: [i64; cequipment_variant::STAT_LANE_COUNT],
-    readable: [bool; cequipment_variant::STAT_LANE_COUNT],
-    values: [Option<i64>; cequipment_variant::STAT_LANE_COUNT],
-    refusals: [Option<&'static str>; cequipment_variant::STAT_LANE_COUNT],
+    values: [i64; cequipment_variant::STAT_LANE_COUNT],
+    readable_mask: u16,
+    value_mask: u16,
+    refusals: Option<Box<[Option<&'static str>; cequipment_variant::STAT_LANE_COUNT]>>,
+}
+
+impl CachedStats {
+    fn pack_readable(readable: &[bool; cequipment_variant::STAT_LANE_COUNT]) -> u16 {
+        let mut mask = 0u16;
+        for (i, &r) in readable.iter().enumerate() {
+            if r {
+                mask |= 1u16 << i;
+            }
+        }
+        mask
+    }
+
+    fn pack_values(
+        values: [Option<i64>; cequipment_variant::STAT_LANE_COUNT],
+    ) -> ([i64; cequipment_variant::STAT_LANE_COUNT], u16) {
+        let mut packed = [0i64; cequipment_variant::STAT_LANE_COUNT];
+        let mut mask = 0u16;
+        for (i, v) in values.into_iter().enumerate() {
+            if let Some(val) = v {
+                packed[i] = val;
+                mask |= 1u16 << i;
+            }
+        }
+        (packed, mask)
+    }
+
+    fn unpack_values(&self) -> [Option<i64>; cequipment_variant::STAT_LANE_COUNT] {
+        let mut out = [None; cequipment_variant::STAT_LANE_COUNT];
+        for (i, slot) in out.iter_mut().enumerate() {
+            if (self.value_mask & (1u16 << i)) != 0 {
+                *slot = Some(self.values[i]);
+            }
+        }
+        out
+    }
+
+    fn unpack_refusals(&self) -> [Option<&'static str>; cequipment_variant::STAT_LANE_COUNT] {
+        self.refusals
+            .as_deref()
+            .copied()
+            .unwrap_or([None; cequipment_variant::STAT_LANE_COUNT])
+    }
 }
 
 static STAT_CACHE: std::sync::OnceLock<
@@ -859,13 +912,17 @@ pub(super) fn unique_source_ids(
     !scratch.windows(2).any(|pair| pair[0] == pair[1])
 }
 
-pub(super) fn release_stat_cache() {
+fn clear_stat_cache() {
     if let Some(cache) = STAT_CACHE.get() {
         *cache
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             std::collections::HashMap::new();
     }
+}
+
+pub(super) fn release_stat_cache() {
+    clear_stat_cache();
     if let Ok(mut slot) = SHARED_VARIANT_DAILY.lock() {
         *slot = None;
     }
@@ -1009,12 +1066,15 @@ impl cequipment_variant::OrganisationCarry for DesignCarry<'_> {
         if cached.pointer != source.pointer()
             || cached.fingerprint != fingerprint
             || cached.raw != *raw
-            || cached.readable != *readable
+            || cached.readable_mask != CachedStats::pack_readable(readable)
         {
             return None;
         }
         let def = self.definitions.get(source_index)?;
-        if def.identity.id != source.id || !std::sync::Arc::ptr_eq(&cached.design, &def.design) {
+        if def.identity.id != source.id
+            || cached.design.strong_count() == 0
+            || cached.design.as_ptr() != std::sync::Arc::as_ptr(&def.design)
+        {
             return None;
         }
         let token = self
@@ -1026,7 +1086,7 @@ impl cequipment_variant::OrganisationCarry for DesignCarry<'_> {
         if token != cached.mio_token {
             return None;
         }
-        Some((cached.values, cached.refusals))
+        Some((cached.unpack_values(), cached.unpack_refusals()))
     }
     fn remember_stats(
         &mut self,
@@ -1059,17 +1119,27 @@ impl cequipment_variant::OrganisationCarry for DesignCarry<'_> {
         {
             return;
         }
+        let (packed_values, value_mask) = CachedStats::pack_values(values);
+        let packed_refusals = if refusals.iter().any(Option::is_some) {
+            match engine_allocation::advisory(|| engine_allocation::boxed(refusals)) {
+                Ok(boxed) => Some(boxed),
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
         self.pending_stats.push((
             source.id,
             CachedStats {
                 pointer: source.pointer(),
-                design: std::sync::Arc::clone(&def.design),
+                design: std::sync::Arc::downgrade(&def.design),
                 mio_token,
                 fingerprint,
                 raw: *raw,
-                readable: *readable,
-                values,
-                refusals,
+                values: packed_values,
+                readable_mask: CachedStats::pack_readable(readable),
+                value_mask,
+                refusals: packed_refusals,
             },
         ));
     }
@@ -1235,6 +1305,9 @@ impl Captured {
     pub fn release_daily(&mut self) {
         self.variants.release_daily();
         self.changes.release_transient();
+        if self.daily_released {
+            return;
+        }
         self.last_capacity.rows[0] = self.last_capacity.rows[0].max(self.lines.rows.len());
         self.last_capacity.rows[1] = self.last_capacity.rows[1].max(self.stockpiles.rows.len());
         self.last_capacity.rows[2] = self
@@ -1393,6 +1466,7 @@ impl Captured {
             self.divisions_raw_mode = false;
         }
         if rest_active && !self.rest_raw_mode {
+            self.daily_released = false;
             let mut reads = read_accounting::table(TABLES[0]);
             let begin = qpc();
             capture_rows(&mut self.lines, |rows| {
@@ -1418,6 +1492,7 @@ impl Captured {
         }
         if divisions_active && !self.divisions_raw_mode {
             if self.daily_released {
+                self.daily_released = false;
                 crate::table_capture::grow_vec(
                     &mut self.division_equipment.rows,
                     self.last_capacity.rows[2],
@@ -1530,6 +1605,7 @@ impl Captured {
         job: &ProductionRestJob,
         decode_ticks: &mut [u64; 8],
     ) {
+        self.daily_released = false;
         let started = qpc();
         let recorded = match crate::raw::Recorded::build(&job.log) {
             Ok(recorded) => recorded,
@@ -1663,6 +1739,12 @@ impl Captured {
             (None, Some(event)) => &event.snapshot,
             _ => &None,
         }
+    }
+    pub fn has_non_organisation_variant_changes(&self) -> bool {
+        self.changes.has_non_organisation_changes()
+    }
+    pub fn has_full_variant_changes(&self) -> bool {
+        self.changes.has_full_changes()
     }
     pub fn outcomes(&self) -> [Outcome; N] {
         [
@@ -2186,7 +2268,7 @@ fn definition_owned(
         icon_kind: r.icon_kind,
         icon: copy_vec(text(bytes, r.icon).unwrap())?,
         version: rows::Recorded::Value(r.version),
-        design: rows::Recorded::Value(rows::NativeValue::try_clone(r.design.as_ref())?),
+        design: rows::Recorded::Value(std::sync::Arc::clone(&r.design)),
     })
 }
 
@@ -2211,7 +2293,7 @@ fn definition_equal(
         && current.icon_kind == previous.icon_kind
         && text(bytes, current.icon) == Some(previous.icon.as_slice())
         && previous.version == rows::Recorded::Value(current.version)
-        && matches!(&previous.design, rows::Recorded::Value(state) if current.design.as_ref() == state)
+        && matches!(&previous.design, rows::Recorded::Value(state) if std::sync::Arc::ptr_eq(&current.design, state) || current.design.as_ref() == state.as_ref())
 }
 
 fn definitions_owned(source: &DefinitionCapture, bytes: &[u8]) -> TableView {

@@ -6,10 +6,12 @@ use collector_primitives::{
     clock::qpc,
     table_capture::{Arena, CaptureRows, grow_vec},
 };
+use collector_projection::table_conversion::table;
 use engine_allocation::{advisory, copy_vec, owned_vec, reserve};
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{carmy, cprovince::{self, KnownUnit, UnitOrderRow}};
-use replay_data::{rows::ProvinceUnitOrderRow, rows::TableId, rows::tables};
+use replay_data::{rows::ProvinceUnitOrderRow, rows::TableId, rows::TableRows, rows::tables};
+use replay_frame::frame::TableView;
 pub const N: usize = 1;
 pub const TABLES: [TableId; N] = [TableId::ProvinceUnitOrder];
 
@@ -56,6 +58,7 @@ impl Capacities {
 #[derive(Default)]
 struct Held {
     epoch: Option<u64>,
+    generation: u64,
     header: [u8; 16],
     pointers: Vec<usize>,
     counts: Vec<[u32; 2]>,
@@ -181,6 +184,9 @@ pub struct Captured {
     rows: CaptureRows<cprovince::UnitOrderRow>,
     arena: Arena<u64>,
     terminal_failure: Option<&'static str>,
+    generation: u64,
+    base_generation: u64,
+    changed_provinces: Vec<u32>,
     land: Vec<(u32, u64)>,
     known: Vec<(usize, KnownUnit)>,
 }
@@ -195,12 +201,18 @@ impl Captured {
             rows: CaptureRows::new(c.rows),
             arena: Arena::new(c.arena),
             terminal_failure: None,
+            generation: 0,
+            base_generation: 0,
+            changed_provinces: Vec::new(),
             land: Vec::new(),
             known: Vec::new(),
         }
     }
     pub fn reset(&mut self) {
         self.terminal_failure = None;
+        self.generation = 0;
+        self.base_generation = 0;
+        self.changed_provinces.clear();
         self.rows.reset();
         self.arena.reset();
         self.land.clear();
@@ -209,6 +221,7 @@ impl Captured {
     pub fn allocated_bytes(&self) -> usize {
         self.rows.allocated_bytes()
             + self.arena.allocated_bytes()
+            + self.changed_provinces.capacity() * std::mem::size_of::<u32>()
             + self.land.capacity() * std::mem::size_of::<(u32, u64)>()
             + self.known.capacity() * std::mem::size_of::<(usize, KnownUnit)>()
     }
@@ -290,6 +303,8 @@ impl Captured {
                                 .is_ok()
                         {
                             store.held.epoch = Some(epoch);
+                            store.held.generation = collector_projection::projection::generation();
+                            self.generation = store.held.generation;
                         }
                         province_unit_changes::record(
                             &Counts {
@@ -461,15 +476,29 @@ impl Captured {
         self.arena.len = used;
         self.arena.required = used;
         province_unit_changes::record(&counts, Some(provinces));
-        for (&id, row) in store.listed.iter().zip(&store.rows) {
-            store.held.counts[id as usize - 1] = [row.mixed[1] as u32, row.naval[1] as u32];
-        }
-        if store
-            .held
-            .hold_occupants(&self.arena.first[..used], &self.land)
-            .is_ok()
-        {
+        if store.listed.is_empty() {
             store.held.epoch = hour.epoch;
+            self.generation = store.held.generation;
+        } else {
+            let prev_generation = store.held.generation;
+            for (&id, row) in store.listed.iter().zip(&store.rows) {
+                store.held.counts[id as usize - 1] = [row.mixed[1] as u32, row.naval[1] as u32];
+            }
+            if store
+                .held
+                .hold_occupants(&self.arena.first[..used], &self.land)
+                .is_ok()
+            {
+                store.held.epoch = hour.epoch;
+                store.held.generation = collector_projection::projection::generation();
+                self.generation = store.held.generation;
+                if prev_generation != 0
+                    && advisory(|| reserve(&mut self.changed_provinces, store.listed.len())).is_ok()
+                {
+                    self.base_generation = prev_generation;
+                    self.changed_provinces.extend_from_slice(&store.listed);
+                }
+            }
         }
         true
     }
@@ -537,30 +566,112 @@ impl Captured {
         }
     }
 
+    fn build_row(&self, r: &UnitOrderRow) -> ProvinceUnitOrderRow {
+        ProvinceUnitOrderRow {
+            province: r.province,
+            mixed: owned_vec(copy_vec(
+                &self.arena.first[r.mixed[0]..r.mixed[0] + r.mixed[1]],
+            )),
+            naval: owned_vec(copy_vec(
+                &self.arena.first[r.naval[0]..r.naval[0] + r.naval[1]],
+            )),
+        }
+    }
+
     pub fn table_inputs(
         &self,
         projection: Option<&mut collector_projection::projection::Projection<'_>>,
     ) -> [replay_frame::frame::TableInput; N] {
-        [collector_projection::projection::project_table::<tables::ProvinceUnitOrder, _>(
-            projection,
-            self.outcomes()[0],
-            &self.rows.rows,
-            |r| u128::from(r.province),
-            |r, prev| {
-                r.province == prev.province
-                    && prev.mixed.as_slice() == &self.arena.first[r.mixed[0]..r.mixed[0] + r.mixed[1]]
-                    && prev.naval.as_slice() == &self.arena.first[r.naval[0]..r.naval[0] + r.naval[1]]
-            },
-            |r| ProvinceUnitOrderRow {
-                province: r.province,
-                mixed: owned_vec(copy_vec(
-                    &self.arena.first[r.mixed[0]..r.mixed[0] + r.mixed[1]],
-                )),
-                naval: owned_vec(copy_vec(
-                    &self.arena.first[r.naval[0]..r.naval[0] + r.naval[1]],
-                )),
-            },
-        )]
+        struct ProvinceOrderLedger {
+            stamp: (u64, replay_data::BranchId, replay_data::Hour),
+            generation: u64,
+        }
+        let Some(projection) = projection else {
+            return [table::<tables::ProvinceUnitOrder, _>(
+                self.outcomes()[0],
+                &self.rows.rows,
+                |r| self.build_row(r),
+            )
+            .into()];
+        };
+        [projection.timed(TableId::ProvinceUnitOrder, || {
+            let prev = projection.take_custom::<ProvinceOrderLedger>(TableId::ProvinceUnitOrder);
+            let outcome = self.outcomes()[0];
+            if self.terminal_failure.is_none()
+                && self.generation != 0
+                && let Outcome::Rows { len } = outcome
+                && len <= self.rows.rows.len()
+                && let Some((token, _)) = projection.slice_meta(TableId::ProvinceUnitOrder)
+                && let Some(prev) = prev.as_deref()
+                && prev.stamp == token.baseline()
+            {
+                if self.base_generation == 0 && prev.generation == self.generation {
+                    if let Ok(ledger) = engine_allocation::boxed(ProvinceOrderLedger {
+                        stamp: projection.current_stamp(),
+                        generation: self.generation,
+                    }) {
+                        projection.put_custom(TableId::ProvinceUnitOrder, ledger);
+                    }
+                    projection.note_compared(TableId::ProvinceUnitOrder, None);
+                    return replay_frame::frame::TableInput::ComparedEqual(token);
+                }
+                if self.base_generation != 0
+                    && prev.generation == self.base_generation
+                    && !self.changed_provinces.is_empty()
+                    && self
+                        .changed_provinces
+                        .windows(2)
+                        .all(|pair| pair[0] < pair[1])
+                    && self
+                        .changed_provinces
+                        .iter()
+                        .all(|&id| id >= 1 && (id as usize) <= len)
+                    && let Ok(mut keys) = engine_allocation::vec(self.changed_provinces.len())
+                    && let Ok(mut rows) = engine_allocation::vec(self.changed_provinces.len())
+                {
+                    for &id in &self.changed_provinces {
+                        let r = &self.rows.rows[id as usize - 1];
+                        keys.push(u128::from(r.province));
+                        rows.push(self.build_row(r));
+                    }
+                    if !collector_memory::terminal::failed() {
+                        let update = std::sync::Arc::new(replay_data::sliced::SliceUpdate::keyed(
+                            keys,
+                            TableRows::ProvinceUnitOrder(rows),
+                        ));
+                        if let Ok(ledger) = engine_allocation::boxed(ProvinceOrderLedger {
+                            stamp: projection.current_stamp(),
+                            generation: self.generation,
+                        }) {
+                            projection.put_custom(TableId::ProvinceUnitOrder, ledger);
+                        }
+                        projection.note_compared(
+                            TableId::ProvinceUnitOrder,
+                            Some(self.changed_provinces.len()),
+                        );
+                        return replay_frame::frame::TableInput::SliceUpdate { token, update };
+                    }
+                }
+            }
+            let view = table::<tables::ProvinceUnitOrder, _>(outcome, &self.rows.rows, |r| {
+                self.build_row(r)
+            });
+            match view {
+                TableView::Complete(rows) => {
+                    if self.terminal_failure.is_none()
+                        && self.generation != 0
+                        && let Ok(ledger) = engine_allocation::boxed(ProvinceOrderLedger {
+                            stamp: projection.current_stamp(),
+                            generation: self.generation,
+                        })
+                    {
+                        projection.put_custom(TableId::ProvinceUnitOrder, ledger);
+                    }
+                    replay_frame::frame::TableInput::SharedComplete(std::sync::Arc::new(rows))
+                }
+                other => other.into(),
+            }
+        })]
     }
 }
 

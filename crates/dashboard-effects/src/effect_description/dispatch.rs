@@ -41,7 +41,13 @@ impl Renderer<'_, '_, '_> {
     }
 
     pub(super) fn leaf(&mut self, item: &Item, scopes: Scopes) -> Option<Result<String, String>> {
-        let class = self.effect_class(item)?;
+        let class = self.effect_class(item);
+        if class.is_none_or(|class| class.vtable == effect_identity::SCRIPTED)
+            && let Err(why) = self.withheld("scripted effects", item.key.as_deref().unwrap_or_default())
+        {
+            return Some(Err(why));
+        }
+        let class = class?;
         Some(match class.vtable {
             effect_identity::CONTEXT => self
                 .context_header(item, scopes)

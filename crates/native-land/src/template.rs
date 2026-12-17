@@ -26,7 +26,7 @@ pub fn name(names: &Names, tag: Option<&str>, name: Option<&[u8]>, key: Option<&
     match (name.and_then(text), key.and_then(text)) {
         (Some(name), _) => TextValue::from_option(Some(&name), reason(UNNAMED)),
         (None, Some(key)) => match tag {
-            Some(tag) => names.text(&game_model::country_keys::chosen(tag, &key, |qualified| matches!(names.get(qualified), Ok(Some(_))))),
+            Some(tag) => names.text(&game_model::country_keys::chosen(tag, &key, |qualified| names.holds(qualified))),
             None => names.text(&key),
         },
         (None, None) => TextValue::NotRecorded(reason(UNNAMED)),

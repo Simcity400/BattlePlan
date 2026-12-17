@@ -94,6 +94,21 @@ impl IdentityCodec for Identity {
                 encode_roster(launcher, out)?;
                 encode_roster(memory, out)?;
             }
+            Verification::Partial {
+                reason,
+                launcher,
+                memory,
+                loaded,
+            } => {
+                out.push(3);
+                put_string(out, reason)?;
+                encode_roster(launcher, out)?;
+                encode_roster(memory, out)?;
+                encode_roster(&loaded.unproven, out)?;
+                encode_roster(&loaded.absent, out)?;
+                encode_roster(&loaded.order, out)?;
+                encode_roster(&loaded.shadowed, out)?;
+            }
         }
         Ok(())
     }
@@ -140,6 +155,17 @@ impl IdentityCodec for Identity {
                 reason: decoder.string()?,
                 launcher: decode_roster(decoder)?,
                 memory: decode_roster(decoder)?,
+            },
+            3 => Verification::Partial {
+                reason: decoder.string()?,
+                launcher: decode_roster(decoder)?,
+                memory: decode_roster(decoder)?,
+                loaded: Loaded {
+                    unproven: decode_roster(decoder)?,
+                    absent: decode_roster(decoder)?,
+                    order: decode_roster(decoder)?,
+                    shadowed: decode_roster(decoder)?,
+                },
             },
             _ => return Err(invalid("unknown identity verification tag")),
         };

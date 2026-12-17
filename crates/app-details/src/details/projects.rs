@@ -147,6 +147,9 @@ fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
 }
 
 pub fn named(names: &dataset::Names, key: &str) -> TipValue {
+    if names.is_withheld(key) {
+        return text(dataset::WITHHELD_LABEL.to_owned());
+    }
     match names.get(key) {
         Ok(Some(name)) if !name.trim().is_empty() => text(name),
         Ok(_) => text(key),
@@ -155,7 +158,7 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
 }
 
 fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
-    let localised = |key: &str| names.get(key).map(|name| name.filter(|name| !name.trim().is_empty()));
+    let localised = |key: &str| if names.is_withheld(key) { Ok(Some(dataset::WITHHELD_LABEL.to_owned())) } else { names.get(key).map(|name| name.filter(|name| !name.trim().is_empty())) };
     let key = option.name.as_deref().unwrap_or(&option.token);
     let described = || option.description.as_deref().map_or(Ok(None), localised);
     match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
@@ -304,6 +307,9 @@ pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i
         }
     }
     flush(shown, &mut line);
+    for why in described.withheld.keys() {
+        shown.push(indented(TipRow::new("Effect", dash(why))));
+    }
 }
 
 fn row_of<'a>(state: &'a State, key: &str) -> Option<(usize, &'a [Cell])> {

@@ -26,9 +26,26 @@ pub const EMPTY_STORAGE_RVA: Rva = Rva(0x030f_d1a0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
-    pub name_start: usize,
-    pub name_len: usize,
+    pub name_start: u32,
+    pub name_len: u32,
     pub value_raw: i64,
+}
+
+impl Row {
+    #[inline]
+    pub fn start(self) -> usize {
+        self.name_start as usize
+    }
+
+    #[inline]
+    pub fn len(self) -> usize {
+        self.name_len as usize
+    }
+
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.name_len == 0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,8 +208,9 @@ pub fn walk_scopes_carried(
             }
             for entry in &mut entries[entries_len..entries_len + count] {
                 entry.name_start = entry
-                    .name_start
+                    .start()
                     .checked_add(bytes_len)
+                    .and_then(|start| u32::try_from(start).ok())
                     .ok_or("variable name arena offset overflow")?;
             }
             output[len] = ScopeRow {
@@ -745,11 +763,15 @@ impl Head {
         }
     }
 
-    fn seed(&self) -> Option<u32> {
+    pub fn header(&self) -> [u8; HEADER] {
+        self.header
+    }
+
+    pub fn seed(&self) -> Option<u32> {
         (self.copied == 3).then(|| u32::from_le_bytes(self.seed))
     }
 
-    fn store(&self, base: usize, scope: Scope, container: usize) -> Option<Store> {
+    pub fn store(&self, base: usize, scope: Scope, container: usize) -> Option<Store> {
         let expected = engine_sites::at(base, VTABLE_RVA)?;
         (self.copied >= 2 && !self.overflow && u64::from_le_bytes(self.vtable) == expected as u64)
             .then_some(Store {
@@ -1068,8 +1090,10 @@ pub fn walk_head_buffer(
                     pending_len += 1;
                 }
                 output[len] = Row {
-                    name_start: bytes_len,
-                    name_len,
+                    name_start: u32::try_from(bytes_len)
+                        .map_err(|_| "variable name arena offset overflow")?,
+                    name_len: u32::try_from(name_len)
+                        .map_err(|_| "variable name length overflow")?,
                     value_raw: i64::from_le_bytes(
                         node[variable_hash_node::VALUE..].try_into().unwrap(),
                     ),
@@ -1110,4 +1134,151 @@ pub fn walk_head_buffer(
         bytes_len: 0,
         required_bytes: 0,
     })
+}
+
+pub fn walk_values_only(
+    memory: &impl Memory,
+    base: usize,
+    head: Head,
+    prev_entries: &[Row],
+    out_entries: &mut [Row],
+) -> Result<bool, &'static str> {
+    if out_entries.len() != prev_entries.len() {
+        return Err("variables values-only output length mismatch");
+    }
+    let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
+    if head.copied == 0 || u64::from_le_bytes(head.vtable) != expected as u64 {
+        return Err("variables vtable mismatch");
+    }
+    if head.overflow {
+        return Err("variables address overflow");
+    }
+    if head.copied == 1 {
+        return Err("variables header unreadable");
+    }
+    let header = head.header;
+    let storage = u64::from_le_bytes(header[..8].try_into().unwrap());
+    let storage = usize::try_from(storage).map_err(|_| "variables storage overflow")?;
+    let count = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    let mask = u32::from_le_bytes(header[12..16].try_into().unwrap());
+    let tail = header[16];
+    let empty = engine_sites::at(base, EMPTY_STORAGE_RVA).ok_or("module address overflow")?;
+    if storage == empty {
+        if count != 0 || mask != 0 || tail != 0 || !prev_entries.is_empty() {
+            return Err("variables empty sentinel header invalid");
+        }
+        return Ok(false);
+    }
+    if count as usize != prev_entries.len() {
+        return Err("variables values-only entry count changed");
+    }
+    let buckets = mask
+        .checked_add(1)
+        .ok_or("variables bucket count overflow")?;
+    if storage == 0
+        || !buckets.is_power_of_two()
+        || !(2..=1 << 30).contains(&buckets)
+        || u32::from(tail) != buckets.trailing_zeros() + 2
+        || count > mask
+    {
+        return Err("variables hash header invalid");
+    }
+    let slots = (buckets as usize)
+        .checked_add(usize::from(tail))
+        .ok_or("variables slot count overflow")?;
+    let sentinel = slots
+        .checked_mul(variable_hash_node::STRIDE)
+        .and_then(|span| storage.checked_add(span))
+        .and_then(|p| p.checked_add(variable_hash_node::DISTANCE))
+        .ok_or("variables storage address overflow")?;
+    const BLOCK_NODES: usize = 256;
+    let mut block =
+        [0_u8; BLOCK_NODES * variable_hash_node::STRIDE + variable_hash_node::DISTANCE + 1];
+    let mut first_block_loaded = false;
+    if slots <= BLOCK_NODES {
+        let total_bytes = slots * variable_hash_node::STRIDE + variable_hash_node::DISTANCE + 1;
+        if read_slice(memory, storage, &mut block[..total_bytes]) {
+            if block[total_bytes - 1] != u8::MAX {
+                return Err("variables end sentinel invalid or unreadable");
+            }
+            first_block_loaded = true;
+        } else if read::<u8>(memory, sentinel) != Some(u8::MAX) {
+            return Err("variables end sentinel invalid or unreadable");
+        }
+    } else {
+        let first_len = BLOCK_NODES * variable_hash_node::STRIDE;
+        let mut end_byte = [0_u8; 1];
+        let copied = memory.copy_scattered(
+            [sentinel, storage],
+            &mut [&mut end_byte[..], &mut block[..first_len]],
+        );
+        if copied == 0 || end_byte[0] != u8::MAX {
+            return Err("variables end sentinel invalid or unreadable");
+        }
+        if copied == 2 {
+            first_block_loaded = true;
+        }
+    }
+    let mut len = 0_usize;
+    let mut changed = false;
+    for index in 0..slots {
+        let block_index = index % BLOCK_NODES;
+        if block_index == 0 && !(index == 0 && first_block_loaded) {
+            let pointer = index
+                .checked_mul(variable_hash_node::STRIDE)
+                .and_then(|offset| storage.checked_add(offset))
+                .ok_or("variables node address overflow")?;
+            let block_len = (slots - index).min(BLOCK_NODES) * variable_hash_node::STRIDE;
+            if !read_slice(memory, pointer, &mut block[..block_len]) {
+                return Err("variables node block unreadable");
+            }
+        }
+        let node = &block[block_index * variable_hash_node::STRIDE
+            ..(block_index + 1) * variable_hash_node::STRIDE];
+        let distance = node[variable_hash_node::DISTANCE];
+        if distance == 0 {
+            continue;
+        }
+        if distance > tail {
+            return Err("variables probe distance invalid");
+        }
+        let hash = u32::from_le_bytes(node[..4].try_into().unwrap());
+        let home = (hash & mask) as usize;
+        if home.checked_add(usize::from(distance) - 1) != Some(index) {
+            return Err("variables probe location invalid");
+        }
+        let prev = *prev_entries
+            .get(len)
+            .ok_or("variables values-only occupied count mismatch")?;
+        let name_len = u64::from_le_bytes(node[0x18..0x20].try_into().unwrap());
+        let capacity = u64::from_le_bytes(node[0x20..0x28].try_into().unwrap());
+        if capacity < 15 || name_len > capacity || name_len != prev.name_len as u64 {
+            return Err("variables values-only name header mismatch");
+        }
+        if capacity == 15 {
+            if node[variable_hash_node::KEY + prev.len()] != 0 {
+                return Err("variable name terminator invalid or unreadable");
+            }
+        } else {
+            let source = usize::try_from(u64::from_le_bytes(node[8..16].try_into().unwrap()))
+                .ok()
+                .filter(|&p| p != 0)
+                .ok_or("variable name pointer invalid")?;
+            source
+                .checked_add(prev.len())
+                .ok_or("variable name address overflow")?;
+        }
+        let value_raw = i64::from_le_bytes(node[variable_hash_node::VALUE..].try_into().unwrap());
+        changed |= value_raw != prev.value_raw;
+        out_entries[len] = Row {
+            name_start: prev.name_start,
+            name_len: prev.name_len,
+            value_raw,
+        };
+        len += 1;
+    }
+    if len != prev_entries.len() {
+        return Err("variables occupied count mismatch");
+    }
+    Ok(changed)
 }

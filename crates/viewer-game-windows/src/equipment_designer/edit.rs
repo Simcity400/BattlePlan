@@ -628,19 +628,33 @@ pub fn compose(parts: &Parts<'_>) -> Result<Composed, String> {
 }
 
 fn text(localisation: &Localisation, key: &str, args: &[(&str, Argument<'_>)]) -> Option<String> {
+    if localisation.withheld(key).is_some() {
+        return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+    }
     localisation.get(key)?;
-    let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), args);
-    text.ok().filter(|text| !text.is_empty())
+    match localisation.localise_with_fallbacks(key.as_bytes(), args).0 {
+        Ok(text) => Some(text).filter(|text| !text.is_empty()),
+        Err(content_reader_localisation::localisation::Unlocalised { cause: content_reader_localisation::localisation::Cause::Withheld(_), .. }) => {
+            Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+pub(super) fn variant(localisation: &Localisation, key: &str) -> Option<String> {
+    localisation.defines(key).then(|| text(localisation, key, &[])).flatten()
 }
 
 pub fn short_name(localisation: &Localisation, tag: &str, module: &str) -> String {
-    let keys = [format!("{}_{module}_short", tag.to_ascii_uppercase()), format!("{module}_short"), module.to_owned()];
-    keys.iter().find_map(|key| text(localisation, key, &[])).unwrap_or_else(|| module.to_owned())
+    variant(localisation, &format!("{}_{module}_short", tag.to_ascii_uppercase()))
+        .or_else(|| [format!("{module}_short"), module.to_owned()].iter().find_map(|key| text(localisation, key, &[])))
+        .unwrap_or_else(|| module.to_owned())
 }
 
 pub fn full_name(localisation: &Localisation, tag: &str, module: &str) -> String {
-    let keys = [format!("{}_{module}", tag.to_ascii_uppercase()), module.to_owned()];
-    keys.iter().find_map(|key| text(localisation, key, &[])).unwrap_or_else(|| module.to_owned())
+    variant(localisation, &format!("{}_{module}", tag.to_ascii_uppercase()))
+        .or_else(|| text(localisation, module, &[]))
+        .unwrap_or_else(|| module.to_owned())
 }
 
 pub fn slot_name(localisation: &Localisation, slot: &str) -> String {

@@ -566,7 +566,9 @@ fn build_index(
                     aircraft::Reference::Ladder { key, prefix } => add_title(
                         prefix
                             .as_ref()
-                            .and_then(|prefix| title(&format!("{prefix}_{key}")))
+                            .map(|prefix| format!("{prefix}_{key}"))
+                            .filter(|prefixed| localisation.is_some_and(|localisation| localisation.defines(prefixed)))
+                            .and_then(|prefixed| title(&prefixed))
                             .or_else(|| title(key)),
                     ),
                     aircraft::Reference::Design { equipment } => add_title(title(equipment)),
@@ -696,7 +698,11 @@ fn registered_country(
 fn localise_title(localisation: Option<&Localisation>, key: &str) -> Option<String> {
     let localisation = localisation?;
     localisation.get(key)?;
-    let raw = localisation.localise(key.as_bytes()).ok()?;
+    let raw = match localisation.localise(key.as_bytes()) {
+        Ok(raw) => raw,
+        Err(localisation::Unlocalised { cause: localisation::Cause::Withheld(_), .. }) => return Some(localisation::WITHHELD_TEXT.to_owned()),
+        Err(_) => return None,
+    };
     let plain = localisation::plain_text(&raw).ok()?;
     (!plain.trim().is_empty()).then_some(plain)
 }

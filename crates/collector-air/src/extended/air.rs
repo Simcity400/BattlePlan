@@ -28,6 +28,39 @@ use replay_data::rows::{self, TableId, tables};
 use replay_frame::frame::{TableInput, TableView};
 
 use collector_air_histories::air_histories;
+
+#[derive(Default)]
+pub(super) struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0 ^ (i as u64)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+pub(super) type FastMap<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+pub(super) type FastSet<K> =
+    std::collections::HashSet<K, std::hash::BuildHasherDefault<FastHasher>>;
 use collector_air_sorties::{
     air_reference_witness::{self, BaseWitness},
     air_sorties::{self, Sorties},
@@ -646,9 +679,10 @@ impl Captured {
         memory: &impl Memory,
         base: usize,
         game_state: usize,
-        store: Option<&mut MissionStore>,
+        mut store: Option<&mut MissionStore>,
     ) {
-        self.joins = Some(self.capture_joins(memory, base, game_state));
+        let ref_cache = store.as_deref_mut().map(|s| &mut s.references);
+        self.joins = Some(self.capture_joins(memory, base, game_state, ref_cache));
         let begin = qpc();
         let _reads = read_accounting::table(TableId::AirTransferInputs);
         self.transfers.outcome = (|| {
@@ -681,7 +715,13 @@ impl Captured {
         self.transfer_ticks = elapsed(begin);
     }
 
-    fn capture_joins(&mut self, memory: &impl Memory, base: usize, game_state: usize) -> [u64; 3] {
+    fn capture_joins(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        game_state: usize,
+        ref_cache: Option<&mut mission_store::ReferenceCache>,
+    ) -> [u64; 3] {
         self.reset_joins();
         let mut ticks = [0; 3];
         let (wings, registered) = joins(
@@ -694,7 +734,7 @@ impl Captured {
             SKIPPED
         } else {
             let _reads = read_accounting::table(TableId::AirReferenceWitnesses);
-            capture_references_buffer(
+            capture_references_buffer_cached(
                 memory,
                 base,
                 game_state,
@@ -703,6 +743,7 @@ impl Captured {
                 Buffer::Growing(&mut self.handles),
                 Buffer::Growing(&mut self.references.rows),
                 Some(&mut self.transfer_demand),
+                ref_cache,
             )
             .unwrap_or_else(|reason| Outcome::Unavailable { reason })
         };
@@ -857,7 +898,7 @@ impl Captured {
         [ticks[5], ticks[12]] = self.missions.unwrap_or_default();
         let join_ticks = match self.joins {
             Some(ticks) => ticks,
-            None => self.capture_joins(memory, base, game_state),
+            None => self.capture_joins(memory, base, game_state, None),
         };
         [ticks[6], ticks[7], ticks[14]] = join_ticks;
         ticks[15] = self.transfer_ticks;
@@ -923,11 +964,115 @@ impl Captured {
 
     pub fn table_inputs(
         &self,
-        projection: Option<&mut collector_projection::projection::Projection<'_>>,
+        mut projection: Option<&mut collector_projection::projection::Projection<'_>>,
     ) -> [TableInput; N] {
-        let mut inputs = self.sampled_tables().map(TableInput::Sampled);
-        inputs[1] = self.base_input(projection);
-        inputs
+        let outcomes = self.outcomes();
+        let [missions, containers, modifiers, special_bases, metadata] = self.sorties.tables();
+        [
+            collector_projection::projection::project_table::<tables::WingEquipment, _>(
+                projection.as_deref_mut(),
+                outcomes[0],
+                &self.equipment.rows,
+                rows::WingEquipmentRow::key,
+                |r, prev| r == prev,
+                Clone::clone,
+            ),
+            self.base_input(projection.as_deref_mut()),
+            collector_projection::projection::project_table::<tables::WingCumulative, _>(
+                projection.as_deref_mut(),
+                outcomes[2],
+                &self.cumulative.rows,
+                |r| r.id as u128,
+                |r, prev| {
+                    r.id == prev.id
+                        && r.accidents == prev.accidents
+                        && r.experience == prev.experience
+                },
+                |r| rows::WingCumulativeRow {
+                    id: r.id,
+                    accidents: r.accidents,
+                    experience: r.experience,
+                },
+            ),
+            TableInput::Sampled(self.ace_table(outcomes[3])),
+            TableInput::Sampled(table::<tables::AirStatistics, _>(
+                outcomes[4],
+                &self.statistics.rows,
+                |r| rows::AirStatisticsRow {
+                    country: r.country,
+                    region: r.region,
+                    year_slot: r.year_slot,
+                    year_window_wrapped: r.year_window_wrapped,
+                    channels: r.channels,
+                },
+            )),
+            self.registration_input(projection.as_deref_mut()),
+            TableInput::Sampled(air_reference_witness::table_view(
+                outcomes[6],
+                &self.references.rows[..outcomes[6].len().min(self.references.rows.len())],
+                match outcomes[1] {
+                    Outcome::Rows { len } => self.bases.rows.get(..len),
+                    _ => None,
+                },
+            )),
+            TableInput::Sampled(missions),
+            TableInput::Sampled(containers),
+            TableInput::Sampled(modifiers),
+            TableInput::Sampled(special_bases),
+            TableInput::Sampled(metadata),
+            collector_projection::projection::project_table::<tables::AirNavalPatrolCombats, _>(
+                projection.as_deref_mut(),
+                outcomes[12],
+                &self.patrol_combats.rows,
+                rows::AirNavalPatrolCombatRow::key,
+                |r, prev| r == prev,
+                Clone::clone,
+            ),
+            collector_projection::projection::project_table::<tables::RaidAirScores, _>(
+                projection.as_deref_mut(),
+                outcomes[13],
+                &self.scores.rows,
+                |r| ((r.country as u128) << 32) | (r.region as u128),
+                |r, prev| {
+                    r.country == prev.country
+                        && r.region == prev.region
+                        && r.friendly == prev.friendly
+                        && r.enemy == prev.enemy
+                        && prev.impact == rows::Recorded::Value(r.impact)
+                        && r.friendly_missions == prev.friendly_missions
+                        && r.enemy_missions == prev.enemy_missions
+                        && r.air_spotting_scale == prev.air_spotting_scale
+                        && matches!(&prev.menu, rows::Recorded::Value(menu) if menu == &r.menu)
+                },
+                |r| rows::RaidAirScoreRow {
+                    country: r.country,
+                    region: r.region,
+                    friendly: r.friendly,
+                    enemy: r.enemy,
+                    impact: rows::Recorded::Value(r.impact),
+                    friendly_missions: r.friendly_missions,
+                    enemy_missions: r.enemy_missions,
+                    air_spotting_scale: r.air_spotting_scale,
+                    menu: rows::Recorded::Value(r.menu.clone()),
+                },
+            ),
+            collector_projection::projection::project_table::<tables::AirGroundCrews, _>(
+                projection.as_deref_mut(),
+                outcomes[14],
+                &self.ground_crews.rows,
+                rows::AirGroundCrewRow::key,
+                |r, prev| r == prev,
+                Clone::clone,
+            ),
+            collector_projection::projection::project_table::<tables::AirTransferInputs, _>(
+                projection,
+                outcomes[15],
+                &self.transfers.rows,
+                rows::AirTransferInputRow::key,
+                |r, prev| r == prev,
+                Clone::clone,
+            ),
+        ]
     }
 
     fn base_input(
@@ -960,71 +1105,12 @@ impl Captured {
         )
     }
 
-    fn sampled_tables(&self) -> [TableView; N] {
-        let outcomes = self.outcomes();
-        let [missions, containers, modifiers, special_bases, metadata] = self.sorties.tables();
-        [
-            table::<tables::WingEquipment, _>(outcomes[0], &self.equipment.rows, Clone::clone),
-            TableView::Unavailable {
-                reason: String::new(),
-            },
-            table::<tables::WingCumulative, _>(outcomes[2], &self.cumulative.rows, |r| {
-                rows::WingCumulativeRow {
-                    id: r.id,
-                    accidents: r.accidents,
-                    experience: r.experience,
-                }
-            }),
-            self.ace_table(outcomes[3]),
-            table::<tables::AirStatistics, _>(outcomes[4], &self.statistics.rows, |r| {
-                rows::AirStatisticsRow {
-                    country: r.country,
-                    region: r.region,
-                    year_slot: r.year_slot,
-                    year_window_wrapped: r.year_window_wrapped,
-                    channels: r.channels,
-                }
-            }),
-            self.registration_table(),
-            air_reference_witness::table_view(
-                outcomes[6],
-                &self.references.rows[..outcomes[6].len().min(self.references.rows.len())],
-                match outcomes[1] {
-                    Outcome::Rows { len } => self.bases.rows.get(..len),
-                    _ => None,
-                },
-            ),
-            missions,
-            containers,
-            modifiers,
-            special_bases,
-            metadata,
-            table::<tables::AirNavalPatrolCombats, _>(
-                outcomes[12],
-                &self.patrol_combats.rows,
-                Clone::clone,
-            ),
-            table::<tables::RaidAirScores, _>(outcomes[13], &self.scores.rows, |r| {
-                rows::RaidAirScoreRow {
-                    country: r.country,
-                    region: r.region,
-                    friendly: r.friendly,
-                    enemy: r.enemy,
-                    impact: rows::Recorded::Value(r.impact),
-                    friendly_missions: r.friendly_missions,
-                    enemy_missions: r.enemy_missions,
-                    air_spotting_scale: r.air_spotting_scale,
-                    menu: rows::Recorded::Value(r.menu.clone()),
-                }
-            }),
-            table::<tables::AirGroundCrews, _>(outcomes[14], &self.ground_crews.rows, Clone::clone),
-            table::<tables::AirTransferInputs, _>(outcomes[15], &self.transfers.rows, Clone::clone),
-        ]
-    }
-
-    fn registration_table(&self) -> TableView {
+    fn registration_input(
+        &self,
+        projection: Option<&mut collector_projection::projection::Projection<'_>>,
+    ) -> TableInput {
         if allocation::capture_stopped() {
-            return unavailable("");
+            return TableInput::Sampled(unavailable(""));
         }
         if let Outcome::Unavailable { reason } = self.registrations.outcome
             && let Some(country) = self.registration_failure.country_slot
@@ -1033,19 +1119,28 @@ impl Captured {
                 Some(region) => format!("{reason} (country slot {country}, region {region})"),
                 None => format!("{reason} (country slot {country})"),
             };
-            return unavailable(&reason);
+            return TableInput::Sampled(unavailable(&reason));
         }
-        table::<tables::AirRegionalMissions, _>(
+        let order_for = |wing: u64| {
+            self.mission_order
+                .binary_search_by_key(&wing, |row| row.wing)
+                .ok()
+                .map(|at| self.mission_order[at].label)
+        };
+        collector_projection::projection::project_table::<tables::AirRegionalMissions, _>(
+            projection,
             self.registrations.outcome,
             &self.registrations.rows,
+            |r| u128::from(r.wing),
+            |r, prev| {
+                r.wing == prev.wing
+                    && r.ordinal == prev.ordinal
+                    && prev.active_order == order_for(r.wing)
+            },
             |r| rows::AirRegionalMissionRow {
                 wing: r.wing,
                 ordinal: r.ordinal,
-                active_order: self
-                    .mission_order
-                    .binary_search_by_key(&r.wing, |row| row.wing)
-                    .ok()
-                    .map(|at| self.mission_order[at].label),
+                active_order: order_for(r.wing),
             },
         )
     }
@@ -1192,7 +1287,11 @@ fn merge_supply(
 }
 
 
-fn capture_references_buffer(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reference witness capture optionally reuses a certified per-session cache for static state bases"
+)]
+fn capture_references_buffer_cached(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -1201,6 +1300,7 @@ fn capture_references_buffer(
     mut handles: Buffer<'_, u64>,
     mut output: Buffer<'_, BaseWitness>,
     mut transfer_demand: Option<&mut Vec<usize>>,
+    mut ref_cache: Option<&mut mission_store::ReferenceCache>,
 ) -> Result<Outcome, &'static str> {
     handles.ensure(
         wings
@@ -1263,34 +1363,104 @@ fn capture_references_buffer(
     }
     let mut len = 0usize;
     let mut unread_rows = 0_u32;
+    let membership = collector_observers::air_base_carry_changes::Changes::membership(
+        &collector_observers::air_base_carry_changes::Observer,
+    );
+    let cache_key = membership.map(|token| (base, game_state, token));
+    let cache_valid = match (&mut ref_cache, cache_key) {
+        (Some(cache), Some(key)) => {
+            if cache.key != Some(key) {
+                cache.entries.clear();
+                cache.key = Some(key);
+            }
+            true
+        }
+        (Some(cache), None) => {
+            cache.clear();
+            false
+        }
+        (None, _) => false,
+    };
     let mut pass = map_air_base_reference::Pass::new(base);
     let mut gathered = [None; map_air_base_reference::BASE_BATCH];
+    let mut miss_handles = [0u64; map_air_base_reference::BASE_BATCH];
+    let mut miss_slots = [0usize; map_air_base_reference::BASE_BATCH];
+    let mut any_host = false;
     for chunk in probes[..distinct].chunks(map_air_base_reference::BASE_BATCH) {
-        let read = pass.read_bases(memory, game_state, chunk, &mut gathered);
-        for (index, &handle) in chunk.iter().enumerate() {
+        let mut miss_len = 0usize;
+        let chunk_start = len;
+        for &handle in chunk {
             output.ensure(len.checked_add(1).ok_or("air reference count overflow")?)?;
-            let reference = if index < read {
-                gathered[index]
-            } else {
-                pass.read_base(memory, game_state, handle)?
-            };
-            let witness = BaseWitness {
-                handle,
-                base: reference,
-                ..Default::default()
-            };
-            match output.get_mut(len) {
-                Some(slot) => {
-                    *slot = witness;
-                    len += 1;
+            let cached = cache_valid
+                .then(|| ref_cache.as_deref().and_then(|c| c.entries.get(&handle).copied()))
+                .flatten();
+            if let Some(witness) = cached {
+                match output.get_mut(len) {
+                    Some(slot) => {
+                        *slot = witness;
+                        len += 1;
+                    }
+                    None => unread_rows = unread_rows.saturating_add(1),
                 }
-                None => unread_rows = unread_rows.saturating_add(1),
+            } else {
+                match output.get_mut(len) {
+                    Some(slot) => {
+                        *slot = BaseWitness {
+                            handle,
+                            ..Default::default()
+                        };
+                        miss_handles[miss_len] = handle;
+                        miss_slots[miss_len] = len;
+                        miss_len += 1;
+                        len += 1;
+                    }
+                    None => unread_rows = unread_rows.saturating_add(1),
+                }
             }
         }
+        if miss_len != 0 {
+            let read = pass.read_bases(memory, game_state, &miss_handles[..miss_len], &mut gathered);
+            for index in 0..miss_len {
+                let handle = miss_handles[index];
+                let reference = if index < read {
+                    gathered[index]
+                } else {
+                    pass.read_base(memory, game_state, handle)?
+                };
+                if reference.is_some_and(|b| b.host != 0) {
+                    any_host = true;
+                }
+                let witness = BaseWitness {
+                    handle,
+                    base: reference,
+                    ..Default::default()
+                };
+                output[miss_slots[index]] = witness;
+                if cache_valid
+                    && reference.is_some_and(|b| b.host == 0)
+                    && let Some(cache) = ref_cache.as_deref_mut()
+                    && allocation::advisory(|| allocation::reserve_map(&mut cache.entries, 1))
+                        .is_ok()
+                {
+                    cache.entries.insert(handle, witness);
+                }
+            }
+        }
+        let _ = chunk_start;
     }
-    air_reference_witness::capture_hosts(&mut output[..len], |handle| {
-        pass.read_host_owner(memory, handle)
-    })?;
+    if any_host {
+        air_reference_witness::capture_hosts(&mut output[..len], |handle| {
+            pass.read_host_owner(memory, handle)
+        })?;
+    }
+    if cache_valid
+        && collector_observers::air_base_carry_changes::Changes::membership(
+            &collector_observers::air_base_carry_changes::Observer,
+        ) != membership
+        && let Some(cache) = ref_cache.as_deref_mut()
+    {
+        cache.clear();
+    }
     Ok(if unread_rows == 0 {
         Outcome::Rows { len }
     } else {
@@ -1626,7 +1796,8 @@ pub use registration_reuse::DecodedRegistrations;
 pub use registration_store::RegistrationStore;
 pub use wing::{
     AirWingCopyContext, AirWingCopyReport, AirWingJob, WING_PARTS, copy_air_refresh,
-    decode_air_payload, decode_air_payload_owned, part_starts, retained_store_bytes,
+    decode_air_payload, decode_air_payload_owned, part_starts, part_starts_within,
+    retained_store_bytes,
 };
 pub use wing_map_flags::Store as WingMapFlagsStore;
 pub use wing_store::{WingReuse, WingStore};

@@ -18,7 +18,7 @@ pub use naming::{
     EquipmentMemo, NamingOperands, ShipNamesAndCrew, capture_names_and_crew,
     decode_batched_names_and_crew, naming,
 };
-mod gathered;
+pub(crate) mod gathered;
 mod hull_variant;
 mod naval_power;
 pub use air_capacity::{MODULE_PREDICATE, air_capacity_kind};
@@ -51,7 +51,7 @@ pub const CARRIER_AIR_BASE: usize = 0x730;
 pub const ANTI_AIR_BASE: usize = 0x218;
 pub const MODEL_NUMBER: usize = 0x810;
 pub const NAME_MEMBER: usize = 0x818;
-pub const MODEL_TEXT_CAPACITY: usize = 256;
+pub const MODEL_TEXT_CAPACITY: usize = 64;
 pub const STRENGTH: usize = 0x6f8;
 pub const ORGANISATION: usize = 0x700;
 pub const EXPERIENCE: usize = 0x708;
@@ -838,8 +838,8 @@ impl OrganisationMemo {
         self.doctrine_keys = crate::cship::modifier_sources::DoctrineKeys::default();
         self.weather = None;
         self.weather_cache.clear();
-        self.definitions.clear();
         self.own = None;
+        self.definitions.clear();
         self.modifier_guards = [None; 1 << ORGANISATION_KEYS.len()];
     }
 
@@ -1048,6 +1048,7 @@ pub struct OrganisationWeather {
     country_adjustment: i64,
     region: [i64; 4],
     location_and_task: [i64; 4],
+    province_vals: [i64; 4],
     region_at: usize,
     province_at: usize,
 }
@@ -1063,6 +1064,21 @@ impl OrganisationWeather {
 
     pub fn night_factor(&self) -> usize {
         self.province_at.saturating_add(0x268)
+    }
+
+    pub fn province_weather_unchanged(
+        &self,
+        memory: &impl Memory,
+        base: usize,
+        memo: &OrganisationMemo,
+    ) -> bool {
+        let Some(addr) = self.province_at.checked_add(0x280).filter(|_| self.province_at != 0) else {
+            return false;
+        };
+        matches!(
+            organisation_modifier_values(memory, base, addr, &memo.definitions),
+            Ok(vals) if vals == self.province_vals
+        )
     }
 }
 
@@ -1142,7 +1158,7 @@ fn read_organisation_weather_memo(
             provinces
         }
     };
-    let (province_at, mut location_and_task) = match cache.province.get(&location) {
+    let (province_at, province_vals) = match cache.province.get(&location) {
         Some(cached) => cached,
         None => {
             let province_at = provinces
@@ -1153,6 +1169,7 @@ fn read_organisation_weather_memo(
             (province_at, vals)
         }
     };
+    let mut location_and_task = province_vals;
     for (value, task_val) in location_and_task.iter_mut().zip(values(add(task, 0x668)?)?) {
         *value = value.wrapping_add(task_val);
     }
@@ -1162,6 +1179,7 @@ fn read_organisation_weather_memo(
             country_adjustment,
             region,
             location_and_task,
+            province_vals,
             region_at,
             province_at,
         },

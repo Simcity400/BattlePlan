@@ -111,7 +111,7 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
     let (span, stops, notes) = {
         let _serial = common::recording_readers();
         let recorded = Recorded::open_path(&recovered).expect("the recovered recording opens at its saved revision");
-        (recorded.hour_span(), recorded.stops.clone(), recorded.recovery_notes.clone())
+        (recorded.hour_span(), recorded.stops.clone(), recorded.recovery_notes)
     };
     assert_eq!(span, Some((0, HOURS - 1)), "every whole hour before the torn one is kept and the torn hour is not invented");
     let stop = stops.iter().find(|stop| stop.reason.contains("the collector ended before finishing")).unwrap_or_else(|| panic!("the recording says why its capture stopped: {stops:?}"));

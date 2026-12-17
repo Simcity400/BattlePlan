@@ -59,7 +59,7 @@ impl UnitInputs {
 }
 
 pub const MAX_PARTS: usize = 12;
-const PART_ENTRIES: usize = 180;
+const PART_ENTRIES: usize = 400;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct JoinCapacity {
@@ -626,8 +626,12 @@ impl Census {
     }
 
     pub fn part_starts(&self, starts: &mut [u32; MAX_PARTS - 1]) -> usize {
+        self.part_starts_within(starts, MAX_PARTS)
+    }
+
+    pub fn part_starts_within(&self, starts: &mut [u32; MAX_PARTS - 1], limit: usize) -> usize {
         let total = self.entries.len() as u64;
-        let parts = parts_for(self.entries.len()) as u64;
+        let parts = parts_for(self.entries.len()).min(limit.clamp(1, MAX_PARTS)) as u64;
         let mut filled = 0;
         for part in 1..parts {
             let target = total * part / parts;

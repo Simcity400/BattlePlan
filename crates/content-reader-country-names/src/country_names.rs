@@ -103,7 +103,7 @@ impl Operands {
         suffix: &str,
         localisation: &Localisation,
     ) -> Option<String> {
-        self.choose(base, suffix, |key| localisation.get(key).is_some())
+        self.choose(base, suffix, |key| localisation.defines(key))
     }
 
     fn keys(&self, base: &str, suffix: &str) -> Vec<String> {
@@ -438,9 +438,11 @@ impl<'a> CountryNames<'a> {
             Some(Err(reason)) => return self.built(identity, Err(reason.clone()), walk),
             None => return self.built(identity, Err(format!("country slot {slot} has no naming operands")), walk),
         };
-        let exists = |key: &str| self.localisation.get(key).is_some();
+        let exists = |key: &str| self.localisation.defines(key);
         let Some(key) = input.name_key(suffix, exists) else {
-            let result = if self.localisation.is_empty() {
+            let result = if let Some(why) = self.localisation.withheld(&format!("{}{suffix}", input.tag)) {
+                Err(why.to_owned())
+            } else if self.localisation.is_empty() {
                 Err(format!("no localisation key names {}{suffix}", input.tag))
             } else {
                 Ok(CountryName::Plain(format!("{}{suffix}", input.tag)))
@@ -485,6 +487,9 @@ impl<'a> CountryNames<'a> {
     }
 
     fn localised(&self, key: &str) -> Result<String, String> {
+        if let Some(why) = self.localisation.withheld(key) {
+            return Err(why.to_owned());
+        }
         self.localisation
             .localise(key.as_bytes())
             .map_err(|why| why.to_string())

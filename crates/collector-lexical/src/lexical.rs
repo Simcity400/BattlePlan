@@ -42,6 +42,7 @@ pub struct Captured {
     rows: CaptureRows<cpdx_lexer::Row>,
     text: Arena<u8>,
     pub raw_mode: bool,
+    static_released: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,12 +53,25 @@ pub struct LexicalConversionStats {
 
 pub struct LexicalConversion<'a> {
     cached: Option<&'a Arc<TableRows>>,
+    slice_meta: Option<(replay_frame::frame::BaselineToken, Option<usize>)>,
     stats: &'a mut LexicalConversionStats,
 }
 
 impl<'a> LexicalConversion<'a> {
     pub fn new(cached: Option<&'a Arc<TableRows>>, stats: &'a mut LexicalConversionStats) -> Self {
-        Self { cached, stats }
+        Self {
+            cached,
+            slice_meta: None,
+            stats,
+        }
+    }
+
+    pub fn with_slice_meta(
+        mut self,
+        slice_meta: Option<(replay_frame::frame::BaselineToken, Option<usize>)>,
+    ) -> Self {
+        self.slice_meta = slice_meta;
+        self
     }
 }
 
@@ -67,6 +81,7 @@ impl Captured {
             rows: CaptureRows::new(capacity.rows),
             text: Arena::new(capacity.text),
             raw_mode: false,
+            static_released: false,
         }
     }
 
@@ -80,8 +95,13 @@ impl Captured {
     }
 
     pub fn release_static(&mut self) {
+        if self.static_released {
+            self.reset();
+            return;
+        }
         self.rows.rows = Vec::new();
         self.text.first = Vec::new();
+        self.static_released = true;
         self.reset();
     }
 
@@ -90,11 +110,18 @@ impl Captured {
             return;
         }
         grow_capacity(&mut capacity.rows, self.rows.rows.len());
-        self.rows.grow(&mut capacity.rows);
         capacity.text = capacity
             .text
             .max(self.text.first.len())
             .max(self.text.required);
+        if self.static_released
+            && !matches!(self.rows.outcome, Outcome::Truncated { .. })
+            && self.text.required <= self.text.len
+        {
+            return;
+        }
+        self.static_released = false;
+        self.rows.grow(&mut capacity.rows);
         grow_vec(&mut self.text.first, capacity.text);
     }
 
@@ -147,20 +174,63 @@ impl Captured {
             && self.text.required == self.text.len
             && let Some(cached) = reuse.cached
             && let Some(previous) = cached.rows::<tables::LexicalTokens>()
-            && rows.len() == previous.len()
-            && rows
-                .iter()
-                .zip(previous)
-                .enumerate()
-                .all(|(index, (row, prior))| {
-                    row.token as usize == index
-                        && row.token == prior.token
-                        && &bytes[row.text_start..row.text_start + row.text_len]
-                            == prior.literal.as_slice()
-                })
         {
-            reuse.stats.hits = reuse.stats.hits.saturating_add(1);
-            return [TableInput::SharedComplete(Arc::clone(cached))];
+            if rows.len() == previous.len()
+                && rows
+                    .iter()
+                    .zip(previous)
+                    .enumerate()
+                    .all(|(index, (row, prior))| {
+                        row.token as usize == index
+                            && row.token == prior.token
+                            && &bytes[row.text_start..row.text_start + row.text_len]
+                                == prior.literal.as_slice()
+                    })
+            {
+                reuse.stats.hits = reuse.stats.hits.saturating_add(1);
+                return [TableInput::SharedComplete(Arc::clone(cached))];
+            }
+            if rows.len() > previous.len()
+                && let Some((token, prev_len)) = reuse.slice_meta
+                && prev_len.is_none_or(|len| len == previous.len())
+                && rows[..previous.len()]
+                    .iter()
+                    .zip(previous)
+                    .enumerate()
+                    .all(|(index, (row, prior))| {
+                        row.token as usize == index
+                            && row.token == prior.token
+                            && &bytes[row.text_start..row.text_start + row.text_len]
+                                == prior.literal.as_slice()
+                    })
+                && rows[previous.len()..]
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, row)| row.token as usize == previous.len() + offset)
+            {
+                let added_slice = &rows[previous.len()..];
+                if let Ok((keys, added_rows)) = (|| -> std::io::Result<_> {
+                    let mut keys = engine_allocation::vec(added_slice.len())?;
+                    let mut added_rows = engine_allocation::vec(added_slice.len())?;
+                    for row in added_slice {
+                        keys.push(u128::from(row.token));
+                        added_rows.push(rows::LexicalTokenRow {
+                            token: row.token,
+                            literal: copy_vec(&bytes[row.text_start..row.text_start + row.text_len])?,
+                        });
+                    }
+                    Ok((keys, added_rows))
+                })() {
+                    reuse.stats.hits = reuse.stats.hits.saturating_add(1);
+                    return [TableInput::SliceUpdate {
+                        token,
+                        update: Arc::new(replay_data::sliced::SliceUpdate::keyed(
+                            keys,
+                            TableRows::LexicalTokens(added_rows),
+                        )),
+                    }];
+                }
+            }
         }
         if !matches!(
             self.outcomes()[0],
@@ -730,7 +800,7 @@ fn copy_token_text(
     true
 }
 
-const HEAP_BATCH: usize = 16;
+const HEAP_BATCH: usize = 32;
 const HEAP_SPANS: usize = HEAP_BATCH * 2;
 const HEAP_BATCH_MAX_LEN: usize = 4096;
 
@@ -799,12 +869,16 @@ fn flush_heap_batch(
         total_bytes = next_total;
     }
     let base_len = job.bytes.len();
+    let prev_cap = job.bytes.capacity();
     if all_valid
         && base_len
             .checked_add(total_bytes)
             .is_some_and(|end| end <= u32::MAX as usize)
         && engine_allocation::reserve(&mut job.bytes, total_bytes).is_ok()
     {
+        if job.bytes.capacity() != prev_cap {
+            job.update_charge();
+        }
         job.bytes.resize(base_len + total_bytes, 0);
         let mut rest = &mut job.bytes[base_len..];
         let mut destinations: [&mut [u8]; HEAP_SPANS] = std::array::from_fn(|i| {
@@ -830,7 +904,6 @@ fn flush_heap_batch(
             keep_bytes = base_len + span_offsets[s] + lengths[s];
         }
         if completed_spans == span_count {
-            job.update_charge();
             return true;
         }
         let fail_entry = &batch[span_tokens[completed_spans]];
@@ -844,7 +917,6 @@ fn flush_heap_batch(
         job.fault = true;
         job.bytes.truncate(keep_bytes);
         job.tokens.truncate(fail_entry.token_index + 1);
-        job.update_charge();
         return false;
     }
     for entry in &batch[..n] {
@@ -1010,6 +1082,7 @@ impl Captured {
         let (rows, text) = complete.unwrap_or((job.tokens.len(), job.bytes.len()));
         let rows_capacity = rows.max(self.rows.rows.len());
         let text_capacity = text.max(self.text.first.len());
+        self.static_released = false;
         if engine_allocation::resize_default(&mut self.rows.rows, rows_capacity).is_err()
             || engine_allocation::resize_default(&mut self.text.first, text_capacity).is_err()
         {

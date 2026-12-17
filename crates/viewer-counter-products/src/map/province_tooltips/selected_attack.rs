@@ -222,7 +222,7 @@ fn localise_template_fallback(
     qualified.push(b'_');
     qualified.extend_from_slice(bytes);
     let candidate = fallback_key(&qualified)?;
-    let key = if localisation.get(candidate).is_some() {
+    let key = if localisation.defines(candidate) {
         candidate
     } else {
         fallback_key(bytes)?

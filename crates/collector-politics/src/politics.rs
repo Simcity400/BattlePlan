@@ -255,10 +255,10 @@ impl Ledger {
             },
         };
         self.assemble_checked(branch, hour, &scratch, tables)?;
-        if scratch.events.capacity() > 512 {
+        if scratch.events.capacity() > 16 * 1024 {
             scratch.events = Vec::new();
         }
-        if scratch.bytes.capacity() > 32 * 1024 {
+        if scratch.bytes.capacity() > 1024 * 1024 {
             scratch.bytes = Vec::new();
         }
         self.scratch = Some(scratch);

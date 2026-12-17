@@ -361,7 +361,7 @@ pub(crate) fn patches() -> Vec<Patch> {
             "player_commands",
             &format!("site {index}"),
             site.rva,
-            Some(site.span),
+            Some(site.spans[0]),
         );
     }
     for (index, site) in air_loss_sites::SITES.iter().enumerate() {

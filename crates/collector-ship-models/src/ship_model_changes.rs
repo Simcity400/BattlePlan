@@ -11,6 +11,7 @@ use std::{
 
 const SITES: usize = MUTATIONS.len();
 const DESTROY_AIR_BASE: usize = 4;
+const REGION_WEATHER: usize = 7;
 static WATCHES: Watches = Watches::new();
 static ORIGINAL: [AtomicUsize; SITES] = [const { AtomicUsize::new(0) }; SITES];
 static READS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
@@ -23,7 +24,8 @@ static VARIANT_CALLS: AtomicU64 = AtomicU64::new(0);
 pub struct Watches {
     registry: WatchRegistry,
     variants: WatchRegistry,
-    calls: [AtomicU64; SITES],
+    weather: WatchRegistry,
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
 }
 
 impl Default for Watches {
@@ -37,13 +39,18 @@ impl Watches {
         Self {
             registry: WatchRegistry::new(),
             variants: WatchRegistry::new(),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            weather: WatchRegistry::new(),
+            calls: collector_primitives::asymmetric::CallCounters::new(),
         }
     }
 
     pub fn notify(&self, receiver: usize, site: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
-        self.registry.notify(receiver)
+        self.calls.bump(site);
+        if site == REGION_WEATHER {
+            self.weather.notify(receiver)
+        } else {
+            self.registry.notify(receiver)
+        }
     }
 
     pub fn capacity_refit(&self, ship: usize) -> Notification<'_> {
@@ -72,6 +79,10 @@ pub trait Changes: Sync {
         None
     }
     fn tree_sequence(&self, country: usize) -> Option<(u64, u64)>;
+
+    fn weather_sequence(&self, region: usize) -> Option<(u64, u64)> {
+        self.sequence(region)
+    }
 
     fn variant_sequence(&self, _variant: usize) -> Option<(u64, u64)> {
         None
@@ -131,6 +142,9 @@ impl Changes for Watches {
     fn tree_sequence(&self, country: usize) -> Option<(u64, u64)> {
         self.registry.sequence(country)
     }
+    fn weather_sequence(&self, region: usize) -> Option<(u64, u64)> {
+        self.weather.sequence(region)
+    }
     fn variant_sequence(&self, variant: usize) -> Option<(u64, u64)> {
         self.variants.sequence(variant)
     }
@@ -159,6 +173,9 @@ impl Changes for Observer {
     }
     fn tree_sequence(&self, country: usize) -> Option<(u64, u64)> {
         crate::naval_tree_changes::sequence(country)
+    }
+    fn weather_sequence(&self, region: usize) -> Option<(u64, u64)> {
+        WATCHES.weather.sequence(region)
     }
     fn variant_sequence(&self, variant: usize) -> Option<(u64, u64)> {
         variant_observed(|| WATCHES.variants.sequence(variant))
@@ -230,12 +247,14 @@ pub fn active() -> usize {
     WATCHES
         .registry
         .active()
+        .saturating_add(WATCHES.weather.active())
         .saturating_add(VARIANT_ACTIVE.load(Ordering::SeqCst))
 }
 
 pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
     WATCHES.variants.boundary(invalidate);
+    WATCHES.weather.boundary(invalidate);
 }
 
 pub fn presize() {
@@ -243,12 +262,14 @@ pub fn presize() {
     if receivers != 0 {
         WATCHES.registry.offer(receivers);
         WATCHES.variants.offer(receivers);
+        WATCHES.weather.offer(receivers.min(256));
     }
 }
 
 pub fn collect() {
     WATCHES.registry.collect();
     WATCHES.variants.collect();
+    WATCHES.weather.collect();
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -360,6 +381,7 @@ impl Hooks {
         if !enabled {
             crate::unit_history_changes::forwarder(false);
             WATCHES.registry.set_enabled(false);
+            WATCHES.weather.set_enabled(false);
             crate::air_base_carry_changes::forwarder(
                 crate::air_base_carry_changes::Forwarder::ShipModel,
                 false,
@@ -372,6 +394,9 @@ impl Hooks {
         }
         WATCHES
             .registry
+            .set_enabled(enabled && !self.hooks.is_empty());
+        WATCHES
+            .weather
             .set_enabled(enabled && !self.hooks.is_empty());
         crate::unit_history_changes::forwarder(enabled && !self.hooks.is_empty());
         crate::air_base_carry_changes::forwarder(
@@ -390,7 +415,10 @@ impl Drop for Hooks {
         // once the hooks were never enabled, or were removed and drained
         // after the last capture. The variant table stays: the design
         // family's forwarder notifies it.
-        unsafe { WATCHES.registry.release() };
+        unsafe {
+            WATCHES.registry.release();
+            WATCHES.weather.release();
+        };
     }
 }
 

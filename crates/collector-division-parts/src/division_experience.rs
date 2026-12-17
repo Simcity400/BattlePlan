@@ -472,6 +472,26 @@ impl<T: Clone> Store<T> {
     }
 
     #[inline]
+    pub(super) fn prefetch_quiet_untouched_hint(
+        &self,
+        index: usize,
+        seed: &DivisionSeed,
+        epoch: u64,
+        order: &mut Order,
+        hint: Option<usize>,
+    ) -> Option<((u64, u64), T)> {
+        let held = self
+            .prefetch_held_at_hint(index, seed.division, order, hint)
+            .filter(|held| held.army == seed.pointer)?;
+        let quiet = if held.current {
+            held.certificate.0 == epoch
+        } else {
+            self.daily && epoch == held.certificate.0
+        };
+        quiet.then(|| (held.certificate, held.value.clone()))
+    }
+
+    #[inline]
     #[expect(
         clippy::too_many_arguments,
         reason = "the resolved vtables and shared division slot hint travel beside the prefetch operands"

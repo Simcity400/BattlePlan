@@ -128,6 +128,12 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     }
 
     fn bound_technology<'k>(&self, key: &'k [u8]) -> Result<Option<&'k str>, String> {
+        if self.context.entity_links {
+            self.withheld("technologies", key)?;
+        }
+        if self.context.entity_links && self.technology_catalog()?.get(key)?.is_none() {
+            self.absent("technologies")?;
+        }
         if !self.context.entity_links || self.technology_catalog()?.get(key)?.is_none() {
             return Ok(None);
         }

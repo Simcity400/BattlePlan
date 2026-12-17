@@ -285,7 +285,13 @@ struct Aux<'a> {
 }
 
 fn description_of(names: &Names, definitions: &Definitions, token: &str) -> Option<TextValue> {
-    let key = definitions.idea_description_key(token).ok().flatten()?;
+    let key = match definitions.idea_description_key(token) {
+        Ok(key) => key?,
+        Err(why) => return Some(TextValue::NotRecorded(reason(&why))),
+    };
+    if names.is_withheld(&key) {
+        return Some(names.text(&key));
+    }
     let text = names.get(&key).ok().flatten()?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -486,10 +492,10 @@ fn look_of(naming: Naming<'_>, token: &str, seat: Option<&str>, read: &AuxRead, 
             slot_key: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             description,
         },
-        Err(why) => {
-            let why = reason(&why);
+        Err(refusal) => {
+            let why = reason(&refusal);
             Look {
-                name: names.text(token),
+                name: partial(token, &refusal),
                 scripted: false,
                 kind: TextValue::NotRecorded(why.clone()),
                 category: TextValue::NotRecorded(why.clone()),

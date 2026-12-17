@@ -3,6 +3,7 @@ use content_reader_layers::{LayerRole, content::{GatheredContent, facts}, disk_c
 use replay_data::identity::Identity;
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -13,6 +14,7 @@ use std::{
 
 pub(super) struct GameFacts {
     cancelled: Arc<AtomicBool>,
+    settled: Arc<AtomicBool>,
     packing: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<String, String>>>,
 }
@@ -34,6 +36,9 @@ impl GameFacts {
     ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&cancelled);
+        let settled = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&settled);
+        let verdict = session.to_owned();
         let packing = Arc::new(AtomicBool::new(true));
         let packed = Packed(Arc::clone(&packing));
         let layers = content.layers.clone();
@@ -50,10 +55,11 @@ impl GameFacts {
                     return Ok("kept as the session packed them".to_owned());
                 }
                 let withheld = withheld?;
-                pack(&layers, withheld, &identity, &cache, &file, &stopping)
+                let loaded = loaded_by_the_game(&verdict, &stopping, &ending);
+                pack(&layers, withheld, loaded, &identity, &cache, &file, &stopping)
             })
             .ok();
-        Self { cancelled, packing, thread }
+        Self { cancelled, settled, packing, thread }
     }
 
     pub(super) fn packing(&self) -> Arc<AtomicBool> {
@@ -61,6 +67,7 @@ impl GameFacts {
     }
 
     pub(super) fn finish(mut self) -> Result<String, String> {
+        self.settled.store(true, Ordering::Release);
         match self.thread.take() {
             Some(thread) => thread
                 .join()
@@ -116,8 +123,11 @@ fn changed_layers(
     let changed = |kind: &str, id: &str, now: [u8; 32], then: [u8; 32]| {
         (now != then).then(|| format!("{kind} {id} changed since the session began"))
     };
-    let mut withheld = BTreeMap::new();
+    let mut withheld = content.withheld.clone();
     for (index, layer) in content.layers.layers.iter().enumerate() {
+        if withheld.contains_key(&index) {
+            continue;
+        }
         let why = match layer.role {
             LayerRole::Dlc => content
                 .dlc
@@ -169,9 +179,20 @@ fn facts_cache_path(
     cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
 }
 
+fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBool) -> Option<replay_data::identity::Loaded> {
+    loop {
+        match super::content_loaded(session) {
+            Some(loaded) => return Some(loaded.unwrap_or_default()),
+            None if cancelled.load(Ordering::Acquire) || ending.load(Ordering::Acquire) => return None,
+            None => std::thread::sleep(std::time::Duration::from_millis(200)),
+        }
+    }
+}
+
 fn pack(
     layers: &content_reader_layers::ResolvedLayers,
     withheld: BTreeMap<usize, String>,
+    loaded: Option<replay_data::identity::Loaded>,
     identity: &Identity,
     cache: &Path,
     file: &PathBuf,
@@ -181,31 +202,61 @@ fn pack(
     let cached = facts_cache_path(cache, identity, &executable);
     let key = disk_cache::Digest(layers.context_digest());
     let staged = file.with_extension("bin.tmp");
-    let publish = |bytes: &[u8]| {
-        std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, file))
+    let stage = |fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<bool>| -> std::io::Result<bool> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&staged)?);
+        let kept = fill(&mut out)?;
+        drop(out.into_inner().map_err(std::io::IntoInnerError::into_error)?);
+        if !kept {
+            let _ = std::fs::remove_file(&staged);
+        }
+        Ok(kept)
     };
+    let publish = || std::fs::rename(&staged, file);
+    let heard = loaded.is_some();
+    let loaded = loaded.unwrap_or_else(|| replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() });
+    let gather_needs: fn(&content_reader_layers::ResolvedLayers) -> Result<Vec<u8>, String> = if heard {
+        content_reader_key_names::equipment_facts::gather
+    } else {
+        content_reader_key_names::equipment_facts::gather_awaiting_verdict
+    };
+    let as_expected = heard && loaded == replay_data::identity::Loaded::default();
     if withheld.is_empty()
-        && let Some(size) = disk_cache::read_verified_with(&cached, FACTS_CACHE_VERSION, key, |bytes| {
-            replay::campaign::session_facts_for(bytes, identity)?;
-            publish(bytes).ok()?;
-            Some(bytes.len())
+        && as_expected
+        && let Ok(true) = stage(&mut |out| {
+            Ok(disk_cache::copy_verified(&cached, FACTS_CACHE_VERSION, key, out).ok().flatten().is_some())
         })
     {
-        return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+        let held = std::fs::File::open(&staged)
+            .ok()
+            .and_then(|mut held| replay::campaign::session_facts_place(&mut held, identity).ok())
+            .flatten();
+        if held.is_some() && publish().is_ok() {
+            let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
+            return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
+        }
+        let _ = std::fs::remove_file(&staged);
     }
-    let source = facts::Source { layers, withheld };
-    let (pack, stats) = facts::write(&source, identity, executable, cache, &|| {
-        cancelled.load(Ordering::Acquire)
-    }, content_reader_key_names::equipment_facts::gather)
-    .map_err(|error| error.to_string())?;
-    let bytes =
-        replay::campaign::encode_session_facts(identity, &pack).map_err(|e| e.to_string())?;
-    drop(pack);
-    publish(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
-    if source.withheld.is_empty() && stats.withheld_layers == 0 {
-        let _ = disk_cache::write_verified(&cached, FACTS_CACHE_VERSION, key, &bytes);
+    let source = facts::Source { layers, withheld, loaded };
+    let head = replay::campaign::session_facts_head(identity).map_err(|e| e.to_string())?;
+    let mut executable = Some(executable);
+    let mut written = None;
+    stage(&mut |out| {
+        out.write_all(&head)?;
+        let executable = executable.take().unwrap_or_else(|| Err("the executable's tables were already packed".to_owned()));
+        written = Some(facts::write_to(&source, identity, executable, cache, &|| {
+            cancelled.load(Ordering::Acquire)
+        }, gather_needs, out)?);
+        Ok(true)
+    })
+    .and_then(|_| publish())
+    .map_err(|error| {
+        let _ = std::fs::remove_file(&staged);
+        format!("{}: {error}", file.display())
+    })?;
+    let stats = written.ok_or("the game facts were not written")?;
+    if source.withheld.is_empty() && as_expected && stats.withheld_layers == 0 {
+        let _ = disk_cache::write_verified_file(&cached, FACTS_CACHE_VERSION, key, file);
     }
-    drop(bytes);
     engine_allocation::collect();
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",

@@ -4,49 +4,32 @@ use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) static POWER_EPOCH: AtomicU64 = AtomicU64::new(1);
 
-const POWER_RING_CAP: usize = 4096;
-const POWER_RING_MASK: usize = POWER_RING_CAP - 1;
+const RING_CAP: usize = 4096;
+const RING_MASK: usize = RING_CAP - 1;
 
-#[derive(Clone, Copy, Default)]
-struct PowerUpdate {
-    generation: u64,
-    pointer: usize,
-    reference: u32,
-    before: i64,
-    after: i64,
-    epoch: u64,
-}
-
-struct PowerSlot {
+struct RingSlot<T> {
     seq: AtomicU64,
-    data: UnsafeCell<PowerUpdate>,
+    data: UnsafeCell<std::mem::MaybeUninit<T>>,
 }
 
-unsafe impl Sync for PowerSlot {}
+unsafe impl<T: Send> Sync for RingSlot<T> {}
 
-struct PowerRing {
+struct MpscRing<T> {
     head: AtomicU64,
     tail: AtomicU64,
-    slots: [PowerSlot; POWER_RING_CAP],
+    slots: [RingSlot<T>; RING_CAP],
 }
 
-impl PowerRing {
+impl<T: Copy> MpscRing<T> {
     const fn new() -> Self {
         let mut slots = [const {
-            PowerSlot {
+            RingSlot {
                 seq: AtomicU64::new(0),
-                data: UnsafeCell::new(PowerUpdate {
-                    generation: 0,
-                    pointer: 0,
-                    reference: 0,
-                    before: 0,
-                    after: 0,
-                    epoch: 0,
-                }),
+                data: UnsafeCell::new(std::mem::MaybeUninit::uninit()),
             }
-        }; POWER_RING_CAP];
+        }; RING_CAP];
         let mut i = 0;
-        while i < POWER_RING_CAP {
+        while i < RING_CAP {
             slots[i].seq = AtomicU64::new(i as u64);
             i += 1;
         }
@@ -58,20 +41,25 @@ impl PowerRing {
     }
 
     #[inline]
-    fn push(&self, item: PowerUpdate) -> bool {
+    fn push(&self, item: T) -> bool {
         loop {
             let pos = self.tail.load(Ordering::Relaxed);
-            let slot = &self.slots[(pos as usize) & POWER_RING_MASK];
+            let slot = &self.slots[(pos as usize) & RING_MASK];
             let seq = slot.seq.load(Ordering::Acquire);
             let diff = seq.wrapping_sub(pos) as i64;
             if diff == 0 {
                 if self
                     .tail
-                    .compare_exchange_weak(pos, pos.wrapping_add(1), Ordering::Relaxed, Ordering::Relaxed)
+                    .compare_exchange_weak(
+                        pos,
+                        pos.wrapping_add(1),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
                     .is_ok()
                 {
                     unsafe {
-                        *slot.data.get() = item;
+                        (*slot.data.get()).write(item);
                     }
                     slot.seq.store(pos.wrapping_add(1), Ordering::Release);
                     return true;
@@ -92,14 +80,14 @@ impl PowerRing {
     }
 
     #[inline]
-    fn drain(&self, mut apply: impl FnMut(PowerUpdate)) {
+    fn drain(&self, mut apply: impl FnMut(T)) {
         let mut pos = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if pos == tail {
             return;
         }
         while pos != tail {
-            let slot = &self.slots[(pos as usize) & POWER_RING_MASK];
+            let slot = &self.slots[(pos as usize) & RING_MASK];
             let mut spins = 0_u32;
             while slot.seq.load(Ordering::Acquire) != pos.wrapping_add(1) {
                 if spins < 64 {
@@ -109,9 +97,9 @@ impl PowerRing {
                     std::thread::yield_now();
                 }
             }
-            let item = unsafe { *slot.data.get() };
+            let item = unsafe { (*slot.data.get()).assume_init() };
             slot.seq
-                .store(pos.wrapping_add(POWER_RING_CAP as u64), Ordering::Release);
+                .store(pos.wrapping_add(RING_CAP as u64), Ordering::Release);
             pos = pos.wrapping_add(1);
             apply(item);
         }
@@ -119,7 +107,17 @@ impl PowerRing {
     }
 }
 
-static POWER_RING: PowerRing = PowerRing::new();
+#[derive(Clone, Copy, Default)]
+struct PowerUpdate {
+    generation: u64,
+    pointer: usize,
+    reference: u32,
+    before: i64,
+    after: i64,
+    epoch: u64,
+}
+
+static POWER_RING: MpscRing<PowerUpdate> = MpscRing::new();
 
 #[inline]
 pub(crate) fn enqueue_power_update(
@@ -147,6 +145,37 @@ pub(crate) fn power_updates_pending() -> u64 {
 
 pub(crate) fn discard_power_updates() {
     POWER_RING.drain(|_| {});
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QuietPass {
+    pub owner_serial: u64,
+    pub generation: u64,
+    pub country: usize,
+    pub identity: CountryIdentity,
+    pub hour: i32,
+    pub container: u8,
+    pub ordinal: u32,
+}
+
+static QUIET_PASS_RING: MpscRing<QuietPass> = MpscRing::new();
+
+#[inline]
+pub(crate) fn enqueue_quiet_pass(item: QuietPass) -> bool {
+    QUIET_PASS_RING.push(item)
+}
+
+#[inline]
+pub(crate) fn quiet_passes_pending() -> u64 {
+    QUIET_PASS_RING.pending_approx()
+}
+
+pub(crate) fn discard_quiet_passes() {
+    QUIET_PASS_RING.drain(|_| {});
+}
+
+pub(crate) fn drain_quiet_passes(apply: impl FnMut(QuietPass)) {
+    QUIET_PASS_RING.drain(apply);
 }
 use engine_decisions::decision_runtime as native;
 use engine_events::event_feed_sites::{CountryIdentity, provenance::World};
@@ -666,6 +695,47 @@ impl Store {
             value.script.lifecycle = Some(lifecycle);
         }
         self.script_known(memory, base, generation, hour()?, value)
+    }
+    #[expect(clippy::too_many_arguments, reason = "quiet pass records begin+end with one owner lookup")]
+    pub(crate) fn decision_pass_quiet_resolved<M: Memory>(
+        &mut self,
+        memory: &M,
+        base: usize,
+        generation: u64,
+        country: usize,
+        identity: CountryIdentity,
+        hour: i32,
+        container: u8,
+        ordinal: u32,
+    ) -> Result<(), &'static str> {
+        self.observation(generation)?;
+        self.decisions.owner(country, identity)?;
+        let begin = fact(
+            memory,
+            identity,
+            DecisionChange {
+                operation: Operation::PassBegin,
+                container,
+                ordinal,
+                flags: 0,
+                political_power: None,
+            },
+            None,
+        );
+        self.script_known(memory, base, generation, hour, begin)?;
+        let end = fact(
+            memory,
+            identity,
+            DecisionChange {
+                operation: Operation::PassEnd,
+                container,
+                ordinal: 0,
+                flags: 0,
+                political_power: None,
+            },
+            None,
+        );
+        self.script_known(memory, base, generation, hour, end)
     }
     pub(crate) fn decision_selected<M: Memory>(
         &mut self,

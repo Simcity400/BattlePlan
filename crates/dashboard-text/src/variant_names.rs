@@ -499,6 +499,7 @@ pub fn with_design(raw: &mut RawVariant, modules: &[&VariantModuleRow], upgrades
 
 pub trait Texts {
     fn has(&self, key: &str) -> bool;
+    fn holds(&self, key: &str) -> bool;
     fn text(&self, key: &str) -> Option<String>;
     fn stored_text(&self, _text: &str, what: &str) -> Result<String, String> {
         Err(format!("{what} has no recorded/viewer language context"))
@@ -511,9 +512,15 @@ impl Texts for content_reader_localisation::localisation::Localisation {
     fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
     }
+    fn holds(&self, key: &str) -> bool {
+        self.defines(key)
+    }
     fn text(&self, key: &str) -> Option<String> {
+        if self.withheld(key).is_some() {
+            return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+        }
         self.has(key)
-            .then(|| crate::catalogue::localised(self, key, View::Plain).ok())
+            .then(|| crate::catalogue::localised(self, key, View::Plain).ok().or_else(|| withheld_inside(self, key)))
             .flatten()
     }
     fn stored_text(&self, text: &str, what: &str) -> Result<String, String> {
@@ -525,9 +532,15 @@ impl Texts for Catalogue {
     fn has(&self, key: &str) -> bool {
         self.localisation.get(key).is_some()
     }
+    fn holds(&self, key: &str) -> bool {
+        self.localisation.defines(key)
+    }
     fn text(&self, key: &str) -> Option<String> {
+        if self.localisation.withheld(key).is_some() {
+            return Some(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+        }
         self.has(key)
-            .then(|| self.localised(key, View::Plain))
+            .then(|| self.localised(key, View::Plain).or_else(|| withheld_inside(&self.localisation, key)))
             .flatten()
     }
     fn stored_text(&self, text: &str, what: &str) -> Result<String, String> {
@@ -543,6 +556,12 @@ impl Texts for Catalogue {
     }
 }
 
+pub fn withheld_inside(localisation: &content_reader_localisation::localisation::Localisation, key: &str) -> Option<String> {
+    localisation
+        .reaches_withheld(key)
+        .then(|| content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())
+}
+
 fn stored(texts: Option<&dyn Texts>, text: &str, what: &str) -> Result<String, String> {
     texts
         .ok_or_else(|| format!("{what} has no recorded/viewer language context"))?
@@ -553,7 +572,7 @@ pub fn localise_for(texts: &dyn Texts, tag: Option<&str>, key: &str) -> Option<S
     let prefixed = tag.map(|tag| format!("{tag}_{key}"));
     let key = prefixed
         .as_deref()
-        .filter(|prefixed| texts.has(prefixed))
+        .filter(|prefixed| texts.holds(prefixed))
         .unwrap_or(key);
     texts.text(key)
 }

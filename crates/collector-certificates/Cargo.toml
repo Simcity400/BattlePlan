@@ -13,7 +13,7 @@ bench = false
 
 [dependencies]
 engine-native-memory.workspace = true
-engine-allocation.workspace = true
+engine-allocation = { workspace = true, features = ["zstd"] }
 engine-native.workspace = true
 engine-research.workspace = true
 replay-data.workspace = true

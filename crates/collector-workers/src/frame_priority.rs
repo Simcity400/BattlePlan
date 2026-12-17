@@ -64,8 +64,8 @@ fn level(free: usize) -> u32 {
 }
 fn priority(level: u32) -> i32 {
     match level {
-        0 | 1 | TICK => THREAD_PRIORITY_BELOW_NORMAL,
-        2 | TICK_PRESSED | TICK_DECODE => THREAD_PRIORITY_NORMAL,
+        0 | 1 | 2 => THREAD_PRIORITY_BELOW_NORMAL,
+        TICK_PRESSED => THREAD_PRIORITY_NORMAL,
         _ => THREAD_PRIORITY_LOWEST,
     }
 }
@@ -243,6 +243,7 @@ impl Pipeline {
         }
     }
     pub fn tick(&self, processor: Option<Option<u32>>) {
+        let prev_last = self.last_game.load(Ordering::Relaxed);
         let word = match processor {
             None => 0,
             Some(processor) => {
@@ -253,7 +254,25 @@ impl Pipeline {
                 processor.map_or(NO_PROCESSOR, |processor| processor.saturating_add(1))
             }
         };
-        self.ticking.store(word, Ordering::SeqCst);
+        let prev_ticking = self.ticking.swap(word, Ordering::SeqCst);
+        let new_last = self.last_game.load(Ordering::Relaxed);
+        let same_bg = prev_last != 0
+            && prev_last != NO_PROCESSOR
+            && new_last != 0
+            && new_last != NO_PROCESSOR
+            && (prev_last == new_last
+                || crate::cpu_sets::background_away_from_game(Some(prev_last - 1))
+                    .map(<[u32]>::as_ptr)
+                    == crate::cpu_sets::background_away_from_game(Some(new_last - 1))
+                        .map(<[u32]>::as_ptr));
+        if same_bg
+            && self.free_count() >= 2
+            && self.callbacks.load(Ordering::Acquire) == 0
+            && self.announced.load(Ordering::Acquire) & PRESSED == 0
+            && (prev_ticking != 0) == (word != 0)
+        {
+            return;
+        }
         self.refresh();
     }
     fn desired_away(&self, value: u32) -> u32 {
@@ -269,7 +288,7 @@ impl Pipeline {
         if word == 0 || word == NO_PROCESSOR {
             return 0;
         }
-        let narrow = !matches!(value, 2 | TICK_DECODE);
+        let narrow = !matches!(value, 2 | TICK_PRESSED);
         (word << 1) | u32::from(narrow)
     }
     pub fn callback(&self) -> Callback<'_> {

@@ -1660,8 +1660,13 @@ pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definit
     }
 
     let mut vp_err: Option<String> = None;
-    for key in game_model::place_names::victory_point_keys(province, query.vp_tag.filter(|t| !t.is_empty())) {
-        match names.get(&key) {
+    let keys = game_model::place_names::victory_point_keys(province, query.vp_tag.filter(|t| !t.is_empty()));
+    let generic = keys.len() - 1;
+    for (at, key) in keys.iter().enumerate() {
+        if at < generic && !names.holds(key) {
+            continue;
+        }
+        match names.get(key) {
             Ok(Some(localised)) => {
                 if let Ok(text) = widget_data::Text::new(localised) {
                     return widget_data::TextValue::Known(text);

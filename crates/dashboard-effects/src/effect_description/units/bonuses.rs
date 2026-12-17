@@ -81,6 +81,10 @@ impl Renderer<'_, '_, '_> {
             let Some(key) = item.keyword() else {
                 continue;
             };
+            if let Err(why) = self.withheld("sub units", key.text()) {
+                self.refuse(&format!("unit bonus {}", key.text().escape_ascii()), why);
+                continue;
+            }
             let token = Token::Name(key.folded());
             let selected = units.token_name(&token).and_then(|unit| {
                 if unit.is_empty() {
@@ -93,7 +97,11 @@ impl Renderer<'_, '_, '_> {
             });
             match selected {
                 Ok(Some((category, name))) => entries.push((category, name, children(item))),
-                Ok(None) => {}
+                Ok(None) => {
+                    if let Err(why) = self.absent("sub units") {
+                        self.refuse(&format!("unit bonus {}", key.text().escape_ascii()), why);
+                    }
+                }
                 Err(why) => self.refuse(&format!("unit bonus {}", key.text().escape_ascii()), why),
             }
         }

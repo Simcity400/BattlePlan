@@ -34,15 +34,17 @@ pub fn capture(
             store.repointable(memory, &capture.rows[..len], &mut scope),
             Ok(true)
         );
-    let refreshed = capture.refresh_carried_areas(memory, &|id| {
-        if quiet {
-            false
-        } else if bounded {
-            scope.binary_search(&id).is_ok()
-        } else {
-            true
-        }
-    });
+    let refreshed = if quiet {
+        Ok(())
+    } else {
+        capture.refresh_carried_areas(memory, &|id| {
+            if bounded {
+                scope.binary_search(&id).is_ok()
+            } else {
+                true
+            }
+        })
+    };
     if let Some(store) = capture.area_store.as_mut() {
         store.scope = scope;
     }

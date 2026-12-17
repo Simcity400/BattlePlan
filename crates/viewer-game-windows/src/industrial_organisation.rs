@@ -667,6 +667,7 @@ pub struct Loc<'a> {
     scopes: EventScopes,
     name: Result<String, String>,
     fallback_name: String,
+    fallback_withheld: bool,
     failures: &'a RefCell<Vec<String>>,
 }
 
@@ -699,6 +700,7 @@ impl<'a> Loc<'a> {
         } else {
             data.custom_name.clone()
         };
+        let fallback_withheld = data.custom_name.is_empty() && localisation.withheld(&fallback_name).is_some();
         Self {
             localisation,
             frame,
@@ -707,6 +709,7 @@ impl<'a> Loc<'a> {
             scopes,
             name,
             fallback_name,
+            fallback_withheld,
             failures,
         }
     }
@@ -729,11 +732,18 @@ impl<'a> Loc<'a> {
             .localisation
             .get(key)
             .ok_or_else(|| "the recorded mod stack has no localisation for it".to_owned())?;
+        if self.localisation.withheld(key).is_some() || (raw.contains('$') && self.localisation.reaches_withheld(key)) {
+            return Ok(content_reader_localisation::localisation::WITHHELD_TEXT.to_owned());
+        }
         self.expand(raw)
     }
 
     pub fn has(&self, key: &str) -> bool {
         self.localisation.get(key).is_some()
+    }
+
+    pub fn holds(&self, key: &str) -> bool {
+        self.localisation.defines(key)
     }
 
     pub fn get(&self, key: &str) -> String {
@@ -789,13 +799,20 @@ impl<'a> Loc<'a> {
             Ok(name) if !name.is_empty() => name.clone(),
             Ok(_) => {
                 self.fail(&self.fallback_name, "the organisation's name resolves to empty text");
-                self.fallback_name.clone()
+                self.fallback()
             }
             Err(why) => {
                 self.fail(&self.fallback_name, why);
-                self.fallback_name.clone()
+                self.fallback()
             }
         }
+    }
+
+    fn fallback(&self) -> String {
+        if self.fallback_withheld {
+            return content_reader_localisation::localisation::WITHHELD_TEXT.to_owned();
+        }
+        self.fallback_name.clone()
     }
 
     pub fn mio_lines(&self, text: MioText<'_>) -> Vec<Result<String, String>> {
@@ -1186,9 +1203,12 @@ fn resolve_trait_name(
     loc: &Loc<'_>,
 ) -> String {
     let candidates = trait_def.name_candidates(org_token, &trait_def.token, owner_tag);
-    match candidates.iter().find(|candidate| loc.has(candidate)) {
+    let Some((generic, variants)) = candidates.split_last() else {
+        return loc.get(&trait_def.token);
+    };
+    match variants.iter().find(|candidate| loc.holds(candidate)) {
         Some(key) => loc.get(key),
-        None => loc.get(candidates.last().map_or(trait_def.token.as_str(), String::as_str)),
+        None => loc.get(generic),
     }
 }
 

@@ -3387,6 +3387,7 @@ fn build_matches_verified(build: &str, version: &str, build_tag: &str) -> bool {
 
 impl MapIconPool {
     pub const VERIFIED_BUILDS: &'static [(&'static str, &'static str)] = &[
+        ("1.20.2.1", "0f3f"),
         ("1.20.2.0", "25c1"),
         ("1.20.1.0", "0fd1"),
         ("1.19.5.0", "7c6c"),

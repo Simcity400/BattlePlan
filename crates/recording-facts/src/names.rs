@@ -28,13 +28,43 @@ fn is_plain_localisation(raw: &str) -> bool {
 
 impl Recorded {
     fn unlocalised_script<'k>(&self, key: &'k str) -> Option<&'k str> {
-        (self.0.get(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
+        (self.0.get(key).is_none() && self.0.withheld(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
     }
 }
 
 impl NameSource for Recorded {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
         self.format(key, &[])
+    }
+
+    fn withheld(&self, key: &str) -> Option<String> {
+        self.withheld_with(key, &[])
+    }
+
+    fn present(&self, key: &str) -> Option<bool> {
+        Some(self.0.get(key).is_some())
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.0.defines(key)
+    }
+
+    fn requires_argument(&self, key: &str, name: &str, args: &[(&str, Arg<'_>)]) -> Option<bool> {
+        let supplied: Vec<_> = arguments(args).into_iter().filter(|(supplied, _)| *supplied != name).collect();
+        Some(self.0.localise_with_deferred(key.as_bytes(), &supplied, &[name]).is_err())
+    }
+
+    fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        if let Some(why) = self.0.withheld(key) {
+            return Some(why.to_owned());
+        }
+        if !self.0.withholds_any() || self.0.get(key).is_none() {
+            return None;
+        }
+        match self.0.localise_with(key.as_bytes(), &arguments(args)) {
+            Err(localisation::Unlocalised { cause: localisation::Cause::Withheld(why), .. }) => Some(why),
+            _ => None,
+        }
     }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {

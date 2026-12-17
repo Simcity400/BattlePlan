@@ -243,11 +243,13 @@ pub fn name_cell(names: &Names, key: &NameKey) -> Option<Cell> {
         NameKey::Code(GROUP_NOT_READ_NAME) => Cell::Text(TextValue::NotRecorded(reason(GROUP_NOT_READ))),
         NameKey::Code(GROUP_UNNAMED_NAME) => Cell::Text(TextValue::NotRecorded(reason(GROUP_UNNAMED))),
         NameKey::Code(WHOLE_MONTH_NAME | QUIET_NAME) => Cell::Empty,
+        NameKey::Spelling(raw) if names.is_withheld(raw) => Cell::Text(names.text(raw)),
         NameKey::Spelling(raw) => match names.get(raw) {
             Ok(Some(localised)) => text_cell(&clean_text(localised.as_bytes()).unwrap_or_else(|| raw.to_string())),
             _ => text_cell(raw),
         },
         NameKey::List(keys) => match keys.as_slice() {
+            [NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(archetype)] if names.is_withheld(archetype) => Cell::Text(names.text(archetype)),
             [NameKey::Code(EQUIPMENT_TYPE_NAME), NameKey::Spelling(archetype)] => match names.get(archetype) {
                 Ok(Some(name)) => Text::new(name).map_or_else(|_| text_cell(archetype), |text| Cell::Text(TextValue::Known(text))),
                 _ => text_cell(archetype),

@@ -28,7 +28,7 @@ use std::sync::{Mutex, OnceLock};
 pub type Tables = &'static ExecutableTables;
 
 fn verified_1_20(identity: &ExecutableIdentity) -> bool {
-    build::BUILD_1_20_1.matches(identity) || build::BUILD_1_20_2.matches(identity)
+    build::BUILD_1_20_1.matches(identity) || identity.postern_1_20_2()
 }
 
 static REGISTRY: Mutex<Vec<Tables>> = Mutex::new(Vec::new());

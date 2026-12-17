@@ -87,6 +87,7 @@ pub struct FrameWriter {
     owners: Vec<Option<Owners>>,
     slice_same: Vec<SliceCheck>,
     quiet_streak: Vec<u16>,
+    freeze_thaws: Vec<u8>,
     last: Option<(BranchId, i32)>,
     dense: Vec<AtomicI32>,
     intern_until: Vec<i32>,
@@ -245,6 +246,12 @@ pub struct Source<'a> {
 }
 
 impl FrameWriter {
+    pub fn clear_shared(&mut self, table: TableId) {
+        if let Some(slot) = self.shared.get_mut(table.index()) {
+            *slot = None;
+        }
+    }
+
     pub fn new() -> io::Result<Self> {
         let mut tables = Vec::new();
         engine_allocation::reserve(&mut tables, TABLE_COUNT)?;
@@ -291,6 +298,7 @@ impl FrameWriter {
             owners: engine_allocation::default_vec(TABLE_COUNT)?,
             slice_same: engine_allocation::default_vec(TABLE_COUNT)?,
             quiet_streak: engine_allocation::filled(TABLE_COUNT, 0)?,
+            freeze_thaws: engine_allocation::filled(TABLE_COUNT, 0)?,
             last: None,
             dense: engine_allocation::collect_vec(
                 (0..TABLE_COUNT).map(|_| AtomicI32::new(i32::MIN)),
@@ -333,7 +341,8 @@ impl FrameWriter {
         let follows = self.last.is_some_and(|(branch, hour)| {
             branch == input.branch && hour.checked_add(1) == Some(input.hour)
         });
-        let mut previous = Vec::new();
+        let mut previous_buf: [Option<&TableRows>; TABLE_COUNT] = [None; TABLE_COUNT];
+        let mut has_previous = false;
         if let Some(RowFrame {
             baselines: Some(encoder),
             ..
@@ -341,9 +350,12 @@ impl FrameWriter {
             && follows
             && encoder.last_committed() == self.last
         {
-            engine_allocation::reserve(&mut previous, TABLE_COUNT)?;
-            previous.extend(TableId::ALL.iter().map(|&id| encoder.committed_rows(id)));
+            for (slot, &id) in previous_buf.iter_mut().zip(TableId::ALL.iter()) {
+                *slot = encoder.committed_rows(id);
+            }
+            has_previous = true;
         }
+        let previous: &[Option<&TableRows>] = if has_previous { &previous_buf } else { &[] };
         let mut read = std::mem::take(&mut self.recycle_read);
         read.clear();
         engine_allocation::resize_default(&mut read, TABLE_COUNT.div_ceil(64))?;
@@ -360,7 +372,7 @@ impl FrameWriter {
             self.side_by_side(
                 input,
                 recorded,
-                &previous,
+                previous,
                 changed,
                 keyframe,
                 &read,
@@ -403,7 +415,7 @@ impl FrameWriter {
         let part = Part {
             input,
             recorded,
-            previous: &previous,
+            previous,
             changed,
             read: &read,
             mode,
@@ -753,15 +765,15 @@ impl FrameWriter {
         for lane in &mut self.lanes {
             lane.cells.release_scratch();
             lane.keys.clear();
-            if lane.keys.capacity().saturating_mul(size_of::<u128>()) > 1024 * 1024 {
+            if lane.keys.capacity().saturating_mul(size_of::<u128>()) > 256 * 1024 {
                 lane.keys = Vec::new();
             }
             lane.removed.clear();
-            if lane.removed.capacity().saturating_mul(size_of::<u128>()) > 1024 * 1024 {
+            if lane.removed.capacity().saturating_mul(size_of::<u128>()) > 256 * 1024 {
                 lane.removed = Vec::new();
             }
             lane.pairs.clear();
-            if lane.pairs.capacity().saturating_mul(size_of::<Pair>()) > 1024 * 1024 {
+            if lane.pairs.capacity().saturating_mul(size_of::<Pair>()) > 256 * 1024 {
                 lane.pairs = Vec::new();
             }
         }
@@ -781,6 +793,7 @@ impl FrameWriter {
             shared: held,
             owners,
             quiet_streak,
+            freeze_thaws,
             walls,
             order,
             costs,
@@ -789,6 +802,8 @@ impl FrameWriter {
             timing_sampled,
             ..
         } = self;
+        const FREEZE_FROZEN: u16 = u16::MAX - 1;
+        const FREEZE_REJECTED: u16 = u16::MAX;
         let sample_timing = *timing_sampled;
         let timing_weight = if *starting { 1u64 } else { 11u64 };
         let failed = Mutex::new(None);
@@ -797,20 +812,24 @@ impl FrameWriter {
             let held = Disjoint::new(held);
             let owners = Disjoint::new(owners);
             let quiet_streak = Disjoint::new(quiet_streak);
+            let freeze_thaws = Disjoint::new(freeze_thaws);
             let wall_slots = Disjoint::new(walls);
             let hours = Disjoint::new(hours);
             let shared = Disjoint::new(shared);
             let slices = Disjoint::new(slices);
             let next = AtomicUsize::new(0);
+            let initial_freeze_budget = AtomicUsize::new(8);
+            let freeze_budget = AtomicUsize::new(8);
             let order = &**order;
             let commit = |index: usize| {
                 // SAFETY: `order` is a permutation of `0..TABLE_COUNT`, so each `index` is claimed once.
-                let (writer, held, owners, streak, wall, hour, shared, slice) = unsafe {
+                let (writer, held, owners, streak, thaws, wall, hour, shared, slice) = unsafe {
                     (
                         writers.get_mut(index),
                         held.get_mut(index),
                         owners.get_mut(index),
                         quiet_streak.get_mut(index),
+                        freeze_thaws.get_mut(index),
                         wall_slots.get_mut(index),
                         hours.get_mut(index),
                         shared.get_mut(index),
@@ -826,8 +845,8 @@ impl FrameWriter {
                 let started = (sample_timing && timed).then(Instant::now);
                 let kept = !timed && evidence.status == Status::Complete;
                 let committed = writer.commit(prepared, evidence, at).and_then(|()| {
-                    *held = shared.take();
                     let id = TableId::ALL[index];
+                    *held = shared.take().filter(|arc| Arc::strong_count(arc) > 1);
                     *owners = match (slice.take(), owners.take()) {
                         (Some(Slice::Same), Some(known)) => Some(known),
                         (
@@ -862,16 +881,91 @@ impl FrameWriter {
                             Some(known)
                         }
                         (Some(Slice::Rebuild), _) | (Some(_), None) => {
+                            writer.thaw_if_cold()?;
                             Some(held_owners(&*writer, id)?)
                         }
                         (None, known) => known.filter(|_| kept),
                     };
                     if !sectioned && !timed {
-                        *streak = streak.saturating_add(1);
-                        if *streak == 64 {
-                            writer.drop_scratch();
+                        if *streak == FREEZE_FROZEN && !writer.is_cold() {
+                            *thaws = (*thaws).saturating_add(1);
+                            *streak = 0;
+                        }
+                        if *streak < FREEZE_FROZEN {
+                            *streak = (*streak).saturating_add(1).min(FREEZE_FROZEN - 1);
+                            if *streak == 3 {
+                                writer.drop_scratch();
+                            }
+                            let cadence = replay_data::cadence::cadence(id);
+                            let normal_after = if *thaws == 0 {
+                                32u16
+                            } else {
+                                64u16.saturating_mul(1u16 << (*thaws).min(4))
+                            };
+                            let static_after = if *thaws == 0 {
+                                4u16
+                            } else {
+                                4u16.saturating_mul(1u16 << (*thaws).min(4))
+                            };
+                            let daily_early = if *thaws == 0 { 2u16 } else { 4u16 };
+                            let large_early = if *thaws == 0 { 8u16 } else { 16u16 };
+                            let should_probe = if cadence == replay_data::cadence::Cadence::Static {
+                                *streak >= static_after
+                            } else if matches!(cadence, replay_data::cadence::Cadence::Daily(_)) {
+                                *streak == daily_early || *streak >= normal_after
+                            } else {
+                                *streak == large_early || *streak >= normal_after
+                            };
+                            if should_probe && !writer.is_cold() {
+                                let held_bytes = writer.held_bytes();
+                                if held_bytes < 256 * 1024 {
+                                    *streak = FREEZE_REJECTED;
+                                } else {
+                                    let freeze_after =
+                                        if cadence == replay_data::cadence::Cadence::Static {
+                                            static_after
+                                        } else if held_bytes >= 512 * 1024
+                                            && matches!(
+                                                cadence,
+                                                replay_data::cadence::Cadence::Daily(_)
+                                            )
+                                        {
+                                            daily_early
+                                        } else if held_bytes >= 4 * 1024 * 1024 {
+                                            large_early
+                                        } else {
+                                            normal_after
+                                        };
+                                    let budget = if *thaws == 0 {
+                                        &initial_freeze_budget
+                                    } else {
+                                        &freeze_budget
+                                    };
+                                    if *streak >= freeze_after {
+                                        if budget
+                                            .try_update(
+                                                Ordering::Relaxed,
+                                                Ordering::Relaxed,
+                                                |left| left.checked_sub(1),
+                                            )
+                                            .is_ok()
+                                        {
+                                            if writer.freeze_cold().unwrap_or(false) {
+                                                *streak = FREEZE_FROZEN;
+                                            } else {
+                                                *streak = FREEZE_REJECTED;
+                                            }
+                                        } else {
+                                            *streak = (*streak).saturating_sub(1);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else {
+                        if *streak == FREEZE_FROZEN {
+                            *thaws = (*thaws).saturating_add(1);
+                        }
                         *streak = 0;
                     }
                     Ok(())
@@ -950,52 +1044,53 @@ impl FrameWriter {
         if writer.status() != Status::Complete {
             return Ok(None);
         }
-        let table = writer.table();
-        let mut keyed = engine_allocation::vec(table.live().count())?;
-        for slot in table.live().ones() {
-            let key = table
-                .key(slot)
-                .ok_or_else(|| invalid("A live columnar slot holds no row key"))?;
-            keyed.push((key, slot));
-        }
-        keyed.sort_unstable();
-        let keys = engine_allocation::collect_vec(keyed.iter().map(|&(key, _)| key))?;
-        let format = FormatVersion::CURRENT.version();
-        let dictionary = &self.dictionary;
-        let rows = id.rows_from_wire_fields(&keys, id.full_mask(), &mut |at, column| {
-            let slot = keyed[at].1;
-            if !table.recorded(column, slot) {
-                return Ok(Field::NotRecorded);
+        writer.with_table_ref(|table| {
+            let mut keyed = engine_allocation::vec(table.live().count())?;
+            for slot in table.live().ones() {
+                let key = table
+                    .key(slot)
+                    .ok_or_else(|| invalid("A live columnar slot holds no row key"))?;
+                keyed.push((key, slot));
             }
-            let cell = table
-                .column(column)
-                .and_then(|values| values.cell(slot))
-                .ok_or_else(|| invalid("A live columnar slot has no cell"))?;
-            Ok(match cell {
-                Cell::U8(value) => Field::U8(value),
-                Cell::I8(value) => Field::I8(value),
-                Cell::U16(value) => Field::U16(value),
-                Cell::I16(value) => Field::I16(value),
-                Cell::U32(value) => Field::U32(value),
-                Cell::I32(value) => Field::I32(value),
-                Cell::U64(value) => Field::U64(value),
-                Cell::I64(value) => Field::I64(value),
-                Cell::Bool(value) => Field::Bool(value),
-                Cell::OptionalI32(value) => Field::OptionalI32(value),
-                Cell::OptionalU32(value) => Field::OptionalU32(value),
-                Cell::OptionalI64(value) => Field::OptionalI64(value),
-                Cell::OptionalU64(value) => Field::OptionalU64(value),
-                Cell::Bytes(string_id) => Field::Bytes(
-                    dictionary
-                        .get(string_id)
-                        .ok_or_else(|| invalid("A text cell names a string not in the dictionary"))?,
-                ),
-                Cell::U32List(values) => Field::U32List(List::Native(values)),
-                Cell::U64List(values) => Field::U64List(List::Native(values)),
-                Cell::Opaque(bytes) => Field::Opaque(Opaque::Encoded(bytes, format)),
-            })
-        })?;
-        Ok(Some(rows))
+            keyed.sort_unstable();
+            let keys = engine_allocation::collect_vec(keyed.iter().map(|&(key, _)| key))?;
+            let format = FormatVersion::CURRENT.version();
+            let dictionary = &self.dictionary;
+            let rows = id.rows_from_wire_fields(&keys, id.full_mask(), &mut |at, column| {
+                let slot = keyed[at].1;
+                if !table.recorded(column, slot) {
+                    return Ok(Field::NotRecorded);
+                }
+                let cell = table
+                    .column(column)
+                    .and_then(|values| values.cell(slot))
+                    .ok_or_else(|| invalid("A live columnar slot has no cell"))?;
+                Ok(match cell {
+                    Cell::U8(value) => Field::U8(value),
+                    Cell::I8(value) => Field::I8(value),
+                    Cell::U16(value) => Field::U16(value),
+                    Cell::I16(value) => Field::I16(value),
+                    Cell::U32(value) => Field::U32(value),
+                    Cell::I32(value) => Field::I32(value),
+                    Cell::U64(value) => Field::U64(value),
+                    Cell::I64(value) => Field::I64(value),
+                    Cell::Bool(value) => Field::Bool(value),
+                    Cell::OptionalI32(value) => Field::OptionalI32(value),
+                    Cell::OptionalU32(value) => Field::OptionalU32(value),
+                    Cell::OptionalI64(value) => Field::OptionalI64(value),
+                    Cell::OptionalU64(value) => Field::OptionalU64(value),
+                    Cell::Bytes(string_id) => Field::Bytes(
+                        dictionary.get(string_id).ok_or_else(|| {
+                            invalid("A text cell names a string not in the dictionary")
+                        })?,
+                    ),
+                    Cell::U32List(values) => Field::U32List(List::Native(values)),
+                    Cell::U64List(values) => Field::U64List(List::Native(values)),
+                    Cell::Opaque(bytes) => Field::Opaque(Opaque::Encoded(bytes, format)),
+                })
+            })?;
+            Ok(Some(rows))
+        })
     }
 
     pub fn with_staging(staging: native_columns::Staging) -> io::Result<Self> {
@@ -1847,7 +1942,7 @@ fn owner_removed(
 
 fn removed(
     id: TableId,
-    writer: &TableWriter,
+    writer: &mut TableWriter,
     update: &SliceUpdate,
     owners: Option<&Owners>,
     keys: &mut Vec<u128>,
@@ -1864,6 +1959,7 @@ fn removed(
         });
     }
     if !update.keys.is_empty() && update.owners.is_empty() && update.ranges.is_empty() {
+        writer.thaw_if_cold()?;
         let table = writer.table();
         let keys_asc = update.keys.windows(2).all(|pair| pair[0] < pair[1]);
         if keys_asc {
@@ -1873,6 +1969,7 @@ fn removed(
                 let mut matched_present = 0_usize;
                 let mut ri = 0_usize;
                 let mut added_keys = Vec::new();
+                let mut cursor = 0_u32;
                 for &key in &update.keys {
                     while ri < rows.len() && rows[ri] < key {
                         ri += 1;
@@ -1881,7 +1978,15 @@ fn removed(
                     if present {
                         ri += 1;
                     }
-                    let existed = table.slot(key).is_some();
+                    let slot = if table.key(cursor) == Some(key) {
+                        Some(cursor)
+                    } else {
+                        table.slot(key)
+                    };
+                    if let Some(s) = slot {
+                        cursor = s.wrapping_add(1);
+                    }
+                    let existed = slot.is_some();
                     if !present && existed {
                         engine_allocation::reserve(out, 1)?;
                         out.push(key);
@@ -1943,6 +2048,7 @@ fn removed(
                 .iter()
                 .all(|&key| slice_owners.binary_search(&owner_of(id, key)).is_err())
         {
+            writer.thaw_if_cold()?;
             let table = writer.table();
             let rows = row_keys(&update.rows, keys)?;
             let rows_asc = rows.windows(2).all(|pair| pair[0] < pair[1]);
@@ -2086,6 +2192,7 @@ fn removed(
         }
         out.clear();
     }
+    writer.thaw_if_cold()?;
     let table = writer.table();
     let live = table.live();
     for slot in 0..table.slots() as u32 {

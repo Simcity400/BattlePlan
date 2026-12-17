@@ -610,9 +610,12 @@ impl Renderer<'_, '_, '_> {
         {
             return Ok(None);
         }
-        self.buildings()?
-            .by_token(token)
-            .map_err(|why| why.to_string())
+        self.withheld("buildings", token)?;
+        let found = self.buildings()?.by_token(token).map_err(|why| why.to_string())?;
+        if found.is_none() {
+            self.absent("buildings")?;
+        }
+        Ok(found)
     }
 
     fn building_label(&self, building: &BuildingType, plural: bool) -> Result<String, String> {
@@ -685,11 +688,13 @@ impl Renderer<'_, '_, '_> {
     }
 
     fn resource_index(&self, name: &str) -> Result<i32, String> {
+        self.withheld("resources", name)?;
         if !self
             .resources()?
             .iter()
             .any(|resource| resource.token.eq_ignore_ascii_case(name))
         {
+            self.absent("resources")?;
             return Ok(0);
         }
         let token = self

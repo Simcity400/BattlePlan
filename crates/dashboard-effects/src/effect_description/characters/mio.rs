@@ -64,10 +64,11 @@ impl Renderer<'_, '_, '_> {
                     spelling,
                     (owner > 0).then(|| self.tag(owner)).transpose()?,
                 );
-                let key = candidates
+                let (generic, variants) = candidates.split_last().expect("base trait name");
+                let key = variants
                     .iter()
-                    .find(|key| self.context.localisation.get(key).is_some())
-                    .unwrap_or_else(|| candidates.last().expect("base trait name"));
+                    .find(|key| self.context.localisation.defines(key))
+                    .unwrap_or(generic);
                 name = self.localised(key.as_bytes(), &[], scopes, false)?;
                 definition = Some(trait_.clone());
             }

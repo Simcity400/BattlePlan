@@ -63,7 +63,7 @@ macro_rules! keyed_pair {
             CombatLogGroups, CombatLogMonths, CombatLogManpower, CombatLogTemplates,
             CombatLogReferences, CombatLogBattles, CombatLogEnemyEquipment,
             CombatLogBattleSides, CombatLogBattleEquipment, CombatLogBattleModifiers,
-            CombatLogBattleCountries)
+            CombatLogBattleCountries, LexicalTokens)
     };
 }
 
@@ -142,6 +142,7 @@ pub fn takes_keyed_updates(table: TableId) -> bool {
             | TableId::CombatLogBattleEquipment
             | TableId::CombatLogBattleModifiers
             | TableId::CombatLogBattleCountries
+            | TableId::LexicalTokens
     )
 }
 

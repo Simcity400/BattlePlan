@@ -215,8 +215,8 @@ impl BuildingStore {
             self.current.clear();
             false
         };
-        self.previous.clear();
-        self.plans.clear();
+        self.previous = Held::default();
+        self.plans = Vec::new();
         let states = walk.states.len();
         self.settled = candidate
             .filter(|_| {

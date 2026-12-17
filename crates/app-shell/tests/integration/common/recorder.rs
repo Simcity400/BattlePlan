@@ -59,7 +59,7 @@ impl Campaign {
         })
         .expect("the synthetic installation's content is gathered");
         let tables = dashboard_core::test_fixtures::game::executable().executable(b"test").build();
-        let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default() };
+        let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
         let (pack, _) = content_reader_layers::content::facts::write(
             &source,
             &identity,
@@ -97,7 +97,9 @@ impl Campaign {
         let mut encoded = Vec::new();
         replay_data::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");
         std::fs::create_dir_all(session.join("bin")).unwrap();
-        let config = serde_json::json!({ "session_start": encoded, "replay_dir": output });
+        let witness = replay_data::witness::TerminalWitness::prepared(start.id, start.process_start_time);
+        std::fs::write(session.join(replay_data::witness::WITNESS_FILE_NAME), witness).unwrap();
+        let config = serde_json::json!({ "session_id": start.id, "output_dir": session, "replay_dir": output, "session_start": encoded });
         std::fs::write(session.join("bin").join("collector.json"), serde_json::to_vec(&config).unwrap()).unwrap();
         session
     }

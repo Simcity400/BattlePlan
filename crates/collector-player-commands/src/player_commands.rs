@@ -1564,6 +1564,10 @@ impl Drain {
     }
 }
 
+fn verified_span(site: &native::Site, code: &[u8; 16]) -> bool {
+    collector_hooks::hook::tap_span(code).is_ok_and(|span| site.spans.contains(&span))
+}
+
 pub struct Hooks {
     taps: Vec<Tap>,
     live: *const Live,
@@ -1591,7 +1595,7 @@ impl Hooks {
             for (site, slot) in native::SITES.iter().zip(&mut located) {
                 *slot = engine_sites::hook(base, site.rva)
                     .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))?;
-                if collector_hooks::hook::tap_span(&slot.1) != Ok(site.span) {
+                if !verified_span(site, &slot.1) {
                     return Err("command observer site instruction span differs".into());
                 }
             }

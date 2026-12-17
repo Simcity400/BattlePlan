@@ -145,7 +145,7 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
         .ok_or_else(|| invalid("frame session metadata is missing"))?;
     match &session.identity.verification {
         Verification::Verified { .. } => {}
-        Verification::Unverified { reason, .. } => {
+        Verification::Unverified { reason, .. } | Verification::Partial { reason, .. } => {
             return Err(invalid(format!(
                 "oracle refuses unverified session content: {reason}"
             )));

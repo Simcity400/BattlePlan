@@ -1422,6 +1422,9 @@ impl SpriteSet {
 
 
     pub fn lookup(&self, name: &str) -> Result<&SpriteType, String> {
+        if let Some(why) = self.refusal(name) {
+            return Err(why);
+        }
         match self.sprites.get(name) {
             Some(Ok(sprite)) => Ok(sprite),
             Some(Err(why)) => Err(format!("sprite {name} is unavailable: {why}")),
@@ -1438,24 +1441,78 @@ impl SpriteSet {
         match self.sprites.get(name) {
             Some(Ok(sprite)) => Ok(Some(sprite)),
             Some(Err(why)) => Err(format!("sprite {name} is unavailable: {why}")),
-            None => Ok(None),
+            None => self.missed(name).map_or(Ok(None), Err),
         }
     }
 
     pub fn declared(&self, name: &str) -> Result<bool, String> {
-        if let Declared::Lazy(lazy) = &self.sprites {
-            return lazy.0.declared(name);
+        if let Some(why) = self.withheld(name) {
+            return Err(why);
         }
-        self.find(name).map(|found| found.is_some())
+        let declared = match &self.sprites {
+            Declared::Lazy(lazy) => lazy.0.declared(name)?,
+            _ => self.find(name)?.is_some(),
+        };
+        match self.missed(name) {
+            Some(why) if !declared => Err(why),
+            _ => Ok(declared),
+        }
     }
 
     pub fn refusal(&self, name: &str) -> Option<String> {
-        if let Declared::Lazy(lazy) = &self.sprites {
-            return lazy.0.refusal(name);
+        if let Some(why) = self.withheld(name) {
+            return Some(why);
         }
+        if let Declared::Lazy(lazy) = &self.sprites
+            && let Some(why) = lazy.0.refusal(name)
+        {
+            return Some(why);
+        }
+        if !self.sprites.contains(name) {
+            return self.missed(name);
+        }
+        None
+    }
+
+    pub fn misses(&self) -> Option<&str> {
+        self.refused_names.get(MISSES).map(String::as_str)
+    }
+
+    fn missed(&self, name: &str) -> Option<String> {
+        self.refused_names.get(MISSES).map(|why| format!("sprite {name} is not recorded: {why}"))
+    }
+
+    fn withheld(&self, name: &str) -> Option<String> {
         self.refused_names
             .get(name)
+            .or_else(|| self.refused_names.get(&name.to_ascii_lowercase()))
             .map(|reason| format!("sprite {name} is refused: {reason}"))
+    }
+
+    pub fn following(mut self, layers: &ResolvedLayers) -> Self {
+        let reach = layers.unproven_reach();
+        if !reach.is_empty() {
+            self.withhold(&reach.catalogue(SPRITE_FOLDERS));
+        }
+        self
+    }
+
+    pub fn withhold(&mut self, catalogue: &content_reader_layers::content::reach::Catalogue) {
+        if catalogue.is_clear() {
+            return;
+        }
+        let names: Vec<String> = self.sprites.iter().map(|(name, _)| name.clone()).collect();
+        for name in names {
+            if let Err(why) = catalogue.key(&name) {
+                self.refused_names.insert(name, why);
+            }
+        }
+        for (key, why) in catalogue.keys() {
+            self.refused_names.entry(key.clone()).or_insert_with(|| format!("{key} is withheld: {why}"));
+        }
+        if let Err(why) = catalogue.miss() {
+            self.refused_names.insert(MISSES.to_owned(), why);
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -1467,15 +1524,19 @@ impl SpriteSet {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &SpriteType)> {
-        self.sprites.iter()
+        self.sprites.iter().filter(|(name, _)| !self.refused_names.contains_key(name.as_str()) && !self.refused_names.contains_key(&name.to_ascii_lowercase()))
     }
 }
+
+pub const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
+
+const MISSES: &str = "\0what a replaced file dropped";
 
 pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set", 1, &[], |layers| {
         Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?))
     })?;
-    Ok((*cached).clone())
+    Ok((*cached).clone().following(layers))
 }
 
 pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
@@ -1685,5 +1746,5 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
             refused: Vec::new(),
         })
     })?;
-    Ok((*cached).clone())
+    Ok((*cached).clone().following(layers))
 }

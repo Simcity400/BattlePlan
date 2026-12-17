@@ -20,8 +20,30 @@ pub enum Looked {
     Failed(String),
 }
 
+pub const WITHHELD_LABEL: &str = "\u{2039}withheld\u{203a}";
+
 pub trait NameSource: Send + Sync {
     fn lookup(&self, key: &str) -> Result<Option<String>, String>;
+
+    fn withheld(&self, _key: &str) -> Option<String> {
+        None
+    }
+
+    fn withheld_with(&self, key: &str, _args: &[(&str, Arg<'_>)]) -> Option<String> {
+        self.withheld(key)
+    }
+
+    fn present(&self, _key: &str) -> Option<bool> {
+        None
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.withheld(key).is_some() || self.present(key).unwrap_or_else(|| matches!(self.lookup(key), Ok(Some(_))))
+    }
+
+    fn requires_argument(&self, _key: &str, _name: &str, _args: &[(&str, Arg<'_>)]) -> Option<bool> {
+        None
+    }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
         if args.is_empty() {
@@ -342,10 +364,70 @@ impl Names {
         entries.insert(key.into(), value.into());
     }
 
+    pub fn requires_argument(&self, key: &str, name: &str, args: &[(&str, Arg<'_>)]) -> bool {
+        match &self.held().backing {
+            Backing::Source(source) => source.requires_argument(key, name, args).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    pub fn is_present(&self, key: &str) -> bool {
+        match &self.held().backing {
+            Backing::Map(entries) => entries.contains_key(key),
+            Backing::Source(source) => source.present(key).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    pub fn is_withheld(&self, key: &str) -> bool {
+        self.withheld(key).is_some()
+    }
+
+    pub fn holds(&self, key: &str) -> bool {
+        match &self.held().backing {
+            Backing::Map(entries) => entries.contains_key(key),
+            Backing::Source(source) => source.holds(key),
+            _ => false,
+        }
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.is_withheld(key) || matches!(self.get(key), Ok(Some(_)))
+    }
+
+    pub fn shown(&self, key: &str) -> Option<String> {
+        if self.is_withheld(key) {
+            return Some(WITHHELD_LABEL.to_owned());
+        }
+        self.get(key).ok().flatten()
+    }
+
+    fn withheld(&self, key: &str) -> Option<String> {
+        match &self.held().backing {
+            Backing::Source(source) => source.withheld(key),
+            _ => None,
+        }
+    }
+
+    fn withheld_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        match &self.held().backing {
+            Backing::Source(source) => source.withheld_with(key, args),
+            _ => None,
+        }
+    }
+
+    fn withheld_text(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<TextValue> {
+        let why = self.withheld_with(key, args)?;
+        Some(TextValue::NotRecorded(Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("withheld").expect("fixed reason"))))
+    }
+
     pub fn get(&self, key: &str) -> Result<Option<String>, String> {
         match &self.held().backing {
             Backing::Map(entries) => Ok(entries.get(key).map(|value| value.to_string())),
-            Backing::Source(source) => source.lookup(key),
+            Backing::Source(source) => match source.withheld(key) {
+                Some(why) => Err(why),
+                None => source.lookup(key),
+            },
             Backing::Unavailable(reason) => Err(reason.to_string()),
             Backing::Later(_) => Err(NOT_MADE.to_owned()),
         }
@@ -356,7 +438,10 @@ impl Names {
         match &held.backing {
             Backing::Map(_) if !args.is_empty() => Err(format!("{NO_FORMATTER} {key} with its arguments")),
             Backing::Map(_) | Backing::Unavailable(_) | Backing::Later(_) => held.get(key),
-            Backing::Source(source) => source.format(key, args),
+            Backing::Source(source) => match source.withheld_with(key, args) {
+                Some(why) => Err(why),
+                None => source.format(key, args),
+            },
         }
     }
 
@@ -373,6 +458,9 @@ impl Names {
     }
 
     pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
+        if let Some(withheld) = self.withheld_text(key, args) {
+            return withheld;
+        }
         let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
         match self.format(key, args) {
             Ok(Some(name)) => Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known),
@@ -394,6 +482,9 @@ impl Names {
     }
 
     pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+        if let Some(withheld) = self.withheld_text(key, args) {
+            return withheld;
+        }
         let Backing::Source(source) = &self.held().backing else { return self.text_with(key, args) };
         match source.look_with(key, args) {
             Looked::Plain(Some(name)) => {
@@ -411,6 +502,9 @@ impl Names {
     }
 
     pub fn text_in_occurrence(&self, key: &str, scripted: &Scripted, hour: i32, occurrence: impl FnOnce() -> Option<Occurrence>) -> TextValue {
+        if let Some(withheld) = self.withheld_text(key, &[]) {
+            return withheld;
+        }
         let Backing::Source(source) = &self.held().backing else { return self.text(key) };
         match source.look_with(key, &[]) {
             Looked::Plain(Some(name)) => {
@@ -453,6 +547,9 @@ impl Names {
     }
 
     pub fn label(&self, key: &str) -> String {
+        if self.withheld(key).is_some() {
+            return WITHHELD_LABEL.to_owned();
+        }
         match self.format(key, &[]) {
             Ok(Some(text)) if !text.trim().is_empty() => text,
             Ok(_) => key.to_owned(),

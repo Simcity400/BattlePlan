@@ -95,7 +95,7 @@ const NAVAL_POWER: [(usize, usize); 3] = [
 ];
 const VARIANT_FLAGS: usize = 4;
 
-fn naval_power_fields(variant: &Object<8>) -> Option<[(usize, usize); 3]> {
+fn naval_power_fields(variant: &Object<8, 16>) -> Option<[(usize, usize); 3]> {
     if variant.completed <= VARIANT_FLAGS {
         return None;
     }
@@ -107,7 +107,7 @@ fn naval_power_fields(variant: &Object<8>) -> Option<[(usize, usize); 3]> {
     Some(fields)
 }
 
-fn same_naval_power(variant: &Object<8>, left: &Object<3>, right: &Object<3>) -> bool {
+fn same_naval_power(variant: &Object<8, 16>, left: &Object<3, 16>, right: &Object<3, 16>) -> bool {
     if left.pointer == 0 && right.pointer == 0 {
         return true;
     }
@@ -128,7 +128,7 @@ const TASK: [(usize, usize); 7] = [
     (MINE_EXPOSURE, 8),
     (ctask_force::ATTACHED_HEADQUARTERS, 16),
 ];
-const MINE_EXPOSURE: usize = 0x650;
+pub(crate) const MINE_EXPOSURE: usize = 0x650;
 const TASK_MODIFIERS: usize = 0x668;
 const TASK_LOCATION: usize = 3;
 
@@ -151,6 +151,38 @@ pub trait Served {
     fn bounds(&self) -> Option<(usize, usize)> {
         None
     }
+}
+
+pub fn task_force_fields_from(memory: &impl Memory, pointer: usize) -> Option<TaskForceFields> {
+    if pointer == 0 {
+        return None;
+    }
+    let vtable = engine_native_memory::read::<u64>(memory, pointer)?;
+    let handle = engine_native_memory::read::<u64>(memory, pointer.checked_add(cunit::HANDLE)?)?;
+    let roster_owner =
+        engine_native_memory::read::<u32>(memory, pointer.checked_add(cunit::ROSTER_OWNER)?)?;
+    let location =
+        engine_native_memory::read::<u64>(memory, pointer.checked_add(cunit::LOCATION)?)? as usize;
+    let fleet =
+        engine_native_memory::read::<u64>(memory, pointer.checked_add(ctask_force::FLEET)?)?
+            as usize;
+    let mine_exposure =
+        engine_native_memory::read::<u64>(memory, pointer.checked_add(MINE_EXPOSURE)?)?;
+    let hq = engine_native_memory::read::<[u8; 16]>(
+        memory,
+        pointer.checked_add(ctask_force::ATTACHED_HEADQUARTERS)?,
+    )?;
+    Some(TaskForceFields {
+        pointer,
+        vtable,
+        handle,
+        roster_owner,
+        location,
+        fleet,
+        mine_exposure,
+        modifiers: pointer.saturating_add(TASK_MODIFIERS),
+        influences_count: Array::from_header(hq, 8).map(|array| array.count),
+    })
 }
 
 pub struct GatheredObject<const N: usize> {
@@ -202,17 +234,17 @@ impl<const N: usize> Served for GatheredObject<N> {
 }
 
 #[derive(Clone, Copy)]
-struct Object<const N: usize> {
+struct Object<const N: usize, const W: usize = WIDTH> {
     pointer: usize,
     completed: usize,
-    bytes: [[u8; WIDTH]; N],
+    bytes: [[u8; W]; N],
 }
 
-impl<const N: usize> Object<N> {
+impl<const N: usize, const W: usize> Object<N, W> {
     const NONE: Self = Self {
         pointer: 0,
         completed: 0,
-        bytes: [[0; WIDTH]; N],
+        bytes: [[0; W]; N],
     };
 
     fn gather(memory: &impl Memory, pointer: usize, fields: [(usize, usize); N]) -> Self {
@@ -222,7 +254,7 @@ impl<const N: usize> Object<N> {
         let mut object = Self {
             pointer,
             completed: 0,
-            bytes: [[0; WIDTH]; N],
+            bytes: [[0; W]; N],
         };
         let addresses = fields.map(|(offset, _)| pointer.checked_add(offset).unwrap_or(0));
         let mut index = 0;
@@ -257,6 +289,7 @@ impl<const N: usize> Object<N> {
         }
     }
 
+    #[inline]
     fn lookup(&self, fields: &[(usize, usize); N], address: usize, len: usize) -> Lookup<'_> {
         if self.pointer == 0 || len == 0 {
             return Lookup::Source;
@@ -264,13 +297,13 @@ impl<const N: usize> Object<N> {
         let Some(offset) = address.checked_sub(self.pointer) else {
             return Lookup::Source;
         };
+        let Some(&(last_start, last_width)) = fields.last() else {
+            return Lookup::Source;
+        };
         let Some(end) = offset.checked_add(len) else {
             return Lookup::Source;
         };
-        if fields
-            .last()
-            .is_none_or(|&(start, width)| offset >= start + width)
-        {
+        if offset >= last_start + last_width {
             return Lookup::Source;
         }
         let Some(index) = fields
@@ -392,16 +425,19 @@ pub struct TaskForceFields {
     pub influences_count: Option<u32>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct HeldShip {
     ship: Object<16>,
     heap: Heap,
-    variants: [Object<8>; POOL_ENTRIES],
-    naval_variants: [Object<3>; POOL_ENTRIES],
+    variant0: Object<8, 16>,
+    extra_variants: Option<Box<[Object<8, 16>]>>,
+    naval_power: Object<3, 16>,
+    naval_power_index: Option<u8>,
+    overflow_incomplete: bool,
 }
 
 #[derive(Clone, Copy)]
-pub struct HeldVariant(Object<8>, Object<3>);
+pub struct HeldVariant(Object<8, 16>, Object<3, 16>);
 
 impl HeldVariant {
     pub fn pointer(&self) -> usize {
@@ -418,13 +454,37 @@ impl HeldVariant {
 }
 
 impl HeldShip {
+    #[inline]
+    fn variant_at(&self, index: usize) -> Option<&Object<8, 16>> {
+        if index == 0 {
+            Some(&self.variant0)
+        } else {
+            self.extra_variants
+                .as_deref()
+                .and_then(|extra| extra.get(index - 1))
+        }
+    }
+
+    #[inline]
+    fn naval_at(&self, index: usize) -> Object<3, 16> {
+        if self.naval_power_index == Some(index as u8) {
+            self.naval_power
+        } else {
+            Object::NONE
+        }
+    }
+
     pub fn variants_complete(&self) -> bool {
-        pool_complete(&self.ship, &self.heap)
-            && self.variants.iter().all(variant_complete)
+        !self.overflow_incomplete
+            && pool_complete(&self.ship, &self.heap)
+            && variant_complete(&self.variant0)
             && self
-                .naval_variants
+                .extra_variants
+                .as_deref()
+                .unwrap_or(&[])
                 .iter()
-                .all(|v| v.pointer == 0 || v.completed == NAVAL_POWER.len())
+                .all(variant_complete)
+            && (self.naval_power.pointer == 0 || self.naval_power.completed == NAVAL_POWER.len())
     }
 
     pub fn revalidation_complete(&self) -> bool {
@@ -435,7 +495,12 @@ impl HeldShip {
     }
 
     pub fn variants(&self) -> [HeldVariant; POOL_ENTRIES] {
-        std::array::from_fn(|index| HeldVariant(self.variants[index], self.naval_variants[index]))
+        std::array::from_fn(|index| {
+            HeldVariant(
+                self.variant_at(index).copied().unwrap_or(Object::NONE),
+                self.naval_at(index),
+            )
+        })
     }
 
     pub fn task_force(&self) -> usize {
@@ -495,7 +560,7 @@ impl HeldShip {
     }
 }
 
-fn variant_complete(variant: &Object<8>) -> bool {
+fn variant_complete(variant: &Object<8, 16>) -> bool {
     variant.pointer == 0 || variant.completed == VARIANT.len()
 }
 
@@ -519,8 +584,8 @@ pub struct ShipFields {
     location: Object<2>,
     globals: Object<1>,
     heap: Heap,
-    variants: [Object<8>; VARIANT_SLOTS],
-    naval_variants: [Object<3>; VARIANT_SLOTS],
+    variants: [Object<8, 16>; VARIANT_SLOTS],
+    naval_variants: [Object<3, 16>; VARIANT_SLOTS],
     naval_power: bool,
     next_variant: usize,
     current: [Option<usize>; POOL_ENTRIES],
@@ -577,14 +642,15 @@ impl ShipFields {
         self.heap = held.heap;
         self.current = [None; POOL_ENTRIES];
         self.current_power = None;
-        for (index, (variant, power)) in held.variants.iter().zip(&held.naval_variants).enumerate()
-        {
+        for index in 0..POOL_ENTRIES {
+            let variant = held.variant_at(index).copied().unwrap_or(Object::NONE);
             if variant.pointer == 0 {
                 continue;
             }
+            let power = held.naval_at(index);
             let slot = self.slot(variant.pointer).unwrap_or_else(|slot| slot);
-            self.variants[slot] = *variant;
-            self.naval_variants[slot] = *power;
+            self.variants[slot] = variant;
+            self.naval_variants[slot] = power;
             self.current[index] = Some(slot);
             if power.pointer != 0 {
                 self.current_power = Some(index);
@@ -618,11 +684,44 @@ impl ShipFields {
     }
 
     pub fn held(&self) -> HeldShip {
+        let variants = self.current_variants();
+        let last_extra = variants[1..]
+            .iter()
+            .rposition(|v| v.pointer != 0)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let (extra_variants, overflow_incomplete) = if last_extra == 0 {
+            (None, false)
+        } else {
+            let boxed = engine_allocation::advisory(|| {
+                let mut vec = engine_allocation::vec(last_extra).ok()?;
+                vec.extend_from_slice(&variants[1..=last_extra]);
+                engine_allocation::boxed_slice(vec).ok()
+            });
+            match boxed {
+                Some(extra) => (Some(extra), false),
+                None => (None, true),
+            }
+        };
+        let (naval_power_index, naval_power) = match self.current_power {
+            Some(index) => {
+                let power = self.current[index].map_or(Object::NONE, |slot| self.naval_variants[slot]);
+                if power.pointer != 0 {
+                    (Some(index as u8), power)
+                } else {
+                    (None, Object::NONE)
+                }
+            }
+            None => (None, Object::NONE),
+        };
         HeldShip {
             ship: self.ship,
             heap: self.heap,
-            variants: self.current_variants(),
-            naval_variants: self.current_naval_variants(),
+            variant0: variants[0],
+            extra_variants,
+            naval_power,
+            naval_power_index,
+            overflow_incomplete,
         }
     }
 
@@ -657,22 +756,21 @@ impl ShipFields {
     }
 
     fn same_variant_observations(&self, held: &HeldShip) -> bool {
-        self.current_variants()
-            .iter()
-            .zip(&held.variants)
-            .all(|(current, held)| variant_complete(current) && current.same(held, &VARIANT))
-            && self
-                .current_naval_variants()
-                .iter()
-                .zip(&held.naval_variants)
-                .zip(self.current_variants())
-                .all(|((current, held), variant)| {
-                    (current.pointer == 0 || current.completed == NAVAL_POWER.len())
-                        && same_naval_power(&variant, current, held)
-                })
+        let current_variants = self.current_variants();
+        let current_naval = self.current_naval_variants();
+        (0..POOL_ENTRIES).all(|index| {
+            let current = &current_variants[index];
+            let held_var = held.variant_at(index).copied().unwrap_or(Object::NONE);
+            variant_complete(current) && current.same(&held_var, &VARIANT)
+        }) && (0..POOL_ENTRIES).all(|index| {
+            let current = &current_naval[index];
+            let held_power = held.naval_at(index);
+            (current.pointer == 0 || current.completed == NAVAL_POWER.len())
+                && same_naval_power(&current_variants[index], current, &held_power)
+        })
     }
 
-    fn current_naval_variants(&self) -> [Object<3>; POOL_ENTRIES] {
+    fn current_naval_variants(&self) -> [Object<3, 16>; POOL_ENTRIES] {
         std::array::from_fn(|index| {
             if self.current_power == Some(index) {
                 self.current[index].map_or(Object::NONE, |slot| self.naval_variants[slot])
@@ -682,7 +780,7 @@ impl ShipFields {
         })
     }
 
-    fn current_variants(&self) -> [Object<8>; POOL_ENTRIES] {
+    fn current_variants(&self) -> [Object<8, 16>; POOL_ENTRIES] {
         self.current
             .map(|slot| slot.map_or(Object::NONE, |slot| self.variants[slot]))
     }
@@ -696,6 +794,13 @@ impl ShipFields {
         self.task_force()
     }
 
+    pub fn ensure_globals(&mut self, memory: &impl Memory) {
+        if self.globals.pointer == 0 {
+            let singleton = engine_sites::at(self.base, cgame_state::SINGLETON_RVA).unwrap_or(0);
+            self.globals = Object::gather(memory, singleton, GLOBALS);
+        }
+    }
+
     pub fn task_force_at(
         &mut self,
         memory: &impl Memory,
@@ -703,6 +808,78 @@ impl ShipFields {
     ) -> Option<TaskForceFields> {
         self.visit_task_only(memory, pointer);
         self.task_force()
+    }
+
+    pub fn gather_task_forces(
+        &mut self,
+        memory: &impl Memory,
+        pointers: &[usize],
+        out: &mut [Option<TaskForceFields>],
+    ) {
+        self.ensure_globals(memory);
+        const TASK_COALESCED: [(usize, usize); 5] = [
+            (0, cunit::HANDLE + 8),
+            (cunit::ROSTER_OWNER, cunit::LOCATION + 8 - cunit::ROSTER_OWNER),
+            (ctask_force::FLEET, 8),
+            (MINE_EXPOSURE, 8),
+            (ctask_force::ATTACHED_HEADQUARTERS, 16),
+        ];
+        const TASK_FIELDS: [engine_native_memory::memory::RecordField; 5] =
+            engine_native_memory::memory::packed_fields(TASK_COALESCED);
+        const TASK_STRIDE: usize = engine_native_memory::memory::packed_stride(TASK_COALESCED);
+        const TASK_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+            engine_native_memory::memory::RecordLayout::new(&TASK_FIELDS, TASK_STRIDE)
+                .expect("valid task force batch layout");
+        const OFF_VTABLE: usize = 0;
+        const OFF_HANDLE: usize = cunit::HANDLE;
+        const OFF_ROSTER_OWNER: usize = TASK_FIELDS[1].destination_offset;
+        const OFF_LOCATION: usize =
+            TASK_FIELDS[1].destination_offset + (cunit::LOCATION - cunit::ROSTER_OWNER);
+        const OFF_FLEET: usize = TASK_FIELDS[2].destination_offset;
+        const OFF_MINE_EXPOSURE: usize = TASK_FIELDS[3].destination_offset;
+        const OFF_HQ: usize = TASK_FIELDS[4].destination_offset;
+        const BATCH: usize = 64;
+        let mut bytes = [0u8; BATCH * TASK_STRIDE];
+        let mut complete = [false; BATCH];
+        for (ptrs, dsts) in pointers.chunks(BATCH).zip(out.chunks_mut(BATCH)) {
+            engine_native_memory::memory::gather_records_once(
+                memory,
+                ptrs,
+                &TASK_LAYOUT,
+                &mut bytes[..ptrs.len() * TASK_STRIDE],
+                &mut complete[..ptrs.len()],
+                engine_native_memory::batch_fallback::Batch::TaskForceGathers,
+            );
+            for (i, (&ptr, dst)) in ptrs.iter().zip(dsts.iter_mut()).enumerate() {
+                if ptr != 0 && complete[i] {
+                    let b = &bytes[i * TASK_STRIDE..(i + 1) * TASK_STRIDE];
+                    *dst = Some(TaskForceFields {
+                        pointer: ptr,
+                        vtable: u64::from_le_bytes(b[OFF_VTABLE..OFF_VTABLE + 8].try_into().unwrap()),
+                        handle: u64::from_le_bytes(b[OFF_HANDLE..OFF_HANDLE + 8].try_into().unwrap()),
+                        roster_owner: u32::from_le_bytes(
+                            b[OFF_ROSTER_OWNER..OFF_ROSTER_OWNER + 4].try_into().unwrap(),
+                        ),
+                        location: u64::from_le_bytes(
+                            b[OFF_LOCATION..OFF_LOCATION + 8].try_into().unwrap(),
+                        ) as usize,
+                        fleet: u64::from_le_bytes(b[OFF_FLEET..OFF_FLEET + 8].try_into().unwrap())
+                            as usize,
+                        mine_exposure: u64::from_le_bytes(
+                            b[OFF_MINE_EXPOSURE..OFF_MINE_EXPOSURE + 8].try_into().unwrap(),
+                        ),
+                        modifiers: ptr.saturating_add(TASK_MODIFIERS),
+                        influences_count: Array::from_header(
+                            b[OFF_HQ..OFF_HQ + 16].try_into().unwrap(),
+                            8,
+                        )
+                        .map(|array| array.count),
+                    });
+                } else {
+                    *dst = self.task_force_at(memory, ptr);
+                }
+            }
+        }
     }
 
     pub fn visit_location(&mut self, memory: &impl Memory) {
@@ -882,25 +1059,39 @@ impl<'a, M: Memory, F: Served> GatheredMemory<'a, M, F> {
         destinations: &mut [&mut [u8]; N],
         prefetched: bool,
     ) -> usize {
+        let mut failed = N;
+        let mut any_served = false;
+        let mut any_live = false;
+        let bounds = self.fields.bounds();
         let lookups: [Lookup<'_>; N] = std::array::from_fn(|index| {
-            if destinations[index].is_empty() {
+            let len = destinations[index].len();
+            if len == 0 {
+                return Lookup::Source;
+            }
+            let address = addresses[index];
+            let lookup = if let Some((lo, hi)) = bounds
+                && (address < lo || address >= hi)
+            {
                 Lookup::Source
             } else {
-                self.fields
-                    .lookup(addresses[index], destinations[index].len())
+                self.fields.lookup(address, len)
+            };
+            match lookup {
+                Lookup::Served(_) => any_served = true,
+                Lookup::Failed => {
+                    if failed == N {
+                        failed = index;
+                    }
+                }
+                Lookup::Source => {
+                    if failed == N {
+                        any_live = true;
+                    }
+                }
             }
+            lookup
         });
-        let failed = lookups
-            .iter()
-            .position(|lookup| matches!(lookup, Lookup::Failed))
-            .unwrap_or(N);
-        let live = |index: usize| index < failed && matches!(lookups[index], Lookup::Source);
-        if failed == N
-            && destinations
-                .iter()
-                .enumerate()
-                .all(|(index, destination)| destination.is_empty() || live(index))
-        {
+        if !any_served && failed == N {
             return if prefetched {
                 self.source
                     .copy_scattered_prefetched(addresses, destinations)
@@ -908,11 +1099,11 @@ impl<'a, M: Memory, F: Served> GatheredMemory<'a, M, F> {
                 self.source.copy_scattered(addresses, destinations)
             };
         }
-        let copied = if (0..failed).any(|index| !destinations[index].is_empty() && live(index)) {
+        let copied = if any_live {
             let mut spans = destinations.iter_mut().enumerate();
             let mut live_spans: [&mut [u8]; N] = std::array::from_fn(|_| {
                 let (index, destination) = spans.next().unwrap();
-                if live(index) {
+                if index < failed && matches!(lookups[index], Lookup::Source) {
                     &mut **destination
                 } else {
                     &mut []

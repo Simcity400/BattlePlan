@@ -165,6 +165,7 @@ pub struct Captured {
     pub raw_active: [bool; N],
     fallback_jobs: [Option<Box<CharactersJob>>; PARTS],
     quiet_rows: Option<quiet::RowsKey>,
+    traits_held_unchanged: bool,
     held: Held,
 }
 
@@ -263,6 +264,7 @@ impl Captured {
             active: [false; N],
             fallback_jobs: std::array::from_fn(|_| None),
             quiet_rows: None,
+            traits_held_unchanged: false,
             held: Held::default(),
         }
     }
@@ -280,6 +282,7 @@ impl Captured {
         self.advisors.reset();
         self.units.reset();
         self.traits.reset();
+        self.traits_held_unchanged = false;
     }
 
     pub fn allocated_bytes(&self) -> usize {
@@ -402,6 +405,8 @@ impl Captured {
             &self.characters,
             &mut reuse.shadow.characters,
             reuse.cached[0],
+            self.quiet_rows,
+            true,
             character_ranges_valid,
             || self.characters_table(),
         );
@@ -410,6 +415,8 @@ impl Captured {
             &self.leaders,
             &mut reuse.shadow.leaders,
             reuse.cached[1],
+            None,
+            false,
             |_, _| true,
             || self.leaders_table(),
         );
@@ -418,6 +425,8 @@ impl Captured {
             &self.advisors,
             &mut reuse.shadow.advisors,
             reuse.cached[2],
+            None,
+            false,
             advisor_ranges_valid,
             || self.advisors_table(),
         );
@@ -426,6 +435,8 @@ impl Captured {
             &self.traits,
             &mut reuse.shadow.traits,
             reuse.cached[3],
+            self.held.traits.map(|(key, _)| key),
+            self.traits_held_unchanged,
             |row, bytes| valid(bytes, row.token_start, row.token_len),
             || self.traits_table(),
         );
@@ -634,26 +645,38 @@ impl Captured {
     }
 
     fn units_input(&self, projection: Option<&mut Projection<'_>>) -> TableInput {
-        let len = match self.units.rows.outcome {
-            Outcome::Rows { len } | Outcome::Truncated { len, .. } => len,
-            Outcome::Unavailable { reason } => return unavailable(reason).into(),
-        };
-        let Some(rows) = self.units.rows.rows.get(..len) else {
-            return unavailable("character row count exceeds allocated buffer").into();
-        };
-        let Some(bytes) = self.units.bytes.first.get(..self.units.bytes.len) else {
-            return unavailable("character byte count exceeds allocated arena").into();
-        };
-        if rows.iter().any(|row| !leader_ranges_valid(row, bytes)) {
-            return unavailable("character string lies outside the captured byte arena").into();
-        }
-        project_table::<tables::UnitLeaders, _>(
+        let witness = self
+            .held
+            .units
+            .filter(|(_, result)| matches!(result.outcome, Outcome::Rows { .. }))
+            .map(|((a, b), _)| collector_projection::projection::Witness::new([a, b]));
+        collector_projection::projection::held_input::<tables::UnitLeaders>(
             projection,
-            self.units.rows.outcome,
-            rows,
-            |row| (row.native.id as u128) << 32 | row.native.reference_type as u128,
-            |row, previous| leader_equal(row, bytes, previous),
-            |row| leader_row(row, bytes),
+            witness,
+            |projection| {
+                let len = match self.units.rows.outcome {
+                    Outcome::Rows { len } | Outcome::Truncated { len, .. } => len,
+                    Outcome::Unavailable { reason } => return unavailable(reason).into(),
+                };
+                let Some(rows) = self.units.rows.rows.get(..len) else {
+                    return unavailable("character row count exceeds allocated buffer").into();
+                };
+                let Some(bytes) = self.units.bytes.first.get(..self.units.bytes.len) else {
+                    return unavailable("character byte count exceeds allocated arena").into();
+                };
+                if rows.iter().any(|row| !leader_ranges_valid(row, bytes)) {
+                    return unavailable("character string lies outside the captured byte arena")
+                        .into();
+                }
+                project_table::<tables::UnitLeaders, _>(
+                    projection,
+                    self.units.rows.outcome,
+                    rows,
+                    |row| (row.native.id as u128) << 32 | row.native.reference_type as u128,
+                    |row, previous| leader_equal(row, bytes, previous),
+                    |row| leader_row(row, bytes),
+                )
+            },
         )
     }
 }
@@ -2682,6 +2705,7 @@ impl Captured {
                 ),
             }
         };
+        self.traits_held_unchanged = held_traits.is_some();
         self.install_carried_family(decoded, results, held_units.is_some());
         if republish {
             let result = if self.held.characters == quiet_rows {

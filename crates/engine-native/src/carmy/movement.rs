@@ -541,11 +541,10 @@ pub fn capture_movement_inputs_with_extra(
             continue;
         }
         if index.is_multiple_of(64) {
-            speeds.capture(
-                memory,
-                &seeds[ordinal..],
-                &packet.units[index..(index + 64).min(outcome.len())],
-            );
+            let chunk_units = &packet.units[index..(index + 64).min(outcome.len())];
+            if chunk_units.iter().any(|u| (u.path_total as i32) > 0) {
+                speeds.capture(memory, &seeds[ordinal..], chunk_units);
+            }
         }
         let row = &mut packet.units[index];
         row.withdrawal = seed.withdrawal;
@@ -630,6 +629,9 @@ impl SpeedBatch {
                 self.row_slot[row] = slot as u8;
             }
             row += 1;
+        }
+        if self.len == 0 {
+            return;
         }
         engine_native_memory::memory::gather_records_once(
             memory,

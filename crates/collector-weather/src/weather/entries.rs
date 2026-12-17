@@ -89,6 +89,43 @@ impl<T: Copy> Spans<T> {
         self.entries.extend_from_slice(&other.entries);
         true
     }
+
+    pub fn push_range_from(&mut self, other: &Self, range: std::ops::Range<usize>) -> bool {
+        let count = range.len();
+        if count == 0 {
+            return true;
+        }
+        if engine_allocation::reserve(&mut self.spans, count).is_err() {
+            return false;
+        }
+        let mut entry_total = 0usize;
+        for slot in &other.spans[range.clone()] {
+            if let Some((_, len)) = slot {
+                entry_total += *len as usize;
+            }
+        }
+        if engine_allocation::reserve(&mut self.entries, entry_total).is_err() {
+            return false;
+        }
+        for slot in &other.spans[range] {
+            match *slot {
+                None => self.spans.push(None),
+                Some((src_start, len)) => {
+                    let Ok(dst_start) = u32::try_from(self.entries.len()) else {
+                        self.spans.push(None);
+                        return false;
+                    };
+                    if len != 0 {
+                        let s = src_start as usize;
+                        self.entries
+                            .extend_from_slice(&other.entries[s..s + len as usize]);
+                    }
+                    self.spans.push(Some((dst_start, len)));
+                }
+            }
+        }
+        true
+    }
 }
 
 pub fn read(

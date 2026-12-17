@@ -278,6 +278,14 @@ fn search_path_inner<M: Memory, T>(
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
 
+pub fn mount_notation(path: &str) -> Option<String> {
+    mount_path(path)
+}
+
+pub fn mount_folder(path: &str) -> Option<(u32, u64)> {
+    folder(path)
+}
+
 pub fn mounts_match<T: Value>(observed: &[T], expected: &[String]) -> bool {
     mount_difference(observed, expected).is_none()
 }

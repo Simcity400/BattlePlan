@@ -25,31 +25,54 @@ const HEAP_ALIGNMENT: usize = 16;
 const HEADER: usize = size_of::<*mut u8>();
 const DLL_PROCESS_DETACH: u32 = 0;
 const FINE_CLASSES: usize = 64;
-const SMALL_LIMIT: usize = 8 * 1024;
-const CLASSES: usize = FINE_CLASSES + 3;
-const PAGE_CLASS_FIRST: usize = FINE_CLASSES + 1;
+const SMALL_LIMIT: usize = 28 * 1024;
+const CLASSES: usize = FINE_CLASSES + 7;
+const PAGE_CLASS_FIRST: usize = FINE_CLASSES + 2;
 const PAGE_CLASSES: usize = CLASSES - PAGE_CLASS_FIRST;
 const CACHE_CLASS_BYTES: usize = 16 * 1024;
 const MAX_BATCH: usize = 64;
-const _: () = assert!(SMALL_LIMIT <= CACHE_CLASS_BYTES / 2);
+const _: () = assert!(class_size(CLASSES - 1) == SMALL_LIMIT);
+const _: () = assert!(batch(CLASSES - 1) >= 1);
+const _: () = assert!(slab_count(CLASSES - 1) >= 2);
 const PAGE: usize = 4096;
 const GRANULARITY: usize = 64 * 1024;
 const RECORD_BYTES: usize = 64;
 const COLD_OFFSET: usize = 256;
 const COLD_STRIDE: usize = 16;
 const SUBPAGE_START: usize = 512;
-const WARM_PAGE_BLOCKS: usize = 256;
-const WARM_SUBPAGE_PAGES: usize = 256;
-const WARM_EMPTY_SLABS: usize = 16;
+const WARM_PAGE_BLOCKS: usize = 128;
+const WARM_SUBPAGE_PAGES: usize = 64;
+const WARM_EMPTY_SLABS: usize = 4;
+const STEADY_WARM_EMPTY_SLABS: usize = 4;
+const STEADY_DEPOT_TRIGGER_BYTES: usize = 40 * 1024 * 1024;
+const STEADY_DEPOT_GROWTH_BYTES: usize = 8 * 1024 * 1024;
+const STEADY_DEPOT_PERIODIC_BYTES: usize = 48 * 1024 * 1024;
+const STEADY_KEPT_TRIGGER_BYTES: usize = 40 * 1024 * 1024;
+const STEADY_LARGE_KEPT_TRIGGER_BYTES: usize = 24 * 1024 * 1024;
 const _: () = assert!(size_of::<Record>() + HEADER <= RECORD_BYTES);
 const _: () = assert!(RECORD_BYTES <= COLD_OFFSET);
 const _: () = assert!(SUBPAGE_START % HEAP_ALIGNMENT == 0);
 const _: () = assert!(COLD_OFFSET + ((GRANULARITY - PAGE) / PAGE) * COLD_STRIDE <= SUBPAGE_START);
 const _: () = assert!(SUBPAGE_START + 2048 <= PAGE);
 const RESERVATIONS: usize = (usize::BITS - GRANULARITY.trailing_zeros()) as usize;
-const KEPT_BYTES: usize = 1024 * 1024 * 1024;
-const SMALL_LARGE_LISTS: usize = 7;
-const TRIM_SLACK: usize = 256 * 1024;
+const FREE_SUBS: usize = 16;
+const KEPT_BYTES: usize = 48 * 1024 * 1024;
+const LARGE_KEPT_BYTES: usize = 24 * 1024 * 1024;
+const RECLAIM_KEPT_BYTES: usize = 24 * 1024 * 1024;
+const RECLAIM_LARGE_KEPT_BYTES: usize = 16 * 1024 * 1024;
+const SMALL_LARGE_LISTS: usize = 5;
+const SYNC_DECOMMIT_MIN_BYTES: usize = 1024 * 1024;
+const SYNC_SMALL_OVERFLOW_BYTES: usize = 48 * 1024 * 1024;
+const SYNC_LARGE_OVERFLOW_BYTES: usize = 32 * 1024 * 1024;
+const REUSE_TRIM_MIN_RESERVED: usize = 8 * 1024 * 1024;
+const fn reuse_trim_slack(reserved: usize) -> usize {
+    let eighth = reserved / 8;
+    if eighth < 2 * 1024 * 1024 {
+        2 * 1024 * 1024
+    } else {
+        eighth
+    }
+}
 const _: () = assert!(slab_bytes(CLASSES - 1) == GRANULARITY);
 
 const fn is_page_class(class: usize) -> bool {
@@ -121,8 +144,20 @@ fn cold_subpage_page(node: *mut u8) -> *mut u8 {
 fn class(size: usize) -> Option<usize> {
     if size <= FINE_CLASSES * 16 {
         Some(size.saturating_sub(1) / 16)
+    } else if size <= 1344 {
+        Some(FINE_CLASSES)
+    } else if size <= 2048 {
+        Some(FINE_CLASSES + 1)
+    } else if size <= 4096 {
+        Some(FINE_CLASSES + 2)
+    } else if size <= 8192 {
+        Some(FINE_CLASSES + 3)
+    } else if size <= 12 * 1024 {
+        Some(FINE_CLASSES + 4)
+    } else if size <= 20 * 1024 {
+        Some(FINE_CLASSES + 5)
     } else if size <= SMALL_LIMIT {
-        Some(FINE_CLASSES + (size.next_power_of_two().trailing_zeros() - 11) as usize)
+        Some(FINE_CLASSES + 6)
     } else {
         None
     }
@@ -132,7 +167,15 @@ const fn class_size(class: usize) -> usize {
     if class < FINE_CLASSES {
         (class + 1) * 16
     } else {
-        2048 << (class - FINE_CLASSES)
+        match class - FINE_CLASSES {
+            0 => 1344,
+            1 => 2048,
+            2 => 4096,
+            3 => 8192,
+            4 => 12 * 1024,
+            5 => 20 * 1024,
+            _ => 28 * 1024,
+        }
     }
 }
 
@@ -140,12 +183,17 @@ const fn batch(class: usize) -> u32 {
     let count = CACHE_CLASS_BYTES / 2 / class_size(class);
     if count > MAX_BATCH {
         MAX_BATCH as u32
+    } else if count == 0 {
+        1
     } else {
         count as u32
     }
 }
 
 const fn slab_bytes(class: usize) -> usize {
+    if is_page_class(class) {
+        return GRANULARITY;
+    }
     let size = class_size(class);
     let min_blocks = if (batch(class) as usize) < 4 {
         4
@@ -180,6 +228,17 @@ fn reservation(size: usize, align: usize) -> Option<usize> {
 
 fn reservation_list(reserved: usize) -> usize {
     (reserved.trailing_zeros() - GRANULARITY.trailing_zeros()) as usize
+}
+
+fn free_sub(reserved: usize, committed: usize) -> usize {
+    if reserved <= GRANULARITY {
+        let step = GRANULARITY / FREE_SUBS;
+        (committed.saturating_sub(1) / step).min(FREE_SUBS - 1)
+    } else {
+        let half = reserved / 2;
+        let step = (half / FREE_SUBS).max(1);
+        (committed.saturating_sub(half + 1) / step).min(FREE_SUBS - 1)
+    }
 }
 
 const fn page_end(bytes: usize) -> usize {
@@ -441,6 +500,7 @@ struct Depot {
     singles: [Stack; CLASSES],
     cold: [Stack; PAGE_CLASSES],
     cold_subpage: [Stack; PAGE_CLASS_FIRST],
+    free_bytes: AtomicUsize,
 }
 
 impl Depot {
@@ -450,11 +510,14 @@ impl Depot {
             singles: [const { Stack::new() }; CLASSES],
             cold: [const { Stack::new() }; PAGE_CLASSES],
             cold_subpage: [const { Stack::new() }; PAGE_CLASS_FIRST],
+            free_bytes: AtomicUsize::new(0),
         }
     }
 
     fn keep(&self, class: usize, batch_head: *mut u8) {
         unsafe { parked_next(batch_head).write(next(batch_head).read()) };
+        self.free_bytes
+            .fetch_add(batch(class) as usize * class_size(class), Ordering::Relaxed);
         self.classes[class].push(batch_head);
     }
 
@@ -462,16 +525,23 @@ impl Depot {
         let head = self.classes[class].pop();
         if !head.is_null() {
             unsafe { next(head).write(parked_next(head).read()) };
+            self.free_bytes
+                .fetch_sub(batch(class) as usize * class_size(class), Ordering::Relaxed);
         }
         head
     }
 
     fn keep_single(&self, class: usize, block: *mut u8) {
+        self.free_bytes.fetch_add(class_size(class), Ordering::Relaxed);
         self.singles[class].push(block);
     }
 
     fn take_single(&self, class: usize) -> *mut u8 {
-        self.singles[class].pop()
+        let block = self.singles[class].pop();
+        if !block.is_null() {
+            self.free_bytes.fetch_sub(class_size(class), Ordering::Relaxed);
+        }
+        block
     }
 
     fn keep_cold(&self, class: usize, node: *mut u8) {
@@ -495,6 +565,7 @@ impl Depot {
         self.singles.iter().for_each(Stack::clear);
         self.cold.iter().for_each(Stack::clear);
         self.cold_subpage.iter().for_each(Stack::clear);
+        self.free_bytes.store(0, Ordering::Relaxed);
     }
 }
 
@@ -507,19 +578,29 @@ struct Record {
 }
 
 struct Pages {
-    free: [Stack; RESERVATIONS],
+    free: [[Stack; FREE_SUBS]; RESERVATIONS],
     cold: [Stack; RESERVATIONS],
     kept: AtomicUsize,
+    large_kept: AtomicUsize,
     made: AtomicPtr<Record>,
 }
 
 impl Pages {
     const fn new() -> Self {
         Self {
-            free: [const { Stack::new() }; RESERVATIONS],
+            free: [const { [const { Stack::new() }; FREE_SUBS] }; RESERVATIONS],
             cold: [const { Stack::new() }; RESERVATIONS],
             kept: AtomicUsize::new(0),
+            large_kept: AtomicUsize::new(0),
             made: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+
+    fn kept_counter(&self, list_index: usize) -> &AtomicUsize {
+        if list_index >= SMALL_LARGE_LISTS {
+            &self.large_kept
+        } else {
+            &self.kept
         }
     }
 
@@ -561,6 +642,8 @@ pub struct PrivateHeap {
     pages: Pages,
     reclaiming: AtomicBool,
     flush_epoch: AtomicU64,
+    steady_reclaim_ticks: AtomicU64,
+    last_slab_reclaim_depot: AtomicUsize,
     sides: [Side; 2],
 }
 
@@ -574,6 +657,8 @@ impl PrivateHeap {
             pages: Pages::new(),
             reclaiming: AtomicBool::new(false),
             flush_epoch: AtomicU64::new(0),
+            steady_reclaim_ticks: AtomicU64::new(0),
+            last_slab_reclaim_depot: AtomicUsize::new(0),
             sides: [const { Side::new() }; 2],
         }
     }
@@ -936,14 +1021,14 @@ impl PrivateHeap {
             clippy::cast_ptr_alignment,
             reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
         )]
-        let warm = self.pages.free[0].pop().cast::<Record>();
+        let warm = self.pages.free[0][FREE_SUBS - 1].pop().cast::<Record>();
         if warm.is_null() {
             return ptr::null_mut();
         }
         let base = warm.cast::<u8>();
         let committed = unsafe { (*warm).committed.load(Ordering::Relaxed) };
         if committed < bytes {
-            self.pages.free[0].push(base);
+            self.pages.free[0][free_sub(GRANULARITY, committed)].push(base);
             return ptr::null_mut();
         }
         let reclaimable = committed.saturating_sub(PAGE);
@@ -976,13 +1061,20 @@ impl PrivateHeap {
     ) -> *mut u8 {
         let bytes = slab_bytes(class);
         let (reused, from_cold) = if bytes == GRANULARITY {
-            #[expect(
-                clippy::cast_ptr_alignment,
-                reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
-            )]
-            let warm = self.pages.free[0].pop().cast::<Record>();
-            if !warm.is_null() {
-                (warm, false)
+            let mut found = ptr::null_mut();
+            for sub in (0..FREE_SUBS).rev() {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
+                )]
+                let warm = self.pages.free[0][sub].pop().cast::<Record>();
+                if !warm.is_null() {
+                    found = warm;
+                    break;
+                }
+            }
+            if !found.is_null() {
+                (found, false)
             } else {
                 #[expect(
                     clippy::cast_ptr_alignment,
@@ -1007,18 +1099,19 @@ impl PrivateHeap {
             if !from_cold && reclaimable > 0 {
                 self.pages.kept.fetch_sub(reclaimable, Ordering::Relaxed);
             }
-            if bytes > committed
-                && self
+            if bytes > committed {
+                if self
                     .virtual_alloc(base.wrapping_add(committed), bytes - committed, MEM_COMMIT)
                     .is_null()
-            {
-                if from_cold || reclaimable == 0 {
-                    self.pages.cold[0].push(base);
-                } else {
-                    self.pages.kept.fetch_add(reclaimable, Ordering::Relaxed);
-                    self.pages.free[0].push(base);
+                {
+                    if from_cold || reclaimable == 0 {
+                        self.pages.cold[0].push(base);
+                    } else {
+                        self.pages.kept.fetch_add(reclaimable, Ordering::Relaxed);
+                        self.pages.free[0][free_sub(GRANULARITY, committed)].push(base);
+                    }
+                    return ptr::null_mut();
                 }
-                return ptr::null_mut();
             }
             (base, false, committed)
         };
@@ -1056,13 +1149,36 @@ impl PrivateHeap {
         zeroed: bool,
     ) -> *mut u8 {
         let list_index = reservation_list(reserved);
+        let align_offset = RECORD_BYTES.next_multiple_of(align);
+        let initial_end = page_end(align_offset + size);
+        let want_sub = free_sub(reserved, initial_end);
         let warm = &self.pages.free[list_index];
         let cold = &self.pages.cold[list_index];
-        #[expect(
-            clippy::cast_ptr_alignment,
-            reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
-        )]
-        let mut record = warm.pop().cast::<Record>();
+        let mut record = ptr::null_mut();
+        for sub in want_sub..FREE_SUBS {
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
+            )]
+            let cand = warm[sub].pop().cast::<Record>();
+            if !cand.is_null() {
+                record = cand;
+                break;
+            }
+        }
+        if record.is_null() {
+            for sub in (0..want_sub).rev() {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
+                )]
+                let cand = warm[sub].pop().cast::<Record>();
+                if !cand.is_null() {
+                    record = cand;
+                    break;
+                }
+            }
+        }
         let mut from_cold = false;
         #[expect(
             clippy::cast_ptr_alignment,
@@ -1078,12 +1194,14 @@ impl PrivateHeap {
             let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
             let reclaimable = committed.saturating_sub(PAGE);
             if !from_cold && reclaimable > 0 {
-                self.pages.kept.fetch_sub(reclaimable, Ordering::Relaxed);
+                self.pages
+                    .kept_counter(list_index)
+                    .fetch_sub(reclaimable, Ordering::Relaxed);
             }
             committed
         };
         let fresh = record.is_null();
-        let commit_with_reserve = fresh && list_index < SMALL_LARGE_LISTS;
+        let commit_with_reserve = fresh && initial_end.saturating_add(16 * 1024) >= reserved;
         if fresh {
             let flags = if commit_with_reserve {
                 MEM_RESERVE | MEM_COMMIT
@@ -1097,36 +1215,33 @@ impl PrivateHeap {
         }
         let base = record.cast::<u8>();
         let offset = (base as usize + RECORD_BYTES).next_multiple_of(align) - base as usize;
-        let end = if list_index < SMALL_LARGE_LISTS {
-            reserved
-        } else {
-            page_end(offset + size)
-        };
+        let end = page_end(offset + size);
         let now_committed = if commit_with_reserve {
             reserved
         } else {
             committed
         };
-        if end > now_committed
-            && self
+        if end > now_committed {
+            if self
                 .virtual_alloc(
                     base.wrapping_add(now_committed),
                     end - now_committed,
                     MEM_COMMIT,
                 )
                 .is_null()
-        {
-            if fresh {
-                self.page_call(|| unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) });
-            } else if from_cold || committed <= PAGE {
-                cold.push(base);
-            } else {
-                self.pages
-                    .kept
-                    .fetch_add(committed.saturating_sub(PAGE), Ordering::Relaxed);
-                warm.push(base);
+            {
+                if fresh {
+                    self.page_call(|| unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) });
+                } else if from_cold || committed <= PAGE {
+                    cold.push(base);
+                } else {
+                    self.pages
+                        .kept_counter(list_index)
+                        .fetch_add(committed.saturating_sub(PAGE), Ordering::Relaxed);
+                    warm[free_sub(reserved, committed)].push(base);
+                }
+                return ptr::null_mut();
             }
-            return ptr::null_mut();
         }
         if fresh {
             unsafe {
@@ -1135,20 +1250,20 @@ impl PrivateHeap {
             }
             self.pages.made(record);
         }
-        let mut final_committed = end.max(committed);
+        let mut final_committed = end.max(now_committed);
         if !fresh
-            && list_index >= SMALL_LARGE_LISTS
             && side() == OTHER
-            && committed > end.saturating_add(TRIM_SLACK)
-            && self.page_call(|| unsafe {
+            && reserved >= REUSE_TRIM_MIN_RESERVED
+            && committed > end.saturating_add(reuse_trim_slack(reserved))
+        {
+            if self.page_call(|| unsafe {
                 VirtualFree(base.add(end).cast(), committed - end, MEM_DECOMMIT)
             }) != 0
-        {
-            final_committed = end;
+            {
+                final_committed = end;
+            }
         }
-        unsafe {
-            (*record).committed.store(final_committed, Ordering::Relaxed);
-        }
+        unsafe { (*record).committed.store(final_committed, Ordering::Relaxed) };
         let body = unsafe { base.add(offset) };
         if zeroed && committed > offset {
             unsafe { body.write_bytes(0, size.min(committed - offset)) };
@@ -1181,16 +1296,22 @@ impl PrivateHeap {
             self.pages.cold[list_index].push(record.cast());
             return;
         }
-        let previous = self.pages.kept.fetch_add(reclaimable, Ordering::Relaxed);
-        if side() == OTHER && previous + reclaimable > KEPT_BYTES {
+        let counter = self.pages.kept_counter(list_index);
+        let previous = counter.fetch_add(reclaimable, Ordering::Relaxed);
+        let (cap, overflow) = if list_index >= SMALL_LARGE_LISTS {
+            (LARGE_KEPT_BYTES, SYNC_LARGE_OVERFLOW_BYTES)
+        } else {
+            (KEPT_BYTES, SYNC_SMALL_OVERFLOW_BYTES)
+        };
+        let sub_index = free_sub(reserved, committed);
+        if side() == OTHER && previous + reclaimable > cap + overflow {
             if list_index < SMALL_LARGE_LISTS {
-                self.evict_larger_warm(SMALL_LARGE_LISTS, usize::MAX);
-                if self.pages.kept.load(Ordering::Relaxed) > KEPT_BYTES {
-                    self.evict_larger_warm(0, list_index);
-                }
+                self.evict_tier_warm(0, SMALL_LARGE_LISTS, list_index, sub_index, cap);
+            } else {
+                self.evict_tier_warm(SMALL_LARGE_LISTS, RESERVATIONS, list_index, sub_index, cap);
             }
-            if list_index >= SMALL_LARGE_LISTS
-                || self.pages.kept.load(Ordering::Relaxed) > KEPT_BYTES
+            if counter.load(Ordering::Relaxed) > cap + overflow
+                && reclaimable >= SYNC_DECOMMIT_MIN_BYTES
             {
                 let base = record.cast::<u8>();
                 if self.page_call(|| unsafe {
@@ -1198,53 +1319,67 @@ impl PrivateHeap {
                 }) != 0
                 {
                     unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
-                    self.pages.kept.fetch_sub(reclaimable, Ordering::Relaxed);
+                    counter.fetch_sub(reclaimable, Ordering::Relaxed);
                     self.pages.cold[list_index].push(record.cast());
                     return;
                 }
             }
         }
-        self.pages.free[list_index].push(record.cast());
+        self.pages.free[list_index][sub_index].push(record.cast());
     }
 
-    fn evict_larger_warm(&self, min_list: usize, skip_list: usize) {
-        for list in (min_list..RESERVATIONS).rev() {
-            if list == skip_list {
-                continue;
-            }
-            while self.pages.kept.load(Ordering::Relaxed) > KEPT_BYTES {
-                let base = self.pages.free[list].pop();
-                if base.is_null() {
-                    break;
-                }
-                #[expect(
-                    clippy::cast_ptr_alignment,
-                    reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
-                )]
-                let record = base.cast::<Record>();
-                // SAFETY: `base` was exclusively popped from `pages.free[list]`.
-                let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
-                if committed <= PAGE {
-                    self.pages.cold[list].push(base);
+    fn evict_tier_warm(
+        &self,
+        min_list: usize,
+        max_list: usize,
+        skip_list: usize,
+        skip_sub: usize,
+        cap: usize,
+    ) {
+        const MAX_SYNC_EVICTIONS: usize = 4;
+        let counter = self.pages.kept_counter(min_list);
+        let mut evicted = 0usize;
+        for pass in 0..2 {
+            for list in (min_list..max_list).rev() {
+                if (pass == 0 && list == skip_list) || (pass == 1 && list != skip_list) {
                     continue;
                 }
-                if self.page_call(|| unsafe {
-                    VirtualFree(base.add(PAGE).cast(), committed - PAGE, MEM_DECOMMIT)
-                }) != 0
-                {
-                    // SAFETY: page 0 stays committed and we exclusively own `base`.
-                    unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
-                    self.pages
-                        .kept
-                        .fetch_sub(committed - PAGE, Ordering::Relaxed);
-                    self.pages.cold[list].push(base);
-                } else {
-                    self.pages.free[list].push(base);
-                    return;
+                let min_sub = if pass == 1 { skip_sub + 1 } else { 0 };
+                for sub in (min_sub..FREE_SUBS).rev() {
+                    while counter.load(Ordering::Relaxed) > cap && evicted < MAX_SYNC_EVICTIONS {
+                        let base = self.pages.free[list][sub].pop();
+                        if base.is_null() {
+                            break;
+                        }
+                        #[expect(
+                            clippy::cast_ptr_alignment,
+                            reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
+                        )]
+                        let record = base.cast::<Record>();
+                        // SAFETY: `base` was exclusively popped from `pages.free[list][sub]`.
+                        let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
+                        if committed <= PAGE {
+                            self.pages.cold[list].push(base);
+                            continue;
+                        }
+                        if self.page_call(|| unsafe {
+                            VirtualFree(base.add(PAGE).cast(), committed - PAGE, MEM_DECOMMIT)
+                        }) != 0
+                        {
+                            // SAFETY: page 0 stays committed and we exclusively own `base`.
+                            unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
+                            counter.fetch_sub(committed - PAGE, Ordering::Relaxed);
+                            self.pages.cold[list].push(base);
+                            evicted += 1;
+                        } else {
+                            self.pages.free[list][sub].push(base);
+                            return;
+                        }
+                    }
+                    if counter.load(Ordering::Relaxed) <= cap || evicted >= MAX_SYNC_EVICTIONS {
+                        return;
+                    }
                 }
-            }
-            if self.pages.kept.load(Ordering::Relaxed) <= KEPT_BYTES {
-                return;
             }
         }
     }
@@ -1269,6 +1404,16 @@ impl PrivateHeap {
                 return ptr::null_mut();
             }
             unsafe { (*record).committed.store(end, Ordering::Relaxed) };
+        } else if side() == OTHER
+            && reserved >= REUSE_TRIM_MIN_RESERVED
+            && committed > end.saturating_add(reuse_trim_slack(reserved))
+        {
+            if self.page_call(|| unsafe {
+                VirtualFree(base.add(end).cast(), committed - end, MEM_DECOMMIT)
+            }) != 0
+            {
+                unsafe { (*record).committed.store(end, Ordering::Relaxed) };
+            }
         }
         body
     }
@@ -1296,27 +1441,29 @@ impl PrivateHeap {
             return;
         }
         self.flush_thread_cache();
-        const PLAN: [(usize, usize); 7] = [
-            (0, 512),
-            (1, 96),
-            (2, 48),
-            (3, 24),
-            (4, 12),
-            (5, 6),
-            (6, 4),
+        const PLAN: [(usize, usize); 5] = [
+            (0, 16),
+            (1, 16),
+            (2, 8),
+            (3, 4),
+            (4, 2),
         ];
         for (list, count) in PLAN {
             let bytes = GRANULARITY << list;
             let reclaimable = bytes.saturating_sub(PAGE);
+            let counter = self.pages.kept_counter(list);
+            let cap = if list >= SMALL_LARGE_LISTS {
+                LARGE_KEPT_BYTES
+            } else {
+                KEPT_BYTES
+            };
             for _ in 0..count {
-                if self
-                    .pages
-                    .kept
+                if counter
                     .load(Ordering::Relaxed)
                     .saturating_add(reclaimable)
-                    > KEPT_BYTES
+                    > cap
                 {
-                    return;
+                    break;
                 }
                 let base = self.virtual_alloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT);
                 if base.is_null() {
@@ -1333,10 +1480,14 @@ impl PrivateHeap {
                     (*record).committed.store(bytes, Ordering::Relaxed);
                 }
                 self.pages.made(record);
-                self.pages.kept.fetch_add(reclaimable, Ordering::Relaxed);
-                self.pages.free[list].push(base);
+                counter.fetch_add(reclaimable, Ordering::Relaxed);
+                self.pages.free[list][FREE_SUBS - 1].push(base);
             }
         }
+    }
+
+    pub fn request_thread_cache_flush(&self) {
+        self.flush_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn maybe_flush_thread_cache(&self) {
@@ -1353,6 +1504,64 @@ impl PrivateHeap {
     }
 
     pub fn reclaim_empty_slabs(&self) -> usize {
+        self.reclaim_empty_slabs_mode(
+            true,
+            true,
+            WARM_EMPTY_SLABS,
+            RECLAIM_KEPT_BYTES,
+            RECLAIM_LARGE_KEPT_BYTES,
+        )
+    }
+
+    pub fn reclaim_warmup(&self) -> usize {
+        self.reclaim_empty_slabs_mode(
+            false,
+            false,
+            WARM_EMPTY_SLABS,
+            RECLAIM_KEPT_BYTES,
+            RECLAIM_LARGE_KEPT_BYTES,
+        )
+    }
+
+    pub fn reclaim_steady(&self) -> usize {
+        let tick = self.steady_reclaim_ticks.fetch_add(1, Ordering::Relaxed) + 1;
+        let kept = self.pages.kept.load(Ordering::Relaxed);
+        let large_kept = self.pages.large_kept.load(Ordering::Relaxed);
+        let depot_free = self.depot.free_bytes.load(Ordering::Relaxed);
+        let last_depot = self.last_slab_reclaim_depot.load(Ordering::Relaxed);
+        let depot_grew = depot_free >= STEADY_DEPOT_TRIGGER_BYTES
+            && depot_free >= last_depot.saturating_add(STEADY_DEPOT_GROWTH_BYTES);
+        let periodic_slab = tick.is_multiple_of(30) && depot_free >= STEADY_DEPOT_PERIODIC_BYTES;
+        if depot_grew || periodic_slab {
+            let reclaimed = self.reclaim_empty_slabs_mode(
+                false,
+                false,
+                STEADY_WARM_EMPTY_SLABS,
+                RECLAIM_KEPT_BYTES,
+                RECLAIM_LARGE_KEPT_BYTES,
+            );
+            self.last_slab_reclaim_depot.store(
+                self.depot.free_bytes.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            reclaimed
+        } else if kept > STEADY_KEPT_TRIGGER_BYTES
+            || large_kept > STEADY_LARGE_KEPT_TRIGGER_BYTES
+        {
+            self.trim_large_to(RECLAIM_KEPT_BYTES, RECLAIM_LARGE_KEPT_BYTES)
+        } else {
+            0
+        }
+    }
+
+    fn reclaim_empty_slabs_mode(
+        &self,
+        decommit_page_partial: bool,
+        decommit_subpage_partial: bool,
+        warm_empty_slabs: usize,
+        target_small: usize,
+        target_large: usize,
+    ) -> usize {
         if side() != OTHER || self.heap().is_null() {
             return 0;
         }
@@ -1483,7 +1692,7 @@ impl PrivateHeap {
                 let mut freed = false;
                 if run_len == total && !oom {
                     let all_warm = blocks[at..end].iter().all(|&entry| entry & 1 == 0);
-                    if all_warm && empty_slabs_kept < WARM_EMPTY_SLABS {
+                    if all_warm && empty_slabs_kept < warm_empty_slabs {
                         empty_slabs_kept += 1;
                         if page_class {
                             for pos in at..end {
@@ -1508,17 +1717,18 @@ impl PrivateHeap {
                         // SAFETY: every block in this 64 KiB slab has been exclusively popped out of
                         // the depot, so no live allocation or thread cache references this slab.
                         let reserved = unsafe { (*record).reserved };
-                        if reserved == GRANULARITY
-                            && self.page_call(|| unsafe {
+                        if reserved == GRANULARITY {
+                            if self.page_call(|| unsafe {
                                 VirtualFree(base.add(PAGE).cast(), GRANULARITY - PAGE, MEM_DECOMMIT)
                             }) != 0
-                        {
-                            // SAFETY: page 0 stays committed and we hold exclusive ownership of slab.
-                            let previous =
-                                unsafe { (*record).committed.swap(PAGE, Ordering::Relaxed) };
-                            self.pages.cold[0].push(base);
-                            reclaimed += previous.saturating_sub(PAGE);
-                            freed = true;
+                            {
+                                // SAFETY: page 0 stays committed and we hold exclusive ownership of slab.
+                                let previous =
+                                    unsafe { (*record).committed.swap(PAGE, Ordering::Relaxed) };
+                                self.pages.cold[0].push(base);
+                                reclaimed += previous.saturating_sub(PAGE);
+                                freed = true;
+                            }
                         }
                     }
                 }
@@ -1532,7 +1742,7 @@ impl PrivateHeap {
                             if entry & 1 != 0 {
                                 self.depot.keep_cold(class, cold_node(block, class));
                                 index += 1;
-                            } else if kept_end < WARM_PAGE_BLOCKS {
+                            } else if !decommit_page_partial || kept_end < WARM_PAGE_BLOCKS {
                                 blocks[kept_end] = block as usize;
                                 kept_end += 1;
                                 index += 1;
@@ -1628,7 +1838,8 @@ impl PrivateHeap {
                                     class,
                                     cold_subpage_node(page_addr as *mut u8),
                                 );
-                            } else if page_addr > slab
+                            } else if decommit_subpage_partial
+                                && page_addr > slab
                                 && p_end - p_start == per_page
                                 && warm_pages_kept >= WARM_SUBPAGE_PAGES
                             {
@@ -1707,68 +1918,92 @@ impl PrivateHeap {
                 }
             }
         }
-        reclaimed += self.trim_large_free(&mut blocks);
+        reclaimed += self.trim_large_free(&mut blocks, target_small, target_large);
         reclaimed
     }
 
-    fn trim_large_free(&self, held: &mut Vec<usize>) -> usize {
-        if self.pages.kept.load(Ordering::Relaxed) <= KEPT_BYTES {
+    fn trim_large_free(
+        &self,
+        held: &mut Vec<usize>,
+        target_small: usize,
+        target_large: usize,
+    ) -> usize {
+        if self.pages.kept.load(Ordering::Relaxed) <= target_small
+            && self.pages.large_kept.load(Ordering::Relaxed) <= target_large
+        {
             return 0;
         }
         let mut reclaimed = 0usize;
         for list in (0..RESERVATIONS).rev() {
-            if self.pages.kept.load(Ordering::Relaxed) <= KEPT_BYTES {
-                break;
+            let counter = self.pages.kept_counter(list);
+            let target = if list >= SMALL_LARGE_LISTS {
+                target_large
+            } else {
+                target_small
+            };
+            if counter.load(Ordering::Relaxed) <= target {
+                continue;
             }
-            held.clear();
-            let limit = if list == 0 { 1024 } else { usize::MAX };
-            for _ in 0..limit {
-                let base = self.pages.free[list].pop();
-                if base.is_null() {
+            for sub in (0..FREE_SUBS).rev() {
+                if counter.load(Ordering::Relaxed) <= target {
                     break;
                 }
-                #[expect(
-                    clippy::cast_ptr_alignment,
-                    reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
-                )]
-                let record = base.cast::<Record>();
-                // SAFETY: `base` was exclusively popped from `pages.free[list]`.
-                let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
-                if committed <= PAGE {
-                    self.pages.cold[list].push(base);
-                    continue;
+                held.clear();
+                let limit = if list == 0 { 1024 } else { usize::MAX };
+                for _ in 0..limit {
+                    let base = self.pages.free[list][sub].pop();
+                    if base.is_null() {
+                        break;
+                    }
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
+                    )]
+                    let record = base.cast::<Record>();
+                    // SAFETY: `base` was exclusively popped from `pages.free[list][sub]`.
+                    let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
+                    if committed <= PAGE {
+                        self.pages.cold[list].push(base);
+                        continue;
+                    }
+                    if counter.load(Ordering::Relaxed) > target {
+                        if self.page_call(|| unsafe {
+                            VirtualFree(base.add(PAGE).cast(), committed - PAGE, MEM_DECOMMIT)
+                        }) != 0
+                        {
+                            // SAFETY: page 0 stays committed and we exclusively own `base`.
+                            unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
+                            let freed = committed - PAGE;
+                            counter.fetch_sub(freed, Ordering::Relaxed);
+                            reclaimed += freed;
+                            self.pages.cold[list].push(base);
+                            continue;
+                        }
+                    }
+                    if held.try_reserve(1).is_ok() {
+                        held.push(base as usize);
+                    } else {
+                        self.pages.free[list][sub].push(base);
+                        break;
+                    }
                 }
-                if self.pages.kept.load(Ordering::Relaxed) > KEPT_BYTES
-                    && self.page_call(|| unsafe {
-                        VirtualFree(base.add(PAGE).cast(), committed - PAGE, MEM_DECOMMIT)
-                    }) != 0
-                {
-                    // SAFETY: page 0 stays committed and we exclusively own `base`.
-                    unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
-                    let freed = committed - PAGE;
-                    self.pages.kept.fetch_sub(freed, Ordering::Relaxed);
-                    reclaimed += freed;
-                    self.pages.cold[list].push(base);
-                    continue;
+                for &base in held.iter() {
+                    self.pages.free[list][sub].push(base as *mut u8);
                 }
-                if held.try_reserve(1).is_ok() {
-                    held.push(base as usize);
-                } else {
-                    self.pages.free[list].push(base);
-                    break;
-                }
-            }
-            for &base in held.iter() {
-                self.pages.free[list].push(base as *mut u8);
             }
         }
         reclaimed
     }
 
     pub fn trim_large_if_needed(&self) -> usize {
+        self.trim_large_to(RECLAIM_KEPT_BYTES, RECLAIM_LARGE_KEPT_BYTES)
+    }
+
+    fn trim_large_to(&self, target_small: usize, target_large: usize) -> usize {
         if side() != OTHER
             || self.heap().is_null()
-            || self.pages.kept.load(Ordering::Relaxed) <= KEPT_BYTES
+            || (self.pages.kept.load(Ordering::Relaxed) <= target_small
+                && self.pages.large_kept.load(Ordering::Relaxed) <= target_large)
         {
             return 0;
         }
@@ -1789,44 +2024,56 @@ impl PrivateHeap {
         let mut reclaimed = 0usize;
         let mut held = [0usize; 64];
         for list in (0..RESERVATIONS).rev() {
-            if self.pages.kept.load(Ordering::Relaxed) <= KEPT_BYTES {
-                break;
+            let counter = self.pages.kept_counter(list);
+            let target = if list >= SMALL_LARGE_LISTS {
+                target_large
+            } else {
+                target_small
+            };
+            if counter.load(Ordering::Relaxed) <= target {
+                continue;
             }
-            let mut count = 0usize;
-            while count < held.len() {
-                let base = self.pages.free[list].pop();
-                if base.is_null() {
+            for sub in (0..FREE_SUBS).rev() {
+                if counter.load(Ordering::Relaxed) <= target {
                     break;
                 }
-                #[expect(
-                    clippy::cast_ptr_alignment,
-                    reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
-                )]
-                let record = base.cast::<Record>();
-                // SAFETY: `base` was exclusively popped from `pages.free[list]`.
-                let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
-                if committed <= PAGE {
-                    self.pages.cold[list].push(base);
-                    continue;
+                let mut count = 0usize;
+                while count < held.len() {
+                    let base = self.pages.free[list][sub].pop();
+                    if base.is_null() {
+                        break;
+                    }
+                    #[expect(
+                        clippy::cast_ptr_alignment,
+                        reason = "reservations and slabs start on 64 KiB allocation-granularity boundaries"
+                    )]
+                    let record = base.cast::<Record>();
+                    // SAFETY: `base` was exclusively popped from `pages.free[list][sub]`.
+                    let committed = unsafe { (*record).committed.load(Ordering::Relaxed) };
+                    if committed <= PAGE {
+                        self.pages.cold[list].push(base);
+                        continue;
+                    }
+                    if counter.load(Ordering::Relaxed) > target {
+                        if self.page_call(|| unsafe {
+                            VirtualFree(base.add(PAGE).cast(), committed - PAGE, MEM_DECOMMIT)
+                        }) != 0
+                        {
+                            // SAFETY: page 0 stays committed and we exclusively own `base`.
+                            unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
+                            let freed = committed - PAGE;
+                            counter.fetch_sub(freed, Ordering::Relaxed);
+                            reclaimed += freed;
+                            self.pages.cold[list].push(base);
+                            continue;
+                        }
+                    }
+                    held[count] = base as usize;
+                    count += 1;
                 }
-                if self.pages.kept.load(Ordering::Relaxed) > KEPT_BYTES
-                    && self.page_call(|| unsafe {
-                        VirtualFree(base.add(PAGE).cast(), committed - PAGE, MEM_DECOMMIT)
-                    }) != 0
-                {
-                    // SAFETY: page 0 stays committed and we exclusively own `base`.
-                    unsafe { (*record).committed.store(PAGE, Ordering::Relaxed) };
-                    let freed = committed - PAGE;
-                    self.pages.kept.fetch_sub(freed, Ordering::Relaxed);
-                    reclaimed += freed;
-                    self.pages.cold[list].push(base);
-                    continue;
+                for &base in &held[..count] {
+                    self.pages.free[list][sub].push(base as *mut u8);
                 }
-                held[count] = base as usize;
-                count += 1;
-            }
-            for &base in &held[..count] {
-                self.pages.free[list].push(base as *mut u8);
             }
         }
         reclaimed
@@ -1866,9 +2113,10 @@ impl PrivateHeap {
         self.domain_id.store(0, Ordering::Release);
         let heap = domain.handle.swap(0, Ordering::Relaxed) as HANDLE;
         self.depot.clear();
-        self.pages.free.iter().for_each(Stack::clear);
+        self.pages.free.iter().flatten().for_each(Stack::clear);
         self.pages.cold.iter().for_each(Stack::clear);
         self.pages.kept.store(0, Ordering::Relaxed);
+        self.pages.large_kept.store(0, Ordering::Relaxed);
         let mut record = self.pages.made.swap(ptr::null_mut(), Ordering::Acquire);
         while !record.is_null() {
             let made = unsafe { (*record).made };

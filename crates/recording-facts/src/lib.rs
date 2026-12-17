@@ -15,7 +15,7 @@ pub use recording::FactSlice;
 pub use session::{Localised, SESSION_FACTS, SESSION_FACTS_FORMAT, facts, facts_from_slice, on_reader};
 pub use tables::Scope;
 pub use tenures::{refused, tenures};
-pub use verification::{WITHHELD, check_verification, unverified};
+pub use verification::{WITHHELD, check_verification, partly_withheld, unverified};
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock};

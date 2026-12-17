@@ -120,15 +120,47 @@ impl PreparationPart {
         self.maxima.clear();
         self.maxima_pointers.clear();
         self.maxima_reads.clear();
+        let identity =
+            engine_sites::at(base, engine_native::carmy::VTABLE_RVA).map(|at| at as u64);
+        let mut shift = 0;
+        let mut first_needed: Option<(usize, usize)> = None;
+        for (offset, seed) in seeds.iter().enumerate() {
+            if let Some(pointer) = seed.stat_block.filter(|&pointer| {
+                pointer != 0
+                    && seed.primary_vtable == identity
+                    && seed.handle == Some(seed.division)
+                    && seed.division != 0
+                    && !store.may_carry_maxima(&mut shift, self.range.start + offset, seed)
+            }) {
+                first_needed = Some((offset, pointer));
+                break;
+            }
+        }
+        let Some((first_offset, first_pointer)) = first_needed else {
+            if self.maxima_pointers.capacity() > 64 {
+                self.maxima_pointers = Vec::new();
+            }
+            if self.maxima_reads.capacity() > 64 {
+                self.maxima_reads = Vec::new();
+            }
+            return;
+        };
         if engine_allocation::advisory(|| engine_allocation::reserve(&mut self.maxima, seeds.len()))
             .is_err()
         {
             return;
         }
-        let identity =
-            engine_sites::at(base, engine_native::carmy::VTABLE_RVA).map(|at| at as u64);
-        let mut shift = 0;
-        for (offset, seed) in seeds.iter().enumerate() {
+        self.maxima.resize(first_offset, None);
+        let first_staged = engine_allocation::advisory(|| {
+            engine_allocation::reserve(&mut self.maxima_pointers, 1)
+        })
+        .ok()
+        .map(|()| {
+            self.maxima_pointers.push(first_pointer);
+            Err("division maxima unstaged")
+        });
+        self.maxima.push(first_staged);
+        for (offset, seed) in seeds.iter().enumerate().skip(first_offset + 1) {
             let pointer = seed.stat_block.filter(|&pointer| {
                 pointer != 0
                     && seed.primary_vtable == identity
@@ -229,49 +261,64 @@ impl PreparationPart {
             [(Ok(0), Ok(0)); 64];
         let mut oc_slots = [u8::MAX; 64];
         let observations_ref = store.observations.is_taken().then_some(&store.observations);
+        let officer_career_ready = !store.officer.is_empty() && !store.career.is_empty();
+        let history_epoch = observations_ref.and_then(|obs| obs.history.epoch());
+        let history_all_untouched = officer_career_ready
+            && history_epoch.is_some()
+            && observations_ref.is_some_and(|obs| obs.history.touched_len() == 0);
+        let experience_untouched_epoch = observations_ref
+            .filter(|obs| obs.experience.touched_len() == 0)
+            .and_then(|obs| obs.experience.epoch());
+        let progression_untouched_epoch = observations_ref
+            .filter(|obs| obs.progression.touched_len() == 0)
+            .and_then(|obs| obs.progression.epoch());
         let mut oc_chunk_start = usize::MAX;
+        let mut any_dirty_history = false;
         for (local_index, seed) in seeds.iter().enumerate() {
             let index = self.range.start + local_index;
-            let chunk_start = local_index & !63;
-            let chunk_off = local_index & 63;
-            if chunk_start != oc_chunk_start {
-                oc_chunk_start = chunk_start;
-                let chunk_end = (chunk_start + 64).min(seeds.len());
-                let mut count = 0_usize;
-                for i in 0..(chunk_end - chunk_start) {
-                    oc_slots[i] = u8::MAX;
-                    let s = &seeds[chunk_start + i];
-                    let needs = store.officer.is_empty()
-                        || store.career.is_empty()
-                        || match observations_ref {
-                            None => true,
-                            Some(obs) => {
-                                let officer_rx = s
-                                    .pointer
-                                    .checked_add(engine_native_land::unit_history::OFFICER);
-                                obs.history.epoch().is_none()
-                                    || (obs.history.touched_len() != 0
-                                        && (officer_rx.is_some_and(|rx| obs.history.touched(rx))
-                                            || obs.history.touched(s.pointer)))
-                            }
-                        };
-                    if needs {
-                        oc_slots[i] = count as u8;
-                        oc_ptrs[count] = s.pointer;
-                        count += 1;
+            let prefetched_oc = if history_all_untouched {
+                None
+            } else {
+                let chunk_start = local_index & !63;
+                let chunk_off = local_index & 63;
+                if chunk_start != oc_chunk_start {
+                    oc_chunk_start = chunk_start;
+                    let chunk_end = (chunk_start + 64).min(seeds.len());
+                    let mut count = 0_usize;
+                    for i in 0..(chunk_end - chunk_start) {
+                        oc_slots[i] = u8::MAX;
+                        let s = &seeds[chunk_start + i];
+                        let needs = !officer_career_ready
+                            || match observations_ref {
+                                None => true,
+                                Some(obs) => {
+                                    let officer_rx = s
+                                        .pointer
+                                        .checked_add(engine_native_land::unit_history::OFFICER);
+                                    history_epoch.is_none()
+                                        || (obs.history.touched_len() != 0
+                                            && (officer_rx.is_some_and(|rx| obs.history.touched(rx))
+                                                || obs.history.touched(s.pointer)))
+                                }
+                            };
+                        if needs {
+                            oc_slots[i] = count as u8;
+                            oc_ptrs[count] = s.pointer;
+                            count += 1;
+                        }
+                    }
+                    if count > 0 {
+                        engine_native_land::unit_history::batch_officer_and_career(
+                            memory,
+                            base,
+                            &oc_ptrs[..count],
+                            &mut oc_vals[..count],
+                        );
                     }
                 }
-                if count > 0 {
-                    engine_native_land::unit_history::batch_officer_and_career(
-                        memory,
-                        base,
-                        &oc_ptrs[..count],
-                        &mut oc_vals[..count],
-                    );
-                }
-            }
-            let prefetched_oc = (oc_slots[chunk_off] != u8::MAX)
-                .then(|| oc_vals[oc_slots[chunk_off] as usize]);
+                (oc_slots[chunk_off] != u8::MAX)
+                    .then(|| oc_vals[oc_slots[chunk_off] as usize])
+            };
             let slot_hint = store
                 .progression
                 .prefetch_slot(index, seed.division, &mut self.orders[1])
@@ -299,31 +346,66 @@ impl PreparationPart {
                     seed,
                 )
             });
-            let observations = store.observations.is_taken().then_some(&store.observations);
+            let observations = observations_ref;
             let officer_receiver = seed
                 .pointer
                 .checked_add(engine_native_land::unit_history::OFFICER);
-            let experience_quiet = observations.and_then(|observations| {
-                store.experience.prefetch_quiet_hint(
+            let experience_quiet = if let Some(epoch) = experience_untouched_epoch {
+                store.experience.prefetch_quiet_untouched_hint(
                     index,
                     seed,
-                    seed.pointer,
-                    &observations.experience,
+                    epoch,
                     &mut self.orders[0],
                     slot_hint,
                 )
-            });
-            let progression_quiet = observations.and_then(|observations| {
-                store.progression.prefetch_quiet_hint(
+            } else {
+                observations.and_then(|observations| {
+                    store.experience.prefetch_quiet_hint(
+                        index,
+                        seed,
+                        seed.pointer,
+                        &observations.experience,
+                        &mut self.orders[0],
+                        slot_hint,
+                    )
+                })
+            };
+            let progression_quiet = if let Some(epoch) = progression_untouched_epoch {
+                store.progression.prefetch_quiet_untouched_hint(
                     index,
                     seed,
-                    seed.pointer,
-                    &observations.progression,
+                    epoch,
                     &mut self.orders[1],
                     slot_hint,
                 )
-            });
-            let officer_quiet =
+            } else {
+                observations.and_then(|observations| {
+                    store.progression.prefetch_quiet_hint(
+                        index,
+                        seed,
+                        seed.pointer,
+                        &observations.progression,
+                        &mut self.orders[1],
+                        slot_hint,
+                    )
+                })
+            };
+            let history_untouched_epoch = if prefetched_oc.is_none() && officer_career_ready {
+                history_epoch
+            } else {
+                None
+            };
+            let officer_quiet = if let Some(epoch) = history_untouched_epoch
+                && officer_receiver.is_some()
+            {
+                store.officer.prefetch_quiet_untouched_hint(
+                    index,
+                    seed,
+                    epoch,
+                    &mut self.orders[2],
+                    slot_hint,
+                )
+            } else {
                 observations
                     .zip(officer_receiver)
                     .and_then(|(observations, receiver)| {
@@ -335,7 +417,8 @@ impl PreparationPart {
                             &mut self.orders[2],
                             slot_hint,
                         )
-                    });
+                    })
+            };
             let experience_certificate = match experience_quiet {
                 Some((certificate, _)) => Some(certificate),
                 None => changes.experience_range_sequence(seed.pointer),
@@ -351,18 +434,30 @@ impl PreparationPart {
                 None => officer_receiver.and_then(history_changes::range_sequence),
             };
             let officer_acquired = officer_certificate.is_some();
-            let career_quiet = experience_certificate
-                .and(observations)
-                .and_then(|observations| {
-                    store.career.prefetch_quiet_hint(
-                        index,
-                        seed,
-                        seed.pointer,
-                        &observations.history,
-                        &mut self.orders[3],
-                        slot_hint,
-                    )
-                });
+            let career_quiet = if let Some(epoch) = history_untouched_epoch
+                && experience_certificate.is_some()
+            {
+                store.career.prefetch_quiet_untouched_hint(
+                    index,
+                    seed,
+                    epoch,
+                    &mut self.orders[3],
+                    slot_hint,
+                )
+            } else {
+                experience_certificate
+                    .and(observations)
+                    .and_then(|observations| {
+                        store.career.prefetch_quiet_hint(
+                            index,
+                            seed,
+                            seed.pointer,
+                            &observations.history,
+                            &mut self.orders[3],
+                            slot_hint,
+                        )
+                    })
+            };
             let career_certificate = match career_quiet {
                 Some((certificate, _)) => Some(certificate),
                 None => experience_certificate
@@ -449,6 +544,7 @@ impl PreparationPart {
                     &mut self.orders[4],
                 )
             });
+            let mut maybe_clean = false;
             let (history, history_clean) = match quiet_history {
                 Some((certs, Some((address, expected)), clean_base)) => {
                     if engine_allocation::advisory(|| {
@@ -460,6 +556,7 @@ impl PreparationPart {
                         self.history_latest_rows
                             .push((self.rows.len(), Some(expected), clean_base));
                         self.history_latest_pointers.push(address);
+                        maybe_clean = clean_base;
                     }
                     (Some(certs), false)
                 }
@@ -487,6 +584,9 @@ impl PreparationPart {
                     (history, false)
                 }
             };
+            if !history_clean && !maybe_clean {
+                any_dirty_history = true;
+            }
             self.rows.push(PreparedDivision {
                 experience_certificate,
                 progression_certificate,
@@ -537,10 +637,14 @@ impl PreparationPart {
                 }
                 if clean_base && expected.is_some_and(|exp| count == Ok(exp)) {
                     self.rows[row].history_clean = true;
+                } else {
+                    any_dirty_history = true;
                 }
             }
+        } else if !self.history_latest_pointers.is_empty() {
+            any_dirty_history = true;
         }
-        if store.observations.is_taken() {
+        if any_dirty_history && store.observations.is_taken() {
             self.orders[4].clear();
             let _reads = collector_memory::read_accounting::table(
                 replay_data::rows::TableId::DivisionHistory,

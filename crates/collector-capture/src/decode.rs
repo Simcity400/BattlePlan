@@ -408,10 +408,8 @@ pub unsafe fn prepare_payload_pools(game_score: bool) -> std::io::Result<Payload
         release_relations_job(RelationsJob::new());
         for part in 0..CHARACTER_PARTS {
             release_characters_job(CharactersJob::new_part(part));
-            release_characters_job(CharactersJob::new_part(part));
         }
         release_projects_job(ProjectsJob::new());
-        release_lexical_job(LexicalJob::new());
         release_divisions_job(DivisionsJob::new_worker());
         release_air_wing_job(AirWingJob::with_game_score(game_score));
         release_air_stats_job(AirStatsJob::new());

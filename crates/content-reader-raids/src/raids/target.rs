@@ -71,7 +71,7 @@ fn owner_tag(frame: &dyn DecodedSource, owner: u32) -> Result<&str> {
 pub fn victory_point(
     frame: &dyn DecodedSource,
     id: u32,
-    mut localise: impl FnMut(&str) -> Result<Option<String>>,
+    mut localise: impl FnMut(&str, bool) -> Result<Option<String>>,
 ) -> Result<Option<String>> {
     let state = province(frame, id)?.state;
     let owner = if state == 0 {
@@ -80,11 +80,11 @@ pub fn victory_point(
         state_row(frame, state)?.owner
     };
     let tag = owner_tag(frame, owner)?;
-    for key in [
-        format!("{tag}_VICTORY_POINTS_{id}"),
-        format!("VICTORY_POINTS_{id}"),
+    for (key, country_variant) in [
+        (format!("{tag}_VICTORY_POINTS_{id}"), true),
+        (format!("VICTORY_POINTS_{id}"), false),
     ] {
-        if let Some(name) = localise(&key)? {
+        if let Some(name) = localise(&key, country_variant)? {
             return Ok((!name.is_empty()).then_some(name));
         }
     }
@@ -94,7 +94,7 @@ pub fn victory_point(
 pub fn location(
     frame: &dyn DecodedSource,
     scope: &RaidScope,
-    localise: impl FnMut(&str) -> Result<Option<String>>,
+    localise: impl FnMut(&str, bool) -> Result<Option<String>>,
     state_name: impl FnOnce(u32) -> Result<String>,
 ) -> Result<String> {
     let province = if scope.province != 0 {

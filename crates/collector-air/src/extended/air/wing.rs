@@ -1100,11 +1100,12 @@ pub fn part_starts(
     part_starts_within(census, parts, limit)
 }
 
-fn part_starts_within(
+pub fn part_starts_within(
     census: &AirWingJob,
     parts: &[AirWingJob],
     limit: usize,
 ) -> Option<([u32; WING_PARTS - 1], usize)> {
+    let limit = limit.clamp(1, WING_PARTS);
     if !matches!(census.map_outcome, Outcome::Rows { .. }) {
         return None;
     }

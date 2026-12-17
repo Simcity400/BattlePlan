@@ -249,6 +249,7 @@ pub struct Captured {
     occupied: Arena<u32>,
     equipment: Arena<cstate_garrison_data::equipment::Row>,
     pub rest_raw_mode: bool,
+    daily_released: bool,
 }
 
 impl Captured {
@@ -300,6 +301,7 @@ impl Captured {
             occupied: Arena::new(capacity.occupied),
             equipment: Arena::new(capacity.equipment),
             rest_raw_mode: false,
+            daily_released: false,
         }
     }
 
@@ -344,6 +346,27 @@ impl Captured {
             + self.equipment.allocated_bytes()
     }
 
+    pub fn release_daily(&mut self) {
+        if self.daily_released {
+            return;
+        }
+        self.base_resources.release();
+        self.building_construction.release();
+        self.railway_construction.release();
+        self.settings.release();
+        self.laws.release();
+        self.group_laws.release();
+        self.garrisons.release();
+        self.assigned_manpower.release();
+        self.reserve_manpower.release();
+        self.collaboration.release();
+        self.routes.release();
+        self.law_bytes.release();
+        self.occupied.release();
+        self.equipment.release();
+        self.daily_released = true;
+    }
+
     pub fn grow(&mut self, capacity: &mut Capacities) {
         capacity.rows[0] = capacity.rows[0].max(self.buildings.state_buildings.rows.len());
         capacity.rows[1] = capacity.rows[1].max(self.buildings.province_buildings.rows.len());
@@ -354,6 +377,25 @@ impl Captured {
         self.buildings
             .province_buildings
             .grow(&mut capacity.rows[1]);
+        self.resistance.grow(&mut capacity.rows[10]);
+        if self.daily_released
+            && !matches!(self.base_resources.outcome, Outcome::Truncated { .. })
+            && !matches!(self.building_construction.outcome, Outcome::Truncated { .. })
+            && !matches!(self.railway_construction.outcome, Outcome::Truncated { .. })
+            && !matches!(self.settings.outcome, Outcome::Truncated { .. })
+            && !matches!(self.laws.outcome, Outcome::Truncated { .. })
+            && !matches!(self.garrisons.outcome, Outcome::Truncated { .. })
+            && !matches!(self.assigned_manpower.outcome, Outcome::Truncated { .. })
+            && !matches!(self.reserve_manpower.outcome, Outcome::Truncated { .. })
+            && !matches!(self.collaboration.outcome, Outcome::Truncated { .. })
+            && self.routes.required == 0
+            && self.law_bytes.required == 0
+            && self.occupied.required == 0
+            && self.equipment.required == 0
+        {
+            return;
+        }
+        self.daily_released = false;
         self.base_resources.grow(&mut capacity.rows[2]);
         self.building_construction.grow(&mut capacity.rows[3]);
         self.railway_construction.grow(&mut capacity.rows[4]);
@@ -363,7 +405,6 @@ impl Captured {
         self.garrisons.grow(&mut capacity.rows[7]);
         self.assigned_manpower.grow(&mut capacity.rows[8]);
         self.reserve_manpower.grow(&mut capacity.rows[9]);
-        self.resistance.grow(&mut capacity.rows[10]);
         self.collaboration.grow(&mut capacity.rows[11]);
         self.routes.grow(&mut capacity.routes);
         self.law_bytes.grow(&mut capacity.law_bytes);

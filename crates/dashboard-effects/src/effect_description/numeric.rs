@@ -337,6 +337,7 @@ impl Renderer<'_, '_, '_> {
             .content
             .resources
             .ok_or_else(|| self.content_gap("resources"))?;
+        self.withheld("resources", resource)?;
         let mut matched = resources
             .iter()
             .filter(|row| row.token.eq_ignore_ascii_case(resource));

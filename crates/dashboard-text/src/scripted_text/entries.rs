@@ -769,8 +769,11 @@ pub fn province_primary_name(
 }
 
 pub fn victory_point_name(localisation: &Localisation, id: u32, tag: &str) -> Result<String, String> {
-    for key in game_base::place_names::victory_point_keys(id, Some(tag)) {
-        if localisation.get(&key).is_some() {
+    let keys = game_base::place_names::victory_point_keys(id, Some(tag));
+    let generic = keys.len() - 1;
+    for (at, key) in keys.iter().enumerate() {
+        let held = if at < generic { localisation.defines(key) } else { localisation.get(key).is_some() };
+        if held {
             return localisation
                 .localise(key.as_bytes())
                 .map_err(|refusal| refusal.to_string());

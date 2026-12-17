@@ -34,6 +34,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         &self,
         id: &[u8],
     ) -> Result<&content_reader_politics::power_balance::Definition, String> {
+        self.withheld("power balances", id)?;
         self.balance_database()?.definition(id).ok_or_else(|| {
             format!(
                 "balance {} is absent from content",

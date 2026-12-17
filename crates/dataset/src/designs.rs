@@ -2227,11 +2227,19 @@ pub enum Picked {
 }
 
 fn localised(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
-    if let Some(tag) = tag
-        && let Ok(Some(name)) = names.get(&format!("{tag}_{token}"))
-        && let Ok(name) = Text::new(name)
-    {
-        return TextValue::Known(name);
+    if let Some(tag) = tag {
+        let qualified = format!("{tag}_{token}");
+        if !names.holds(&qualified) {
+            return names.text(token);
+        }
+        if names.is_withheld(&qualified) {
+            return names.text(&qualified);
+        }
+        if let Ok(Some(name)) = names.get(&qualified)
+            && let Ok(name) = Text::new(name)
+        {
+            return TextValue::Known(name);
+        }
     }
     names.text(token)
 }

@@ -51,18 +51,8 @@ pub enum Work {
     TemplateWalk(collector_division_templates::extended::division_templates::WalkPart),
     Variables(intel::VariableShard),
     NaviesBegin(Box<super::NaviesBeginPart>),
-    OrdinaryMapAux(Box<super::OrdinaryMapAuxPart>),
-    OrdinaryMapExtra(Box<super::OrdinaryMapExtraPart>),
     SupplyTrainsNodesAux(Box<super::SupplyTrainsNodesAuxPart>),
     SupplyTrainsTrains(Box<super::SupplyTrainsTrainsPart>),
-    SpeedTermsEntries {
-        part: Box<division_presentation::SpeedTermsEntriesWork>,
-        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
-    },
-    SpeedTermsAux {
-        part: Box<division_presentation::SpeedTermsAuxWork>,
-        countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
-    },
     MovementLand {
         part: Box<division_presentation::MovementLandWork>,
         countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
@@ -147,11 +137,7 @@ impl Work {
             Self::TemplateWalk(_) => Role::Templates,
             Self::Variables(_) => Role::ScriptVariables,
             Self::NaviesBegin(_) => Role::OrdinaryNavies,
-            Self::OrdinaryMapAux(_) | Self::OrdinaryMapExtra(_) => Role::OrdinaryMap,
             Self::SupplyTrainsNodesAux(_) | Self::SupplyTrainsTrains(_) => Role::SupplyTrains,
-            Self::SpeedTermsEntries { .. } | Self::SpeedTermsAux { .. } => {
-                Role::PresentationSpeedTerms
-            }
             Self::MovementLand { .. } | Self::MovementDigIn { .. } => Role::PresentationMovement,
             Self::IndustrialOrganisations { .. } => Role::IndustrialOrganisations,
             Self::FuelDemand { .. } => Role::FuelDemand,
@@ -226,18 +212,8 @@ impl Work {
                 &collector_division_templates::template_changes::Observer,
             ),
             Self::NaviesBegin(part) => part.capture(memory, base),
-            Self::OrdinaryMapAux(part) => part.capture(memory, base),
-            Self::OrdinaryMapExtra(part) => part.capture(memory, base),
             Self::SupplyTrainsNodesAux(part) => part.capture(memory),
             Self::SupplyTrainsTrains(part) => part.capture(memory),
-            Self::SpeedTermsEntries { part, countries } => {
-                let cached = countries.roster_view(memory);
-                part.capture(&cached, base);
-            }
-            Self::SpeedTermsAux { part, countries } => {
-                let cached = countries.roster_view(memory);
-                part.capture(&cached, base);
-            }
             Self::MovementLand {
                 part,
                 countries,
@@ -336,7 +312,7 @@ impl Dispatch {
     pub(super) fn arm(&mut self, pool: &Pool) {
         self.executor = Arc::downgrade(&pool.executor);
         self.calibration = Some(Arc::clone(&pool.calibration));
-        self.workers = pool.worker_count;
+        self.workers = pool.active_workers();
     }
     pub(super) fn arm_at(&mut self, pool: &Pool, priority: u8) {
         self.arm(pool);
@@ -386,7 +362,7 @@ impl Dispatch {
             let mut pending = Children {
                 executor: &executor,
                 calibration: self.calibration.as_deref().unwrap(),
-                tickets,
+                tickets: TicketList::heap(tickets),
             };
             let mut request = Some(Job::VariantPart(Request { base, part: work }));
             // SAFETY: this parent drains the storage child before returning its live lease.
@@ -396,7 +372,7 @@ impl Dispatch {
                     run();
                     executor.run_unclaimed_child(ticket);
                     let mut completed = None;
-                    executor.finish_worker_into(pending.tickets[0].take().unwrap(), &mut completed);
+                    executor.finish_worker_into(pending.tickets.take(0).unwrap(), &mut completed);
                     if let Some(completed) = completed {
                         account_completion(pending.calibration, &completed);
                     }
@@ -427,12 +403,11 @@ impl Dispatch {
             .calibration
             .as_ref()
             .and_then(|calibration| Fanout::enter(&calibration.cold_parents, lanes));
-        let tickets = engine_allocation::advisory(|| engine_allocation::vec(1).ok());
-        if let (Some(executor), Some(_fanout), Some(tickets)) = (executor, fanout, tickets) {
+        if let (Some(executor), Some(_fanout)) = (executor, fanout) {
             let mut pending = Children {
                 executor: &executor,
                 calibration: self.calibration.as_deref().unwrap(),
-                tickets,
+                tickets: TicketList::inline(),
             };
             let role = work.role();
             let mut request = Some(Job::VariantPart(Request { base, part: work }));
@@ -447,7 +422,7 @@ impl Dispatch {
                     let waited = collector_primitives::clock::qpc();
                     executor.run_unclaimed_child(ticket);
                     let mut completed = None;
-                    executor.finish_worker_into(pending.tickets[0].take().unwrap(), &mut completed);
+                    executor.finish_worker_into(pending.tickets.take(0).unwrap(), &mut completed);
                     collector_workers::hour_stages::record_part(
                         wait,
                         waited,
@@ -487,12 +462,11 @@ impl Dispatch {
             .calibration
             .as_ref()
             .and_then(|calibration| Fanout::enter(&calibration.cold_parents, lanes));
-        let tickets = engine_allocation::advisory(|| engine_allocation::vec(2).ok());
-        if let (Some(executor), Some(_fanout), Some(tickets)) = (executor, fanout, tickets) {
+        if let (Some(executor), Some(_fanout)) = (executor, fanout) {
             let mut pending = Children {
                 executor: &executor,
                 calibration: self.calibration.as_deref().unwrap(),
-                tickets,
+                tickets: TicketList::inline(),
             };
             let mut local_first = None;
             let mut local_second = None;
@@ -550,7 +524,7 @@ impl Dispatch {
             }
             run();
             let waited = collector_primitives::clock::qpc();
-            for ticket in pending.tickets.iter().flatten() {
+            for ticket in pending.tickets.as_slice().iter().flatten() {
                 executor.run_unclaimed_child(*ticket);
             }
             let mut collect = |slot: Option<usize>, fallback: Option<Work>| -> Option<Work> {
@@ -558,7 +532,7 @@ impl Dispatch {
                     return fallback;
                 };
                 let mut completed = None;
-                executor.finish_worker_into(pending.tickets[index].take().unwrap(), &mut completed);
+                executor.finish_worker_into(pending.tickets.take(index).unwrap(), &mut completed);
                 let completed = completed?;
                 account_completion(pending.calibration, &completed);
                 match (completed.report, completed.request) {
@@ -582,7 +556,7 @@ impl Dispatch {
     }
     pub(super) fn beside_many(
         &self,
-        parts: Vec<Work>,
+        mut parts: Vec<Work>,
         memory: &impl engine_native_memory::Memory,
         base: usize,
         wait: collector_workers::hour_stages::Part,
@@ -594,22 +568,92 @@ impl Dispatch {
             && let Some(_fanout) = Fanout::enter(&calibration.cold_parents, lanes)
         {
             let count = parts.len();
+            if count <= INLINE_CHILDREN {
+                let mut pending = Children {
+                    executor: &executor,
+                    calibration,
+                    tickets: TicketList::inline(),
+                };
+                let mut slots = [const { None::<Work> }; INLINE_CHILDREN];
+                let mut ticket_indices = [0_usize; INLINE_CHILDREN];
+                let mut local_indices = [0_usize; INLINE_CHILDREN];
+                let mut local_len = 0_usize;
+                for (index, work) in parts.drain(..).enumerate() {
+                    let role = work.role();
+                    let mut request = Some(Job::VariantPart(Request { base, part: work }));
+                    // SAFETY: this parent drains every submitted child before returning its live lease.
+                    let submitted = unsafe {
+                        executor.submit_with_priority(&mut request, self.priority, true, true)
+                    };
+                    note_dispatch(&pending.calibration.roles[role as usize], submitted.is_ok());
+                    match submitted {
+                        Ok(ticket) => {
+                            let ti = pending.tickets.len();
+                            pending.tickets.push(Some(ticket));
+                            ticket_indices[ti] = index;
+                        }
+                        Err(_) => {
+                            let Some(Job::VariantPart(request)) = request else {
+                                unreachable!()
+                            };
+                            slots[index] = Some(request.part);
+                            local_indices[local_len] = index;
+                            local_len += 1;
+                        }
+                    }
+                }
+                for &index in &local_indices[..local_len] {
+                    slots[index].as_mut().unwrap().capture(memory, base);
+                }
+                run();
+                let waited = collector_primitives::clock::qpc();
+                for ticket in pending.tickets.as_slice().iter().flatten() {
+                    executor.run_unclaimed_child(*ticket);
+                }
+                let mut ok = true;
+                for i in 0..pending.tickets.len() {
+                    let mut completed = None;
+                    executor.finish_worker_into(pending.tickets.take(i).unwrap(), &mut completed);
+                    let Some(completed) = completed else {
+                        ok = false;
+                        continue;
+                    };
+                    account_completion(pending.calibration, &completed);
+                    match (completed.report, completed.request) {
+                        (Ok(Report::VariantPart), Job::VariantPart(request)) => {
+                            slots[ticket_indices[i]] = Some(request.part);
+                        }
+                        _ => ok = false,
+                    }
+                }
+                collector_workers::hour_stages::record_part(
+                    wait,
+                    waited,
+                    collector_primitives::clock::qpc(),
+                );
+                if !ok {
+                    return None;
+                }
+                for slot in &mut slots[..count] {
+                    parts.push(slot.take()?);
+                }
+                return Some(parts);
+            }
             let prepared = engine_allocation::advisory(|| {
                 let tickets = engine_allocation::vec(count)?;
                 let mut slots: Vec<Option<Work>> = engine_allocation::vec(count)?;
                 slots.resize_with(count, || None);
                 let ticket_indices: Vec<usize> = engine_allocation::vec(count)?;
-                let locals: Vec<(usize, Work)> = engine_allocation::vec(count)?;
-                let out: Vec<Work> = engine_allocation::vec(count)?;
-                Ok::<_, std::io::Error>((tickets, slots, ticket_indices, locals, out))
+                let local_indices: Vec<usize> = engine_allocation::vec(count)?;
+                Ok::<_, std::io::Error>((tickets, slots, ticket_indices, local_indices))
             });
-            if let Ok((tickets, mut slots, mut ticket_indices, mut locals, mut out)) = prepared {
+            if let Ok((tickets, mut slots, mut ticket_indices, mut local_indices)) = prepared {
                 let mut pending = Children {
                     executor: &executor,
                     calibration,
-                    tickets,
+                    tickets: TicketList::heap(tickets),
                 };
-                for (index, work) in parts.into_iter().enumerate() {
+                for (index, work) in parts.drain(..).enumerate() {
                     let role = work.role();
                     let mut request = Some(Job::VariantPart(Request { base, part: work }));
                     // SAFETY: this parent drains every submitted child before returning its live lease.
@@ -626,23 +670,23 @@ impl Dispatch {
                             let Some(Job::VariantPart(request)) = request else {
                                 unreachable!()
                             };
-                            locals.push((index, request.part));
+                            slots[index] = Some(request.part);
+                            local_indices.push(index);
                         }
                     }
                 }
-                for (index, mut work) in locals {
-                    work.capture(memory, base);
-                    slots[index] = Some(work);
+                for index in local_indices {
+                    slots[index].as_mut().unwrap().capture(memory, base);
                 }
                 run();
                 let waited = collector_primitives::clock::qpc();
-                for ticket in pending.tickets.iter().flatten() {
+                for ticket in pending.tickets.as_slice().iter().flatten() {
                     executor.run_unclaimed_child(*ticket);
                 }
                 let mut ok = true;
                 for i in 0..pending.tickets.len() {
                     let mut completed = None;
-                    executor.finish_worker_into(pending.tickets[i].take().unwrap(), &mut completed);
+                    executor.finish_worker_into(pending.tickets.take(i).unwrap(), &mut completed);
                     let Some(completed) = completed else {
                         ok = false;
                         continue;
@@ -664,12 +708,11 @@ impl Dispatch {
                     return None;
                 }
                 for slot in slots {
-                    out.push(slot?);
+                    parts.push(slot?);
                 }
-                return Some(out);
+                return Some(parts);
             }
         }
-        let mut parts = parts;
         for part in &mut parts {
             part.capture(memory, base);
         }
@@ -1042,18 +1085,91 @@ impl Dispatch {
             return Ok(parts);
         };
         let count = parts.len();
+        let mut parts = parts;
+        if count <= INLINE_CHILDREN {
+            let mut pending = Children {
+                executor: &executor,
+                calibration,
+                tickets: TicketList::inline(),
+            };
+            let mut slots = [const { None::<Work> }; INLINE_CHILDREN];
+            let mut ticket_indices = [0_usize; INLINE_CHILDREN];
+            let mut iter = parts.drain(..).enumerate();
+            let local = iter.next();
+            let mut failure = None;
+            for (index, part) in iter {
+                let role = part.role();
+                let mut request = Some(Job::VariantPart(Request { base, part }));
+                // SAFETY: the worker parent drains every child before returning its live lease.
+                let submitted =
+                    unsafe { executor.submit_with_priority(&mut request, self.priority, true, true) };
+                note_dispatch(&pending.calibration.roles[role as usize], submitted.is_ok());
+                match submitted {
+                    Ok(ticket) => {
+                        let ti = pending.tickets.len();
+                        pending.tickets.push(Some(ticket));
+                        ticket_indices[ti] = index;
+                    }
+                    Err(SubmitError::Full) => {
+                        let Some(Job::VariantPart(mut request)) = request else {
+                            unreachable!()
+                        };
+                        request.part.capture(memory, base);
+                        slots[index] = Some(request.part);
+                    }
+                    Err(_) => failure = Some("variant partition admission stopped before reading"),
+                }
+            }
+            if failure.is_none()
+                && let Some((index, mut local)) = local
+            {
+                local.capture(memory, base);
+                slots[index] = Some(local);
+            }
+            for ticket in pending.tickets.as_slice().iter().flatten() {
+                executor.run_unclaimed_child(*ticket);
+            }
+            for index in 0..pending.tickets.len() {
+                let ticket = pending.tickets.take(index).unwrap();
+                let mut completed = None;
+                executor.finish_worker_into(ticket, &mut completed);
+                let Some(completed) = completed else {
+                    failure = Some("variant partition completion missing");
+                    continue;
+                };
+                account_completion(pending.calibration, &completed);
+                match completed.report {
+                    Ok(Report::VariantPart) => {
+                        let Job::VariantPart(request) = completed.request else {
+                            unreachable!()
+                        };
+                        slots[ticket_indices[index]] = Some(request.part);
+                    }
+                    Err(Failure::Panicked) => failure = Some("variant partition acquisition panicked"),
+                    _ => failure = Some("variant partition acquisition stopped before reading"),
+                }
+            }
+            if let Some(reason) = failure {
+                return Err(reason);
+            }
+            for slot in &mut slots[..count] {
+                let Some(part) = slot.take() else {
+                    return Err("variant partition completion missing");
+                };
+                parts.push(part);
+            }
+            return Ok(parts);
+        }
         let prepared = engine_allocation::advisory(|| {
             let tickets = engine_allocation::vec(count)?;
             let ticket_indices = engine_allocation::vec(count)?;
             let mut slots: Vec<Option<Work>> = engine_allocation::vec(count)?;
-            let output = engine_allocation::vec(count)?;
             for _ in 0..count {
                 slots.push(None);
             }
-            Ok::<_, std::io::Error>((tickets, ticket_indices, slots, output))
+            Ok::<_, std::io::Error>((tickets, ticket_indices, slots))
         });
-        let Ok((tickets, mut ticket_indices, mut slots, mut output)) = prepared else {
-            let mut parts = parts;
+        let Ok((tickets, mut ticket_indices, mut slots)) = prepared else {
             for part in &mut parts {
                 part.capture(memory, base);
             }
@@ -1061,13 +1177,13 @@ impl Dispatch {
         };
         let mut pending = Children {
             executor: &executor,
-            calibration: self.calibration.as_deref().unwrap(),
-            tickets,
+            calibration,
+            tickets: TicketList::heap(tickets),
         };
-        let mut parts = parts.into_iter().enumerate();
-        let local = parts.next();
+        let mut iter = parts.drain(..).enumerate();
+        let local = iter.next();
         let mut failure = None;
-        for (index, part) in parts {
+        for (index, part) in iter {
             let role = part.role();
             let mut request = Some(Job::VariantPart(Request { base, part }));
             // SAFETY: the worker parent drains every child before returning its live lease.
@@ -1095,11 +1211,11 @@ impl Dispatch {
             local.capture(memory, base);
             slots[index] = Some(local);
         }
-        for ticket in pending.tickets.iter().flatten() {
+        for ticket in pending.tickets.as_slice().iter().flatten() {
             executor.run_unclaimed_child(*ticket);
         }
         for index in 0..pending.tickets.len() {
-            let ticket = pending.tickets[index].take().unwrap();
+            let ticket = pending.tickets.take(index).unwrap();
             let mut completed = None;
             executor.finish_worker_into(ticket, &mut completed);
             let Some(completed) = completed else {
@@ -1125,9 +1241,9 @@ impl Dispatch {
             let Some(part) = slot else {
                 return Err("variant partition completion missing");
             };
-            output.push(part);
+            parts.push(part);
         }
-        Ok(output)
+        Ok(parts)
     }
 }
 struct Fanout<'a>(&'a std::sync::atomic::AtomicUsize);
@@ -1146,14 +1262,80 @@ impl Drop for Fanout<'_> {
         self.0.fetch_sub(1, Ordering::Release);
     }
 }
+const INLINE_CHILDREN: usize = 8;
+
+struct TicketList {
+    inline: [Option<Ticket>; INLINE_CHILDREN],
+    len: usize,
+    heap: Vec<Option<Ticket>>,
+    use_heap: bool,
+}
+
+impl TicketList {
+    fn inline() -> Self {
+        Self {
+            inline: [None; INLINE_CHILDREN],
+            len: 0,
+            heap: Vec::new(),
+            use_heap: false,
+        }
+    }
+
+    fn heap(heap: Vec<Option<Ticket>>) -> Self {
+        Self {
+            inline: [None; INLINE_CHILDREN],
+            len: 0,
+            heap,
+            use_heap: true,
+        }
+    }
+
+    fn len(&self) -> usize {
+        if self.use_heap {
+            self.heap.len()
+        } else {
+            self.len
+        }
+    }
+
+    fn push(&mut self, ticket: Option<Ticket>) {
+        if self.use_heap {
+            self.heap.push(ticket);
+        } else {
+            self.inline[self.len] = ticket;
+            self.len += 1;
+        }
+    }
+
+    fn as_slice(&self) -> &[Option<Ticket>] {
+        if self.use_heap {
+            self.heap.as_slice()
+        } else {
+            &self.inline[..self.len]
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Option<Ticket>] {
+        if self.use_heap {
+            self.heap.as_mut_slice()
+        } else {
+            &mut self.inline[..self.len]
+        }
+    }
+
+    fn take(&mut self, index: usize) -> Option<Ticket> {
+        self.as_mut_slice()[index].take()
+    }
+}
+
 struct Children<'a> {
     executor: &'a collector_workers::acquisition::Pool<Job, Report>,
     calibration: &'a SharedCalibration,
-    tickets: Vec<Option<Ticket>>,
+    tickets: TicketList,
 }
 impl Drop for Children<'_> {
     fn drop(&mut self) {
-        for ticket in self.tickets.iter_mut().filter_map(Option::take) {
+        for ticket in self.tickets.as_mut_slice().iter_mut().filter_map(Option::take) {
             contain(|| {
                 let mut completed = None;
                 self.executor.finish_worker_into(ticket, &mut completed);

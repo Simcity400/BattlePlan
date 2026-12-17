@@ -1,6 +1,6 @@
 use std::{
     fs, io,
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
@@ -225,7 +225,52 @@ pub fn read_verified_with<T>(
     decode(payload)
 }
 
+pub fn write_verified_file(path: &Path, version: u32, key: Digest, payload: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(payload)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(&mut source)?;
+    let mut header = [0; HEADER_LEN];
+    header[..8].copy_from_slice(&MAGIC);
+    header[8..12].copy_from_slice(&version.to_le_bytes());
+    header[12..44].copy_from_slice(&key.0);
+    header[44..].copy_from_slice(hasher.finalize().as_bytes());
+    source.seek(io::SeekFrom::Start(0))?;
+    write_atomic_with(path, |file| {
+        file.write_all(&header)?;
+        io::copy(&mut source, file).map(drop)
+    })
+}
+
+pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write) -> io::Result<Option<u64>> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0; HEADER_LEN];
+    if file.read_exact(&mut header).is_err()
+        || header[0..8] != MAGIC
+        || header[8..12] != version.to_le_bytes()
+        || header[12..44] != key.0
+    {
+        return Ok(None);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0; 1 << 20];
+    let mut copied = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        out.write_all(&buffer[..read])?;
+        copied += read as u64;
+    }
+    Ok((hasher.finalize().as_bytes() == &header[44..]).then_some(copied))
+}
+
 fn write_atomic(path: &Path, header: &[u8], bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, |file| file.write_all(header).and_then(|()| file.write_all(bytes)))
+}
+
+fn write_atomic_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
@@ -233,7 +278,7 @@ fn write_atomic(path: &Path, header: &[u8], bytes: &[u8]) -> io::Result<()> {
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".tmp.{}.{seq}", std::process::id()));
     let mut file = fs::File::create(&tmp)?;
-    let written = file.write_all(header).and_then(|()| file.write_all(bytes));
+    let written = fill(&mut file);
     drop(file);
     if let Err(error) = written {
         let _ = fs::remove_file(&tmp);

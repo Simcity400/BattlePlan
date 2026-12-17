@@ -154,7 +154,7 @@ pub struct VariantDefinitionRow {
     pub icon_kind: u32,
     pub icon: Vec<u8>,
     pub version: Recorded<u8>,
-    pub design: Recorded<VariantDesignState>,
+    pub design: Recorded<std::sync::Arc<VariantDesignState>>,
 }
 typed_codec!(VariantDefinitionRow, 64, |row| row.id as u128, |key| Self { id: key as u64, ..Default::default() },
  { 0 => (equipment_token): U32, 1 => (creator_link): U32, 2 => (origin_link): U32, 3 => (append_variant_name): U8, 4 => (obsolete): U8, 5 => (classifier_flags): U64, 6 => (mission_mask): U32, 7 => (display_name): Bytes, 8 => (variant_name): Bytes, 9 => (explicit_entity): Bytes, 10 => (archetype_token): U32, 11 => (icon_active): U8, 12 => (icon_kind): U32, 13 => (icon): Bytes, 14 => (version): U8, 15 => (design): Opaque }, |row| check_design_state(&row.design));
@@ -567,7 +567,7 @@ typed_codec!(CountryFuelRow, 32, |row| row.country as u128, |key| Self { country
 impl OpaqueValue for LocalSubunitRequirement {}
 impl OpaqueValue for UnitBonusTarget {}
 
-fn check_design_state(value: &Recorded<VariantDesignState>) -> io::Result<()> {
+fn check_design_state(value: &Recorded<std::sync::Arc<VariantDesignState>>) -> io::Result<()> {
     let Recorded::Value(state) = value else {
         return Ok(());
     };
@@ -718,9 +718,9 @@ pub struct VariantSnapshotDefinition {
     pub icon_kind: u32,
     pub icon: Vec<u8>,
     pub version: Recorded<u8>,
-    pub design: Recorded<VariantDesignState>,
+    pub design: Recorded<std::sync::Arc<VariantDesignState>>,
 }
-value_struct!(VariantSnapshotDefinition { id: u64, equipment_token: u32, creator_link: u32, origin_link: u32, append_variant_name: u8, obsolete: u8, classifier_flags: u64, mission_mask: u32, display_name: Vec<u8>, variant_name: Vec<u8>, explicit_entity: Vec<u8>, archetype_token: u32, icon_active: u8, icon_kind: u32, icon: Vec<u8>, version: Recorded<u8>, design: Recorded<VariantDesignState> });
+value_struct!(VariantSnapshotDefinition { id: u64, equipment_token: u32, creator_link: u32, origin_link: u32, append_variant_name: u8, obsolete: u8, classifier_flags: u64, mission_mask: u32, display_name: Vec<u8>, variant_name: Vec<u8>, explicit_entity: Vec<u8>, archetype_token: u32, icon_active: u8, icon_kind: u32, icon: Vec<u8>, version: Recorded<u8>, design: Recorded<std::sync::Arc<VariantDesignState>> });
 impl From<VariantDefinitionRow> for VariantSnapshotDefinition {
     fn from(value: VariantDefinitionRow) -> Self {
         Self {
@@ -908,11 +908,15 @@ impl VariantScalarChange {
             row.icon = replay_rows::value::Value::try_clone(&value.text)?;
         }
         if self.changes_design() {
-            self.apply_design(
-                row.design
-                    .require_mut("VariantDefinitions.design")
-                    .map_err(std::io::Error::other)?,
-            )?;
+            let shared = row
+                .design
+                .require_mut("VariantDefinitions.design")
+                .map_err(std::io::Error::other)?;
+            if std::sync::Arc::get_mut(shared).is_none() {
+                let cloned = replay_rows::value::Value::try_clone(shared.as_ref())?;
+                *shared = std::sync::Arc::new(cloned);
+            }
+            self.apply_design(std::sync::Arc::get_mut(shared).expect("uniquely owned design"))?;
         }
         Ok(())
     }

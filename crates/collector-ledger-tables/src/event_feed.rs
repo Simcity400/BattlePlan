@@ -56,6 +56,9 @@ impl Captured {
     pub fn allocated_bytes(&self) -> usize {
         self.snapshot.allocated_bytes()
     }
+    pub fn release_transient(&mut self) {
+        self.snapshot.release_transient();
+    }
     pub fn grow(&mut self, capacity: &mut Capacities) {
         crate::table_capture::grow_capacity(&mut capacity.events, self.snapshot.required);
         let _ = self.snapshot.grow(capacity.events);

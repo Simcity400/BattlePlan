@@ -42,7 +42,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -532,30 +532,6 @@ impl NaviesBeginPart {
     fn capture(&mut self, memory: &impl engine_native_memory::Memory, base: usize) {
         let cached = self.countries.roster_view(memory);
         self.begin
-            .capture(&cached, base, self.game_state, self.hour);
-    }
-}
-pub(crate) struct OrdinaryMapAuxPart {
-    countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
-    game_state: usize,
-    aux: crate::extended::OrdinaryMapAux,
-}
-impl OrdinaryMapAuxPart {
-    fn capture(&mut self, memory: &impl engine_native_memory::Memory, base: usize) {
-        let cached = self.countries.roster_view(memory);
-        self.aux.capture(&cached, base, self.game_state);
-    }
-}
-pub(crate) struct OrdinaryMapExtraPart {
-    countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
-    game_state: usize,
-    hour: i32,
-    extra: crate::extended::OrdinaryMapExtra,
-}
-impl OrdinaryMapExtraPart {
-    fn capture(&mut self, memory: &impl engine_native_memory::Memory, base: usize) {
-        let cached = self.countries.roster_view(memory);
-        self.extra
             .capture(&cached, base, self.game_state, self.hour);
     }
 }
@@ -2535,7 +2511,7 @@ fn run_with_memory(
                 let scan = collector_primitives::clock::qpc()
                     .saturating_sub(started)
                     .max(0) as u64;
-                let fanout = selection.force_full || selection.read_owners().count() >= 2;
+                let fanout = selection.force_full;
                 let prepared_fanout = if fanout {
                     engine_allocation::advisory(|| {
                         let aux_slot = engine_allocation::boxed_uninit()?;
@@ -2737,109 +2713,76 @@ fn run_with_memory(
                 let has_fingerprints = packs.has_fingerprints();
                 let countries = &*countries;
                 let workers = &*workers;
-                let worker_part = NaviesBeginPart {
-                    countries: engine_allocation::SharedBox::clone(countries),
-                    game_state,
-                    hour,
-                    begin,
-                };
-                let mut walk_result = Err("naval mission walk did not run");
-                let returned = workers.beside(
-                    variant_workers::Work::NaviesBegin(Box::new(worker_part)),
-                    memory,
-                    base,
-                    collector_workers::hour_stages::Part::OrdinaryNaviesWait,
-                    &mut || {
-                        let _allocation_phase =
-                            collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
-                        let cached = countries.roster_view(memory);
-                        walk_result = packs.naval_mission_inputs.begin_walk(
-                            &cached,
-                            base,
-                            game_state,
-                            hour,
-                            force_full,
-                            has_fingerprints,
-                        );
-                    },
-                );
-                match returned {
-                    Some(variant_workers::Work::NaviesBegin(worker_part)) => {
-                        let cached = countries.roster_view(memory);
-                        packs.finish_navies(
-                            &cached,
-                            base,
-                            game_state,
-                            worker_part.begin,
-                            walk_result,
-                        );
-                    }
-                    _ => {
-                        packs.fail_navies("physical navy acquisition stopped before reading");
-                    }
-                }
-            } else if let crate::extended::OrdinaryPart::Map(packs) = part {
-                let base = *base;
-                let game_state = *game_state;
-                let hour = *hour;
-                let aux = packs.take_aux();
-                let extra = packs.take_extra();
-                let countries = &*countries;
-                let workers = &*workers;
-                let mut aux_part = OrdinaryMapAuxPart {
-                    countries: engine_allocation::SharedBox::clone(countries),
-                    game_state,
-                    aux,
-                };
-                let mut extra_part = OrdinaryMapExtraPart {
-                    countries: engine_allocation::SharedBox::clone(countries),
-                    game_state,
-                    hour,
-                    extra,
-                };
-                let slots = engine_allocation::advisory(|| {
-                    Ok::<_, std::io::Error>((
-                        engine_allocation::boxed_uninit()?,
-                        engine_allocation::boxed_uninit()?,
-                    ))
-                });
-                if let Ok((aux_slot, extra_slot)) = slots {
-                    let (ret_aux, ret_extra) = workers.beside_pair(
-                        variant_workers::Work::OrdinaryMapAux(Box::write(aux_slot, aux_part)),
-                        variant_workers::Work::OrdinaryMapExtra(Box::write(
-                            extra_slot, extra_part,
-                        )),
+                if workers.lanes() <= 4 {
+                    let mut worker_part = NaviesBeginPart {
+                        countries: engine_allocation::SharedBox::clone(countries),
+                        game_state,
+                        hour,
+                        begin,
+                    };
+                    worker_part.capture(memory, base);
+                    let _allocation_phase = collector_memory::terminal::enter(
+                        collector_memory::terminal::Phase::Extended,
+                    );
+                    let cached = countries.roster_view(memory);
+                    let walk_result = packs.naval_mission_inputs.begin_walk(
+                        &cached,
+                        base,
+                        game_state,
+                        hour,
+                        force_full,
+                        has_fingerprints,
+                    );
+                    packs.finish_navies(
+                        &cached,
+                        base,
+                        game_state,
+                        worker_part.begin,
+                        walk_result,
+                    );
+                } else {
+                    let worker_part = NaviesBeginPart {
+                        countries: engine_allocation::SharedBox::clone(countries),
+                        game_state,
+                        hour,
+                        begin,
+                    };
+                    let mut walk_result = Err("naval mission walk did not run");
+                    let returned = workers.beside(
+                        variant_workers::Work::NaviesBegin(Box::new(worker_part)),
                         memory,
                         base,
-                        collector_workers::hour_stages::Part::FanoutWait,
+                        collector_workers::hour_stages::Part::OrdinaryNaviesWait,
                         &mut || {
+                            let _allocation_phase = collector_memory::terminal::enter(
+                                collector_memory::terminal::Phase::Extended,
+                            );
                             let cached = countries.roster_view(memory);
-                            packs.capture_primary(&cached, base, game_state);
+                            walk_result = packs.naval_mission_inputs.begin_walk(
+                                &cached,
+                                base,
+                                game_state,
+                                hour,
+                                force_full,
+                                has_fingerprints,
+                            );
                         },
                     );
-                    if let Some(variant_workers::Work::OrdinaryMapAux(worker_part)) = ret_aux {
-                        packs.restore_aux(worker_part.aux);
-                    } else {
-                        let cached = countries.roster_view(memory);
-                        let mut fallback = packs.take_aux();
-                        fallback.capture(&cached, base, game_state);
-                        packs.restore_aux(fallback);
+                    match returned {
+                        Some(variant_workers::Work::NaviesBegin(worker_part)) => {
+                            let cached = countries.roster_view(memory);
+                            packs.finish_navies(
+                                &cached,
+                                base,
+                                game_state,
+                                worker_part.begin,
+                                walk_result,
+                            );
+                        }
+                        _ => {
+                            packs.fail_navies("physical navy acquisition stopped before reading");
+                        }
                     }
-                    if let Some(variant_workers::Work::OrdinaryMapExtra(worker_part)) = ret_extra {
-                        packs.restore_extra(worker_part.extra);
-                    } else {
-                        let cached = countries.roster_view(memory);
-                        let mut fallback = packs.take_extra();
-                        fallback.capture(&cached, base, game_state, hour);
-                        packs.restore_extra(fallback);
-                    }
-                } else {
-                    let cached = countries.roster_view(memory);
-                    packs.capture_primary(&cached, base, game_state);
-                    aux_part.capture(memory, base);
-                    extra_part.capture(memory, base);
-                    packs.restore_aux(aux_part.aux);
-                    packs.restore_extra(extra_part.extra);
                 }
             } else {
                 let cached = countries.roster_view(memory);
@@ -3569,34 +3512,7 @@ fn run_with_memory(
             let cached = countries.roster_view(memory);
             let inputs = inputs.as_deref();
             let context = *context;
-            let mut runner = |entries: division_presentation::SpeedTermsEntriesWork,
-                              aux: division_presentation::SpeedTermsAuxWork,
-                              run: &mut dyn FnMut()| {
-                let (out0, out1) = workers.beside_pair(
-                    variant_workers::Work::SpeedTermsEntries {
-                        part: Box::new(entries),
-                        countries: engine_allocation::SharedBox::clone(countries),
-                    },
-                    variant_workers::Work::SpeedTermsAux {
-                        part: Box::new(aux),
-                        countries: engine_allocation::SharedBox::clone(countries),
-                    },
-                    memory,
-                    context.base,
-                    collector_workers::hour_stages::Part::PresentationSpeedTermsWait,
-                    run,
-                );
-                (
-                    match out0 {
-                        Some(variant_workers::Work::SpeedTermsEntries { part, .. }) => Some(*part),
-                        _ => None,
-                    },
-                    match out1 {
-                        Some(variant_workers::Work::SpeedTermsAux { part, .. }) => Some(*part),
-                        _ => None,
-                    },
-                )
-            };
+            let _ = workers;
             Report::PresentationSpeedTerms(pass.capture_with_parallel(
                 &cached,
                 context.base,
@@ -3610,7 +3526,7 @@ fn run_with_memory(
                         |inputs| inputs.outcome(),
                     ),
                 },
-                Some(&mut runner),
+                None,
             ))
         }
         Job::PresentationMovement(request) => {
@@ -3745,7 +3661,6 @@ const fn jobs_per_hour(role: Role) -> usize {
         RaidState => 2,
         Divisions => 3,
         PresentationMovement => 3,
-        OrdinaryMap => 3,
         AirWing => air::WING_PARTS,
         AirRelations => collector_air_relations::air_relations::PARTS,
         AirHistories => collector_air_histories::air_histories::PARTS,
@@ -3778,6 +3693,7 @@ pub struct Pool {
     executor: Arc<collector_workers::acquisition::Pool<Job, Report>>,
     calibration: Arc<SharedCalibration>,
     worker_count: usize,
+    active_workers: AtomicUsize,
     presentation_inputs: Arc<PresentationInputs>,
     presentation_preparation: Arc<PresentationFanIn>,
     presentation_stitch: Arc<PresentationFanIn>,
@@ -3845,6 +3761,7 @@ impl Pool {
             executor,
             calibration,
             worker_count: worker_count.max(1),
+            active_workers: AtomicUsize::new(worker_count.max(1)),
         })
     }
     /// # Safety
@@ -3973,8 +3890,8 @@ impl Pool {
         completed
     }
 
-    pub(crate) fn worker_count(&self) -> usize {
-        self.worker_count
+    pub(crate) fn active_workers(&self) -> usize {
+        self.active_workers.load(Ordering::Relaxed)
     }
     pub fn thread_ids(&self) -> Vec<u32> {
         self.executor.thread_ids()
@@ -3983,13 +3900,17 @@ impl Pool {
     /// Only the owner of the live acquisition schedule may switch its worker policy for the current
     /// capture placement.
     pub(crate) unsafe fn hold_pace(&self) {
-        self.executor
-            .hold_pace_with(crate::capture_point::hurried_readers());
+        let readers = crate::capture_point::hurried_readers();
+        self.active_workers
+            .store(readers.min(self.worker_count).max(1), Ordering::Relaxed);
+        self.executor.hold_pace_with(readers);
     }
     /// # Safety
     /// Only the owner of the live acquisition schedule may switch its worker policy for the current
     /// capture placement.
     pub(crate) unsafe fn beside_pace(&self, regulars: usize, game: Option<u32>) {
+        self.active_workers
+            .store(regulars.min(self.worker_count).max(1), Ordering::Relaxed);
         self.executor.beside_pace_confined(regulars, game);
     }
     pub fn allocated_bytes(&self) -> usize {

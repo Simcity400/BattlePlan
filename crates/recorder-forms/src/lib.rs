@@ -1797,8 +1797,13 @@ impl Forms for RecordedForms {
 
             let (dispatch, jobs_rx) = mpsc::channel::<(Vec<Recorded>, recording_format::TableLane, mpsc::SyncSender<std::thread::Result<JobDone>>)>();
             let jobs_rx = std::sync::Mutex::new(jobs_rx);
+            let parent_priority = job_priority::JobPriority::current();
             let worker = || {
+                parent_priority.clone().enter(job_priority::Level::Normal);
                 loop {
+                    if job_priority::is_packing_promoted() && job_priority::is_background_thread() {
+                        let _ = job_priority::worker(false);
+                    }
                     let next = jobs_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
                     let Ok((active, lane, done)) = next else { break };
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1816,6 +1821,9 @@ impl Forms for RecordedForms {
                 let mut emergency_sheds = 0;
                 loop {
                     let stopping = finalizing || job_priority::is_packing_promoted();
+                    if stopping && job_priority::is_background_thread() {
+                        let _ = job_priority::worker(false);
+                    }
                     let limit = if stopping { foreground_workers } else { live_workers };
                     while in_flight.len() < limit && first_err.is_none() {
                         let Some((idx, job)) = remaining.next() else { break };

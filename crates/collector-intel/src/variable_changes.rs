@@ -26,11 +26,89 @@ static SCOPES: AtomicUsize = AtomicUsize::new(0);
 static EMBEDDED_SCOPES: AtomicUsize = AtomicUsize::new(0);
 static FACTION_SCOPES: AtomicUsize = AtomicUsize::new(0);
 
+const STRUCTURAL_CAP: usize = 256;
+
+struct StructuralMarks {
+    active: AtomicUsize,
+    count: AtomicUsize,
+    stores: [AtomicUsize; STRUCTURAL_CAP],
+}
+
+impl StructuralMarks {
+    const fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            count: AtomicUsize::new(0),
+            stores: [const { AtomicUsize::new(0) }; STRUCTURAL_CAP],
+        }
+    }
+
+    #[inline]
+    fn mark(&self, store: usize) {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let current = self.count.load(Ordering::Relaxed);
+        if current <= STRUCTURAL_CAP {
+            if store == 0 {
+                self.count.fetch_max(STRUCTURAL_CAP + 1, Ordering::SeqCst);
+            } else {
+                let slot = self.count.fetch_add(1, Ordering::AcqRel);
+                if slot < STRUCTURAL_CAP {
+                    self.stores[slot].store(store, Ordering::Release);
+                }
+            }
+        }
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    #[inline]
+    fn mark_all(&self) {
+        self.count.fetch_max(STRUCTURAL_CAP + 1, Ordering::SeqCst);
+    }
+
+    fn take(&self, out: &mut Vec<usize>) -> bool {
+        out.clear();
+        if self.active.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        let n = self.count.load(Ordering::SeqCst);
+        if n == 0 {
+            return self.active.load(Ordering::SeqCst) == 0
+                && self.count.load(Ordering::SeqCst) == 0;
+        }
+        if n > STRUCTURAL_CAP {
+            let _ = self
+                .count
+                .compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst);
+            return false;
+        }
+        for slot in &self.stores[..n] {
+            let store = slot.load(Ordering::Acquire);
+            if store == 0 {
+                let _ = self
+                    .count
+                    .compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst);
+                return false;
+            }
+            if engine_allocation::advisory(|| engine_allocation::reserve(out, 1)).is_err() {
+                return false;
+            }
+            out.push(store);
+        }
+        if self.active.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        self.count
+            .compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+}
+
 pub struct Watches {
     registry: WatchRegistry,
+    structural: StructuralMarks,
     structure: AtomicU64,
     exceptions: AtomicU64,
-    calls: [AtomicU64; SITES],
+    calls: collector_primitives::asymmetric::CallCounters<SITES>,
     unread_contexts: AtomicU64,
 }
 
@@ -68,24 +146,33 @@ impl Watches {
     pub const fn new() -> Self {
         Self {
             registry: WatchRegistry::marking(),
+            structural: StructuralMarks::new(),
             structure: AtomicU64::new(0),
             exceptions: AtomicU64::new(0),
-            calls: [const { AtomicU64::new(0) }; SITES],
+            calls: collector_primitives::asymmetric::CallCounters::new(),
             unread_contexts: AtomicU64::new(0),
         }
     }
 
+    #[inline(always)]
     pub fn notify(&self, store: usize, site: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
-        self.registry.notify(store)
+        self.calls.bump(site);
+        let notification = self.registry.notify(store);
+        if matches!(site, 1 | 2 | 3 | 4 | 5 | 6) {
+            self.structural.mark(store);
+        }
+        notification
     }
 
     pub fn release(&self, store: usize) -> Released<'_> {
-        self.calls[RELEASE].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(RELEASE);
         let notification = self.registry.notify(store);
         let bump = store == 0 || notification.has_mark() || self.registry.has_refused();
         if bump {
+            self.structural.mark_all();
             self.structure.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.structural.mark(store);
         }
         Released {
             structure: bump.then_some(&self.structure),
@@ -95,13 +182,15 @@ impl Watches {
 
     pub fn exception(&self) {
         self.exceptions.fetch_add(1, Ordering::Relaxed);
+        self.structural.mark_all();
         self.structure.fetch_add(1, Ordering::SeqCst);
         collector_observers::project_variable_changes::invalidate();
     }
 
     fn unread_context(&self, site: usize) -> Notification<'_> {
-        self.calls[site].fetch_add(1, Ordering::Relaxed);
+        self.calls.bump(site);
         self.unread_contexts.fetch_add(1, Ordering::Relaxed);
+        self.structural.mark_all();
         self.registry.notify_every()
     }
 
@@ -131,6 +220,10 @@ pub struct Taken {
 pub trait Changes: Sync {
     fn register(&self, store: usize) -> Option<((u64, u64), bool)>;
     fn take(&self, visit: &mut dyn FnMut(usize)) -> Option<Taken>;
+    fn take_structural(&self, out: &mut Vec<usize>) -> bool {
+        out.clear();
+        false
+    }
     fn roster(&self) -> Option<(u64, u64)>;
 }
 
@@ -140,6 +233,9 @@ impl Changes for Watches {
     }
     fn take(&self, visit: &mut dyn FnMut(usize)) -> Option<Taken> {
         self.take_marks(visit)
+    }
+    fn take_structural(&self, out: &mut Vec<usize>) -> bool {
+        self.structural.take(out)
     }
     fn roster(&self) -> Option<(u64, u64)> {
         crate::roster_changes::roster()
@@ -164,6 +260,9 @@ impl Changes for Observer {
     }
     fn take(&self, visit: &mut dyn FnMut(usize)) -> Option<Taken> {
         WATCHES.take_marks(visit)
+    }
+    fn take_structural(&self, out: &mut Vec<usize>) -> bool {
+        WATCHES.structural.take(out)
     }
     fn roster(&self) -> Option<(u64, u64)> {
         crate::roster_changes::roster()
@@ -249,6 +348,9 @@ fn remove_handler() -> Result<(), &'static str> {
 }
 
 pub fn boundary(invalidate: bool) {
+    if invalidate {
+        WATCHES.structural.mark_all();
+    }
     WATCHES.registry.boundary(invalidate);
 }
 
@@ -560,9 +662,7 @@ macro_rules! callback {
             let original: unsafe extern "system" fn($first: usize, $second: usize $(, $arg: usize)*) -> usize =
                 unsafe { std::mem::transmute(ORIGINAL[$site].load(Ordering::Acquire)) };
             if $filter && written == temporary() {
-                let timing =
-                    crate::hook_timing::enter_ungated(crate::hook_timing::Family::VariableChanges);
-                return timing.original(|| unsafe { original($first, $second $(, $arg)*) });
+                return unsafe { original($first, $second $(, $arg)*) };
             }
             let timing = crate::hook_timing::enter(crate::hook_timing::Family::VariableChanges);
             let _market=collector_observers::market_changes::variable_write(written);
@@ -586,9 +686,7 @@ unsafe extern "system" fn release_variables(table: usize, unused: usize) -> usiz
     let original: unsafe extern "system" fn(usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL[RELEASE].load(Ordering::Acquire)) };
     if written == temporary() {
-        let timing =
-            crate::hook_timing::enter_ungated(crate::hook_timing::Family::VariableChanges);
-        return timing.original(|| unsafe { original(table, unused) });
+        return unsafe { original(table, unused) };
     }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::VariableChanges);
     let _market = collector_observers::market_changes::variable_write(written);
@@ -633,9 +731,7 @@ macro_rules! context_site {
             let written =
                 engine_mutations::script_variable_mutations::context_store(&memory, context);
             if matches!(written, Ok(None)) {
-                let timing =
-                    crate::hook_timing::enter_ungated(crate::hook_timing::Family::VariableChanges);
-                return timing.original(|| unsafe { end(context, second, third, fourth) });
+                return unsafe { end(context, second, third, fourth) };
             }
             let timing = crate::hook_timing::enter(crate::hook_timing::Family::VariableChanges);
             let _market = match written {

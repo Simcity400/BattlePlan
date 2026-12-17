@@ -244,7 +244,7 @@ fn apply_to_shared(
             state.can_upgrade_type = flags[0];
             state.can_upgrade_variant = flags[1];
             state.can_upgrade_modules = flags[2];
-            state
+            Arc::new(state)
         } else {
             let state = row
                 .snapshot
@@ -254,12 +254,11 @@ fn apply_to_shared(
                 .design
                 .require("VariantChanges.design")
                 .map_err(|_| "variant held event lacks its design state")?;
-            rows::NativeValue::try_clone(state)
-                .map_err(|_| "variant held state allocation failed")?
+            Arc::clone(state)
         };
         engine_allocation::reserve_map(held, 1)
             .map_err(|_| "variant held state allocation failed")?;
-        held.insert(row.variant, (event.pointer, Arc::new(state)));
+        held.insert(row.variant, (event.pointer, state));
     }
     Ok(())
 }

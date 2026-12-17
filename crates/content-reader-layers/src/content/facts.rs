@@ -2,7 +2,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    io,
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, Weak,
@@ -28,6 +28,7 @@ pub const VERSION_FOR_FIXTURES: u16 = VERSION;
 const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;
+const HELD_BYTES: usize = 16 * CHUNK_BYTES;
 const LEVEL: i32 = 19;
 pub(crate) const KEPT_CHUNKS: usize = 1;
 pub(crate) const LOADING_KEPT_CHUNKS: usize = 16;
@@ -234,16 +235,14 @@ impl CarriedFiles {
     }
 
     fn paths_with_prefix<'a>(&'a self, lower_prefix: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let matches = move |path: &&[u8]| path.len() >= lower_prefix.len() && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix);
+        let archive = self.folded.is_empty();
         let start = self
             .folded
             .partition_point(|&idx| cmp_ascii_lower(self.path(self.entries[idx as usize]), lower_prefix) == std::cmp::Ordering::Less);
-        self.folded[start..]
-            .iter()
-            .map(|&idx| self.path(self.entries[idx as usize]))
-            .take_while(move |path| {
-                path.len() >= lower_prefix.len()
-                    && path[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix)
-            })
+        let folded = self.folded[start..].iter().map(|&idx| self.path(self.entries[idx as usize])).take_while(matches);
+        let exact = self.entries.iter().take(if archive { self.entries.len() } else { 0 }).map(|&entry| self.path(entry)).filter(matches);
+        folded.chain(exact)
     }
 
     fn file_ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -669,11 +668,20 @@ impl Pack {
         for (role, id) in above {
             layers.push(layer(role, &id, [0; 32]));
         }
+        Self::of_withheld(&identity.language, identity.exe_hash, identity.vanilla_hash, layers, reason)
+    }
+
+    pub(super) fn withheld_layer(recorded: PackLayer, reason: &str) -> Self {
+        let layer = PackLayer { facts: LayerFacts::Withheld(reason.to_owned()), ..recorded };
+        Self::of_withheld("", [0; 32], [0; 32], vec![layer], reason)
+    }
+
+    fn of_withheld(language: &str, exe_hash: [u8; 32], vanilla_hash: [u8; 32], layers: Vec<PackLayer>, reason: &str) -> Self {
         let equipment = Err(reason.to_owned());
         let fingerprint = Self::compute_fingerprint(
-            &identity.language,
-            identity.exe_hash,
-            identity.vanilla_hash,
+            language,
+            exe_hash,
+            vanilla_hash,
             0,
             ART_POLICY,
             Err(reason),
@@ -683,9 +691,9 @@ impl Pack {
             &[],
         );
         Self {
-            language: identity.language.clone(),
-            exe_hash: identity.exe_hash,
-            vanilla_hash: identity.vanilla_hash,
+            language: language.to_owned(),
+            exe_hash,
+            vanilla_hash,
             layers,
             executable: Mutex::new(Err(reason.to_owned())),
             fingerprint,
@@ -1062,33 +1070,90 @@ pub struct WriteStats {
     pub cached_chunks: usize,
     pub chunks: usize,
     pub withheld_layers: usize,
+    pub held_bytes: u64,
 }
 
 pub struct Source<'a> {
     pub layers: &'a ResolvedLayers,
     pub withheld: BTreeMap<usize, String>,
+    pub loaded: replay_identity::Loaded,
 }
 
 struct Planned<'a> {
     layer: &'a ResolvedLayer,
     index: usize,
     files: Vec<(LayerPath, [u8; 32])>,
+    sizes: HashMap<LayerPath, u64>,
 }
 
-fn visible_files(planned: &[Planned<'_>], excluded: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+struct GameOrder {
+    priority: Vec<usize>,
+    absent: Vec<bool>,
+    whole: Vec<bool>,
+    unproven: Vec<bool>,
+}
+
+fn game_order(planned: &[Planned<'_>], loaded: &replay_identity::Loaded) -> GameOrder {
+    let band = |plan: &Planned<'_>| match plan.layer.role {
+        LayerRole::Dlc => Some(true),
+        LayerRole::Mod => Some(false),
+        _ => None,
+    };
+    let absent: Vec<bool> = planned.iter().map(|plan| band(plan).is_some_and(|dlc| loaded.absent(dlc, &plan.layer.id))).collect();
+    let mut priority: Vec<usize> = (0..planned.len()).filter(|&position| !absent[position]).collect();
+    for dlc in [true, false] {
+        let order = if dlc { &loaded.order.dlc } else { &loaded.order.mods };
+        if order.is_empty() {
+            continue;
+        }
+        let slots: Vec<usize> = (0..priority.len()).filter(|&at| band(&planned[priority[at]]) == Some(dlc)).collect();
+        let mut ranked: Vec<(usize, usize)> = slots
+            .iter()
+            .map(|&at| {
+                let id = &planned[priority[at]].layer.id;
+                let rank = order.iter().position(|held| if dlc { held == id } else { replay_identity::same_mod_id(held, id) }).unwrap_or(usize::MAX);
+                (rank, priority[at])
+            })
+            .collect();
+        ranked.sort_unstable();
+        for (&slot, (_, position)) in slots.iter().zip(ranked) {
+            priority[slot] = position;
+        }
+    }
+    let mut whole = absent.clone();
+    let expected = (0..planned.len()).filter(|&position| !absent[position]);
+    for (expected, &position) in expected.zip(&priority) {
+        whole[position] |= expected != position;
+    }
+    let unproven = planned.iter().map(|plan| band(plan).is_some_and(|dlc| loaded.unproven(dlc, &plan.layer.id))).collect();
+    GameOrder { priority, absent, whole, unproven }
+}
+
+fn visible_files(planned: &[Planned<'_>], order: &GameOrder, excluded: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     let mut visible = vec![Vec::new(); planned.len()];
     let mut higher_folder_exact: HashSet<&[u8]> = HashSet::new();
     let mut higher_archive_exact: HashSet<&[u8]> = HashSet::new();
     let mut higher_replaces: Vec<Vec<u8>> = Vec::new();
-    for (position, plan) in planned.iter().enumerate().rev() {
+    for (position, plan) in planned.iter().enumerate() {
+        if order.absent[position] && !excluded(plan.index) {
+            visible[position] = (0..plan.files.len()).collect();
+        }
+    }
+    for &position in order.priority.iter().rev() {
+        let plan = &planned[position];
         if excluded(plan.index) {
             continue;
         }
         let is_archive = matches!(plan.layer.source, LayerSource::Archive(_));
+        let whole = order.whole[position];
         let kept = &mut visible[position];
         kept.reserve(plan.files.len());
         for (file_index, (path, _)) in plan.files.iter().enumerate() {
             let exact = path.as_slice();
+            if whole {
+                kept.push(file_index);
+                continue;
+            }
             if higher_folder_exact.contains(exact)
                 || (is_archive && higher_archive_exact.contains(exact))
             {
@@ -1101,6 +1166,9 @@ fn visible_files(planned: &[Planned<'_>], excluded: impl Fn(usize) -> bool) -> V
                 }
             }
             kept.push(file_index);
+        }
+        if order.unproven[position] {
+            continue;
         }
         if is_archive {
             for (path, _) in &plan.files {
@@ -1126,137 +1194,71 @@ pub fn write(
     cancelled: &(dyn Fn() -> bool + Sync),
     gather_equipment_section: impl FnOnce(&ResolvedLayers) -> Result<Vec<u8>, String>,
 ) -> io::Result<(Vec<u8>, WriteStats)> {
-    let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language);
-    let mut planned = Vec::new();
-    for (index, layer) in source.layers.layers.iter().enumerate() {
-        if matches!(layer.role, LayerRole::UserDirectory | LayerRole::Visual) {
-            continue;
-        }
-        let files = layer
-            .hashes
-            .iter()
-            .filter(|(path, _)| super::fact_class(path) && !is_art(path))
-            .map(|(path, digest)| (path.clone(), *digest))
-            .collect();
-        planned.push(Planned {
-            layer,
-            index,
-            files,
-        });
+    let mut pack = Vec::new();
+    let stats = write_to(source, identity, executable, cache_dir, cancelled, gather_equipment_section, &mut pack)?;
+    Ok((pack, stats))
+}
+
+pub fn write_to(
+    source: &Source<'_>,
+    identity: &Identity,
+    executable: Result<Vec<u8>, String>,
+    cache_dir: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    gather_equipment_section: impl FnOnce(&ResolvedLayers) -> Result<Vec<u8>, String>,
+    out: &mut dyn Write,
+) -> io::Result<WriteStats> {
+    write_holding(source, identity, executable, cache_dir, cancelled, gather_equipment_section, HELD_BYTES, out)
+}
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "stopped")
+}
+
+fn localisation(path: &[u8]) -> bool {
+    let lower = path.to_ascii_lowercase();
+    below(&lower, b"localisation") && lower.ends_with(b".yml")
+}
+
+fn read_verified(layer: &ResolvedLayer, path: &[u8], digest: &[u8; 32]) -> io::Result<Vec<u8>> {
+    let bytes = read_layer_file(layer, path)?;
+    let actual: [u8; 32] = Sha256::digest(&bytes).into();
+    if actual != *digest {
+        return Err(invalid(format!("{} changed while its facts were gathered: {}", layer.id, display(path))));
     }
-    let mut contents: HashMap<[u8; 32], Vec<u8>> = HashMap::new();
-    let mut failed: BTreeMap<usize, String> = BTreeMap::new();
-    let visible = loop {
-        let visible = visible_files(&planned, |index| {
-            source.withheld.contains_key(&index) || failed.contains_key(&index)
-        });
-        let mut wanted: Vec<(usize, LayerPath, [u8; 32])> = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (position, indices) in visible.iter().enumerate() {
-            let plan = &planned[position];
-            if source.withheld.contains_key(&plan.index) || failed.contains_key(&plan.index) {
-                continue;
-            }
-            for &file_index in indices {
-                let (path, digest) = &plan.files[file_index];
-                if !contents.contains_key(digest) && seen.insert(*digest) {
-                    wanted.push((position, path.clone(), *digest));
-                }
-            }
-        }
-        if wanted.is_empty() {
-            break visible;
-        }
-        let read = crate::parallel::map(&wanted, |(position, path, digest)| {
-            if cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
-            }
-            let bytes = read_layer_file(planned[*position].layer, path)?;
-            let actual: [u8; 32] = Sha256::digest(&bytes).into();
-            if actual != *digest {
-                return Err(invalid(format!(
-                    "{} changed while its facts were gathered: {}",
-                    planned[*position].layer.id,
-                    display(path)
-                )));
-            }
-            Ok(bytes)
-        });
-        let before_failed = failed.len();
-        for ((position, _, digest), bytes) in wanted.iter().zip(read) {
-            match bytes {
-                Ok(bytes) => {
-                    contents.insert(*digest, bytes);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
-                Err(error) => {
-                    failed
-                        .entry(planned[*position].index)
-                        .or_insert_with(|| error.to_string());
-                }
-            }
-        }
-        for (position, indices) in visible.iter().enumerate() {
-            let plan = &planned[position];
-            if source.withheld.contains_key(&plan.index) || failed.contains_key(&plan.index) {
-                continue;
-            }
-            if indices
-                .iter()
-                .any(|&file_index| !contents.contains_key(&plan.files[file_index].1))
-            {
-                let reason = failed
-                    .values()
-                    .next()
-                    .cloned()
-                    .unwrap_or_else(|| "a file it holds could not be read".to_owned());
-                failed.insert(plan.index, reason);
-            }
-        }
-        if failed.len() == before_failed {
-            break visible;
-        }
-    };
-    let localisation = |path: &[u8]| {
-        let lower = path.to_ascii_lowercase();
-        below(&lower, b"localisation") && lower.ends_with(b".yml")
-    };
-    let dropped: BTreeSet<[u8; 32]> = planned
-        .iter()
-        .zip(&visible)
-        .flat_map(|(plan, indices)| indices.iter().map(|&i| &plan.files[i]))
-        .filter(|(path, digest)| {
-            localisation(path)
-                && contents
-                    .get(digest)
-                    .is_some_and(|bytes| other_language_only(bytes, language))
-        })
-        .map(|(_, digest)| *digest)
-        .collect();
+    Ok(bytes)
+}
+
+struct Layout {
+    layer_files: Vec<Result<BTreeMap<LayerPath, u32>, String>>,
+    stream: Vec<(usize, LayerPath, [u8; 32])>,
+}
+
+fn layout(
+    planned: &[Planned<'_>],
+    visible: &[Vec<usize>],
+    excluded: impl Fn(usize) -> Option<String>,
+    other_language: &HashMap<[u8; 32], bool>,
+) -> io::Result<Layout> {
+    let dropped = |digest: &[u8; 32]| other_language.get(digest).copied().unwrap_or(false);
     let mut carried_paths = BTreeSet::new();
-    for (plan, indices) in planned.iter().zip(&visible) {
+    for (plan, indices) in planned.iter().zip(visible) {
         for &file_index in indices {
             let (path, digest) = &plan.files[file_index];
-            if localisation(path) && !dropped.contains(digest) {
+            if localisation(path) && !dropped(digest) {
                 carried_paths.insert(path.to_ascii_lowercase());
             }
         }
     }
     let carries = |path: &LayerPath, digest: &[u8; 32]| {
-        !(localisation(path) && dropped.contains(digest) && !carried_paths.contains(&path.to_ascii_lowercase()))
+        !(localisation(path) && dropped(digest) && !carried_paths.contains(&path.to_ascii_lowercase()))
     };
     let mut index_of: HashMap<[u8; 32], u32> = HashMap::new();
-    let mut files: Vec<FileEntry> = Vec::new();
-    let mut stream_order: Vec<[u8; 32]> = Vec::new();
-    let mut offset = 0u64;
-    let mut layer_files: Vec<Result<BTreeMap<LayerPath, u32>, String>> = Vec::new();
-    for (plan, indices) in planned.iter().zip(&visible) {
-        let reason = source
-            .withheld
-            .get(&plan.index)
-            .or_else(|| failed.get(&plan.index));
-        if let Some(reason) = reason {
-            layer_files.push(Err(reason.clone()));
+    let mut stream = Vec::new();
+    let mut layer_files = Vec::new();
+    for (position, (plan, indices)) in planned.iter().zip(visible).enumerate() {
+        if let Some(reason) = excluded(plan.index) {
+            layer_files.push(Err(reason));
             continue;
         }
         let mut carried = BTreeMap::new();
@@ -1268,15 +1270,8 @@ pub fn write(
             let file = match index_of.get(digest) {
                 Some(file) => *file,
                 None => {
-                    let length = contents[digest].len() as u64;
-                    let file = u32::try_from(files.len()).map_err(|_| invalid("too many fact files"))?;
-                    files.push(FileEntry {
-                        digest: *digest,
-                        offset,
-                        length,
-                    });
-                    stream_order.push(*digest);
-                    offset += length;
+                    let file = count(stream.len()).map_err(|_| invalid("too many fact files"))?;
+                    stream.push((position, path.clone(), *digest));
                     index_of.insert(*digest, file);
                     file
                 }
@@ -1285,66 +1280,320 @@ pub fn write(
         }
         layer_files.push(Ok(carried));
     }
-    let mut chunk_ranges: Vec<Vec<(usize, usize, usize)>> = Vec::new();
-    let mut current: Vec<(usize, usize, usize)> = Vec::new();
-    let mut filled = 0;
-    for (position, digest) in stream_order.iter().enumerate() {
-        let length = contents[digest].len();
-        let mut at = 0;
-        while at < length {
-            let take = (CHUNK_BYTES - filled).min(length - at);
-            current.push((position, at, at + take));
-            at += take;
-            filled += take;
-            if filled == CHUNK_BYTES {
-                chunk_ranges.push(std::mem::take(&mut current));
-                filled = 0;
+    Ok(Layout { layer_files, stream })
+}
+
+struct Spool {
+    path: PathBuf,
+    file: Arc<Mutex<std::fs::File>>,
+    length: u64,
+}
+
+impl Spool {
+    fn create(cache_dir: &Path) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("fact-pack-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let mut last = None;
+        for folder in [cache_dir.to_owned(), std::env::temp_dir()] {
+            let path = folder.join(&name);
+            match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok(Self { path, file: Arc::new(Mutex::new(file)), length: 0 }),
+                Err(error) => last = Some(error),
             }
         }
+        Err(last.unwrap_or_else(|| io::ErrorKind::NotFound.into()))
     }
-    if !current.is_empty() {
-        chunk_ranges.push(current);
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut file = self.file.lock().unwrap_or_else(|error| error.into_inner());
+        file.seek(SeekFrom::Start(self.length))?;
+        file.write_all(bytes)?;
+        self.length += bytes.len() as u64;
+        Ok(())
     }
-    let cache = cache_dir.join("fact-chunks");
-    let _ = std::fs::create_dir_all(&cache);
-    let compressed = crate::parallel::map(&chunk_ranges, |ranges| {
-        if cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+
+    fn copy_to(&self, out: &mut dyn Write) -> io::Result<()> {
+        let mut file = self.file.lock().unwrap_or_else(|error| error.into_inner());
+        file.seek(SeekFrom::Start(0))?;
+        let copied = io::copy(&mut Read::by_ref(&mut *file).take(self.length), out)?;
+        if copied != self.length {
+            return Err(invalid("the fact pack's staged chunks are truncated"));
         }
-        let mut raw = Vec::with_capacity(CHUNK_BYTES);
-        for (position, from, to) in ranges {
-            raw.extend_from_slice(&contents[&stream_order[*position]][*from..*to]);
+        Ok(())
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+struct Staged {
+    prefix: Vec<u8>,
+    chunks: Arc<Mutex<std::fs::File>>,
+    length: u64,
+}
+
+impl PackSource for Staged {
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        let split = self.prefix.len() as u64;
+        let mut filled = 0;
+        if offset < split {
+            let from = offset as usize;
+            let take = out.len().min(self.prefix.len() - from);
+            out[..take].copy_from_slice(&self.prefix[from..from + take]);
+            filled = take;
+        }
+        if filled < out.len() {
+            let at = offset + filled as u64 - split;
+            if at + (out.len() - filled) as u64 > self.length {
+                return Err(invalid("fact pack is truncated"));
+            }
+            let mut file = self.chunks.lock().unwrap_or_else(|error| error.into_inner());
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut out[filled..])?;
+        }
+        Ok(())
+    }
+}
+
+enum Interrupted {
+    Layer(usize, String),
+    Stopped(io::Error),
+}
+
+impl From<io::Error> for Interrupted {
+    fn from(error: io::Error) -> Self {
+        Self::Stopped(error)
+    }
+}
+
+#[derive(Default)]
+struct Streamed {
+    files: Vec<FileEntry>,
+    chunks: Vec<(usize, usize)>,
+    cached_chunks: usize,
+    held_bytes: u64,
+}
+
+fn compress_chunks(
+    raws: &[&[u8]],
+    cache: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> io::Result<Vec<(Vec<u8>, bool)>> {
+    crate::parallel::map(raws, |raw| {
+        if cancelled() {
+            return Err(stopped());
         }
         let key: [u8; 32] = Sha256::new()
             .chain_update(LEVEL.to_le_bytes())
-            .chain_update(&raw)
+            .chain_update(raw)
             .finalize()
             .into();
         let path = cache.join(hex(&key));
         if let Ok(bytes) = std::fs::read(&path)
-            && zstd::bulk::decompress(&bytes, raw.len()).is_ok_and(|back| back == raw)
+            && zstd::bulk::decompress(&bytes, raw.len()).is_ok_and(|back| back == *raw)
         {
-            return Ok((raw.len(), bytes, true));
+            return Ok((bytes, true));
         }
-        let bytes = zstd::bulk::compress(&raw, LEVEL)?;
+        let bytes = zstd::bulk::compress(raw, LEVEL)?;
         let staged = path.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&staged, &bytes).is_ok() && std::fs::rename(&staged, &path).is_err() {
             let _ = std::fs::remove_file(&staged);
         }
-        Ok((raw.len(), bytes, false))
-    });
-    let compressed = compressed.into_iter().collect::<io::Result<Vec<_>>>()?;
+        Ok((bytes, false))
+    })
+    .into_iter()
+    .collect()
+}
+
+fn stream(
+    planned: &[Planned<'_>],
+    order: &[(usize, LayerPath, [u8; 32])],
+    spool: &mut Spool,
+    cache: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    held: usize,
+) -> Result<Streamed, Interrupted> {
+    let mut streamed = Streamed::default();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut offset = 0u64;
+    let mut emit = |raws: &[&[u8]], streamed: &mut Streamed| -> io::Result<()> {
+        for (raw, (bytes, cached)) in raws.iter().zip(compress_chunks(raws, cache, cancelled)?) {
+            spool.append(&bytes)?;
+            streamed.chunks.push((raw.len(), bytes.len()));
+            streamed.cached_chunks += usize::from(cached);
+        }
+        Ok(())
+    };
+    let batch = held.max(CHUNK_BYTES) / CHUNK_BYTES * CHUNK_BYTES;
+    let flush = |emit: &mut dyn FnMut(&[&[u8]], &mut Streamed) -> io::Result<()>, pending: &mut Vec<u8>, last: bool, streamed: &mut Streamed| -> io::Result<()> {
+        let whole = if last { pending.len() } else { pending.len() / CHUNK_BYTES * CHUNK_BYTES };
+        if whole == 0 {
+            return Ok(());
+        }
+        let raws: Vec<&[u8]> = pending[..whole].chunks(CHUNK_BYTES).collect();
+        emit(&raws, streamed)?;
+        pending.drain(..whole);
+        Ok(())
+    };
+    let mut at = 0;
+    while at < order.len() {
+        let mut end = at;
+        let mut planned_bytes = 0usize;
+        while end < order.len() {
+            let (position, path, _) = &order[end];
+            let size = planned[*position].sizes.get(path).copied().unwrap_or(0) as usize;
+            if end > at && planned_bytes.saturating_add(size) > held {
+                break;
+            }
+            planned_bytes = planned_bytes.saturating_add(size);
+            end += 1;
+        }
+        let group = &order[at..end];
+        let read = crate::parallel::map(group, |(position, path, digest)| {
+            if cancelled() {
+                return Err(stopped());
+            }
+            read_verified(planned[*position].layer, path, digest)
+        });
+        let mut remaining = 0u64;
+        let mut contents = Vec::with_capacity(group.len());
+        for ((position, _, _), bytes) in group.iter().zip(read) {
+            match bytes {
+                Ok(bytes) => {
+                    remaining += bytes.len() as u64;
+                    contents.push(bytes);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error.into()),
+                Err(error) => return Err(Interrupted::Layer(planned[*position].index, error.to_string())),
+            }
+        }
+        for ((_, _, digest), bytes) in group.iter().zip(contents) {
+            streamed.files.push(FileEntry { digest: *digest, offset, length: bytes.len() as u64 });
+            offset += bytes.len() as u64;
+            let mut rest = bytes.as_slice();
+            if rest.len() >= CHUNK_BYTES {
+                let fill = (CHUNK_BYTES - pending.len() % CHUNK_BYTES) % CHUNK_BYTES;
+                pending.extend_from_slice(&rest[..fill]);
+                rest = &rest[fill..];
+                streamed.held_bytes = streamed.held_bytes.max(pending.len() as u64 + remaining);
+                flush(&mut emit, &mut pending, false, &mut streamed)?;
+                let whole = rest.len() / CHUNK_BYTES * CHUNK_BYTES;
+                for piece in rest[..whole].chunks(batch) {
+                    emit(&piece.chunks(CHUNK_BYTES).collect::<Vec<_>>(), &mut streamed)?;
+                }
+                rest = &rest[whole..];
+            }
+            pending.extend_from_slice(rest);
+            streamed.held_bytes = streamed.held_bytes.max(pending.len() as u64 + remaining);
+            remaining -= bytes.len() as u64;
+            drop(bytes);
+            if pending.len() >= batch {
+                flush(&mut emit, &mut pending, false, &mut streamed)?;
+            }
+        }
+        at = end;
+    }
+    flush(&mut emit, &mut pending, true, &mut streamed)?;
+    Ok(streamed)
+}
+
+#[expect(clippy::too_many_arguments, reason = "the public writer's inputs plus the bound tests lower")]
+fn write_holding(
+    source: &Source<'_>,
+    identity: &Identity,
+    executable: Result<Vec<u8>, String>,
+    cache_dir: &Path,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    gather_equipment_section: impl FnOnce(&ResolvedLayers) -> Result<Vec<u8>, String>,
+    held: usize,
+    out: &mut dyn Write,
+) -> io::Result<WriteStats> {
+    let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language);
+    let mut planned = Vec::new();
+    for (index, layer) in source.layers.layers.iter().enumerate() {
+        if matches!(layer.role, LayerRole::UserDirectory | LayerRole::Visual) {
+            continue;
+        }
+        let files: Vec<(LayerPath, [u8; 32])> = layer
+            .hashes
+            .iter()
+            .filter(|(path, _)| super::fact_class(path) && !is_art(path))
+            .map(|(path, digest)| (path.clone(), *digest))
+            .collect();
+        let sizes = files
+            .iter()
+            .filter_map(|(path, _)| Some((path.clone(), layer.files.get(path.as_slice())?.size)))
+            .collect();
+        planned.push(Planned { layer, index, files, sizes });
+    }
+    let order = game_order(&planned, &source.loaded);
+    let cache = cache_dir.join("fact-chunks");
+    let _ = std::fs::create_dir_all(&cache);
+    let mut other_language: HashMap<[u8; 32], bool> = HashMap::new();
+    let mut failed: BTreeMap<usize, String> = BTreeMap::new();
+    let excluded = |failed: &BTreeMap<usize, String>, index: usize| {
+        source.withheld.get(&index).or_else(|| failed.get(&index)).cloned()
+    };
+    let (layout, mut spool, streamed) = loop {
+        let visible = visible_files(&planned, &order, |index| excluded(&failed, index).is_some());
+        let mut wanted: Vec<(usize, LayerPath, [u8; 32])> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (position, indices) in visible.iter().enumerate() {
+            let plan = &planned[position];
+            if excluded(&failed, plan.index).is_some() {
+                continue;
+            }
+            for &file_index in indices {
+                let (path, digest) = &plan.files[file_index];
+                if localisation(path) && !other_language.contains_key(digest) && seen.insert(*digest) {
+                    wanted.push((position, path.clone(), *digest));
+                }
+            }
+        }
+        let read = crate::parallel::map(&wanted, |(position, path, digest)| {
+            if cancelled() {
+                return Err(stopped());
+            }
+            read_verified(planned[*position].layer, path, digest).map(|bytes| other_language_only(&bytes, language))
+        });
+        let before_failed = failed.len();
+        for ((position, _, digest), other) in wanted.iter().zip(read) {
+            match other {
+                Ok(other) => {
+                    other_language.insert(*digest, other);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                Err(error) => {
+                    failed.entry(planned[*position].index).or_insert_with(|| error.to_string());
+                }
+            }
+        }
+        if failed.len() != before_failed {
+            continue;
+        }
+        let layout = layout(&planned, &visible, |index| excluded(&failed, index), &other_language)?;
+        let mut spool = Spool::create(cache_dir)?;
+        match stream(&planned, &layout.stream, &mut spool, &cache, cancelled, held) {
+            Ok(streamed) => break (layout, spool, streamed),
+            Err(Interrupted::Layer(index, reason)) => {
+                failed.insert(index, reason);
+            }
+            Err(Interrupted::Stopped(error)) => return Err(error),
+        }
+    };
     trim_cache(&cache);
-    let cached_chunks = compressed.iter().filter(|(_, _, cached)| *cached).count();
-    let mut chunks: Vec<(usize, Vec<u8>)> = compressed.into_iter().map(|(raw, bytes, _)| (raw, bytes)).collect();
-    drop(contents);
+    let Streamed { mut files, mut chunks, cached_chunks, held_bytes } = streamed;
+    let mut offset = files.last().map_or(0, |file| file.offset + file.length);
     let mut head = Vec::new();
     put_u32(&mut head, ART_POLICY);
     head.extend_from_slice(&identity.exe_hash);
     head.extend_from_slice(&identity.vanilla_hash);
     put_bytes(&mut head, identity.language.as_bytes())?;
     put_u32(&mut head, count(planned.len())?);
-    for (plan, carried) in planned.iter().zip(&layer_files) {
+    for (plan, carried) in planned.iter().zip(&layout.layer_files) {
         let layer = plan.layer;
         head.push(layer.role.byte());
         put_bytes(&mut head, layer.id.as_bytes())?;
@@ -1376,11 +1625,12 @@ pub fn write(
             }
         }
     }
-    let unequipped = assemble(&head, &files, &chunks, &executable, &Err("they are being gathered".to_owned()), 1)?;
-    let equipment = match gather_equipment(unequipped, identity, gather_equipment_section) {
+    let unequipped = prefix(&head, &files, &chunks, &executable, &Err("they are being gathered".to_owned()), 1)?;
+    let staged = Staged { prefix: unequipped, chunks: Arc::clone(&spool.file), length: spool.length };
+    let equipment = match gather_equipment(staged, identity, &source.loaded, gather_equipment_section) {
         Ok(gathered) => {
             if cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                return Err(stopped());
             }
             let file = count(files.len())?;
             files.push(FileEntry {
@@ -1390,28 +1640,32 @@ pub fn write(
             });
             offset += gathered.len() as u64;
             for piece in gathered.chunks(CHUNK_BYTES) {
-                chunks.push((piece.len(), zstd::bulk::compress(piece, LEVEL)?));
+                let bytes = zstd::bulk::compress(piece, LEVEL)?;
+                spool.append(&bytes)?;
+                chunks.push((piece.len(), bytes.len()));
             }
             Ok(file)
         }
         Err(why) => Err(why),
     };
-    let pack = assemble(&head, &files, &chunks, &executable, &equipment, LEVEL)?;
-    let stats = WriteStats {
+    let head = prefix(&head, &files, &chunks, &executable, &equipment, LEVEL)?;
+    out.write_all(&head)?;
+    spool.copy_to(out)?;
+    Ok(WriteStats {
         files: files.len(),
         raw_bytes: offset,
-        pack_bytes: pack.len() as u64,
+        pack_bytes: head.len() as u64 + spool.length,
         cached_chunks,
         chunks: chunks.len(),
-        withheld_layers: layer_files.iter().filter(|layer| layer.is_err()).count(),
-    };
-    Ok((pack, stats))
+        withheld_layers: layout.layer_files.iter().filter(|layer| layer.is_err()).count(),
+        held_bytes,
+    })
 }
 
-fn assemble(
+fn prefix(
     head: &[u8],
     files: &[FileEntry],
-    chunks: &[(usize, Vec<u8>)],
+    chunks: &[(usize, usize)],
     executable: &Result<Vec<u8>, String>,
     equipment: &Result<u32, String>,
     level: i32,
@@ -1424,8 +1678,8 @@ fn assemble(
         manifest.extend_from_slice(&file.length.to_le_bytes());
     }
     put_u32(&mut manifest, count(chunks.len())?);
-    for (raw, bytes) in chunks {
-        put_u32(&mut manifest, count(bytes.len())?);
+    for (raw, compressed) in chunks {
+        put_u32(&mut manifest, count(*compressed)?);
         put_u32(&mut manifest, count(*raw)?);
     }
     match executable {
@@ -1450,24 +1704,31 @@ fn assemble(
         }
     }
     let packed_manifest = zstd::bulk::compress(&manifest, level)?;
-    let mut pack = Vec::with_capacity(14 + packed_manifest.len() + chunks.iter().map(|(_, bytes)| bytes.len()).sum::<usize>());
+    let mut pack = Vec::with_capacity(14 + packed_manifest.len());
     pack.extend_from_slice(MAGIC);
     pack.extend_from_slice(&VERSION.to_le_bytes());
     put_u32(&mut pack, count(packed_manifest.len())?);
     put_u32(&mut pack, count(manifest.len())?);
     pack.extend_from_slice(&packed_manifest);
-    for (_, bytes) in chunks {
-        pack.extend_from_slice(bytes);
-    }
     Ok(pack)
 }
 
 fn gather_equipment(
-    unequipped: Vec<u8>, identity: &Identity,
+    staged: Staged, identity: &Identity, loaded: &replay_identity::Loaded,
     gather: impl FnOnce(&ResolvedLayers) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
-    let length = unequipped.len() as u64;
-    let pack = Pack::open(Arc::new(unequipped), 0, length).map_err(|error| format!("the pack being written cannot be read back: {error}"))?;
+    let mut identity = identity.clone();
+    if *loaded != replay_identity::Loaded::default() {
+        identity.verification = replay_identity::Verification::Partial {
+            reason: "the game loaded its content as its mounts show".to_owned(),
+            launcher: identity.roster(),
+            memory: identity.roster(),
+            loaded: loaded.clone(),
+        };
+    }
+    let identity = &identity;
+    let length = staged.prefix.len() as u64 + staged.length;
+    let pack = Pack::open(Arc::new(staged), 0, length).map_err(|error| format!("the pack being written cannot be read back: {error}"))?;
     let tables = pack.tables().map_err(|why| format!("the equipment database needs the executable's tables: {why}"))?;
     let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
     let content = super::playback(identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("the pack being written cannot be mounted: {error}"))?;
@@ -1497,7 +1758,7 @@ fn layer_identity_hash(layer: &ResolvedLayer, identity: &Identity) -> io::Result
     })
 }
 
-fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
     match &layer.source {
         LayerSource::Folder(root) => {
             let (mut file, _) = super::folder_file(root, super::folder_text(path)?)?;

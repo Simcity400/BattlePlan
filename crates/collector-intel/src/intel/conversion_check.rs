@@ -1,10 +1,7 @@
 use super::VariableBaselines;
 use replay_data::{
     Hour,
-    rows::{
-        Recorded, RowCodec, ScriptVariableNameRow, ScriptVariableValueRow, ScriptVariablesRow,
-        TableSchema, tables,
-    },
+    rows::{Recorded, RowCodec, TableSchema, tables},
 };
 use replay_frame::frame::{TableInput, TableView};
 use std::collections::BTreeMap;

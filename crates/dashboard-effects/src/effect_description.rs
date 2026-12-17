@@ -160,8 +160,64 @@ pub struct Description {
 pub type EventLookup<'a> =
     dyn Fn(&[u8]) -> Result<Arc<content_reader_events::events::Event>, String> + 'a;
 
+const WITHHELD_FOLDERS: &[(&str, &[&str])] = &[
+    ("Wargoal definitions", &["common/wargoals"]),
+    ("autonomy states", &["common/autonomous_states"]),
+    ("decisions", &["common/decisions"]),
+    ("industrial organisations", &["common/military_industrial_organization"]),
+    ("scripted effects", &["common/scripted_effects"]),
+    ("power balances", &["common/bop"]),
+    ("ideas", &["common/ideas", "common/idea_tags"]),
+    ("name lists", &["common/names"]),
+    ("opinion modifiers", &["common/opinion_modifiers"]),
+    ("static modifiers", &["common/modifiers"]),
+    ("dynamic modifiers", &["common/dynamic_modifiers"]),
+    ("resources", &["common/resources"]),
+    ("division name groups", &["common/units/names_divisions"]),
+    ("buildings", &["common/buildings"]),
+    ("state categories", &["common/state_category"]),
+    ("equipment", &["common/units/equipment"]),
+    ("sub units", &["common/units/unit_modifiers/*", "common/unit_tags/*", "common/units/critical_parts/*", "common/units/*"]),
+    ("doctrines", &["common/doctrines"]),
+    ("technologies", &["common/technologies", "common/technology_tags"]),
+];
+
+pub struct Withheld(Vec<(&'static str, content_reader_layers::content::reach::Catalogue)>);
+
+impl Withheld {
+    fn read(layers: &content_reader_layers::ResolvedLayers) -> Option<Self> {
+        let reach = layers.unproven_reach();
+        if reach.is_empty() {
+            return None;
+        }
+        Some(Self(
+            WITHHELD_FOLDERS
+                .iter()
+                .map(|(name, folders)| (*name, reach.catalogue(folders)))
+                .filter(|(_, catalogue)| !catalogue.is_clear())
+                .collect(),
+        ))
+    }
+
+    fn miss(&self, name: &str) -> Result<(), String> {
+        self.0.iter().find(|(held, _)| *held == name).map_or(Ok(()), |(_, catalogue)| catalogue.miss().map_err(|why| format!("{name}: {why}")))
+    }
+
+    fn whole(&self, name: &str) -> Result<(), String> {
+        self.0.iter().find(|(held, _)| *held == name).map_or(Ok(()), |(_, catalogue)| catalogue.whole().map_err(|why| format!("{name}: {why}")))
+    }
+
+    fn key(&self, name: &str, key: &[u8]) -> Result<(), String> {
+        let Some((_, catalogue)) = self.0.iter().find(|(held, _)| *held == name) else {
+            return Ok(());
+        };
+        catalogue.key(&String::from_utf8_lossy(content_reader_parser::parser::c_string(key))).map_err(|why| format!("{name}: {why}"))
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Content<'a> {
+    pub withheld: Option<&'a Withheld>,
     pub doctrines: Option<&'a content_reader_military::doctrines::Database>,
     pub decisions: Option<&'a content_reader_politics::decisions::Database>,
     pub ideas: Option<&'a content_reader_politics::ideas::IdeaContent>,
@@ -213,6 +269,7 @@ pub struct CachedContent {
     division_names: Option<content_reader_division_names::division_names::Database>,
     wargoals: Option<content_reader_wargoals::wargoals::Database>,
     gaps: BTreeMap<&'static str, String>,
+    withheld: Option<Withheld>,
     pub notes: Vec<String>,
 }
 
@@ -452,6 +509,7 @@ impl CachedContent {
             division_names,
             wargoals,
             gaps,
+            withheld: Withheld::read(layers),
             notes,
         })
     }
@@ -494,6 +552,7 @@ impl CachedContent {
             division_names: self.division_names.as_ref(),
             wargoals: self.wargoals.as_ref(),
             gaps: Some(&self.gaps),
+            withheld: self.withheld.as_ref(),
             events,
         }
     }
@@ -1265,6 +1324,18 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         }
         self.context.session.replace(session);
         result
+    }
+
+    fn withheld(&self, name: &'static str, key: impl AsRef<[u8]>) -> Result<(), String> {
+        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.key(name, key.as_ref()))
+    }
+
+    fn absent(&self, name: &'static str) -> Result<(), String> {
+        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.miss(name))
+    }
+
+    fn withheld_whole(&self, name: &'static str) -> Result<(), String> {
+        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.whole(name))
     }
 
     fn content_gap(&self, name: &'static str) -> String {

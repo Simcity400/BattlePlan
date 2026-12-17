@@ -837,6 +837,12 @@ fn state_text(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &d
 }
 
 fn exists(names: &dataset::Names, key: &str) -> Result<bool, String> {
+    if names.holds(key) {
+        return Ok(true);
+    }
+    if names.is_withheld(key) {
+        return Ok(false);
+    }
     names.get(key).map(|found| found.is_some())
 }
 

@@ -163,7 +163,7 @@ pub fn decision_name_key_at<'f>(
         utf8(&party.token)?,
     ];
     let resolve = |[base, cosmetic, tag, ideology]: &[String; 4]| {
-        name_key(base, cosmetic, tag, ideology, |key| localisation.get(key).is_some())
+        name_key(base, cosmetic, tag, ideology, |key| localisation.defines(key))
     };
     let Some(held) = held else { return Ok(resolve(&parts)) };
     if let Some(key) = held.get(&parts) {

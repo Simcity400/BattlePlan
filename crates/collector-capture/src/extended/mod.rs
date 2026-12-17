@@ -23,9 +23,7 @@ mod packs;
 use packs::ORDINARY_TABLES;
 pub(crate) use packs::{
     CharacterInputRoles, CharacterInputsRequest, FinalInputsReport, FinalInputsRequest, GatedPacks,
-    LatePacks, NavalMissionLoan, NaviesBegin, ORDINARY_PARTS, OrdinaryMapAux, OrdinaryMapExtra,
-    OrdinaryPacks,
-    OrdinaryPart,
+    LatePacks, NavalMissionLoan, NaviesBegin, ORDINARY_PARTS, OrdinaryPacks, OrdinaryPart,
     ProductionDailyPacks, RaidLaunchPacks, RaidStatePacks, RaidStateStores, RaidTargetPacks,
     ScoresRailsParts, SlowLaneA, SlowLaneB, SlowLaneC, SlowPacks, SlowStores, StabilityPacks,
     WarOverviewPacks,
@@ -162,9 +160,6 @@ macro_rules! spool_inputs {
     (air_records, $captured:expr, $conversion:expr) => {
         $captured.table_inputs()
     };
-    (model_inputs, $captured:expr, $conversion:expr) => {
-        $captured.table_inputs()
-    };
     (air_losses, $captured:expr, $conversion:expr) => {
         // SAFETY: Owning spool publication path converts this frame's air-loss events once.
         unsafe { $captured.table_inputs() }
@@ -182,6 +177,9 @@ macro_rules! spool_inputs {
         unsafe { $captured.table_inputs() }
     };
     (projects, $captured:expr, $conversion:expr) => {
+        $captured.table_inputs($conversion.projection.as_deref_mut())
+    };
+    (model_inputs, $captured:expr, $conversion:expr) => {
         $captured.table_inputs($conversion.projection.as_deref_mut())
     };
     (naval_bases, $captured:expr, $conversion:expr) => {
@@ -834,14 +832,21 @@ impl Captured {
             pub fn release_transient(&mut self) {
                 self.air_histories.release_transient();
                 self.combat_log.release_transient();
+                self.construction.release_daily();
+                self.division_templates.release_transient();
                 self.economy.release_daily();
+                self.event_feed.release_transient();
                 self.governance.release_transient();
                 self.industrial_organisations.release_daily();
                 self.intel.release_daily_idle();
                 self.lexical.release_static();
                 self.logistics.release_daily();
+                self.model_inputs.release_transient();
+                self.naval_history.release_transient();
                 self.production.release_daily();
                 self.production_modifiers.release_daily();
+                self.projects.release_transient();
+                self.supply_trains.release_transient();
             }
             pub fn is_parked(&self) -> bool {
                 self.parked
@@ -1170,7 +1175,7 @@ impl Captured {
                 costs: &mut crate::pack_conversion::HourCosts,
             ) {
                 let _allocation_phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
-                let clock = collector_projection::table_clock::arm();
+                let clock = collector_projection::table_clock::arm_if(costs.measure_tables());
                 let mut slots = costs.packs();
                 $(spool_pack!(self, $pack $(, $helper)?; helper_converts, destination, conversion, hour, slots);)+
                 drop(clock);
@@ -1228,7 +1233,7 @@ impl Captured {
                 costs: &mut crate::pack_conversion::HourCosts,
             ) {
                 let _allocation_phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Extended);
-                let _clock = collector_projection::table_clock::arm();
+                let _clock = collector_projection::table_clock::arm_if(costs.measure_tables());
                 let mut spare = intel::ScriptVariableComparison::default();
                 while let Some(index) = queue.take() {
                     let conversion = &mut HelperConversion {
@@ -1250,6 +1255,12 @@ impl Captured {
             }
         }
         impl Captured {
+            pub fn has_non_organisation_variant_changes(&self) -> bool {
+                self.production.has_non_organisation_variant_changes()
+            }
+            pub fn has_full_variant_changes(&self) -> bool {
+                self.production.has_full_variant_changes()
+            }
             pub fn outcomes(&self) -> [Outcome; TABLE_COUNT] {
                 let mut output = [MISSING; TABLE_COUNT];
                 $(scatter(&$pack::TABLES, self.$pack.outcomes(), &mut output);)+
@@ -1717,6 +1728,8 @@ pub(crate) struct Homes {
     pub country_intel: daily_intel::Home,
     pub(crate) templates: division_templates::Home,
     pub(crate) naval_combat: naval_combat_sources::Home,
+    pub(crate) presentation_parts: division_presentation::PartsHome,
+    pub(crate) stability_parts: country_stability::PartsHome,
 }
 
 impl Homes {
@@ -1728,6 +1741,8 @@ impl Homes {
             )?,
             templates: division_templates::new_home()?,
             naval_combat: naval_combat_sources::new_home()?,
+            presentation_parts: division_presentation::new_parts_home()?,
+            stability_parts: country_stability::new_parts_home()?,
         })
     }
 }
@@ -1739,6 +1754,17 @@ impl Captured {
 
     pub(crate) fn share_template_home(&mut self, home: &division_templates::Home) {
         self.division_templates.share_home(home);
+    }
+
+    pub(crate) fn share_presentation_parts_home(
+        &mut self,
+        home: &division_presentation::PartsHome,
+    ) {
+        self.division_presentation.share_parts_home(home);
+    }
+
+    pub(crate) fn share_stability_parts_home(&mut self, home: &country_stability::PartsHome) {
+        self.country_stability.share_parts_home(home);
     }
 
     pub(crate) fn share_country_intel(&mut self, home: &daily_intel::Home) {
@@ -2774,6 +2800,33 @@ impl Captured {
         self.missions_spare = Some(request.pack);
         self.air_histories.restore_parts(request.histories);
         mission_store
+    }
+
+    pub(crate) fn air_histories_all_quiet(&self) -> bool {
+        self.air_histories.all_quiet()
+    }
+
+    pub(crate) fn stage_air_histories_inline(
+        &mut self,
+        memory: &impl Memory,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+        base: usize,
+        state: usize,
+    ) {
+        let cached = countries.roster_view(memory);
+        for part in 0..air_histories::PARTS {
+            let mut staging = self.air_histories.take_part(part);
+            air_histories::stage(
+                &cached,
+                base,
+                state,
+                part,
+                &collector_air_histories::history_changes::Observer,
+                &mut air_histories::certificates(part),
+                &mut staging,
+            );
+            self.air_histories.restore_part(part, staging);
+        }
     }
 
     pub(crate) fn take_air_histories_request(

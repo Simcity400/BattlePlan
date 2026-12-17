@@ -1626,7 +1626,16 @@ fn apply<S: rows::TableSchema>(
                 }
             }
         }
-        let mut result = engine_allocation::vec(baseline.len())
+        let kept = baseline
+            .iter()
+            .filter(|row| {
+                changed
+                    .binary_search_by_key(&owner(row), |(id, _)| *id)
+                    .is_err()
+            })
+            .count();
+        let added = changed.iter().map(|(_, values)| values.len()).sum::<usize>();
+        let mut result = engine_allocation::vec(kept.saturating_add(added))
             .map_err(|_| "variant change projection allocation failed")?;
         for row in baseline {
             if changed
@@ -2091,6 +2100,17 @@ fn project_definitions(
     projection: Option<&Projection<'_>>,
 ) -> TableInput {
     let result = (|| {
+        let mut only_organisation = true;
+        for change in history.iter() {
+            let event = change?.view();
+            if event.organisation.is_none() {
+                only_organisation = false;
+                break;
+            }
+        }
+        if only_organisation {
+            return Ok(unavailable(replay_data::cadence::SKIPPED_REASON).into());
+        }
         let baseline = projection
             .and_then(Projection::observed_baseline::<tables::VariantDefinitions>)
             .ok_or("variant changes have no complete preceding design definitions")?;
@@ -2151,10 +2171,16 @@ fn project_definitions(
                     let row = &mut edits[position].1;
                     rows::RowCodec::check_key_fields(row)
                         .map_err(|_| "variant source change allocation failed")?;
-                    let state = row
+                    let shared = row
                         .design
                         .require_mut("VariantDefinitions.design")
                         .map_err(|_| "variant source change lacks design state")?;
+                    if std::sync::Arc::get_mut(shared).is_none() {
+                        let cloned = rows::NativeValue::try_clone(shared.as_ref())
+                            .map_err(|_| "variant source change allocation failed")?;
+                        *shared = std::sync::Arc::new(cloned);
+                    }
+                    let state = std::sync::Arc::get_mut(shared).expect("uniquely owned design");
                     replace_sources(state, sources)?;
                 } else if let Some(flags) = event.flags {
                     let previous = edits
@@ -2178,10 +2204,16 @@ fn project_definitions(
                         .binary_search_by_key(&index, |(index, _)| *index)
                         .unwrap();
                     let row = &mut edits[position].1;
-                    let state = row
+                    let shared = row
                         .design
                         .require_mut("VariantDefinitions.design")
                         .map_err(|_| "variant flags lack their design state")?;
+                    if std::sync::Arc::get_mut(shared).is_none() {
+                        let cloned = rows::NativeValue::try_clone(shared.as_ref())
+                            .map_err(|_| "variant flags allocation failed")?;
+                        *shared = std::sync::Arc::new(cloned);
+                    }
+                    let state = std::sync::Arc::get_mut(shared).expect("uniquely owned design");
                     [
                         state.can_upgrade_type,
                         state.can_upgrade_variant,
@@ -2232,10 +2264,16 @@ fn project_definitions(
                 let row = result
                     .get_mut(event.variant)
                     .ok_or("variant sources name an unknown design")?;
-                let state = row
+                let shared = row
                     .design
                     .require_mut("VariantDefinitions.design")
                     .map_err(|_| "variant source change lacks design state")?;
+                if std::sync::Arc::get_mut(shared).is_none() {
+                    let cloned = rows::NativeValue::try_clone(shared.as_ref())
+                        .map_err(|_| "variant source change allocation failed")?;
+                    *shared = std::sync::Arc::new(cloned);
+                }
+                let state = std::sync::Arc::get_mut(shared).expect("uniquely owned design");
                 replace_sources(state, sources)?;
                 continue;
             }
@@ -2246,10 +2284,16 @@ fn project_definitions(
                 let row = result
                     .get_mut(event.variant)
                     .ok_or("variant flags name an unknown design")?;
-                let state = row
+                let shared = row
                     .design
                     .require_mut("VariantDefinitions.design")
                     .map_err(|_| "variant flags lack their design state")?;
+                if std::sync::Arc::get_mut(shared).is_none() {
+                    let cloned = rows::NativeValue::try_clone(shared.as_ref())
+                        .map_err(|_| "variant flags allocation failed")?;
+                    *shared = std::sync::Arc::new(cloned);
+                }
+                let state = std::sync::Arc::get_mut(shared).expect("uniquely owned design");
                 [
                     state.can_upgrade_type,
                     state.can_upgrade_variant,
@@ -2491,6 +2535,18 @@ impl Captured {
     }
     pub(super) fn history(&self) -> snapshots::History<'_> {
         snapshots::History::new(&self.rows, &self.snapshots)
+    }
+    pub(super) fn has_non_organisation_changes(&self) -> bool {
+        self.snapshots.len() > 0 || self.rows.iter().any(|row| row.organisation.is_none())
+    }
+    pub(super) fn has_full_changes(&self) -> bool {
+        self.snapshots.len() > 0
+            || self.rows.iter().any(|row| {
+                row.organisation.is_none()
+                    && row.flags.is_none()
+                    && row.scalar.is_none()
+                    && row.sources.is_none()
+            })
     }
     pub(super) fn table_input_history(
         &self,

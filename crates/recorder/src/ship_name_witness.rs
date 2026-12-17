@@ -391,11 +391,12 @@ fn capture(options: Options) -> Result<(), String> {
         dlc_order: None,
     })
     .map_err(|e| e.to_string())?;
+    let unproven = content.unproven_note();
     let observed_mounts = mounts(
         &memory,
         base,
         &content.expected_mounts,
-        content.order_note.as_deref(),
+        unproven.as_deref(),
     )?;
     let recorder_executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let recorder_build =
@@ -449,7 +450,7 @@ fn capture(options: Options) -> Result<(), String> {
         &memory,
         base,
         &report.expected_mounts,
-        content.order_note.as_deref(),
+        unproven.as_deref(),
     ) {
         report.refusals.push(reason);
     }

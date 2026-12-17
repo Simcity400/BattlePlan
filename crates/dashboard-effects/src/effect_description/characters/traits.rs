@@ -41,7 +41,7 @@ impl Renderer<'_, '_, '_> {
         if self.context.perspective > 0 {
             let tag = self.tag(self.context.perspective)?;
             let candidate = format!("{tag}_{}", String::from_utf8_lossy(key));
-            if self.context.localisation.get(&candidate).is_some() {
+            if self.context.localisation.defines(&candidate) {
                 return self.localised(candidate.as_bytes(), &[], scopes, false);
             }
         }

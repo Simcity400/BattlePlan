@@ -10,6 +10,7 @@ pub(super) struct Boundary {
     pub retired: Vec<usize>,
     pub dirty: Vec<usize>,
     pub operands: crate::observations::Taken,
+    pub states: crate::observations::Taken,
     pub result: Result<(), &'static str>,
 }
 impl Default for Boundary {
@@ -24,6 +25,7 @@ impl Default for Boundary {
             retired: Vec::new(),
             dirty: Vec::new(),
             operands: Default::default(),
+            states: Default::default(),
             result: Ok(()),
         }
     }
@@ -32,6 +34,7 @@ impl Boundary {
     pub fn allocated_bytes(&self) -> usize {
         (self.retired.capacity() + self.dirty.capacity()) * std::mem::size_of::<usize>()
             + self.operands.allocated_bytes()
+            + self.states.allocated_bytes()
     }
 }
 impl Store {
@@ -68,6 +71,9 @@ impl Store {
         boundary
             .operands
             .take(|visit| operands::take_operands(visit));
+        boundary
+            .states
+            .take(|visit| operands::take_states(visit));
     }
     pub fn can_settle_owned(&self) -> bool {
         self.boundary.active

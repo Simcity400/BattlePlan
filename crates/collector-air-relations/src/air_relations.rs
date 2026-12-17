@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 pub const N: usize = 1;
 pub const TABLES: [TableId; N] = [TableId::AirCountryRelations];
 
-pub const PARTS: usize = 8;
+pub const PARTS: usize = 1;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Capacities {

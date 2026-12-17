@@ -21,6 +21,7 @@ pub const PICTORIAL_FRAME: u32 = 0;
 
 pub const NATO_FRAME: u32 = 1;
 
+const UNCERTAIN_CUSTOM: &str = "\0custom icons the recording cannot rule out";
 pub const UNIT_PREFIX: &str = "GFX_unit_";
 pub const UNIT_SUFFIX: &str = "_icon_medium_white";
 pub const CUSTOM_PREFIX: &str = "GFX_div_templ_";
@@ -237,7 +238,7 @@ impl TypeAtlas {
     }
 
     pub fn declares(&self, name: &str) -> bool {
-        self.declared.contains(name)
+        self.declared.contains(name) || (self.declared.contains(UNCERTAIN_CUSTOM) && Self::custom(name))
     }
 
     pub fn uv(&self, cell: u32) -> [f32; 4] {
@@ -263,9 +264,10 @@ impl TypeAtlas {
     }
 
     pub fn wanted(name: &str) -> bool {
-        if name.ends_with(UNIT_SUFFIX) {
-            return true;
-        }
+        name.ends_with(UNIT_SUFFIX) || Self::custom(name)
+    }
+
+    fn custom(name: &str) -> bool {
         name.strip_prefix(CUSTOM_PREFIX)
             .and_then(|rest| rest.strip_suffix(CUSTOM_SUFFIX))
             .is_some_and(|digits| {
@@ -286,10 +288,15 @@ impl TypeAtlas {
             .collect();
         let mut refused = Vec::new();
         for (name, reason) in sprites.refused_names() {
-            if Self::wanted(name) {
-                declared.insert(name.clone());
+            let name = name.strip_prefix("gfx_").map_or_else(|| name.clone(), |rest| format!("GFX_{rest}"));
+            if Self::wanted(&name) {
                 refused.push(format!("sprite {name} is refused: {reason}"));
+                declared.insert(name);
             }
+        }
+        if let Some(why) = sprites.misses() {
+            declared.insert(UNCERTAIN_CUSTOM.to_owned());
+            refused.push(format!("custom counter icons the recording does not declare are not recorded: {why}"));
         }
         (declared, refused)
     }

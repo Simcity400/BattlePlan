@@ -5,7 +5,10 @@ use crate::{
     manifest::{self, Status},
     restart::{self, Acquisition, Last, Restored},
     section::{self, Op, PatchItems, Patches, Run, TableHour},
-    state::{Bits, Bools, Cell, Column, Kind, Lists, Paged, PagedBits, Table, Values},
+    state::{
+        Bits, Bools, Cell, Column, Kind, ListPage, Lists, PAGE, PageRef, Paged, PagedBits, SHIFT,
+        Table, Values,
+    },
 };
 use std::{
     cmp::Reverse,
@@ -18,15 +21,18 @@ use std::{
 type Hasher = foldhash::fast::RandomState;
 
 static WRITERS: AtomicU64 = AtomicU64::new(1);
+static COLD_TABLE_ZSTD: engine_allocation::zstd::Holder =
+    engine_allocation::zstd::Holder::new("cold columnar table");
+const COLD_TABLE_MIN_BYTES: usize = 256 * 1024;
 
 const FILL_MINIMUM: usize = 16;
 
 const NEW: u32 = u32::MAX;
 const EMPTY: u32 = u32::MAX;
-const INSERT_SCRATCH_LIMIT: usize = 128 * 1024;
-const HOUR_SCRATCH_LIMIT: usize = 512 * 1024;
-const SECTION_SCRATCH_LIMIT: usize = 128 * 1024;
-const BATCH_SCRATCH_LIMIT: usize = 2 * 1024 * 1024;
+const INSERT_SCRATCH_LIMIT: usize = 8 * 1024;
+const HOUR_SCRATCH_LIMIT: usize = 64 * 1024;
+const SECTION_SCRATCH_LIMIT: usize = 64 * 1024;
+const BATCH_SCRATCH_LIMIT: usize = 256 * 1024;
 
 fn drop_over<T>(values: &mut Vec<T>, limit_bytes: usize) {
     values.clear();
@@ -65,12 +71,12 @@ impl Dictionary {
         Some(&self.bytes[start..end])
     }
 
-    fn find(&self, bytes: &[u8]) -> Option<u32> {
+    fn find_with_hash(&self, bytes: &[u8], hash: u64) -> Option<u32> {
         if self.table.is_empty() {
             return None;
         }
         let mask = self.table.len() - 1;
-        let mut slot = self.hasher.hash_one(bytes) as usize & mask;
+        let mut slot = hash as usize & mask;
         loop {
             let id = self.table[slot];
             if id == EMPTY {
@@ -83,9 +89,16 @@ impl Dictionary {
         }
     }
 
-    fn place(table: &mut [u32], hasher: &Hasher, bytes: &[u8], id: u32) {
+    fn find(&self, bytes: &[u8]) -> Option<u32> {
+        if self.table.is_empty() {
+            return None;
+        }
+        self.find_with_hash(bytes, self.hasher.hash_one(bytes))
+    }
+
+    fn place_with_hash(table: &mut [u32], hash: u64, id: u32) {
         let mask = table.len() - 1;
-        let mut slot = hasher.hash_one(bytes) as usize & mask;
+        let mut slot = hash as usize & mask;
         while table[slot] != EMPTY {
             slot = (slot + 1) & mask;
         }
@@ -93,7 +106,8 @@ impl Dictionary {
     }
 
     pub fn intern(&mut self, bytes: &[u8]) -> io::Result<u32> {
-        if let Some(id) = self.find(bytes) {
+        let hash = self.hasher.hash_one(bytes);
+        if let Some(id) = self.find_with_hash(bytes, hash) {
             return Ok(id);
         }
         let id = self.len;
@@ -106,7 +120,8 @@ impl Dictionary {
             let mut table = engine_allocation::filled(capacity, EMPTY)?;
             for existing in 0..self.len {
                 if let Some(entry) = self.get(existing) {
-                    Self::place(&mut table, &self.hasher, entry, existing);
+                    let entry_hash = self.hasher.hash_one(entry);
+                    Self::place_with_hash(&mut table, entry_hash, existing);
                 }
             }
             Some(table)
@@ -118,7 +133,7 @@ impl Dictionary {
         if let Some(table) = grown.take() {
             self.table = table;
         }
-        Self::place(&mut self.table, &self.hasher, bytes, id);
+        Self::place_with_hash(&mut self.table, hash, id);
         self.bytes.extend_from_slice(bytes);
         self.ends.push(self.bytes.len());
         self.len = next;
@@ -363,8 +378,10 @@ impl Batch {
         if self.columns.len() < kinds.len() {
             engine_allocation::resize_default(&mut self.columns, kinds.len())?;
         }
-        self.kinds.clear();
-        extend(&mut self.kinds, kinds)?;
+        if self.kinds.as_slice() != kinds {
+            self.kinds.clear();
+            extend(&mut self.kinds, kinds)?;
+        }
         if self.keys.capacity() < rows {
             engine_allocation::reserve(&mut self.keys, rows)?;
         }
@@ -394,8 +411,10 @@ impl Batch {
         if self.columns.len() < kinds.len() {
             engine_allocation::resize_default(&mut self.columns, kinds.len())?;
         }
-        self.kinds.clear();
-        extend(&mut self.kinds, kinds)?;
+        if self.kinds.as_slice() != kinds {
+            self.kinds.clear();
+            extend(&mut self.kinds, kinds)?;
+        }
         if self.keys.capacity() < rows {
             engine_allocation::reserve(&mut self.keys, rows)?;
         }
@@ -451,6 +470,25 @@ impl Batch {
             ));
         }
         Ok((cells, row))
+    }
+
+    #[inline(always)]
+    pub fn put_scalar(&mut self, column: usize, kind: Kind, word: u64) -> io::Result<()> {
+        let (cells, _) = self.next(column, kind)?;
+        push(&mut cells.words, word)
+    }
+
+    #[inline(always)]
+    pub fn put_optional(
+        &mut self,
+        column: usize,
+        kind: Kind,
+        word: u64,
+        present: bool,
+    ) -> io::Result<()> {
+        let (cells, row) = self.next(column, kind)?;
+        presence(cells, row, present)?;
+        push(&mut cells.words, word)
     }
 
     #[inline]
@@ -657,6 +695,7 @@ struct Staged<'s> {
     unrecord: &'s mut Vec<u32>,
     dirty: bool,
     has_new: bool,
+    identity: bool,
 }
 
 impl Staged<'_> {
@@ -711,11 +750,72 @@ impl Staged<'_> {
     }
 
     fn scalars<T: Word>(&mut self, held: &Paged<T>) -> io::Result<()> {
+        let len = held.len();
         if self.all_recorded() {
+            if self.identity {
+                let rows = self.cells.words.len();
+                if rows > len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let pages = rows.div_ceil(PAGE);
+                for page_idx in 0..pages {
+                    let base = page_idx << SHIFT;
+                    let end = (base + PAGE).min(rows);
+                    let slice = &self.cells.words[base..end];
+                    match held
+                        .page_ref(page_idx)
+                        .ok_or_else(|| invalid_static("A held slot is past its column"))?
+                    {
+                        PageRef::Uniform(v) => {
+                            let old_w = v.word();
+                            for (off, &new) in slice.iter().enumerate() {
+                                if new != old_w {
+                                    self.dirty = true;
+                                    self.pending.change(
+                                        (base + off) as u32,
+                                        T::plain(new),
+                                        Some(T::plain(old_w)),
+                                    )?;
+                                }
+                            }
+                        }
+                        PageRef::Dense(items) => {
+                            for (off, (&old, &new)) in
+                                items[..slice.len()].iter().zip(slice).enumerate()
+                            {
+                                let old_w = old.word();
+                                if old_w != new {
+                                    self.dirty = true;
+                                    self.pending.change(
+                                        (base + off) as u32,
+                                        T::plain(new),
+                                        Some(T::plain(old_w)),
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let mut page_idx = usize::MAX;
+            let mut page = PageRef::Dense(&[]);
             for (&slot, &new) in self.slots.iter().zip(&self.cells.words) {
-                let value = *held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_page = at >> SHIFT;
+                if next_page != page_idx {
+                    page_idx = next_page;
+                    page = held
+                        .page_ref(page_idx)
+                        .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                }
+                let value = match page {
+                    PageRef::Uniform(v) => v,
+                    PageRef::Dense(items) => items[at & (PAGE - 1)],
+                };
                 if value.word() == new {
                     continue;
                 }
@@ -740,17 +840,51 @@ impl Staged<'_> {
     }
 
     fn bools(&mut self, held: &Bools) -> io::Result<()> {
+        let len = held.len();
         if self.all_recorded() {
+            if self.identity {
+                let rows = self.cells.words.len();
+                if rows > len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let words = rows.div_ceil(64);
+                for word_idx in 0..words {
+                    let base = word_idx * 64;
+                    let end = (base + 64).min(rows);
+                    let old_bits = held.word(word_idx);
+                    for (off, &new) in self.cells.words[base..end].iter().enumerate() {
+                        let old_w = (old_bits >> off) & 1;
+                        if old_w != new {
+                            self.dirty = true;
+                            self.pending.change(
+                                (base + off) as u32,
+                                bool::plain(new),
+                                Some(bool::plain(old_w)),
+                            )?;
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let mut word_idx = usize::MAX;
+            let mut old_bits = 0_u64;
             for (&slot, &new) in self.slots.iter().zip(&self.cells.words) {
-                let value = *held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
-                if value.word() == new {
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_word = at >> 6;
+                if next_word != word_idx {
+                    word_idx = next_word;
+                    old_bits = held.word(word_idx);
+                }
+                let old_w = (old_bits >> (at & 63)) & 1;
+                if old_w == new {
                     continue;
                 }
                 self.dirty = true;
                 self.pending
-                    .change(slot, bool::plain(new), Some(bool::plain(value.word())))?;
+                    .change(slot, bool::plain(new), Some(bool::plain(old_w)))?;
             }
             return Ok(());
         }
@@ -769,14 +903,93 @@ impl Staged<'_> {
     }
 
     fn optionals<T: Present>(&mut self, held: &Paged<T>, presence: &PagedBits) -> io::Result<()> {
+        let len = held.len();
         if self.all_recorded() {
+            if self.identity {
+                let rows = self.cells.words.len();
+                if rows > len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let words = rows.div_ceil(64);
+                let mut page_idx = usize::MAX;
+                let mut page = PageRef::Dense(&[]);
+                for word_idx in 0..words {
+                    let base = word_idx * 64;
+                    let count = (rows - base).min(64);
+                    let mask = if count == 64 {
+                        u64::MAX
+                    } else {
+                        (1_u64 << count) - 1
+                    };
+                    let old_p = presence.word(word_idx) & mask;
+                    let new_p = self.cells.present.get(word_idx).copied().unwrap_or(0) & mask;
+                    let mut active = old_p | new_p;
+                    if active == 0 {
+                        continue;
+                    }
+                    let next_page = base >> SHIFT;
+                    if next_page != page_idx {
+                        page_idx = next_page;
+                        page = held
+                            .page_ref(page_idx)
+                            .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                    }
+                    while active != 0 {
+                        let bit = active.trailing_zeros() as usize;
+                        active &= active - 1;
+                        let row = base + bit;
+                        let bit_mask = 1_u64 << bit;
+                        let old = (old_p & bit_mask != 0).then(|| match page {
+                            PageRef::Uniform(v) => v.word(),
+                            PageRef::Dense(items) => items[row & (PAGE - 1)].word(),
+                        });
+                        let new = (new_p & bit_mask != 0).then(|| self.cells.words[row]);
+                        if old == new {
+                            continue;
+                        }
+                        self.dirty = true;
+                        self.pending
+                            .change(row as u32, T::optional(new), Some(T::optional(old)))?;
+                    }
+                }
+                return Ok(());
+            }
             let cells = self.cells;
+            let mut page_idx = usize::MAX;
+            let mut page = PageRef::Dense(&[]);
+            let mut pres_word_idx = usize::MAX;
+            let mut pres_bits = 0_u64;
             for (row, (&slot, &word)) in self.slots.iter().zip(&cells.words).enumerate() {
-                let value = *held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
-                let old = presence.get(slot).then(|| value.word());
-                let new = cells.present(row).then_some(word);
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_pres = at >> 6;
+                if next_pres != pres_word_idx {
+                    pres_word_idx = next_pres;
+                    pres_bits = presence.word(pres_word_idx);
+                }
+                let old_present = (pres_bits >> (at & 63)) & 1 != 0;
+                let new_present = cells.present(row);
+                if !old_present && !new_present {
+                    continue;
+                }
+                let old = if old_present {
+                    let next_page = at >> SHIFT;
+                    if next_page != page_idx {
+                        page_idx = next_page;
+                        page = held
+                            .page_ref(page_idx)
+                            .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                    }
+                    Some(match page {
+                        PageRef::Uniform(v) => v.word(),
+                        PageRef::Dense(items) => items[at & (PAGE - 1)].word(),
+                    })
+                } else {
+                    None
+                };
+                let new = new_present.then_some(word);
                 if old == new {
                     continue;
                 }
@@ -802,13 +1015,62 @@ impl Staged<'_> {
     }
 
     fn lists<T: Items>(&mut self, held: &Lists<T>, items: &[T]) -> io::Result<()> {
+        let len = held.len();
         if self.all_recorded() {
+            if self.identity {
+                let rows = self.cells.words.len();
+                if rows > len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let mut start = 0usize;
+                let pages = rows.div_ceil(PAGE);
+                for page_idx in 0..pages {
+                    let base = page_idx << SHIFT;
+                    let end_row = (base + PAGE).min(rows);
+                    let page = held
+                        .page_ref(page_idx)
+                        .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                    for (off, &end) in self.cells.words[base..end_row].iter().enumerate() {
+                        let end = end as usize;
+                        let value: &[T] = match page {
+                            Some(p) => p.cell(off),
+                            None => &[],
+                        };
+                        let new = &items[start..end];
+                        start = end;
+                        if *value == *new {
+                            continue;
+                        }
+                        self.dirty = true;
+                        self.pending.change(
+                            (base + off) as u32,
+                            T::cell(new),
+                            Some(T::cell(value)),
+                        )?;
+                    }
+                }
+                return Ok(());
+            }
             let mut start = 0usize;
+            let mut page_idx = usize::MAX;
+            let mut page: Option<&ListPage<T>> = None;
             for (&slot, &end) in self.slots.iter().zip(&self.cells.words) {
                 let end = end as usize;
-                let value = held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_page = at >> SHIFT;
+                if next_page != page_idx {
+                    page_idx = next_page;
+                    page = held
+                        .page_ref(page_idx)
+                        .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                }
+                let value: &[T] = match page {
+                    Some(p) => p.cell(at & (PAGE - 1)),
+                    None => &[],
+                };
                 let new = &items[start..end];
                 start = end;
                 if *value == *new {
@@ -873,12 +1135,27 @@ impl Staged<'_> {
     }
 
     fn sparse_scalars<T: Word>(&mut self, held: &Paged<T>) -> io::Result<()> {
+        let len = held.len();
         if self.sparse_all_recorded() {
+            let mut page_idx = usize::MAX;
+            let mut page = PageRef::Dense(&[]);
             for (&row, &new) in self.cells.rows.iter().zip(&self.cells.words) {
                 let slot = self.slots[row as usize];
-                let value = *held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_page = at >> SHIFT;
+                if next_page != page_idx {
+                    page_idx = next_page;
+                    page = held
+                        .page_ref(page_idx)
+                        .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                }
+                let value = match page {
+                    PageRef::Uniform(v) => v,
+                    PageRef::Dense(items) => items[at & (PAGE - 1)],
+                };
                 if value.word() == new {
                     continue;
                 }
@@ -903,18 +1180,28 @@ impl Staged<'_> {
     }
 
     fn sparse_bools(&mut self, held: &Bools) -> io::Result<()> {
+        let len = held.len();
         if self.sparse_all_recorded() {
+            let mut word_idx = usize::MAX;
+            let mut old_bits = 0_u64;
             for (&row, &new) in self.cells.rows.iter().zip(&self.cells.words) {
                 let slot = self.slots[row as usize];
-                let value = *held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
-                if value.word() == new {
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_word = at >> 6;
+                if next_word != word_idx {
+                    word_idx = next_word;
+                    old_bits = held.word(word_idx);
+                }
+                let old_w = (old_bits >> (at & 63)) & 1;
+                if old_w == new {
                     continue;
                 }
                 self.dirty = true;
                 self.pending
-                    .change(slot, bool::plain(new), Some(bool::plain(value.word())))?;
+                    .change(slot, bool::plain(new), Some(bool::plain(old_w)))?;
             }
             return Ok(());
         }
@@ -937,15 +1224,45 @@ impl Staged<'_> {
         held: &Paged<T>,
         presence: &PagedBits,
     ) -> io::Result<()> {
+        let len = held.len();
         if self.sparse_all_recorded() {
             let cells = self.cells;
+            let mut page_idx = usize::MAX;
+            let mut page = PageRef::Dense(&[]);
+            let mut pres_word_idx = usize::MAX;
+            let mut pres_bits = 0_u64;
             for (entry, (&row, &word)) in cells.rows.iter().zip(&cells.words).enumerate() {
                 let slot = self.slots[row as usize];
-                let value = *held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
-                let old = presence.get(slot).then(|| value.word());
-                let new = cells.present(entry).then_some(word);
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_pres = at >> 6;
+                if next_pres != pres_word_idx {
+                    pres_word_idx = next_pres;
+                    pres_bits = presence.word(pres_word_idx);
+                }
+                let old_present = (pres_bits >> (at & 63)) & 1 != 0;
+                let new_present = cells.present(entry);
+                if !old_present && !new_present {
+                    continue;
+                }
+                let old = if old_present {
+                    let next_page = at >> SHIFT;
+                    if next_page != page_idx {
+                        page_idx = next_page;
+                        page = held
+                            .page_ref(page_idx)
+                            .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                    }
+                    Some(match page {
+                        PageRef::Uniform(v) => v.word(),
+                        PageRef::Dense(items) => items[at & (PAGE - 1)].word(),
+                    })
+                } else {
+                    None
+                };
+                let new = new_present.then_some(word);
                 if old == new {
                     continue;
                 }
@@ -971,14 +1288,29 @@ impl Staged<'_> {
     }
 
     fn sparse_lists<T: Items>(&mut self, held: &Lists<T>, items: &[T]) -> io::Result<()> {
+        let len = held.len();
         if self.sparse_all_recorded() {
             let mut start = 0usize;
+            let mut page_idx = usize::MAX;
+            let mut page: Option<&ListPage<T>> = None;
             for (&row, &end) in self.cells.rows.iter().zip(&self.cells.words) {
                 let slot = self.slots[row as usize];
                 let end = end as usize;
-                let value = held
-                    .get(slot as usize)
-                    .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                let at = slot as usize;
+                if at >= len {
+                    return Err(invalid_static("A held slot is past its column"));
+                }
+                let next_page = at >> SHIFT;
+                if next_page != page_idx {
+                    page_idx = next_page;
+                    page = held
+                        .page_ref(page_idx)
+                        .ok_or_else(|| invalid_static("A held slot is past its column"))?;
+                }
+                let value: &[T] = match page {
+                    Some(p) => p.cell(at & (PAGE - 1)),
+                    None => &[],
+                };
                 let new = &items[start..end];
                 start = end;
                 if *value == *new {
@@ -1894,6 +2226,7 @@ pub struct TableWriter {
     sweep: Sweep,
     work: Work,
     uniform_optional_i32: Option<(usize, Option<i32>)>,
+    cold: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -1990,6 +2323,7 @@ impl TableWriter {
             sweep: Sweep::Touched,
             work: Work::default(),
             uniform_optional_i32: None,
+            cold: None,
         })
     }
 
@@ -2023,15 +2357,110 @@ impl TableWriter {
         self.last.as_ref().filter(|_| self.keeps)
     }
 
+    pub fn is_cold(&self) -> bool {
+        self.cold.is_some()
+    }
+
+    pub fn held_bytes(&self) -> usize {
+        match &self.cold {
+            Some(bytes) => bytes.capacity(),
+            None => self.table.held_bytes(),
+        }
+    }
+
+    pub fn freeze_cold(&mut self) -> io::Result<bool> {
+        if self.cold.is_some()
+            || self.poisoned
+            || self.finished != self.generation
+            || !self.view.is_empty()
+            || matches!(self.last, Some(Last::Apart(..)))
+        {
+            return Ok(false);
+        }
+        let live_bytes = self.table.held_bytes();
+        if live_bytes < COLD_TABLE_MIN_BYTES {
+            return Ok(false);
+        }
+        let raw = restart::write_table_bytes(&self.table)?;
+        let mut compressor = engine_allocation::zstd::Compressor::new(&COLD_TABLE_ZSTD, -3)?;
+        let mut compressed = Vec::new();
+        compressor
+            .compress_stream(&raw, &mut compressed)
+            .map_err(|error| error.invalid())?;
+        drop(compressor);
+        drop(raw);
+        if compressed.len().saturating_mul(4) >= live_bytes.saturating_mul(3) {
+            return Ok(false);
+        }
+        if compressed.capacity() > compressed.len().saturating_add(4096)
+            && let Ok(compact) = engine_allocation::copy_vec(&compressed)
+        {
+            compressed = compact;
+        }
+        self.table = Table::new(&self.kinds)?;
+        self.drop_scratch();
+        self.cold = Some(compressed);
+        Ok(true)
+    }
+
+    pub fn thaw_if_cold(&mut self) -> io::Result<()> {
+        let Some(compressed) = self.cold.take() else {
+            return Ok(());
+        };
+        let restored = (|| -> io::Result<Table> {
+            let raw_len = engine_allocation::zstd::content_size(&compressed)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| invalid_static("Cold columnar table has no content size"))?;
+            let mut decompressor = engine_allocation::zstd::Decompressor::new(&COLD_TABLE_ZSTD)?;
+            let mut raw = engine_allocation::vec(raw_len)?;
+            decompressor
+                .decompress_append(&compressed, &mut raw)
+                .map_err(|error| error.invalid())?;
+            drop(decompressor);
+            restart::read_table_bytes(&raw, &self.kinds)
+        })();
+        match restored {
+            Ok(table) => {
+                self.table = table;
+                Ok(())
+            }
+            Err(error) => {
+                self.cold = Some(compressed);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn with_table_ref<R>(&self, f: impl FnOnce(&Table) -> io::Result<R>) -> io::Result<R> {
+        match &self.cold {
+            None => f(&self.table),
+            Some(compressed) => {
+                let raw_len = engine_allocation::zstd::content_size(compressed)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| invalid_static("Cold columnar table has no content size"))?;
+                let mut decompressor = engine_allocation::zstd::Decompressor::new(&COLD_TABLE_ZSTD)?;
+                let mut raw = engine_allocation::vec(raw_len)?;
+                decompressor
+                    .decompress_append(compressed, &mut raw)
+                    .map_err(|error| error.invalid())?;
+                drop(decompressor);
+                let table = restart::read_table_bytes(&raw, &self.kinds)?;
+                f(&table)
+            }
+        }
+    }
+
     pub fn restart(&self) -> io::Result<Vec<u8>> {
         self.usable()?;
-        restart::write_with(
-            &self.table,
-            self.status,
-            &self.acquisition,
-            &self.view,
-            self.last(),
-        )
+        self.with_table_ref(|table| {
+            restart::write_with(
+                table,
+                self.status,
+                &self.acquisition,
+                &self.view,
+                self.last(),
+            )
+        })
     }
 
     pub fn table(&self) -> &Table {
@@ -2086,6 +2515,7 @@ impl TableWriter {
     ) -> io::Result<Hour<'w>> {
         let dictionary = dictionary.into();
         self.usable()?;
+        self.thaw_if_cold()?;
         let unfinished = self.finished != self.generation;
         self.generation += 1;
         self.work.hours += 1;
@@ -2146,6 +2576,7 @@ impl TableWriter {
             dictionary,
             coverage,
             inserted: 0,
+            next_slot: 0,
             failed: false,
             ordered: false,
         })
@@ -2512,6 +2943,7 @@ pub struct Hour<'w> {
     dictionary: Strings<'w>,
     coverage: Coverage<'w>,
     inserted: u32,
+    next_slot: u32,
     failed: bool,
     ordered: bool,
 }
@@ -2529,8 +2961,16 @@ pub struct Prepared {
 }
 
 impl Hour<'_> {
-    fn held_slot(&self, key: u128) -> Option<u32> {
-        self.writer.table.slot(key)
+    fn held_slot(&mut self, key: u128) -> Option<u32> {
+        let slot = if self.writer.table.key(self.next_slot) == Some(key) {
+            Some(self.next_slot)
+        } else {
+            self.writer.table.slot(key)
+        };
+        if let Some(found) = slot {
+            self.next_slot = found.wrapping_add(1);
+        }
+        slot
     }
 
     fn mark_seen(&mut self, slot: u32) -> io::Result<()> {
@@ -2712,6 +3152,7 @@ impl Hour<'_> {
         }
         slots.clear();
         insert_rows.clear();
+        let mut identity = false;
         if complete
             && order.held
             && order.len == rows
@@ -2726,6 +3167,7 @@ impl Hour<'_> {
             }
         {
             if order.identity {
+                identity = true;
                 reserve(slots, rows)?;
                 slots.extend(0..rows as u32);
             } else {
@@ -2748,13 +3190,20 @@ impl Hour<'_> {
             self.inserted = insert_rows.len() as u32;
         } else {
             reserve(slots, rows)?;
+            let mut cursor = 0u32;
             for (row, &key) in (0u32..).zip(&batch.keys) {
                 if !removed.is_empty() && removed.binary_search(&key).is_ok() {
                     return Err(invalid_static("A row key is both changed and removed"));
                 }
-                match table.slot(key) {
+                let found = if table.key(cursor) == Some(key) {
+                    Some(cursor)
+                } else {
+                    table.slot(key)
+                };
+                match found {
                     Some(NEW) => return Err(invalid_static("Row slots exceed 32 bits")),
                     Some(slot) => {
+                        cursor = slot.wrapping_add(1);
                         see(seen, visited, slot)?;
                         slots.push(slot);
                     }
@@ -2847,6 +3296,7 @@ impl Hour<'_> {
                         unrecord: &mut unrecord[column],
                         dirty: false,
                         has_new,
+                        identity: false,
                     };
                     let compared = match held {
                         Column::U8(values) => staged.sparse_scalars(values),
@@ -3014,6 +3464,7 @@ impl Hour<'_> {
                 unrecord: &mut unrecord[column],
                 dirty: false,
                 has_new,
+                identity,
             };
             let compared = match held {
                 Column::U8(values) => staged.scalars(values),
@@ -3141,11 +3592,17 @@ impl Hour<'_> {
             Coverage::Complete | Coverage::Partial => {}
             Coverage::Changes { .. } => {
                 reserve(deleted, writer.removed.len())?;
+                let mut cursor = 0_u32;
                 for &key in &writer.removed {
-                    let slot = writer
-                        .table
-                        .slot(key)
-                        .ok_or_else(|| invalid_static("A removed row key is not held"))?;
+                    let slot = if writer.table.key(cursor) == Some(key) {
+                        cursor
+                    } else {
+                        writer
+                            .table
+                            .slot(key)
+                            .ok_or_else(|| invalid_static("A removed row key is not held"))?
+                    };
+                    cursor = slot.wrapping_add(1);
                     deleted.push(slot);
                 }
                 deleted.sort_unstable();

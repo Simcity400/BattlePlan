@@ -1136,6 +1136,14 @@ impl Captured {
         std::mem::take(&mut self.parts[part])
     }
 
+    pub fn all_quiet(&self) -> bool {
+        self.parts.len() == PARTS
+            && self
+                .parts
+                .iter()
+                .all(|part| part.input == Input::Supplied && part.verdict.quiet)
+    }
+
     pub fn restore_part(&mut self, part: usize, staging: Staging) {
         self.parts[part] = staging;
         self.staged = true;

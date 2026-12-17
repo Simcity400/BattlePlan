@@ -8,6 +8,8 @@ struct CachedStatus {
     country_ptr: usize,
     owner: native::CountryIdentity,
     canonical_slot: u32,
+    countries_data: usize,
+    slot_addr: usize,
 }
 
 #[derive(Default)]
@@ -248,41 +250,79 @@ pub fn pass_cancel_deferred(guard: PassGuard) {
 }
 
 fn pass_quiet(status: usize, container: u8, ordinal: u32) {
-    access_raw(false, |store, memory, base, sites, generation| {
-        let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
-        store.decision_marker_resolved(
-            memory,
-            base,
-            generation,
-            sw.country,
-            sw.owner,
-            || Ok(sw.hour),
-            None,
-            DecisionChange {
-                operation: Operation::PassBegin,
+    let Some(owner) = (unsafe { SHARED.load(Ordering::Acquire).as_ref() }) else {
+        return;
+    };
+    let sites = owner.decision_sites;
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let armed = FAULT.load(Ordering::Relaxed) == 0 && owner.armed.load(Ordering::Acquire);
+    let prefetched = armed
+        .then(crate::world_lifetime::token)
+        .flatten()
+        .and_then(|gen_id| {
+            prefetch_status_world(&memory, owner.base, sites, gen_id, status, false)
+                .ok()
+                .map(|sw| (gen_id, sw))
+        });
+    if let Some((gen_id, ref sw)) = prefetched
+        && !retained()
+        && !has_pending_pass()
+        && crate::event_feed_history::decisions::quiet_passes_pending() < 3072
+    {
+        let busy = owner.busy.load(Ordering::Acquire);
+        let holder = busy & HOLDER;
+        if (busy & WORKER_WAITING == 0)
+            && (holder == 0 || holder == u64::from(Role::DecisionWriter.held()))
+        {
+            writer_moved();
+            if crate::event_feed_history::decisions::enqueue_quiet_pass(
+                crate::event_feed_history::decisions::QuietPass {
+                    owner_serial: owner.serial,
+                    generation: gen_id,
+                    country: sw.country,
+                    identity: sw.owner,
+                    hour: sw.hour,
+                    container,
+                    ordinal,
+                },
+            ) {
+                return;
+            }
+        }
+    }
+    let _ = owner.observe(Role::DecisionWriter, |store| {
+        let Some(generation) = observed(owner, store) else {
+            return;
+        };
+        if !store.decisions.matches(generation) {
+            return;
+        }
+        let resolved = match prefetched {
+            Some((gen_id, sw)) if gen_id == generation => {
+                Ok((sw.country, sw.owner, sw.hour))
+            }
+            _ => prefetch_status_world(&memory, owner.base, sites, generation, status, false)
+                .map(|sw| (sw.country, sw.owner, sw.hour)),
+        };
+        match resolved.and_then(|(country, identity, hour)| {
+            store.decision_pass_quiet_resolved(
+                &memory,
+                owner.base,
+                generation,
+                country,
+                identity,
+                hour,
                 container,
                 ordinal,
-                flags: 0,
-                political_power: None,
-            },
-        )?;
-        store.decision_marker_resolved(
-            memory,
-            base,
-            generation,
-            sw.country,
-            sw.owner,
-            || Ok(sw.hour),
-            None,
-            DecisionChange {
-                operation: Operation::PassEnd,
-                container,
-                ordinal: 0,
-                flags: 0,
-                political_power: None,
-            },
-        )?;
-        Ok(true)
+            )
+        }) {
+            Ok(()) => script_demands(store),
+            Err(reason) => {
+                store.decisions.invalidate();
+                store.reject(reason);
+                script_demands(store);
+            }
+        }
     });
 }
 fn access_raw(
@@ -295,7 +335,7 @@ fn access_raw(
         u64,
     ) -> Result<bool, &'static str>,
 ) {
-    let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
+    let Some(owner) = (unsafe { SHARED.load(Ordering::Acquire).as_ref() }) else {
         return;
     };
     let sites = owner.decision_sites;
@@ -433,68 +473,72 @@ fn prefetch_status_world<'a, M: Memory>(
             let mut status_country_bytes = [0_u8; 8];
             let mut countries_hdr_bytes = [0_u8; 16];
             let mut slot_bytes = [0_u8; 8];
-            let slot_ok = memory.copy_scattered_prefetched(
-                [singleton_addr, status, country_addr, countries_hdr_addr],
+            let mut country_vtable_bytes = [0_u8; 8];
+            let mut id_bytes = [0_u8; 4];
+            let mut target_bytes = [0_u8; 4];
+            let mut hour_bytes = [0_u8; 4];
+            let all_ok = memory.copy_scattered_prefetched(
+                [
+                    singleton_addr,
+                    status,
+                    country_addr,
+                    countries_hdr_addr,
+                    cached.slot_addr,
+                    cached.country_ptr,
+                    id_addr,
+                    target_addr,
+                    hour_addr,
+                ],
                 &mut [
                     &mut state_bytes[..],
                     &mut status_vtable_bytes[..],
                     &mut status_country_bytes[..],
                     &mut countries_hdr_bytes[..],
+                    &mut slot_bytes[..],
+                    &mut country_vtable_bytes[..],
+                    &mut id_bytes[..],
+                    &mut target_bytes[..],
+                    &mut hour_bytes[..],
                 ],
-            ) == 4
+            ) == 9
                 && u64::from_le_bytes(state_bytes) == cached.state as u64
                 && u64::from_le_bytes(status_vtable_bytes) == status_vtable_expected as u64
                 && u64::from_le_bytes(status_country_bytes) == cached.country_ptr as u64
                 && engine_native_memory::cpdx_array::Array::from_header(countries_hdr_bytes, 8)
-                    .and_then(|arr| arr.element(cached.canonical_slot, 8))
-                    .is_some_and(|slot_addr| {
-                        memory.copy(slot_addr, &mut slot_bytes)
+                    .is_some_and(|arr| {
+                        arr.data == cached.countries_data
+                            && cached.canonical_slot < arr.count
                             && u64::from_le_bytes(slot_bytes) == cached.country_ptr as u64
-                    });
-            if slot_ok {
-                let mut country_vtable_bytes = [0_u8; 8];
-                let mut id_bytes = [0_u8; 4];
-                let mut target_bytes = [0_u8; 4];
-                let mut hour_bytes = [0_u8; 4];
-                let country_ok = memory.copy_scattered_prefetched(
-                    [cached.country_ptr, id_addr, target_addr, hour_addr],
-                    &mut [
-                        &mut country_vtable_bytes[..],
-                        &mut id_bytes[..],
-                        &mut target_bytes[..],
-                        &mut hour_bytes[..],
-                    ],
-                ) == 4
-                    && u64::from_le_bytes(country_vtable_bytes) == country_vtable_expected as u64
-                    && u32::from_le_bytes(id_bytes) == cached.owner.reference
-                    && u32::from_le_bytes(target_bytes) == cached.owner.instance;
-                if country_ok {
-                    let hour = i32::from_le_bytes(hour_bytes);
-                    let rebuild = if need_rebuild {
-                        let mut seed_bytes = [0_u8; 4];
-                        let mut ov_bytes = [0_u8; 1];
-                        if memory.copy_scattered_prefetched(
-                            [seed_addr, override_addr],
-                            &mut [&mut seed_bytes[..], &mut ov_bytes[..]],
-                        ) == 2
-                        {
-                            Some((i32::from_le_bytes(seed_bytes), i32::from(ov_bytes[0] != 0)))
-                        } else {
-                            return Err("decision rebuild fields unreadable");
-                        }
+                    })
+                && u64::from_le_bytes(country_vtable_bytes) == country_vtable_expected as u64
+                && u32::from_le_bytes(id_bytes) == cached.owner.reference
+                && u32::from_le_bytes(target_bytes) == cached.owner.instance;
+            if all_ok {
+                let hour = i32::from_le_bytes(hour_bytes);
+                let rebuild = if need_rebuild {
+                    let mut seed_bytes = [0_u8; 4];
+                    let mut ov_bytes = [0_u8; 1];
+                    if memory.copy_scattered_prefetched(
+                        [seed_addr, override_addr],
+                        &mut [&mut seed_bytes[..], &mut ov_bytes[..]],
+                    ) == 2
+                    {
+                        Some((i32::from_le_bytes(seed_bytes), i32::from(ov_bytes[0] != 0)))
                     } else {
-                        None
-                    };
-                    let world =
-                        native::provenance::World::from_prefetched(memory, base, cached.state, None)?;
-                    return Ok(StatusWorld {
-                        world,
-                        country: cached.country_ptr,
-                        owner: cached.owner,
-                        hour,
-                        rebuild,
-                    });
-                }
+                        return Err("decision rebuild fields unreadable");
+                    }
+                } else {
+                    None
+                };
+                let world =
+                    native::provenance::World::from_prefetched(memory, base, cached.state, None)?;
+                return Ok(StatusWorld {
+                    world,
+                    country: cached.country_ptr,
+                    owner: cached.owner,
+                    hour,
+                    rebuild,
+                });
             }
         }
         let override_addr = if need_rebuild {
@@ -631,9 +675,8 @@ fn prefetch_status_world<'a, M: Memory>(
                                 reference,
                                 instance,
                             )?;
-                            if countries_arr
-                                .element(resolved_country.canonical_slot, 8)
-                                .is_some()
+                            if let Some(slot_addr) =
+                                countries_arr.element(resolved_country.canonical_slot, 8)
                             {
                                 STATUS_CACHE.with(|cache| {
                                     let mut cache = cache.borrow_mut();
@@ -648,6 +691,8 @@ fn prefetch_status_world<'a, M: Memory>(
                                         country_ptr,
                                         owner,
                                         canonical_slot: resolved_country.canonical_slot,
+                                        countries_data: countries_arr.data,
+                                        slot_addr,
                                     };
                                     if cache.entries.len() < 1024
                                         || cache.entries.contains_key(&status)
@@ -750,49 +795,54 @@ fn prefetch_country_world<'a, M: Memory>(
             let mut state_bytes = [0_u8; 8];
             let mut countries_hdr_bytes = [0_u8; 16];
             let mut slot_bytes = [0_u8; 8];
-            let slot_ok = memory.copy_scattered_prefetched(
-                [singleton_addr, countries_hdr_addr],
-                &mut [&mut state_bytes[..], &mut countries_hdr_bytes[..]],
-            ) == 2
+            let mut country_vtable_bytes = [0_u8; 8];
+            let mut id_bytes = [0_u8; 4];
+            let mut target_bytes = [0_u8; 4];
+            let mut hour_bytes = [0_u8; 4];
+            let all_ok = memory.copy_scattered_prefetched(
+                [
+                    singleton_addr,
+                    countries_hdr_addr,
+                    cached.slot_addr,
+                    country_ptr,
+                    id_addr,
+                    target_addr,
+                    hour_addr,
+                ],
+                &mut [
+                    &mut state_bytes[..],
+                    &mut countries_hdr_bytes[..],
+                    &mut slot_bytes[..],
+                    &mut country_vtable_bytes[..],
+                    &mut id_bytes[..],
+                    &mut target_bytes[..],
+                    &mut hour_bytes[..],
+                ],
+            ) == 7
                 && u64::from_le_bytes(state_bytes) == cached.state as u64
                 && engine_native_memory::cpdx_array::Array::from_header(countries_hdr_bytes, 8)
-                    .and_then(|arr| arr.element(cached.canonical_slot, 8))
-                    .is_some_and(|slot_addr| {
-                        memory.copy(slot_addr, &mut slot_bytes)
+                    .is_some_and(|arr| {
+                        arr.data == cached.countries_data
+                            && cached.canonical_slot < arr.count
                             && u64::from_le_bytes(slot_bytes) == country_ptr as u64
-                    });
-            if slot_ok {
-                let mut country_vtable_bytes = [0_u8; 8];
-                let mut id_bytes = [0_u8; 4];
-                let mut target_bytes = [0_u8; 4];
-                let mut hour_bytes = [0_u8; 4];
-                let country_ok = memory.copy_scattered_prefetched(
-                    [country_ptr, id_addr, target_addr, hour_addr],
-                    &mut [
-                        &mut country_vtable_bytes[..],
-                        &mut id_bytes[..],
-                        &mut target_bytes[..],
-                        &mut hour_bytes[..],
-                    ],
-                ) == 4
-                    && u64::from_le_bytes(country_vtable_bytes) == country_vtable_expected as u64
-                    && u32::from_le_bytes(id_bytes) == cached.owner.reference
-                    && u32::from_le_bytes(target_bytes) == cached.owner.instance;
-                if country_ok {
-                    let world = native::provenance::World::from_prefetched(
-                        memory,
-                        base,
-                        cached.state,
-                        None,
-                    )?;
-                    return Ok(StatusWorld {
-                        world,
-                        country: country_ptr,
-                        owner: cached.owner,
-                        hour: i32::from_le_bytes(hour_bytes),
-                        rebuild: None,
-                    });
-                }
+                    })
+                && u64::from_le_bytes(country_vtable_bytes) == country_vtable_expected as u64
+                && u32::from_le_bytes(id_bytes) == cached.owner.reference
+                && u32::from_le_bytes(target_bytes) == cached.owner.instance;
+            if all_ok {
+                let world = native::provenance::World::from_prefetched(
+                    memory,
+                    base,
+                    cached.state,
+                    None,
+                )?;
+                return Ok(StatusWorld {
+                    world,
+                    country: country_ptr,
+                    owner: cached.owner,
+                    hour: i32::from_le_bytes(hour_bytes),
+                    rebuild: None,
+                });
             }
         }
         let mut state_bytes = [0_u8; 8];
@@ -848,9 +898,8 @@ fn prefetch_country_world<'a, M: Memory>(
                     let instance = u32::from_le_bytes(target_bytes);
                     let (resolved_country, owner) =
                         world.verify_country_identity(country_ptr, reference, instance)?;
-                    if countries_arr
-                        .element(resolved_country.canonical_slot, 8)
-                        .is_some()
+                    if let Some(slot_addr) =
+                        countries_arr.element(resolved_country.canonical_slot, 8)
                     {
                         STATUS_CACHE.with(|cache| {
                             let mut cache = cache.borrow_mut();
@@ -870,6 +919,8 @@ fn prefetch_country_world<'a, M: Memory>(
                                         country_ptr,
                                         owner,
                                         canonical_slot: resolved_country.canonical_slot,
+                                        countries_data: countries_arr.data,
+                                        slot_addr,
                                     },
                                 );
                             }

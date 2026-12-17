@@ -544,8 +544,30 @@ impl SliceSelection {
 
 }
 
+#[derive(Default)]
+struct U32Hasher(u64);
+
+impl std::hash::Hasher for U32Hasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type FastU32Map<V> = HashMap<u32, V, std::hash::BuildHasherDefault<U32Hasher>>;
+
 pub struct SliceFingerprints {
-    values: HashMap<u32, Fingerprint>,
+    values: FastU32Map<Fingerprint>,
     stale_slices: u32,
     pub held: Held,
     secondary: SecondaryHeld,
@@ -567,7 +589,7 @@ impl Default for SliceFingerprints {
 impl SliceFingerprints {
     pub fn new() -> Self {
         Self {
-            values: HashMap::new(),
+            values: FastU32Map::default(),
             stale_slices: 0,
             held: Held::default(),
             secondary: SecondaryHeld::default(),
@@ -715,7 +737,7 @@ pub struct Held {
 struct SecondaryHeld {
     epoch: Option<u64>,
     context: Option<u64>,
-    values: HashMap<u32, u64>,
+    values: FastU32Map<u64>,
 }
 
 mod digest;

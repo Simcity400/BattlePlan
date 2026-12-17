@@ -194,23 +194,11 @@ const CLEAN_ALLOC_FAILURE: &str = "template clean snapshot allocation failed";
 struct LazyClean {
     raw: RawClean,
     country: std::sync::Arc<replay_data::rows::TableRows>,
-    tables: std::sync::OnceLock<[replay_data::rows::TableRows; 2]>,
 }
 
-impl LazyClean {
-    fn tables(&self) -> Option<&[replay_data::rows::TableRows; 2]> {
-        if let Some(tables) = self.tables.get() {
-            return Some(tables);
-        }
-        let built = self.raw.materialize()?;
-        let _ = self.tables.set(built);
-        self.tables.get()
-    }
-}
-
-const DIRTY_PATCH_MAX_TEMPLATES: usize = 128;
-const DIRTY_PATCH_MAX_COUNTRIES: usize = 64;
-const DIRTY_PATCH_MAX_DEAD_BYTES: usize = 128 * 1024;
+const DIRTY_PATCH_MAX_TEMPLATES: usize = 1024;
+const DIRTY_PATCH_MAX_COUNTRIES: usize = 512;
+const DIRTY_PATCH_MAX_DEAD_BYTES: usize = 512 * 1024;
 
 #[derive(Clone)]
 struct CleanState {
@@ -313,6 +301,8 @@ pub struct Captured {
     lent: Option<engine_allocation::SharedBox<split::Lent>>,
     slot_weights: Vec<(u32, u64, u32)>,
     stitching: split::Stitching,
+    last_capacity: Capacities,
+    transient_released: bool,
 }
 impl Captured {
     pub fn fail_capture(&mut self, hour: i32, force_full: bool, reason: &'static str) {
@@ -406,7 +396,33 @@ impl Captured {
             lent: None,
             slot_weights: Vec::new(),
             stitching: split::Stitching::default(),
+            last_capacity: *capacity,
+            transient_released: false,
         }
+    }
+    pub fn release_transient(&mut self) {
+        if self.allocated_bytes() <= 8 * 1024 * 1024 {
+            return;
+        }
+        self.rows.release();
+        self.bytes = Arena::new(0);
+        self.counts = Arena::new(0);
+        self.variants = Arena::new(0);
+        self.icon_rows.release();
+        self.country_rows.release();
+        self.icon_bytes = Arena::new(0);
+        self.name_bytes = Arena::new(0);
+        self.database = Arena::new(0);
+        self.globals = Arena::new(0);
+        self.locals = Arena::new(0);
+        self.payloads = Vec::new();
+        self.speed_keys = Vec::new();
+        self.speed_spans = Vec::new();
+        self.walk_parts = Vec::new();
+        self.dirty_receivers = Vec::new();
+        self.dirty_template_indices = Vec::new();
+        self.dirty_country_indices = Vec::new();
+        self.transient_released = true;
     }
     pub fn reset(&mut self) {
         self.discard_owned();
@@ -488,7 +504,8 @@ impl Captured {
         self.home = Some(home.clone());
     }
 
-    pub fn grow(&mut self, capacity: &mut Capacities) {
+    fn grow_buffers(&mut self, capacity: &mut Capacities) {
+        self.transient_released = false;
         self.rows.grow(&mut capacity.rows);
         self.bytes.grow(&mut capacity.bytes);
         self.counts.grow(&mut capacity.counts);
@@ -501,6 +518,61 @@ impl Captured {
         self.database.grow(&mut capacity.database);
         self.globals.grow(&mut globals);
         self.locals.grow(&mut capacity.locals);
+    }
+
+    pub fn grow(&mut self, capacity: &mut Capacities) {
+        if self.transient_released
+            && !matches!(self.rows.outcome, Outcome::Truncated { .. })
+            && !matches!(self.icon_rows.outcome, Outcome::Truncated { .. })
+            && !matches!(self.country_rows.outcome, Outcome::Truncated { .. })
+            && (self.fast_clean.is_some()
+                || (self.bytes.required == 0
+                    && self.counts.required == 0
+                    && self.variants.required == 0
+                    && self.icon_bytes.required == 0
+                    && self.name_bytes.required == 0
+                    && self.database.required == 0
+                    && self.globals.required == 0
+                    && self.locals.required == 0))
+        {
+            if self.fast_clean.is_some() {
+                self.rows.record_demand(&mut capacity.rows);
+                self.icon_rows.record_demand(&mut capacity.icon_rows);
+                self.country_rows.record_demand(&mut capacity.country_rows);
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.bytes,
+                    self.bytes.required,
+                );
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.counts,
+                    self.counts.required,
+                );
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.variants,
+                    self.variants.required,
+                );
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.icon_bytes,
+                    self.icon_bytes.required,
+                );
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.name_bytes,
+                    self.name_bytes.required,
+                );
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.database,
+                    self.database.required.max(self.globals.required),
+                );
+                collector_primitives::table_capture::grow_capacity(
+                    &mut capacity.locals,
+                    self.locals.required,
+                );
+            }
+            self.last_capacity = *capacity;
+            return;
+        }
+        self.grow_buffers(capacity);
+        self.last_capacity = *capacity;
     }
 
     pub fn naming_demand(&self) -> usize {
@@ -691,6 +763,10 @@ impl Captured {
                 self.prev_clean = prev_clean;
             }
             return ticks;
+        }
+        if self.transient_released {
+            let mut capacity = self.last_capacity;
+            self.grow_buffers(&mut capacity);
         }
         self.prev_clean = prev_clean;
         self.country_cache.begin();
@@ -1169,6 +1245,7 @@ impl Captured {
             Some(())
         });
         prepared?;
+        self.transient_released = false;
         self.rows.rows[..raw.rows.len()].copy_from_slice(&raw.rows);
         self.bytes.first[..raw.bytes.len()].copy_from_slice(&raw.bytes);
         self.bytes.len = raw.bytes.len();
@@ -1584,12 +1661,7 @@ impl Captured {
                         country_rows,
                     };
                     Some((
-                        engine_allocation::shared(LazyClean {
-                            raw,
-                            country,
-                            tables: std::sync::OnceLock::new(),
-                        })
-                        .ok()?,
+                        engine_allocation::shared(LazyClean { raw, country }).ok()?,
                         country_slots,
                         pointer_index,
                         dead_bytes,
@@ -1741,15 +1813,22 @@ impl Captured {
         true
     }
 
-    fn clean_table_input(&self, fast: &CleanState, index: usize) -> TableInput {
-        let (cloned, refused) = engine_allocation::contained(|| {
-            fast.clean
-                .tables()
-                .and_then(|tables| tables[index].try_clone().ok())
-        });
+    fn clean_table_input(
+        &self,
+        fast: &CleanState,
+        index: usize,
+        materialized: &mut Option<[Option<replay_data::rows::TableRows>; 2]>,
+    ) -> TableInput {
+        if let Some(rows) = materialized.as_mut().and_then(|slot| slot[index].take()) {
+            return TableInput::Sampled(TableView::Complete(rows));
+        }
+        let (built, refused) = engine_allocation::contained(|| fast.clean.raw.materialize());
         if !refused
-            && let Some(rows) = cloned
+            && let Some([dictionary, icons]) = built
         {
+            let mut pair = [Some(dictionary), Some(icons)];
+            let rows = pair[index].take().expect("clean table index in range");
+            *materialized = Some(pair);
             return TableInput::Sampled(TableView::Complete(rows));
         }
         let (reason, reason_refused) =
@@ -1775,6 +1854,7 @@ impl Captured {
 
     pub fn projected_inputs(&self, mut projection: Option<&mut Projection<'_>>) -> [TableInput; N] {
         let witness = self.witness;
+        let mut materialized = None;
         let previous = projection
             .as_deref()
             .and_then(|projection| projection.observed_baseline::<tables::DivisionTemplates>());
@@ -1782,7 +1862,7 @@ impl Captured {
             projection.as_deref_mut(),
             witness,
             |projection| match &self.fast_clean {
-                Some(fast) => self.clean_table_input(fast, 0),
+                Some(fast) => self.clean_table_input(fast, 0, &mut materialized),
                 None => self.templates(projection),
             },
         );
@@ -1808,7 +1888,7 @@ impl Captured {
             projection.as_deref_mut(),
             witness,
             |projection| match &self.fast_clean {
-                Some(fast) => self.clean_table_input(fast, 1),
+                Some(fast) => self.clean_table_input(fast, 1, &mut materialized),
                 None => self.icons(projection, names),
             },
         );

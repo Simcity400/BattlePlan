@@ -12,7 +12,8 @@ pub struct Build {
 }
 
 pub const PINNED_BUILD: Build = BUILD_1_19_5;
-pub const CURRENT_BUILD: Build = BUILD_1_20_2;
+pub const CURRENT_BUILD: Build = BUILD_1_20_2_1;
+pub const POSTERN_1_20_2: [Build; 2] = [BUILD_1_20_2, BUILD_1_20_2_1];
 
 pub const BUILD_1_19_4_2: Build = Build {
     version: "1.19.4.2",
@@ -54,6 +55,16 @@ pub const BUILD_1_20_2: Build = Build {
     ],
 };
 
+pub const BUILD_1_20_2_1: Build = Build {
+    version: "1.20.2.1",
+    exe_size: 56_600_184,
+    exe_sha256: [
+        0xd4, 0x58, 0x4f, 0xda, 0xf6, 0x59, 0x3c, 0xa0, 0x86, 0x96, 0x71, 0x5c, 0x8f, 0xb7, 0x73,
+        0xa8, 0x7b, 0xde, 0x28, 0x72, 0x7c, 0x92, 0xb6, 0xb7, 0xf7, 0x96, 0xc9, 0xb0, 0x1a, 0xab,
+        0x16, 0xfe,
+    ],
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutableIdentity {
     pub size: u64,
@@ -72,6 +83,10 @@ impl ExecutableIdentity {
             size: bytes.len() as u64,
             sha256: Sha256::digest(bytes).into(),
         }
+    }
+
+    pub fn postern_1_20_2(&self) -> bool {
+        POSTERN_1_20_2.iter().any(|build| build.matches(self))
     }
 
     pub fn recognised(&self) -> bool {

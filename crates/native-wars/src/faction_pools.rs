@@ -200,6 +200,7 @@ impl FactionPools {
                 return missing_who(NO_RESERVED);
             }
             let display = match self.names.get(tag) {
+                Err(_) if self.names.is_withheld(tag) => self.names.text(tag),
                 Ok(Some(localised)) => Text::new(localised).map_or_else(|_| TextValue::NotRecorded(reason(NO_RESERVED)), TextValue::Known),
                 _ => Text::new(tag).map_or_else(|_| TextValue::NotRecorded(reason(NO_RESERVED)), TextValue::Known),
             };

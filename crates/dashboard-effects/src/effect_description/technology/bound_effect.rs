@@ -12,11 +12,13 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
     ) -> Result<String, String> {
         let catalog = self.technology_catalog()?;
+        self.withheld("technologies", token.as_bytes())?;
         let template = match database_index {
             Some(index) => Some(catalog.template(index, token.as_bytes())?.ok_or_else(|| format!("technology {token}: recorded template {index} is absent from the content"))?),
             None => catalog.get(token.as_bytes())?,
         };
         let Some(template) = template.cloned() else {
+            self.absent("technologies")?;
             return Ok(String::new());
         };
         let country = match scopes.this {
@@ -113,6 +115,19 @@ impl Renderer<'_, '_, '_> {
         &self,
         template: &content_reader_military::technology::Definition,
     ) -> Result<Vec<usize>, String> {
+        let mut refused = Vec::new();
+        let equipment = self.technology_enabled_equipment_noting(template, &mut refused)?;
+        match refused.into_iter().next() {
+            Some(why) => Err(why),
+            None => Ok(equipment),
+        }
+    }
+
+    fn technology_enabled_equipment_noting(
+        &self,
+        template: &content_reader_military::technology::Definition,
+        refused: &mut Vec<String>,
+    ) -> Result<Vec<usize>, String> {
         let catalog = self.technology_catalog()?;
         let mut equipment = Vec::new();
         for entry in &template.equipment {
@@ -126,7 +141,12 @@ impl Renderer<'_, '_, '_> {
                 .value
                 .scalar()
                 .ok_or("technology equipment reader is unsettled")?;
+            if let Err(why) = self.withheld("equipment", name) {
+                refused.push(why);
+                continue;
+            }
             let Some(index) = catalog.equipment.get(name) else {
+                refused.extend(self.absent("equipment").err());
                 continue;
             };
             let definition = &catalog.equipment.equipment[index];
@@ -153,29 +173,30 @@ impl Renderer<'_, '_, '_> {
         country: u32,
         scopes: Scopes,
     ) {
+        let mut refused = Vec::new();
         let equipment: Result<(), String> = (|| {
             let catalog = self.technology_catalog()?;
-            let equipment = self.technology_enabled_equipment(template)?;
-            if !equipment.is_empty() {
+            let equipment = self.technology_enabled_equipment_noting(template, &mut refused)?;
+            let mut shown = Vec::new();
+            for &index in &equipment {
+                let definition = &catalog.equipment.equipment[index];
+                if definition.duplicate {
+                    shown.push(None);
+                    continue;
+                }
+                match self
+                    .technology_country_name(&definition.name, self.context.perspective, false, scopes)
+                    .and_then(|name| self.technology_entity(EntityKind::Equipment, &definition.name, name))
+                {
+                    Ok(name) => shown.push(Some(name)),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if shown.iter().any(Option::is_some) {
                 let mut names = String::new();
-                for (ordinal, &index) in equipment.iter().enumerate() {
-                    let definition = &catalog.equipment.equipment[index];
-                    if definition.duplicate {
-                        continue;
-                    }
-                    let name = self.technology_country_name(
-                        &definition.name,
-                        self.context.perspective,
-                        false,
-                        scopes,
-                    )?;
-                    let name = self.technology_entity(EntityKind::Equipment, &definition.name, name)?;
-                    self.technology_join(
-                        &mut names,
-                        &name,
-                        ordinal + 1 == equipment.len(),
-                        scopes,
-                    )?;
+                for (ordinal, name) in shown.iter().enumerate() {
+                    let Some(name) = name else { continue };
+                    self.technology_join(&mut names, name, ordinal + 1 == shown.len(), scopes)?;
                 }
                 self.technology_unlock_header(
                     out,
@@ -187,9 +208,10 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = equipment {
+        for why in refused.into_iter().chain(equipment.err()) {
             self.refuse("technology equipment unlocks", why);
         }
+        let mut refused = Vec::new();
         let modules: Result<(), String> = (|| {
             let catalog = self.technology_catalog()?;
             let mut modules = Vec::new();
@@ -198,6 +220,13 @@ impl Renderer<'_, '_, '_> {
                     .value
                     .scalar()
                     .ok_or("technology module unlock is not scalar")?;
+                if let Err(why) = self.withheld("equipment", operand) {
+                    refused.push(why);
+                    continue;
+                }
+                if catalog.equipment.module(operand).is_none() {
+                    refused.extend(self.absent("equipment").err());
+                }
                 if let Some(name) = catalog.equipment.module(operand)
                     && !modules
                         .iter()
@@ -206,15 +235,29 @@ impl Renderer<'_, '_, '_> {
                     modules.push(name);
                 }
             }
-            if !modules.is_empty() {
-                let mut names = String::new();
-                for (ordinal, token) in modules.iter().enumerate() {
-                    if !self.technology_module_allowed(&catalog.equipment, token, country)? {
+            let mut shown = Vec::new();
+            for token in &modules {
+                match self.technology_module_allowed(&catalog.equipment, token, country) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        shown.push(None);
                         continue;
                     }
-                    let name = self.technology_country_name(token, 0, false, scopes)?;
-                    let name = self.technology_entity(EntityKind::Module, token, name)?;
-                    self.technology_join(&mut names, &name, ordinal + 1 == modules.len(), scopes)?;
+                    Err(why) => {
+                        refused.push(why);
+                        continue;
+                    }
+                }
+                match self.technology_country_name(token, 0, false, scopes).and_then(|name| self.technology_entity(EntityKind::Module, token, name)) {
+                    Ok(name) => shown.push(Some(name)),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if !shown.is_empty() {
+                let mut names = String::new();
+                for (ordinal, name) in shown.iter().enumerate() {
+                    let Some(name) = name else { continue };
+                    self.technology_join(&mut names, name, ordinal + 1 == shown.len(), scopes)?;
                 }
                 if !names.is_empty() {
                     self.technology_unlock_header(
@@ -228,9 +271,10 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = modules {
+        for why in refused.into_iter().chain(modules.err()) {
             self.refuse("technology module unlocks", why);
         }
+        let mut refused = Vec::new();
         let buildings: Result<(), String> = (|| {
             if !template.buildings.is_empty() {
                 let database = self
@@ -242,19 +286,32 @@ impl Renderer<'_, '_, '_> {
                 for (token, level) in &template.buildings {
                     let token = std::str::from_utf8(c_string(token))
                         .map_err(|_| "technology building token is not UTF-8")?;
-                    if let Some(building) =
-                        database.by_token(token).map_err(|why| why.to_string())?
-                    {
-                        let name = self.localised(building.name.as_bytes(), &[], scopes, false)?;
-                        let name =
-                            self.technology_entity(EntityKind::Building, building.name.as_bytes(), name)?;
-                        let level = self.char_native_text(
-                            b"BUILDING_LEVEL",
-                            &[("LEVEL", Argument::Int32(*level))],
-                            scopes,
-                            false,
-                        )?;
-                        buildings.push((building, format!("\u{11}H{name}\u{11}! ({level})")));
+                    if let Err(why) = self.withheld("buildings", token) {
+                        refused.push(why);
+                        continue;
+                    }
+                    let found = match database.by_token(token) {
+                        Ok(found) => found,
+                        Err(why) => {
+                            refused.push(why.to_string());
+                            continue;
+                        }
+                    };
+                    if found.is_none() {
+                        refused.extend(self.absent("buildings").err());
+                    }
+                    if let Some(building) = found {
+                        let named = self
+                            .localised(building.name.as_bytes(), &[], scopes, false)
+                            .and_then(|name| self.technology_entity(EntityKind::Building, building.name.as_bytes(), name))
+                            .and_then(|name| {
+                                self.char_native_text(b"BUILDING_LEVEL", &[("LEVEL", Argument::Int32(*level))], scopes, false)
+                                    .map(|level| format!("\u{11}H{name}\u{11}! ({level})"))
+                            });
+                        match named {
+                            Ok(named) => buildings.push((building, named)),
+                            Err(why) => refused.push(why),
+                        }
                     }
                 }
                 if !buildings.is_empty() {
@@ -279,27 +336,26 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = buildings {
+        for why in refused.into_iter().chain(buildings.err()) {
             self.refuse("technology building unlocks", why);
         }
+        let mut refused = Vec::new();
         let sub_units: Result<(), String> = (|| {
-            let sub_units = self.technology_enabled_subunits(&template.sub_units)?;
-            if !sub_units.is_empty() {
+            let sub_units = self.technology_enabled_subunits(&template.sub_units, &mut refused)?;
+            let mut shown = Vec::new();
+            for token in &sub_units {
+                match self
+                    .technology_country_name(token.as_bytes(), self.context.perspective, false, scopes)
+                    .and_then(|name| self.technology_entity(EntityKind::SubUnit, token.as_bytes(), name))
+                {
+                    Ok(name) => shown.push(name),
+                    Err(why) => refused.push(why),
+                }
+            }
+            if !shown.is_empty() {
                 let mut names = String::new();
-                for (ordinal, token) in sub_units.iter().enumerate() {
-                    let name = self.technology_country_name(
-                        token.as_bytes(),
-                        self.context.perspective,
-                        false,
-                        scopes,
-                    )?;
-                    let name = self.technology_entity(EntityKind::SubUnit, token.as_bytes(), name)?;
-                    self.technology_join(
-                        &mut names,
-                        &name,
-                        ordinal + 1 == sub_units.len(),
-                        scopes,
-                    )?;
+                for (ordinal, name) in shown.iter().enumerate() {
+                    self.technology_join(&mut names, name, ordinal + 1 == shown.len(), scopes)?;
                 }
                 self.technology_unlock_header(
                     out,
@@ -311,7 +367,7 @@ impl Renderer<'_, '_, '_> {
             }
             Ok(())
         })();
-        if let Err(why) = sub_units {
+        for why in refused.into_iter().chain(sub_units.err()) {
             self.refuse("technology sub-unit unlocks", why);
         }
     }
@@ -367,7 +423,7 @@ impl Renderer<'_, '_, '_> {
         Ok(names)
     }
 
-    pub(super) fn technology_enabled_subunits(&self, lists: &[Item]) -> Result<Vec<&str>, String> {
+    pub(super) fn technology_enabled_subunits(&self, lists: &[Item], refused: &mut Vec<String>) -> Result<Vec<&str>, String> {
         if lists.is_empty() {
             return Ok(Vec::new());
         }
@@ -390,10 +446,20 @@ impl Renderer<'_, '_, '_> {
             for operand in operands {
                 let operand = std::str::from_utf8(c_string(operand))
                     .map_err(|_| "sub-unit unlock name is not UTF-8")?;
+                if let Err(why) = self.withheld("sub units", operand) {
+                    refused.push(why);
+                    continue;
+                }
                 let index = match database.get(operand) {
                     content_reader_script::sub_units::SubUnit::Index(index) => index,
-                    content_reader_script::sub_units::SubUnit::Unknown => continue,
-                    content_reader_script::sub_units::SubUnit::Uncertain(why) => return Err(why.into()),
+                    content_reader_script::sub_units::SubUnit::Unknown => {
+                        refused.extend(self.absent("sub units").err());
+                        continue;
+                    }
+                    content_reader_script::sub_units::SubUnit::Uncertain(why) => {
+                        refused.push(why.into());
+                        continue;
+                    }
                 };
                 let name = database
                     .name(index)

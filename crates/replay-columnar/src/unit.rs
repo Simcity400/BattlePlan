@@ -816,25 +816,39 @@ impl Compression {
         let (outbox, done) = mpsc::channel();
         let context = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = context.clone();
+        let spawned_background = job_priority::is_background_thread();
         let thread = std::thread::Builder::new().name("unit compression".into()).spawn(move || {
             let _label = label("compressing");
+            let mut in_background = false;
+            let sync_priority = |in_background: &mut bool| {
+                let want = spawned_background && !job_priority::is_packing_promoted();
+                if *in_background != want {
+                    let _ = job_priority::worker(want);
+                    *in_background = want;
+                }
+            };
+            sync_priority(&mut in_background);
             let mut compressor = match Compressor::new(&UNIT_ZSTD, settings.level).and_then(|mut compressor| {
                 compressor.cap_window(settings.level, settings.window_log)?;
                 Ok(compressor)
             }) {
                 Ok(compressor) => compressor,
                 Err(error) => {
+                    if in_background {
+                        let _ = job_priority::worker(false);
+                    }
                     let _ = outbox.send(Err(error));
                     return;
                 }
             };
             for work in inbox {
+                sync_priority(&mut in_background);
                 match work {
                     Work::Part(job) => {
                         let result = compress(&mut compressor, job, settings);
                         seen.fetch_max(compressor.bytes(), std::sync::atomic::Ordering::Relaxed);
                         if outbox.send(result).is_err() {
-                            return;
+                            break;
                         }
                     }
                     Work::Frame(raw, reply) => {
@@ -844,8 +858,11 @@ impl Compression {
                         seen.fetch_max(compressor.bytes(), std::sync::atomic::Ordering::Relaxed);
                         let _ = reply.send(result);
                     }
-                    Work::Stop => return,
+                    Work::Stop => break,
                 }
+            }
+            if in_background {
+                let _ = job_priority::worker(false);
             }
         })?;
         Ok(Self { jobs: Some(jobs), done: std::sync::Mutex::new(done), thread: Some(thread), queued: VecDeque::new(), context })

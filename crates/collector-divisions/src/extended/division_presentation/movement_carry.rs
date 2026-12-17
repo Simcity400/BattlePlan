@@ -9,8 +9,28 @@ const ALLOCATION: &str = "division transport observation allocation failed";
 const QUERY_MISSING: &str = "division transport query missing";
 
 #[derive(Default)]
+struct PtrHasher(u64);
+
+impl std::hash::Hasher for PtrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Transport {
-    regions: HashMap<usize, TransportRegion>,
+    regions: HashMap<usize, TransportRegion, std::hash::BuildHasherDefault<PtrHasher>>,
     pending: Vec<(usize, Result<(u32, TransportRegion), &'static str>)>,
     wanted_regions: Vec<TransportRegion>,
     queries: Vec<(u32, usize)>,

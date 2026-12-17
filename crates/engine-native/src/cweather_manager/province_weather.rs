@@ -140,26 +140,21 @@ pub fn read_static_modifiers(
     Ok(())
 }
 
-pub const CLOCK_FIELDS: [RecordField; 2] = [
-    RecordField {
-        source_offset: CLOCK_NIGHT_FACTOR,
-        destination_offset: 0,
-        len: 8,
-    },
-    RecordField {
-        source_offset: CLOCK_LOCAL_HOUR,
-        destination_offset: 8,
-        len: 4,
-    },
-];
-pub const CLOCK_RECORD_BYTES: usize = 12;
+const CLOCK_LOCAL_HOUR_REL: usize = CLOCK_LOCAL_HOUR - CLOCK_NIGHT_FACTOR;
+pub const CLOCK_RECORD_BYTES: usize = CLOCK_LOCAL_HOUR_REL + 4;
+pub const CLOCK_FIELDS: [RecordField; 1] = [RecordField {
+    source_offset: CLOCK_NIGHT_FACTOR,
+    destination_offset: 0,
+    len: CLOCK_RECORD_BYTES,
+}];
 
 pub fn fill_clock_record(record: &[u8], copied: usize, row: &mut Row) -> Result<(), &'static str> {
     if record.len() < CLOCK_RECORD_BYTES || copied < CLOCK_FIELDS.len() {
         return Err("weather clock fields unreadable");
     }
     row.night_factor = i64::from_le_bytes(record[..8].try_into().unwrap());
-    row.local_hour = i32::from_le_bytes(record[8..12].try_into().unwrap());
+    row.local_hour =
+        i32::from_le_bytes(record[CLOCK_LOCAL_HOUR_REL..CLOCK_RECORD_BYTES].try_into().unwrap());
     Ok(())
 }
 

@@ -4,6 +4,12 @@ use crate::{equipment::Database, unit_leader::needs::SubUnitNeeds};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{self, Input, put_bytes, put_u32};
 
+pub const AWAITING_VERDICT: &str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived";
+
+pub fn gather_awaiting_verdict(_: &ResolvedLayers) -> Result<Vec<u8>, String> {
+    Err(AWAITING_VERDICT.to_owned())
+}
+
 pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
     let database = Database::load_complete(layers)
         .map_err(|error| format!("the equipment database cannot be read: {error}"))?;
@@ -12,9 +18,42 @@ pub fn gather(layers: &ResolvedLayers) -> Result<Vec<u8>, String> {
     encode_needs(&needs)
 }
 
-pub fn sub_unit_needs(pack: &facts::Pack) -> Result<SubUnitNeeds, String> {
-    decode_needs(&pack.equipment_section()?)
-        .map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
+pub fn unproven_unit_definitions(layers: &ResolvedLayers) -> Option<String> {
+    const UNITS: [&[u8]; 2] = [b"common/units/", b"common/unit_tags/"];
+    let touches = |path: &[u8]| {
+        let mut lower = path.to_ascii_lowercase();
+        lower.push(b'/');
+        UNITS.iter().any(|units| lower.starts_with(units) || units.starts_with(&lower))
+    };
+    let replacing = (0..layers.layers.len()).find(|&index| {
+        layers.unproven_layer(index).is_some() && layers.layers[index].replace_paths.iter().any(|path| touches(path))
+    });
+    let index = replacing.or_else(|| {
+        layers.unproven_paths().into_iter().find(|(path, _)| {
+            let lower = path.to_ascii_lowercase();
+            UNITS.iter().any(|units| lower.starts_with(units))
+        }).map(|(_, index)| index)
+    })?;
+    let layer = &layers.layers[index];
+    Some(format!(
+        "the sub-unit equipment needs are withheld: {} carries unit definitions, and {}",
+        layer.display_name().unwrap_or(&layer.id),
+        layers.unproven_layer(index).unwrap_or_default()
+    ))
+}
+
+pub fn sub_unit_needs(pack: &facts::Pack, layers: &ResolvedLayers) -> Result<SubUnitNeeds, String> {
+    if let Some(why) = unproven_unit_definitions(layers) {
+        return Err(why);
+    }
+    let section = match pack.equipment_section() {
+        Err(why) if why == AWAITING_VERDICT => {
+            let tables = pack.tables()?;
+            engine_executable::executable_tables::scope(Some(tables), || gather(layers))?
+        }
+        section => section?,
+    };
+    decode_needs(&section).map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
 }
 
 pub fn encode_needs(needs: &SubUnitNeeds) -> Result<Vec<u8>, String> {

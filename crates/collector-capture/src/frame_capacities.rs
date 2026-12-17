@@ -106,10 +106,12 @@ impl FrameCapacities {
     /// live and teardown is excluded. Concurrent sizing of different frames across spool recycling
     /// and idle-frame sizing relies on the shared observers' internal synchronization.
     pub unsafe fn grow_frame(&mut self, frame: &mut crate::sampling::Captured) {
-        frame.grow(&mut self.core);
-        // SAFETY: Caller holds exclusive access to `frame` with live observer storage and teardown excluded.
-        unsafe { frame.map.grow(&mut self.map) };
-        self.extended.raise_for_states(self.core[3]);
+        if !frame.extended.is_parked() {
+            frame.grow(&mut self.core);
+            // SAFETY: Caller holds exclusive access to `frame` with live observer storage and teardown excluded.
+            unsafe { frame.map.grow(&mut self.map) };
+            self.extended.raise_for_states(self.core[3]);
+        }
         // SAFETY: Caller holds exclusive access to `frame` with live observer storage and teardown excluded.
         unsafe { frame.extended.grow(&mut self.extended) };
     }

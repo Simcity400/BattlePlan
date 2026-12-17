@@ -89,7 +89,7 @@ pub struct Captured {
     temperature_read: Vec<replay_data::temperature::State>,
     combat: Vec<Option<RegionModifiers>>,
     air_efficiency: Vec<air_efficiency::Tree>,
-    province_modifiers: ProvinceModifiers,
+    province_modifiers: Option<engine_allocation::SharedBox<ProvinceModifiers>>,
     province_statics: Option<engine_allocation::SharedBox<ProvinceStatics>>,
     custom_sea: entries::CustomSea,
     province_window: Option<(u32, u32)>,
@@ -119,7 +119,7 @@ impl Captured {
             temperature_read: Vec::new(),
             combat: Vec::new(),
             air_efficiency: Vec::new(),
-            province_modifiers: ProvinceModifiers::default(),
+            province_modifiers: None,
             province_statics: None,
             custom_sea: Default::default(),
             province_window: None,
@@ -139,7 +139,7 @@ impl Captured {
         self.temperature_pass = None;
         self.combat.clear();
         self.air_efficiency.clear();
-        self.province_modifiers.clear();
+        self.province_modifiers = None;
         self.province_statics = None;
         self.custom_sea.clear();
         self.province_window = None;
@@ -154,7 +154,6 @@ impl Captured {
             + self.temperature_read.capacity() * size_of::<replay_data::temperature::State>()
             + self.combat.capacity() * size_of::<Option<RegionModifiers>>()
             + air_efficiency::allocated_bytes(&self.air_efficiency)
-            + self.province_modifiers.allocated_bytes()
             + self.custom_sea.allocated_bytes()
             + self.display_snow.capacity()
             + self.display_mud.capacity()
@@ -237,15 +236,23 @@ impl Captured {
             && let (Some(curr_anchor), Some(curr_statics)) =
                 (&self.temperature_anchor, &self.province_statics)
             && curr_anchor.len() >= rows.len()
-            && let Some((token, previous)) =
-                projection.slice_baseline_rows::<tables::WeatherProvinces>()
-            && previous.len() == rows.len()
+            && let Some((token, previous)) = projection
+                .slice_baseline_rows::<tables::WeatherProvinces>()
+                .filter(|(_, previous)| previous.len() == rows.len())
+                .map(|(token, previous)| (token, Some(previous)))
+                .or_else(|| {
+                    projection
+                        .slice_meta(TableId::WeatherProvinces)
+                        .filter(|(_, len)| len.is_none_or(|len| len == rows.len()))
+                        .map(|(token, _)| (token, None))
+                })
             && let Some(state) = held.as_mut()
             && state.stamp == token.baseline()
             && state.clocks_updated
             && state.sequential
             && state.display_snow.len() == rows.len()
             && state.display_mud.len() == rows.len()
+            && (previous.is_some() || state.prev_rows.len() == rows.len())
             && state
                 .temperature_anchor
                 .as_ref()
@@ -294,10 +301,43 @@ impl Captured {
                 candidates.dedup();
                 let mut keys = Vec::new();
                 let mut changed = Vec::new();
+                let same_modifiers_table =
+                    match (&state.province_modifiers, &self.province_modifiers) {
+                        (None, None) => true,
+                        (Some(prev), Some(curr)) => {
+                            engine_allocation::SharedBox::ptr_eq(prev, curr)
+                        }
+                        _ => false,
+                    };
                 for &idx in candidates.iter() {
                     let row = &rows[idx];
-                    let prev = &previous[idx];
-                    if row.id != prev.id || !self.province_equal(row, prev) {
+                    let differs = match previous {
+                        Some(previous) => {
+                            let prev = &previous[idx];
+                            row.id != prev.id || !self.province_equal(row, prev)
+                        }
+                        None if idx == 0 => true,
+                        None => {
+                            let prev = &state.prev_rows[idx];
+                            let base_differs = row.id != prev.id
+                                || row.snow != prev.snow
+                                || row.permanent_snow != prev.permanent_snow
+                                || row.display_snow != prev.display_snow
+                                || row.display_mud != prev.display_mud
+                                || row.raw_mud != prev.raw_mud;
+                            base_differs
+                                || (!same_modifiers_table
+                                    && state
+                                        .province_modifiers
+                                        .as_deref()
+                                        .and_then(|modifiers| modifiers.get(idx))
+                                        != self
+                                            .province_modifiers
+                                            .as_deref()
+                                            .and_then(|modifiers| modifiers.get(idx)))
+                        }
+                    };
+                    if differs {
                         if keys.len() == keys.capacity()
                             && engine_allocation::reserve(&mut keys, 1).is_err()
                         {
@@ -320,6 +360,12 @@ impl Captured {
                         changed.push(converted);
                     }
                 }
+                if state.prev_rows.len() == rows.len() {
+                    for &idx in candidates.iter() {
+                        state.prev_rows[idx] = rows[idx];
+                    }
+                }
+                state.province_modifiers = self.province_modifiers.clone();
                 state.stamp = projection.current_stamp();
                 state.display_snow.copy_from_slice(&self.display_snow);
                 state.display_mud.copy_from_slice(&self.display_mud);
@@ -378,13 +424,17 @@ impl Captured {
                 };
                 state.display_snow.clear();
                 state.display_mud.clear();
+                state.prev_rows.clear();
                 if engine_allocation::reserve(&mut state.display_snow, self.display_snow.len())
                     .is_ok()
                     && engine_allocation::reserve(&mut state.display_mud, self.display_mud.len())
                         .is_ok()
+                    && engine_allocation::reserve(&mut state.prev_rows, rows.len()).is_ok()
                 {
                     state.display_snow.extend_from_slice(&self.display_snow);
                     state.display_mud.extend_from_slice(&self.display_mud);
+                    state.prev_rows.extend_from_slice(rows);
+                    state.province_modifiers = self.province_modifiers.clone();
                     state.stamp = projection.current_stamp();
                     state.clocks_updated = self.clocks_updated;
                     state.sequential = true;
@@ -480,14 +530,16 @@ impl Captured {
     }
 
     fn province_row(&self, r: &sweather_per_province::Row) -> rows::WeatherProvinceRow {
-        let modifiers = self.province_modifiers.get(r.id as usize).map(|entries| {
-            rows::ProvinceWeatherModifiers {
+        let modifiers = self
+            .province_modifiers
+            .as_deref()
+            .and_then(|modifiers| modifiers.get(r.id as usize))
+            .map(|entries| rows::ProvinceWeatherModifiers {
                 entries: entries
                     .iter()
                     .map(|&(key, value)| rows::ProvinceModifierEntry { key, value })
                     .collect(),
-            }
-        });
+            });
         let static_modifiers =
             self.province_statics(r.id)
                 .map(|list| rows::ProvinceStaticModifiers {
@@ -587,7 +639,12 @@ impl Captured {
                 if value.as_ref() == if row.id == 0 { self.temperature_pass.as_ref() } else { None })
             && matches!(display, rows::Recorded::Value(value)
                 if if row.id == 0 { self.display.equal(value.as_ref()) } else { value.is_none() })
-            && match (self.province_modifiers.get(row.id as usize), modifiers) {
+            && match (
+                self.province_modifiers
+                    .as_deref()
+                    .and_then(|modifiers| modifiers.get(row.id as usize)),
+                modifiers,
+            ) {
                 (None, rows::Recorded::Value(None)) => true,
                 (Some(entries), rows::Recorded::Value(Some(previous))) => {
                     entries.len() == previous.entries.len()
@@ -654,6 +711,8 @@ struct ProvinceFastState {
     sequential: bool,
     temperature_anchor: Option<engine_allocation::SharedBox<Vec<replay_data::temperature::State>>>,
     province_statics: Option<engine_allocation::SharedBox<ProvinceStatics>>,
+    province_modifiers: Option<engine_allocation::SharedBox<ProvinceModifiers>>,
+    prev_rows: Vec<sweather_per_province::Row>,
     display_snow: Vec<u8>,
     display_mud: Vec<u8>,
     candidates: Vec<usize>,
@@ -762,7 +821,7 @@ pub struct WeatherJob {
     manager_authenticated: bool,
     combat: Vec<Option<RegionModifiers>>,
     air_efficiency: Vec<air_efficiency::Tree>,
-    province_modifiers: ProvinceModifiers,
+    province_modifiers: Option<engine_allocation::SharedBox<ProvinceModifiers>>,
     province_scratch: Vec<entries::Entry>,
     province_statics: Option<engine_allocation::SharedBox<ProvinceStatics>>,
     static_headers: Vec<u8>,
@@ -796,7 +855,7 @@ impl WeatherJob {
             manager_authenticated: false,
             combat: Vec::new(),
             air_efficiency: Vec::new(),
-            province_modifiers: ProvinceModifiers::default(),
+            province_modifiers: None,
             province_scratch: Vec::new(),
             province_statics: None,
             static_headers: Vec::new(),
@@ -826,7 +885,7 @@ impl WeatherJob {
         self.manager_authenticated = false;
         self.combat.clear();
         self.air_efficiency.clear();
-        self.province_modifiers.clear();
+        self.province_modifiers = None;
         self.province_statics = None;
         self.static_vtable = None;
         self.custom_sea.clear();
@@ -1447,7 +1506,6 @@ impl Captured {
         tracker: &mut temperature::Tracker,
         decode_ticks: &mut [u64; N],
     ) {
-        let mut owned_modifiers = std::mem::take(&mut job.province_modifiers);
         let mut owned_sea = std::mem::take(&mut job.custom_sea);
         let mut owned_display = std::mem::take(&mut job.display);
         let mut owned_combat = std::mem::take(&mut job.combat);
@@ -1456,7 +1514,6 @@ impl Captured {
             base,
             job,
             Some((
-                &mut owned_modifiers,
                 &mut owned_sea,
                 &mut owned_display,
                 &mut owned_combat,
@@ -1465,7 +1522,6 @@ impl Captured {
             &mut tracker.province_decode,
             decode_ticks,
         );
-        job.province_modifiers = owned_modifiers;
         job.custom_sea = owned_sea;
         job.display = owned_display;
         job.combat = owned_combat;
@@ -1484,7 +1540,6 @@ impl Captured {
         base: usize,
         job: &WeatherJob,
         owned: Option<(
-            &mut ProvinceModifiers,
             &mut entries::CustomSea,
             &mut DisplayCapture,
             &mut Vec<Option<RegionModifiers>>,
@@ -1494,15 +1549,14 @@ impl Captured {
         decode_ticks: &mut [u64; N],
     ) -> Option<temperature::Words> {
         self.raw_mode = false;
-        let (owned_modifiers, owned_sea, owned_display, owned_combat, owned_air) = match owned {
-            Some((modifiers, sea, display, combat, air)) => (
-                Some(modifiers),
+        let (owned_sea, owned_display, owned_combat, owned_air) = match owned {
+            Some((sea, display, combat, air)) => (
                 Some(sea),
                 Some(display),
                 Some(combat),
                 Some(air),
             ),
-            None => (None, None, None, None, None),
+            None => (None, None, None, None),
         };
         if let Some(display) = owned_display {
             std::mem::swap(&mut self.display, display);
@@ -1531,11 +1585,7 @@ impl Captured {
                 return None;
             }
         };
-        if let Some(modifiers) = owned_modifiers {
-            std::mem::swap(&mut self.province_modifiers, modifiers);
-        } else if !self.province_modifiers.copy_from(&job.province_modifiers) {
-            self.province_modifiers.clear();
-        }
+        self.province_modifiers = job.province_modifiers.clone();
         self.province_statics = job.province_statics.clone();
         self.regions.outcome = match reader.max_snow() {
             Ok(max_snow) => {

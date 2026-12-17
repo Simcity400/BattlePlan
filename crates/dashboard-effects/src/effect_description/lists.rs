@@ -289,6 +289,7 @@ impl<'c> Renderer<'_, 'c, '_> {
             .to_ascii_lowercase();
         let database = self.context.content.scripted_effects
             .ok_or_else(|| self.content_gap("scripted effects"))?;
+        self.withheld("scripted effects", &name)?;
         let (name, body) = database.bodies.get_key_value(&name)
             .ok_or("registered scripted-effect template has no body")?;
         let body = body.as_ref().map_err(Clone::clone)?;

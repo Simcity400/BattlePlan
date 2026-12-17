@@ -164,7 +164,12 @@ impl Renderer<'_, '_, '_> {
             (1, &output.enable_equipments),
             (2, &output.enable_equipment_modules),
         ] {
-            match self.project_output_unlocks(lists, kind, country, scopes) {
+            let mut refused = Vec::new();
+            let unlocks = self.project_output_unlocks(lists, kind, country, scopes, &mut refused);
+            for why in refused {
+                self.project_output_refusal(why);
+            }
+            match unlocks {
                 Ok(names) if !names.is_empty() => {
                     text.push_str(&self.char_native_text(
                         match kind {
@@ -325,7 +330,12 @@ impl Renderer<'_, '_, '_> {
                 "equipment unlocks",
             ),
         ] {
-            match self.project_output_unlocks(lists, kind, country, scopes) {
+            let mut refused = Vec::new();
+            let unlocks = self.project_output_unlocks(lists, kind, country, scopes, &mut refused);
+            for why in refused {
+                self.refuse(what, why);
+            }
+            match unlocks {
                 Ok(names) if !names.is_empty() => {
                     self.iteration_section(&mut sections, Some(heading), &names.join("\n"), scopes, what)
                 }
@@ -544,6 +554,7 @@ impl Renderer<'_, '_, '_> {
                 .ok_or("project programs lacks roster program configuration")?;
             let name = std::str::from_utf8(&row.building)
                 .map_err(|_| "program building token is not UTF-8")?;
+            self.withheld("buildings", name)?;
             let building = buildings
                 .by_token(name)
                 .map_err(|why| why.to_string())?
@@ -565,24 +576,23 @@ impl Renderer<'_, '_, '_> {
         kind: u8,
         country: u32,
         scopes: Scopes,
+        refused: &mut Vec<String>,
     ) -> Result<Vec<String>, String> {
         if lists.is_empty() {
             return Ok(Vec::new());
         }
         if kind == 0 {
-            return self
-                .technology_enabled_subunits(lists)?
-                .into_iter()
-                .map(|name| {
-                    self.technology_country_name(
-                        name.as_bytes(),
-                        self.context.perspective,
-                        false,
-                        scopes,
-                    )
+            let mut names = Vec::new();
+            for name in self.technology_enabled_subunits(lists, refused)? {
+                match self
+                    .technology_country_name(name.as_bytes(), self.context.perspective, false, scopes)
                     .and_then(|shown| self.technology_entity(EntityKind::SubUnit, name.as_bytes(), shown))
-                })
-                .collect();
+                {
+                    Ok(name) => names.push(name),
+                    Err(why) => refused.push(why),
+                }
+            }
+            return Ok(names);
         }
         let mut names = Vec::new();
         for list in lists {
@@ -612,9 +622,16 @@ impl Renderer<'_, '_, '_> {
                             .content
                             .equipment
                             .ok_or_else(|| self.content_gap("equipment"))?;
+                        if let Err(why) = self.withheld("equipment", token) {
+                            refused.push(why);
+                            continue;
+                        }
                         match equipment.get(token) {
                             Some(index) => &equipment.equipment[index].name,
-                            None => continue,
+                            None => {
+                                refused.extend(self.absent("equipment").err());
+                                continue;
+                            }
                         }
                     }
                     _ => {
@@ -623,23 +640,37 @@ impl Renderer<'_, '_, '_> {
                             .content
                             .equipment
                             .ok_or_else(|| self.content_gap("equipment"))?;
+                        if let Err(why) = self.withheld("equipment", token) {
+                            refused.push(why);
+                            continue;
+                        }
                         let Some(name) = equipment.module(token) else {
+                            refused.extend(self.absent("equipment").err());
                             continue;
                         };
-                        if !self.technology_module_allowed(equipment, token, country)? {
-                            continue;
+                        match self.technology_module_allowed(equipment, token, country) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(why) => {
+                                refused.push(why);
+                                continue;
+                            }
                         }
                         name
                     }
                 };
-                let shown =
-                    self.technology_country_name(name, self.context.perspective, false, scopes)?;
                 let entity = if kind == 1 {
                     EntityKind::Equipment
                 } else {
                     EntityKind::Module
                 };
-                names.push(self.technology_entity(entity, token, shown)?);
+                match self
+                    .technology_country_name(name, self.context.perspective, false, scopes)
+                    .and_then(|shown| self.technology_entity(entity, token, shown))
+                {
+                    Ok(name) => names.push(name),
+                    Err(why) => refused.push(why),
+                }
             }
         }
         Ok(names)

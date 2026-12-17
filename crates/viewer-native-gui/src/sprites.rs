@@ -64,7 +64,7 @@ pub struct Interface {
 impl Interface {
     pub fn load(layers: &ResolvedLayers, decode: Decode) -> io::Result<Self> {
         let registry = resources::Registry::load(layers)?;
-        let sprites = gfx::SpriteSet::new(&registry.files);
+        let sprites = gfx::SpriteSet::new(&registry.files).following(layers);
         Ok(Self {
             registry: Arc::new(registry),
             sprites,

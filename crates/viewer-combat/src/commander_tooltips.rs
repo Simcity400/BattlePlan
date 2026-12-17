@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use dashboard_text::table_access::country_slot;
+use viewer_foundation::tooltip_text::country_description;
 use viewer_foundation::tooltip_text::country_localised;
 use viewer_foundation::tooltip_text::displayable;
 use viewer_foundation::tooltip_text::ensure_newlines;
@@ -880,6 +881,7 @@ fn assigned(
     let mut ignored: BTreeMap<String, usize> = BTreeMap::new();
     let mut advisor: BTreeMap<String, usize> = BTreeMap::new();
     let mut absent: BTreeMap<String, usize> = BTreeMap::new();
+    let mut undescribed: BTreeMap<String, usize> = BTreeMap::new();
     let shown: Vec<_> = commander
         .traits
         .iter()
@@ -888,7 +890,7 @@ fn assigned(
     let entry_count = grid.entries.len();
     for (index, (entry, &item)) in grid.entries.iter_mut().zip(&shown).enumerate() {
         let label = String::from_utf8_lossy(&item.token).into_owned();
-        let result = (|| -> Result<(String, String), String> {
+        let result = (|| -> Result<(String, Result<String, String>), String> {
             let timed = commander
                 .timed_traits
                 .as_ref()
@@ -995,22 +997,34 @@ fn assigned(
                     }
                 }
             }
-            let description_key = format!("{trait_token}_desc");
-            let mut description =
-                country_localized(icons, loc, commander.country_tag, &description_key)?;
-            if let Some(days) = timed_days(timed, item) {
-                description.push('\n');
-                description.push_str(&builtin(
-                    icons,
-                    loc,
-                    TRAIT_WILL_EXPIRE,
-                    &[("DAYS", Argument::Int32(days))],
-                )?);
-            }
+            let description = (|| -> Result<String, String> {
+                let description_key = format!("{trait_token}_desc");
+                let description = country_description(loc, commander.country_tag, &description_key)?;
+                let mut description = displayable(icons, description)
+                    .map_err(|reason| format!("localisation {description_key} holds {reason}"))?;
+                if let Some(days) = timed_days(timed, item) {
+                    description.push('\n');
+                    description.push_str(&builtin(
+                        icons,
+                        loc,
+                        TRAIT_WILL_EXPIRE,
+                        &[("DAYS", Argument::Int32(days))],
+                    )?);
+                }
+                Ok(description)
+            })();
             Ok((text, description))
         })();
         let result = match result {
-            Ok(result) => Some(result),
+            Ok((text, description)) => {
+                let description = description.unwrap_or_else(|reason| {
+                    *undescribed
+                        .entry(format!("trait {label}: {reason}"))
+                        .or_default() += 1;
+                    String::new()
+                });
+                Some((text, description))
+            }
             Err(reason) => {
                 if !reason.is_empty() {
                     *absent
@@ -1083,6 +1097,13 @@ fn assigned(
         for _ in 0..count {
             out.refuse(format!(
                 "Combat trait hover {key}: the hover of {what} is omitted"
+            ));
+        }
+    }
+    for (what, count) in undescribed {
+        for _ in 0..count {
+            out.refuse(format!(
+                "Combat trait hover {key}: the description of {what} is omitted; its name and values still show"
             ));
         }
     }
