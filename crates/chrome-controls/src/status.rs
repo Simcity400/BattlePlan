@@ -341,7 +341,7 @@ fn disclosed(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &
             let shown = ui.allocate_ui_with_layout(Vec2::new(text_width, view), Flow::top_down(Align::Min), |ui| {
                 ui.set_width(text_width);
                 let scroll = if hooks.wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
-                scroll.id_salt(id.with("status details")).max_height(view).show(ui, |ui| {
+                scroll.id_salt(id.with("status details")).max_height(view).min_scrolled_height(line).show(ui, |ui| {
                     let text = look.text(ui, details, TypeRole::Label, look.ink(c.overlay_ink)).family(FontFamily::Monospace);
                     let label = egui::Label::new(text).selectable(true);
                     ui.add(if hooks.wrap { label.wrap() } else { label.extend() });
