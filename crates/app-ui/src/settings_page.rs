@@ -1107,8 +1107,8 @@ fn report_rows(m: &mut Menu<'_>, settings: &Settings, text: Option<&str>, acts: 
 pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
     let c = m.kit.c;
     let radius = m.kit.tokens.radius.get(c.control_radius);
-    let pad = m.kit.space(SpaceRole::Sm);
-    let at = m.add(Style { padding: build::pad(pad, pad), ..build::column(0.0) }, Mark::Fill { role: c.button_band, radius, opacity: 1.0 });
+    let (pad_x, pad_y) = (m.kit.space(SpaceRole::Md), m.kit.space(SpaceRole::Sm));
+    let at = m.add(Style { padding: build::pad(pad_x, pad_y), ..build::column(0.0) }, Mark::Shape { fill: Some(c.button_band), line: Some(c.divider_line), radius, corners: scene_marks::Corners::ROUND });
     m.inside(at, |m| {
         let body = |m: &mut Menu<'_>| m.mono(text, c.overlay_ink, wrap);
         if wrap {
@@ -1120,7 +1120,7 @@ pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
         let width = m.prev_rect(id).map_or(0.0, |rect| rect.width());
         if let Some((_, _, view)) = held.filter(|(offset, content, view)| offset + view < content - 1.0) {
             let fade = c.settings_report_fade_height;
-            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(pad), right: auto(), top: length(pad + view - fade), bottom: auto() }, size: taffy::Size { width: length(width), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius: 0.0 });
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(pad_x), right: auto(), top: length(pad_y + view - fade), bottom: auto() }, size: taffy::Size { width: length(width), height: length(fade) }, ..Default::default() }, Mark::Fade { role: c.button_band, radius: 0.0 });
         }
     });
 }

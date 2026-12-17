@@ -505,9 +505,24 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
     assert_eq!(app.leaving(), &Leaving::Staying);
     assert!(app.prompt().is_none());
 
-    let detail = FailureDetail { title: "Map".into(), detail: "Diagnostic detail".into() };
+    let technical = "The recording D:/Games/Strategy/Campaigns/BattlePlan/Recordings/AVeryLongCampaignNameWithNoSpacesAtAll_1936_to_1948.battleplan isn’t there any more.";
+    let shown = app_shell::components::Status::failed("Recording Not Found").reason("The file was moved, renamed or deleted.").details(technical);
+    let detail = FailureDetail::of(&shown).expect("a failure with technical text has details");
     let _ = run_chrome(&mut chrome, &app, Some(&detail), Vec::new());
     assert!(button_id(&chrome, app_shell::chrome::CLOSE_DETAILS).is_some(), "failure details modal is drawn");
+    let tree = chrome.tree();
+    assert!(tree.iter().any(|node| node.role == "Alert" && node.label.as_deref() == Some("Recording Not Found")), "the modal leads with the failure as an alert");
+    for shown in ["The file was moved, renamed or deleted.", technical] {
+        assert!(tree.iter().any(|node| node.label.as_deref() == Some(shown)), "the modal shows {shown:?}");
+    }
+    let copy = click_node(&chrome, app_shell::chrome::COPY_DETAILS);
+    let copied = run_chrome(&mut chrome, &app, Some(&detail), vec![copy]);
+    assert!(copied.contains(&Act::CopyText(technical.into())), "Copy Details copies the whole technical text: {copied:?}");
+    let width = |text: &str| text.chars().count() as f32 * 7.0;
+    let lines = app_shell::menu::layout::mono_lines(technical, true, 280.0, &width);
+    assert!(lines.iter().all(|line| width(line) <= 280.0), "no line of the details is wider than its box, so none is cut short: {lines:?}");
+    assert_eq!(lines.concat().replace(' ', ""), technical.replace(' ', ""), "wrapping loses no character of the details");
+    assert!(lines.iter().any(|line| line.ends_with("Recordings/")), "a long path breaks after a separator: {lines:?}");
     let cmd = viewer.capture();
     let effects = viewer.reconcile(&mut app, cmd, true, true);
     assert!(effects.is_empty() && app.input().grab().is_none() && !viewer.pointer_grabbed, "grab stays refused while failure details modal is open");
@@ -1082,6 +1097,34 @@ fn the_pop_out_handles_header_input_full_screen_and_failure_actions() {
     assert!(copied.platform.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == why)), "the pop-out sends its failure details to the clipboard");
 }
 
+fn the_map_page_failure_opens_its_details_in_place_and_copies_them() {
+    app_shell::install();
+    let mut chrome = offscreen_chrome();
+    let (mut app, token, _) = ready_map_app();
+    let why = "Map unavailable.\nNo content was found.";
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why: why.to_owned() }));
+    let mut frame = |events| run_chrome_with(&mut chrome, &app, None, events, false, None);
+    for _ in 0..4 {
+        frame(Vec::new());
+    }
+    let closed = frame(Vec::new());
+    let opened = frame(vec![click_node_in(&closed, app_shell::components::DETAILS)]);
+    assert!(!opened.acts.iter().any(|act| matches!(act, Act::ShowDetail(_))), "the page has room, so Details opens in place, not in a popup: {:?}", opened.acts);
+    let shown = frame(Vec::new());
+    assert!(button_in(&shown, "Hide Details").is_some(), "the open details can be hidden again");
+    let copied = frame(vec![click_node_in(&shown, app_shell::chrome::COPY_DETAILS)]);
+    assert!(copied.platform.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == why)), "Copy Details sends the whole failure to the clipboard");
+}
+
+fn button_in(out: &app_shell::chrome::Out, label: &str) -> Option<NodeId> {
+    out.platform.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label().as_deref() == Some(label)).map(|(id, _)| *id))
+}
+
+fn click_node_in(out: &app_shell::chrome::Out, label: &str) -> egui::Event {
+    let target_node = button_in(out, label).unwrap_or_else(|| panic!("missing button {label}"));
+    egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })
+}
+
 #[test]
 fn camera_mode_focus_recapture_full_screen_and_pop_out_controls() {
     focus_and_lost_key_up_release_held_keys_and_route_raw_mouse_look_to_focused_map();
@@ -1093,6 +1136,7 @@ fn camera_mode_focus_recapture_full_screen_and_pop_out_controls() {
     the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate();
     full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_edge_with_exit();
     the_pop_out_handles_header_input_full_screen_and_failure_actions();
+    the_map_page_failure_opens_its_details_in_place_and_copies_them();
 }
 
 #[test]

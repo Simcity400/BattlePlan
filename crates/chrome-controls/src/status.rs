@@ -24,12 +24,6 @@ pub enum Layout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Disclosure {
-    Inline,
-    Host,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Action,
     Details,
@@ -136,7 +130,6 @@ pub fn plain_tip(response: Response, text: &str) -> Response {
 
 pub struct Hooks<'a> {
     pub tip: Tip<'a>,
-    pub disclosure: Disclosure,
     pub reduced: bool,
     pub alert: Option<MarkPainter<'a>>,
     pub busy: Option<BusyPainter<'a>>,
@@ -151,7 +144,7 @@ pub enum Face {
 
 impl Hooks<'static> {
     pub fn plain() -> Self {
-        Self { tip: &plain_tip, disclosure: Disclosure::Inline, reduced: false, alert: None, busy: None, face: Face::Failures }
+        Self { tip: &plain_tip, reduced: false, alert: None, busy: None, face: Face::Failures }
     }
 }
 
@@ -204,8 +197,8 @@ fn open_key(id: Id) -> Id {
     id.with("status details open")
 }
 
-fn details_label(open: bool, disclosure: Disclosure) -> &'static str {
-    if open && disclosure == Disclosure::Inline { HIDE_DETAILS } else { DETAILS }
+fn details_label(open: bool) -> &'static str {
+    if open { HIDE_DETAILS } else { DETAILS }
 }
 
 fn mark(ui: &mut Ui, look: &Look<'_>, tone: Tone, side: f32, hooks: &Hooks<'_>) {
@@ -310,43 +303,42 @@ fn pressed(response: &Response, press: Press, into: &mut Option<Press>) {
     }
 }
 
-fn controls(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, size: Size, hooks: &Hooks<'_>, out: &mut Option<Press>) {
+fn controls(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, size: Size, out: &mut Option<Press>) {
     let open = ui.ctx().data(|data| data.get_temp::<bool>(open_key(id))).unwrap_or(false);
     if let Some(action) = status.action {
         let kind = if size == Size::Regular { Kind::Primary } else { Kind::Secondary };
         pressed(&button(ui, look.c, look.tokens, kind, size, action), Press::Action, out);
     }
-    if status.details.is_some() {
-        let response = button(ui, look.c, look.tokens, Kind::Quiet, size, details_label(open, hooks.disclosure));
-        if response.clicked() {
-            match hooks.disclosure {
-                Disclosure::Inline => ui.ctx().data_mut(|data| {
-                    data.insert_temp(open_key(id), !open);
-                }),
-                Disclosure::Host => *out = Some(Press::Details),
-            }
-        }
+    if status.details.is_some() && button(ui, look.c, look.tokens, Kind::Quiet, size, details_label(open)).clicked() {
+        ui.ctx().data_mut(|data| data.insert_temp(open_key(id), !open));
     }
 }
 
-fn disclosed(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hooks<'_>, out: &mut Option<Press>) {
-    let Some(details) = status.details.filter(|_| hooks.disclosure == Disclosure::Inline) else { return };
+fn disclosed(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, out: &mut Option<Press>) {
+    let Some(details) = status.details else { return };
     if !ui.ctx().data(|data| data.get_temp::<bool>(open_key(id))).unwrap_or(false) {
         return;
     }
     let c = look.c;
-    let pad = look.tokens.space.get(SpaceRole::Sm);
+    let (pad_x, pad_y) = (look.tokens.space.get(SpaceRole::Md), look.tokens.space.get(SpaceRole::Sm));
+    let margin = |pad: f32| pad.round().clamp(0.0, f32::from(i8::MAX)) as i8;
     ui.add_space(c.popover_gap);
-    egui::Frame::new().fill(look.ink(c.button_band)).corner_radius(radius(look.tokens, RadiusRole::Control)).inner_margin(egui::Margin::same(pad.round().clamp(0.0, f32::from(i8::MAX)) as i8)).show(ui, |ui| {
+    let well = egui::Frame::new()
+        .fill(look.ink(c.button_band))
+        .stroke(Stroke::new(c.control_stroke, look.ink(c.divider_line)))
+        .corner_radius(radius(look.tokens, RadiusRole::Control))
+        .inner_margin(egui::Margin::symmetric(margin(pad_x), margin(pad_y)));
+    well.show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.with_layout(Flow::top_down(Align::Min), |ui| {
             egui::ScrollArea::vertical().id_salt(id.with("status details")).max_height(c.settings_report_max_height).show(ui, |ui| {
                 let text = look.text(ui, details, TypeRole::Label, look.ink(c.overlay_ink)).family(FontFamily::Monospace);
                 ui.add(egui::Label::new(text).selectable(true).wrap());
             });
-            ui.add_space(c.popover_gap);
-            pressed(&button(ui, c, look.tokens, Kind::Secondary, Size::Small, COPY_DETAILS), Press::Copy, out);
         });
     });
+    ui.add_space(c.popover_gap);
+    pressed(&button(ui, c, look.tokens, Kind::Secondary, Size::Small, COPY_DETAILS), Press::Copy, out);
 }
 
 fn column(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hooks<'_>, out: &mut Option<Press>) -> f32 {
@@ -371,15 +363,15 @@ fn column(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
             ui.label(look.text(ui, quantity, TypeRole::Label, look.ink(c.quiet_ink)));
         }
         let open = ui.ctx().data(|data| data.get_temp::<bool>(open_key(id))).unwrap_or(false);
-        let labels: Vec<&str> = status.action.into_iter().chain(status.details.map(|_| details_label(open, hooks.disclosure))).collect();
+        let labels: Vec<&str> = status.action.into_iter().chain(status.details.map(|_| details_label(open))).collect();
         if !labels.is_empty() {
             ui.add_space(c.settings_row_pad_x);
             let row = labels.iter().map(|label| look.button_width(ui, label, Size::Regular)).sum::<f32>() + c.button_gap * labels.len().saturating_sub(1) as f32;
-            ui.allocate_ui_with_layout(Vec2::new(row, c.button_height), Flow::left_to_right(Align::Center), |ui| controls(ui, look, id, status, Size::Regular, hooks, out));
+            ui.allocate_ui_with_layout(Vec2::new(row, c.button_height), Flow::left_to_right(Align::Center), |ui| controls(ui, look, id, status, Size::Regular, out));
         }
         ui.scope(|ui| {
             ui.set_max_width(width);
-            disclosed(ui, look, id, status, hooks, out);
+            disclosed(ui, look, id, status, out);
         });
     });
     inner.response.rect.height()
@@ -424,9 +416,9 @@ fn inline(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
             });
             reason_line(ui, look, status, hooks.face);
             if status.action.is_some() || status.details.is_some() {
-                ui.horizontal(|ui| controls(ui, look, id, status, Size::Small, hooks, &mut out));
+                ui.horizontal(|ui| controls(ui, look, id, status, Size::Small, &mut out));
             }
-            disclosed(ui, look, id, status, hooks, &mut out);
+            disclosed(ui, look, id, status, &mut out);
         });
     });
     out

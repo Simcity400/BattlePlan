@@ -94,8 +94,8 @@ pub fn open_failure(why: &str, failure: crate::library_controls::Failure) -> kit
     }
 }
 
-fn details_line(title: &str, technical: &str) -> crate::frame::LibLine {
-    crate::frame::LibLine::Action(chrome_controls::status::DETAILS.to_owned(), crate::frame::Enter::Detail(Box::new(FailureDetail { title: title.to_owned(), detail: technical.to_owned() })))
+fn details_line(detail: FailureDetail) -> crate::frame::LibLine {
+    crate::frame::LibLine::Action(chrome_controls::status::DETAILS.to_owned(), crate::frame::Enter::Detail(Box::new(detail)))
 }
 
 fn status_lines(lines: &mut Vec<crate::frame::LibLine>, shown: &kit_ui::Status<'_>, recover: crate::frame::Enter) {
@@ -104,9 +104,7 @@ fn status_lines(lines: &mut Vec<crate::frame::LibLine>, shown: &kit_ui::Status<'
     if let Some(action) = shown.action {
         lines.push(LibLine::Action(action.to_owned(), recover));
     }
-    if let Some(technical) = shown.details {
-        lines.push(details_line(shown.title, technical));
-    }
+    lines.extend(FailureDetail::of(shown).map(details_line));
 }
 
 
@@ -879,7 +877,7 @@ impl Chrome {
             ui.scope_builder(egui::UiBuilder::new().max_rect(central).id_salt("pop-out map"), |ui| egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
                 Some(app_state::map::MapView::Failed { why, .. }) => {
                     let (shown, recover) = map_failure(shown.app, why);
-                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, kit_ui::Disclosure::Inline, recover, &mut acts);
+                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, recover, &mut acts);
                 }
                 Some(app_state::map::MapView::Creating { .. }) | None => {
                     opening_plate(ui, &kit, egui::Id::new("pop-out map creating"));
@@ -1285,7 +1283,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
         if let Some(action) = picked {
             match action {
                 PickerAction::Retry => acts.push(Act::RetryCountries),
-                PickerAction::Details(detail) => acts.push(Act::ShowDetail(FailureDetail { title: picker::COUNTRIES_UNAVAILABLE.to_owned(), detail })),
+                PickerAction::Details(detail) => acts.push(Act::ShowDetail(*detail)),
                 PickerAction::Unset => return,
                 PickerAction::Choose(tag) => {
                     if let Some(country) = header.list.iter().find(|country| country.tag == tag) {
@@ -1592,7 +1590,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         }
         app_state::library::Task::Warned { why } => {
             lines.push(LibLine::Note(FINISHED_WITH_WARNING.to_owned(), None));
-            lines.push(details_line(FINISHED_WITH_WARNING, why));
+            lines.push(details_line(FailureDetail::technical(kit_ui::StatusTone::Warning, FINISHED_WITH_WARNING, why.as_str())));
             lines.push(LibLine::Action(DISMISS.to_owned(), Enter::EditsDismiss));
         }
         app_state::library::Task::Idle | app_state::library::Task::Running { .. } => {}
@@ -1688,7 +1686,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         }).collect();
         lines.push(LibLine::Note(title.clone(), None));
         lines.push(LibLine::Action(READ_AGAIN.to_owned(), Enter::Refresh));
-        lines.push(details_line(&title, &technical.join("\n")));
+        lines.push(details_line(FailureDetail { tone: kit_ui::StatusTone::Warning, title, reason: None, detail: technical.join("\n") }));
     }
     for (entry, label) in matching {
         let flag = app.edits().flag(&entry.id).and_then(|tag| country_art(shown.header, tag));
@@ -2627,7 +2625,7 @@ pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, a
 
 fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str, acts: &mut Vec<Act>) {
     let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, MAP_NOT_FOLLOWING).details(refused);
-    let press = kit_ui::status(ui, kit, egui::Id::new("map not following"), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
+    let press = kit_ui::status(ui, kit, egui::Id::new("map not following"), &shown, kit_ui::StatusLayout::Inline);
     acts.extend(kit_ui::status_act(press, &shown, || None));
 }
 
@@ -2636,11 +2634,11 @@ fn map_loading(parts: Option<&str>) -> Option<kit_ui::Status<'_>> {
 }
 
 fn opening_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id) {
-    kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate, kit_ui::Disclosure::Host);
+    kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate);
 }
 
-fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Status<'_>, disclosure: kit_ui::Disclosure, recover: Act, acts: &mut Vec<Act>) {
-    let press = kit_ui::status(ui, kit, id, shown, kit_ui::StatusLayout::Plate, disclosure);
+fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Status<'_>, recover: Act, acts: &mut Vec<Act>) {
+    let press = kit_ui::status(ui, kit, id, shown, kit_ui::StatusLayout::Plate);
     match kit_ui::status_act(press, shown, || Some(recover)) {
         Some(Act::CopyText(details)) => ui.ctx().copy_text(details),
         action => acts.extend(action),
@@ -2680,7 +2678,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     });
     if let (Some((why, gone)), Location::Map | Location::Analytics, Some(role)) = (failed, app.page(), shown_role) {
         let failure = crate::library_controls::Failure::of(app, why, gone);
-        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &open_failure(why, failure), kit_ui::Disclosure::Host, failure.act(role), acts);
+        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &open_failure(why, failure), failure.act(role), acts);
         return;
     }
     let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
@@ -2693,7 +2691,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
                 let (shown, recover) = map_failure(app, why);
-                failure_plate(ui, kit, egui::Id::new("empty map failed"), &shown, kit_ui::Disclosure::Host, recover, acts);
+                failure_plate(ui, kit, egui::Id::new("empty map failed"), &shown, recover, acts);
             }
             _ if opening => opening_plate(ui, kit, egui::Id::new("empty map opening")),
             Some(app_state::map::MapView::Creating { .. }) => {
@@ -2715,16 +2713,43 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     }
 }
 
+fn detail_heading(m: &mut crate::menu::Menu<'_>, detail: &FailureDetail) {
+    use crate::menu::build::{centred, column, fixed, grow, row};
+    let c = m.kit.c;
+    let (band, ink) = if detail.tone == kit_ui::StatusTone::Warning { (c.notice_band, c.warning_mark) } else { (c.error_band, c.negative_ink) };
+    let disc = m.kit.frame.state_icon_disc;
+    let icon = disc * c.empty_icon_size / c.empty_icon_tile_size.max(1.0);
+    m.boxed(row(m.kit.space(SpaceRole::Md)), |m| {
+        let at = m.add(centred(taffy::Style { display: taffy::Display::Flex, ..fixed(disc, disc) }), crate::menu::Kind::Fill { role: band, radius: f32::midpoint(disc, 0.0), opacity: c.notice_opacity });
+        m.inside(at, |m| m.icon(crate::icons::Icon::Alert, icon, ink, false));
+        m.boxed(grow(column(m.kit.space(SpaceRole::Hair))), |m| {
+            m.said(&detail.title, TypeRole::BodyStrong, c.overlay_ink, if detail.tone == kit_ui::StatusTone::Warning { egui::accesskit::Role::Status } else { egui::accesskit::Role::Alert });
+            if let Some(reason) = &detail.reason {
+                m.wrapped(reason, TypeRole::Label, c.overlay_quiet_ink);
+            }
+        });
+    });
+}
+
 fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
-    let out = crate::menu::modal::dialog(ctx, kit, egui::Id::new("failure details"), &detail.title, |m| {
-        crate::settings_page::report(m, egui::Id::new("failure details report"), wrap, &detail.detail);
-        m.buttons(|m| {
-            if m.button(Kind::Secondary, Size::Regular, COPY_DETAILS).clicked() {
-                acts.push(Act::CopyText(detail.detail.clone()));
-            }
-            if m.button(Kind::Primary, Size::Regular, CLOSE_DETAILS).clicked() {
-                acts.push(Act::CloseDetail);
-            }
+    use crate::menu::build::{column, pad};
+    use crate::menu::modal::{Modal, fitted, modal};
+    let c = kit.c;
+    let id = egui::Id::new("failure details");
+    let width = fitted(ctx, kit, egui::Vec2::new(c.modal_width, c.popover_min_size)).x;
+    let out = modal(ctx, kit, &Modal { id, label: &detail.title, width, height: None, radius: Some(c.overlay_radius) }, |m| {
+        let edge = m.kit.space(SpaceRole::Xl);
+        m.boxed(taffy::Style { padding: pad(edge, edge), ..column(m.kit.space(SpaceRole::Lg)) }, |m| {
+            detail_heading(m, detail);
+            crate::settings_page::report(m, id.with("report"), wrap, &detail.detail);
+            m.buttons(|m| {
+                if m.button_as(id.with("copy"), Kind::Secondary, Size::Small, Some(crate::icons::Icon::Copy), COPY_DETAILS, true).clicked() {
+                    acts.push(Act::CopyText(detail.detail.clone()));
+                }
+                if m.button(Kind::Primary, Size::Small, CLOSE_DETAILS).clicked() {
+                    acts.push(Act::CloseDetail);
+                }
+            });
         });
     });
     if out.dismissed {
