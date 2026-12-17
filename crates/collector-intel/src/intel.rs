@@ -322,6 +322,7 @@ pub struct VariableBaselines<'a> {
     pub scopes: Option<(BaselineToken, &'a [rows::ScriptVariablesRow])>,
     pub names: Option<(BaselineToken, &'a [rows::ScriptVariableNameRow])>,
     pub values: Option<(BaselineToken, &'a [rows::ScriptVariableValueRow])>,
+    pub values_token: Option<BaselineToken>,
 }
 
 #[inline]
@@ -580,49 +581,53 @@ impl VariableInterner {
 }
 
 const SCOPE_CACHE_MIN_ENTRIES: usize = 16;
-const SCOPE_CACHE_MAX_SCOPES: usize = 2048;
-const SCOPE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const SCOPE_CACHE_MAX_SCOPES: usize = 4_096;
+const SCOPE_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
 
 struct CachedScope {
+    names_id: Option<u64>,
+    total_bytes: usize,
     names: Vec<u8>,
     lens: Vec<u32>,
-    sorted_ids: Vec<u32>,
-    sorted_perm: Vec<u32>,
+    sorted_entries: Vec<(u32, u32)>,
 }
 
 impl CachedScope {
     fn heap_bytes(&self) -> usize {
         self.names.capacity()
-            + (self.lens.capacity() + self.sorted_ids.capacity() + self.sorted_perm.capacity())
-                * size_of::<u32>()
+            + self.lens.capacity() * size_of::<u32>()
+            + self.sorted_entries.capacity() * size_of::<(u32, u32)>()
     }
 
     fn matches(&self, current: &[cvariables::Row], names: &[u8], total_bytes: usize) -> bool {
-        if self.lens.len() != current.len() || self.names.len() != total_bytes {
+        if self.names_id.is_some()
+            || self.lens.len() != current.len()
+            || self.names.len() != total_bytes
+        {
             return false;
         }
         if current.is_empty() {
             return true;
         }
-        let first_start = current[0].name_start;
+        let first_start = current[0].start();
         let mut expected_start = first_start;
         let mut contiguous = true;
         for (entry, &len) in current.iter().zip(&self.lens) {
-            if entry.name_len != len as usize {
+            if entry.name_len != len {
                 return false;
             }
-            if entry.name_start != expected_start {
+            if entry.start() != expected_start {
                 contiguous = false;
             }
-            expected_start = entry.name_start.wrapping_add(entry.name_len);
+            expected_start = entry.start().wrapping_add(entry.len());
         }
         if contiguous {
             return &names[first_start..first_start + total_bytes] == self.names.as_slice();
         }
         let mut offset = 0_usize;
         for entry in current {
-            let end = offset + entry.name_len;
-            if &names[entry.name_start..entry.name_start + entry.name_len]
+            let end = offset + entry.len();
+            if &names[entry.start()..entry.start() + entry.len()]
                 != &self.names[offset..end]
             {
                 return false;
@@ -649,6 +654,10 @@ pub struct ScriptVariableComparison {
     scope_cache: FastScopeMap,
     scope_cache_bytes: usize,
     scope_cache_gen: u64,
+    prev_snapshot: Option<variable_store::VariableSnapshot>,
+    prev_snapshot_at: Option<(u64, BranchId, Hour)>,
+    prev_scope_rows: Vec<rows::ScriptVariableValueRow>,
+    prev_snap_index: Vec<((u8, u32), u32)>,
     branch: Option<BranchId>,
     kept: Option<Kept>,
     work: Option<VariableWork>,
@@ -657,6 +666,89 @@ pub struct ScriptVariableComparison {
 impl ScriptVariableComparison {
     pub fn take_work(&mut self) -> Option<VariableWork> {
         self.work.take()
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        self.scopes.capacity() * size_of::<u64>()
+            + self.entries.capacity() * size_of::<u64>()
+            + self.next_values.capacity() * size_of::<(u32, i64)>()
+            + self.next_indexed.capacity() * size_of::<(u32, u32, i64)>()
+            + self.prev_scope_rows.capacity() * size_of::<rows::ScriptVariableValueRow>()
+            + self.scope_cache_bytes
+            + self.scope_cache.capacity() * (size_of::<((u8, u32), CachedScope)>() + 1)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PrevValues<'a> {
+    Rows(&'a [rows::ScriptVariableValueRow]),
+    Snapshot(&'a variable_store::VariableSnapshot),
+}
+
+impl<'a> PrevValues<'a> {
+    fn snapshot_scope(
+        snap: &'a variable_store::VariableSnapshot,
+        ordinal: usize,
+        identity: (u8, u32),
+        index_cache: &mut Vec<((u8, u32), u32)>,
+    ) -> Option<(&'a [cvariables::Row], &'a [u8], u64)> {
+        if let Some((scope, _, entries, names, names_id)) = snap.get_with_id(ordinal)
+            && scope_identity(scope) == identity
+        {
+            return Some((entries, names, names_id));
+        }
+        if index_cache.is_empty() && !snap.is_empty() {
+            reserve(index_cache, snap.len()).ok()?;
+            for i in 0..snap.len() {
+                if let Some((scope, _, _, _, _)) = snap.get_with_id(i) {
+                    index_cache.push((scope_identity(scope), i as u32));
+                }
+            }
+            index_cache.sort_unstable_by_key(|&(id, _)| id);
+        }
+        let pos = index_cache
+            .binary_search_by_key(&identity, |&(id, _)| id)
+            .ok()?;
+        let (_, _, entries, names, names_id) = snap.get_with_id(index_cache[pos].1 as usize)?;
+        Some((entries, names, names_id))
+    }
+
+    fn materialize_scope(
+        entries: &[cvariables::Row],
+        names: &[u8],
+        identity: (u8, u32),
+        interner: &VariableInterner,
+        out: &mut Vec<rows::ScriptVariableValueRow>,
+    ) -> Option<()> {
+        out.clear();
+        reserve(out, entries.len()).ok()?;
+        let (scope_kind, scope_id) = identity;
+        let mut sorted = true;
+        let mut prev_id = 0_u32;
+        for entry in entries {
+            if !fits(entry.start(), entry.len(), names.len()) {
+                return None;
+            }
+            let name = &names[entry.start()..entry.start() + entry.len()];
+            let var_id = interner.get(name)?;
+            if !out.is_empty() && var_id <= prev_id {
+                sorted = false;
+            }
+            prev_id = var_id;
+            out.push(rows::ScriptVariableValueRow {
+                scope_kind,
+                scope_id,
+                var_id,
+                value_raw: entry.value_raw,
+            });
+        }
+        if !sorted {
+            out.sort_unstable_by_key(|row| row.var_id);
+            if out.windows(2).any(|pair| pair[0].var_id == pair[1].var_id) {
+                return None;
+            }
+        }
+        Some(())
     }
 }
 
@@ -702,6 +794,12 @@ fn keyed_update<R>(
     wrap: fn(Vec<R>) -> TableRows,
 ) -> Option<TableInput> {
     if edits.is_empty() {
+        if token.is_untracked() {
+            return Some(TableInput::SliceUpdate {
+                token,
+                update: Arc::new(SliceUpdate::keyed(Vec::new(), wrap(Vec::new()))),
+            });
+        }
         return Some(TableInput::ComparedEqual(token));
     }
     edits.sort_unstable_by_key(|&(key, _)| key);
@@ -1746,6 +1844,7 @@ pub struct Captured {
     network_summaries: CaptureRows<ccountry_intel_network::Summary>,
     propaganda: CaptureRows<crate::propaganda_changes::Row>,
     source_contributions: CaptureRows<rows::IntelContributionRow>,
+    contributions_released: bool,
     source_values: CaptureRows<rows::IntelSourceRow>,
     network_auxiliary: CaptureRows<rows::IntelNetworkAuxiliaryRow>,
     certified_snapshots: [Option<Arc<crate::retained_snapshot::Snapshot>>; 4],
@@ -1784,6 +1883,7 @@ pub struct Captured {
     pub relations_raw_mode: bool,
     relations_selection: SliceSelection,
     pub capitulation_raw_mode: bool,
+    variables_released: bool,
 }
 
 impl Captured {
@@ -1854,9 +1954,28 @@ impl Captured {
         self.country_intel.release();
     }
 
-    pub fn release_daily_idle(&self) {
+    pub fn release_daily_idle(&mut self) {
         if let Some(home) = self.country_intel.home() {
             home.release_idle();
+        }
+        self.variable_snapshot = None;
+        let transient_bytes = self.variables.allocated_bytes()
+            + self.variable_entries.allocated_bytes()
+            + self.variable_names.allocated_bytes()
+            + self.flags.allocated_bytes()
+            + self.flag_scratch.capacity() * std::mem::size_of::<cscript_flag::Row>();
+        if transient_bytes > 16 * 1024 * 1024 {
+            self.variable_delta = VariableDelta::default();
+            self.variables.release();
+            self.variable_entries = Arena::new(0);
+            self.variable_names = Arena::new(0);
+            self.flags.release();
+            self.flag_scratch = Vec::new();
+            self.variables_released = true;
+        }
+        if self.source_contributions.allocated_bytes() > 8 * 1024 * 1024 {
+            self.source_contributions.release();
+            self.contributions_released = true;
         }
     }
 
@@ -1889,6 +2008,7 @@ impl Captured {
             network_summaries: CaptureRows::new(capacity.rows[21]),
             propaganda: CaptureRows::new(capacity.rows[22]),
             source_contributions: CaptureRows::new(capacity.rows[23]),
+            contributions_released: false,
             source_values: CaptureRows::new(capacity.rows[24]),
             network_auxiliary: CaptureRows::new(capacity.rows[25]),
             certified_snapshots: std::array::from_fn(|_| None),
@@ -1932,6 +2052,7 @@ impl Captured {
             flags_apart: false,
             residual_aux_apart: false,
             capitulation_raw_mode: false,
+            variables_released: false,
         }
     }
 
@@ -2182,11 +2303,15 @@ impl Captured {
         self.networks.grow(&mut capacity.rows[6]);
         self.network_summaries.grow(&mut capacity.rows[21]);
         self.propaganda.grow(&mut capacity.rows[22]);
-        self.source_contributions.grow(&mut capacity.rows[23]);
+        if !self.contributions_released {
+            self.source_contributions.grow(&mut capacity.rows[23]);
+        }
         self.source_values.grow(&mut capacity.rows[24]);
         self.network_auxiliary.grow(&mut capacity.rows[25]);
-        self.flags.grow(&mut capacity.rows[7]);
-        self.variables.grow(&mut capacity.rows[8]);
+        if !self.variables_released {
+            self.flags.grow(&mut capacity.rows[7]);
+            self.variables.grow(&mut capacity.rows[8]);
+        }
         self.operations.grow(&mut capacity.rows[9]);
         self.assignments.grow(&mut capacity.rows[10]);
         self.operation_tokens.grow(&mut capacity.rows[11]);
@@ -2221,10 +2346,14 @@ impl Captured {
         self.operation_descriptions
             .grow(&mut capacity.operation_descriptions);
         self.operation_parts.grow(&mut capacity.operation_parts);
-        self.variable_entries.grow(&mut capacity.variable_entries);
-        self.variable_names.grow(&mut capacity.variable_names);
+        if !self.variables_released {
+            self.variable_entries.grow(&mut capacity.variable_entries);
+            self.variable_names.grow(&mut capacity.variable_names);
+        }
         self.tokens.grow(&mut capacity.tokens);
-        grow_vec(&mut self.flag_scratch, capacity.rows[7]);
+        if !self.variables_released {
+            grow_vec(&mut self.flag_scratch, capacity.rows[7]);
+        }
     }
 
     pub fn operative_storage_truncated(&self) -> bool {
@@ -4078,6 +4207,19 @@ impl Captured {
         }
     }
 
+    fn variable_scope_with_id(
+        &self,
+        ordinal: usize,
+    ) -> Option<(cvariables::Scope, Option<u32>, &[cvariables::Row], &[u8], Option<u64>)> {
+        if let Some(snapshot) = &self.variable_snapshot {
+            let (scope, seed, entries, names, id) = snapshot.get_with_id(ordinal)?;
+            Some((scope, seed, entries, names, Some(id)))
+        } else {
+            let (scope, seed, entries, names) = self.variable_scope(ordinal)?;
+            Some((scope, seed, entries, names, None))
+        }
+    }
+
     fn variable_scope(
         &self,
         ordinal: usize,
@@ -4126,12 +4268,14 @@ impl Captured {
         }
         let mut scope_edits = ScopeEdits::new();
         let mut value_edits = ValueEdits::new();
+        let mut prev_scope_rows = Vec::new();
         let ok = self
             .mapped_edits(
                 len,
                 None,
                 previous_scopes,
-                previous_values,
+                PrevValues::Rows(previous_values),
+                &mut prev_scope_rows,
                 scratch,
                 &mut VariableWork::default(),
                 &mut scope_edits,
@@ -4177,6 +4321,8 @@ impl Captured {
             && scratch.branch != Some(branch)
         {
             scratch.interner.reset();
+            scratch.prev_snapshot = None;
+            scratch.prev_snapshot_at = None;
             scratch.branch = Some(branch);
         }
         let mut work = VariableWork::default();
@@ -4197,6 +4343,16 @@ impl Captured {
             (Some(at), Some(generation)) if holds_capture => Some(Kept { at, generation }),
             _ => None,
         };
+        if holds_capture && destination.is_some() {
+            scratch.prev_snapshot = self
+                .variable_snapshot
+                .as_ref()
+                .and_then(variable_store::VariableSnapshot::shallow_clone);
+            scratch.prev_snapshot_at = destination;
+        } else {
+            scratch.prev_snapshot = None;
+            scratch.prev_snapshot_at = None;
+        }
         work.ns = elapsed_ns(started);
         scratch.work = Some(work);
         inputs
@@ -4209,9 +4365,24 @@ impl Captured {
         scratch: &mut ScriptVariableComparison,
         work: &mut VariableWork,
     ) -> [TableInput; 3] {
-        let (Some((scopes_token, prev_scopes)), Some((names_token, prev_names)), Some((values_token, prev_values))) =
-            (baselines.scopes, baselines.names, baselines.values)
+        let (Some((scopes_token, prev_scopes)), Some((names_token, prev_names))) =
+            (baselines.scopes, baselines.names)
         else {
+            return self.complete_variables(outcome, Complete::NoBaseline, scratch, work);
+        };
+        let prev_snap_holder;
+        let (values_token, prev_values) = if let Some((token, rows)) = baselines.values {
+            (token, PrevValues::Rows(rows))
+        } else if let Some(token) = baselines.values_token
+            && scratch.prev_snapshot_at == Some(token.baseline())
+            && let Some(snap) = scratch
+                .prev_snapshot
+                .as_ref()
+                .and_then(variable_store::VariableSnapshot::shallow_clone)
+        {
+            prev_snap_holder = snap;
+            (token, PrevValues::Snapshot(&prev_snap_holder))
+        } else {
             return self.complete_variables(outcome, Complete::NoBaseline, scratch, work);
         };
         let Outcome::Rows { .. } = outcome else {
@@ -4237,6 +4408,7 @@ impl Captured {
         };
         let mut scope_edits = ScopeEdits::new();
         let mut value_edits = ValueEdits::new();
+        let mut prev_scope_rows = std::mem::take(&mut scratch.prev_scope_rows);
         let decided = match changed {
             Ok((changed, seed_only)) if delta.same_scopes && len == prev_scopes.len() => self
                 .listed_edits(
@@ -4245,6 +4417,7 @@ impl Captured {
                     seed_only,
                     prev_scopes,
                     prev_values,
+                    &mut prev_scope_rows,
                     scratch,
                     work,
                     &mut scope_edits,
@@ -4257,6 +4430,7 @@ impl Captured {
                     Some((changed, seed_only)),
                     prev_scopes,
                     prev_values,
+                    &mut prev_scope_rows,
                     scratch,
                     work,
                     &mut scope_edits,
@@ -4270,6 +4444,7 @@ impl Captured {
                     None,
                     prev_scopes,
                     prev_values,
+                    &mut prev_scope_rows,
                     scratch,
                     work,
                     &mut scope_edits,
@@ -4277,6 +4452,12 @@ impl Captured {
                 )
             }
         };
+        prev_scope_rows.clear();
+        if prev_scope_rows.capacity() * size_of::<rows::ScriptVariableValueRow>() > 64 * 1024 {
+            prev_scope_rows = Vec::new();
+        }
+        scratch.prev_scope_rows = prev_scope_rows;
+        scratch.prev_snap_index = Vec::new();
         let built = std::time::Instant::now();
         let built_inputs = decided.and_then(|()| {
             let scopes_in = keyed_update(scopes_token, scope_edits, TableRows::ScriptVariables)?;
@@ -4332,7 +4513,8 @@ impl Captured {
         changed: &[u32],
         seed_only: &[u32],
         previous: &[rows::ScriptVariablesRow],
-        prev_values: &[rows::ScriptVariableValueRow],
+        prev_values: PrevValues<'_>,
+        prev_scope_rows: &mut Vec<rows::ScriptVariableValueRow>,
         scratch: &mut ScriptVariableComparison,
         work: &mut VariableWork,
         scope_edits: &mut ScopeEdits,
@@ -4345,15 +4527,18 @@ impl Captured {
                 return None;
             }
             next = ordinal + 1;
-            let (scope, seed, current, names) = self.variable_scope(ordinal)?;
+            let (scope, seed, current, names, names_id) = self.variable_scope_with_id(ordinal)?;
             let index = baseline_index(previous, ordinal, scope_identity(scope))?;
             scope_edit(
+                ordinal,
                 scope,
                 seed,
                 current,
                 names,
+                names_id,
                 Some(&previous[index]),
                 prev_values,
+                prev_scope_rows,
                 scratch,
                 work,
                 scope_edits,
@@ -4384,7 +4569,8 @@ impl Captured {
         len: usize,
         changed: Option<(&[u32], &[u32])>,
         previous: &[rows::ScriptVariablesRow],
-        prev_values: &[rows::ScriptVariableValueRow],
+        prev_values: PrevValues<'_>,
+        prev_scope_rows: &mut Vec<rows::ScriptVariableValueRow>,
         scratch: &mut ScriptVariableComparison,
         work: &mut VariableWork,
         scope_edits: &mut ScopeEdits,
@@ -4404,7 +4590,7 @@ impl Captured {
                 Some(seed_listed) => seed_listed.next_if(|&&next| next as usize == ordinal).is_some(),
                 None => false,
             };
-            let (scope, seed, current, names) = self.variable_scope(ordinal)?;
+            let (scope, seed, current, names, names_id) = self.variable_scope_with_id(ordinal)?;
             let index = baseline_index(previous, ordinal, scope_identity(scope));
             if let Some(index) = index
                 && !first_seen(&mut scratch.scopes, index)
@@ -4414,12 +4600,15 @@ impl Captured {
             let row = index.map(|index| &previous[index]);
             match (row, compared, seed_moved) {
                 (_, true, _) => scope_edit(
+                    ordinal,
                     scope,
                     seed,
                     current,
                     names,
+                    names_id,
                     row,
                     prev_values,
+                    prev_scope_rows,
                     scratch,
                     work,
                     scope_edits,
@@ -4442,10 +4631,34 @@ impl Captured {
             if scratch.scopes[index / 64] & (1_u64 << (index % 64)) == 0 {
                 reserve(scope_edits, 1).ok()?;
                 scope_edits.push((row.key(), None));
-                let range = value_range(prev_values, (row.scope_kind, row.scope_id));
-                reserve(value_edits, range.len()).ok()?;
-                for value in &prev_values[range] {
-                    value_edits.push((value.key(), None));
+                let identity = (row.scope_kind, row.scope_id);
+                match prev_values {
+                    PrevValues::Rows(prev_rows) => {
+                        let range = value_range(prev_rows, identity);
+                        reserve(value_edits, range.len()).ok()?;
+                        for value in &prev_rows[range] {
+                            value_edits.push((value.key(), None));
+                        }
+                    }
+                    PrevValues::Snapshot(prev_snap) => {
+                        let (entries, names, _) = PrevValues::snapshot_scope(
+                            prev_snap,
+                            index,
+                            identity,
+                            &mut scratch.prev_snap_index,
+                        )?;
+                        PrevValues::materialize_scope(
+                            entries,
+                            names,
+                            identity,
+                            &scratch.interner,
+                            prev_scope_rows,
+                        )?;
+                        reserve(value_edits, prev_scope_rows.len()).ok()?;
+                        for value in prev_scope_rows.iter() {
+                            value_edits.push((value.key(), None));
+                        }
+                    }
                 }
                 work.scopes_removed += 1;
             }
@@ -4540,24 +4753,32 @@ impl Captured {
             }
             live_existing.resize(interner.len(), false);
         }
+        let mut entry_ids: Vec<u32> = Vec::new();
+        if reserve_exact(&mut entry_ids, total_entries).is_err() {
+            return all_unavailable("script variable allocation failed");
+        }
         let mut added: Vec<&[u8]> = Vec::new();
         let mut seen_new: FastSet<&[u8]> = FastSet::default();
         for &i in &order {
             let (_, _, entries, names) = self.variable_scope(i).unwrap();
             for entry in entries {
-                let name = &names[entry.name_start..entry.name_start + entry.name_len];
+                let name = &names[entry.start()..entry.start() + entry.len()];
                 if let Some(id) = interner.get(name) {
                     if let Some(flag) = live_existing.get_mut(id as usize) {
                         *flag = true;
                     }
-                } else if !seen_new.contains(name) {
-                    if reserve(&mut added, 1).is_err()
-                        || engine_allocation::reserve_set(&mut seen_new, 1).is_err()
-                    {
-                        return all_unavailable("script variable allocation failed");
+                    entry_ids.push(id);
+                } else {
+                    if !seen_new.contains(name) {
+                        if reserve(&mut added, 1).is_err()
+                            || engine_allocation::reserve_set(&mut seen_new, 1).is_err()
+                        {
+                            return all_unavailable("script variable allocation failed");
+                        }
+                        seen_new.insert(name);
+                        added.push(name);
                     }
-                    seen_new.insert(name);
-                    added.push(name);
+                    entry_ids.push(u32::MAX);
                 }
             }
         }
@@ -4571,8 +4792,12 @@ impl Captured {
         if u32::try_from(live_existing_count.saturating_add(added.len())).is_err() {
             return all_unavailable("script variable name count exceeds its wire width");
         }
+        let mut remap: Vec<u32> = Vec::new();
         let mut previous_interner: Option<VariableInterner> = None;
         if has_dead {
+            if reserve_exact(&mut remap, live_existing.len()).is_err() {
+                return all_unavailable("script variable allocation failed");
+            }
             let mut compacted = VariableInterner {
                 generation: interner.generation.wrapping_add(1),
                 ..VariableInterner::default()
@@ -4582,8 +4807,13 @@ impl Captured {
                 return all_unavailable("script variable allocation failed");
             }
             for (id, &alive) in live_existing.iter().enumerate() {
-                if alive && compacted.intern(interner.name(id)).is_none() {
-                    return all_unavailable("script variable allocation failed");
+                if alive {
+                    let Some(new_id) = compacted.intern(interner.name(id)) else {
+                        return all_unavailable("script variable allocation failed");
+                    };
+                    remap.push(new_id);
+                } else {
+                    remap.push(u32::MAX);
                 }
             }
             for &name in &added {
@@ -4631,6 +4861,7 @@ impl Captured {
             return all_unavailable("script variable allocation failed");
         }
         let mut scope_vals: Vec<(u32, i64)> = Vec::new();
+        let mut entry_cursor = 0_usize;
         for &i in &order {
             let (scope, seed, entries, names) = self.variable_scope(i).unwrap();
             let (scope_kind, scope_id) = scope_identity(scope);
@@ -4645,9 +4876,17 @@ impl Captured {
                 restore_interner(interner, previous_interner);
                 return all_unavailable("script variable allocation failed");
             }
-            for entry in entries {
-                let name = &names[entry.name_start..entry.name_start + entry.name_len];
-                let var_id = interner.get(name).unwrap();
+            let cached_ids = &entry_ids[entry_cursor..entry_cursor + entries.len()];
+            entry_cursor += entries.len();
+            for (entry, &cached_id) in entries.iter().zip(cached_ids) {
+                let var_id = if cached_id == u32::MAX {
+                    let name = &names[entry.start()..entry.start() + entry.len()];
+                    interner.get(name).unwrap()
+                } else if has_dead {
+                    remap[cached_id as usize]
+                } else {
+                    cached_id
+                };
                 scope_vals.push((var_id, entry.value_raw));
             }
             scope_vals.sort_unstable_by_key(|&(id, _)| id);
@@ -5106,12 +5345,15 @@ fn seed_only_edit(
     reason = "per-scope variable diff borrows previous values, interner, scratch and edit accumulators"
 )]
 fn scope_edit(
+    ordinal: usize,
     scope: cvariables::Scope,
     seed: Option<u32>,
     current: &[cvariables::Row],
     names: &[u8],
+    names_id: Option<u64>,
     previous: Option<&rows::ScriptVariablesRow>,
-    prev_values: &[rows::ScriptVariableValueRow],
+    prev_values: PrevValues<'_>,
+    prev_scope_rows: &mut Vec<rows::ScriptVariableValueRow>,
     scratch: &mut ScriptVariableComparison,
     work: &mut VariableWork,
     scope_edits: &mut ScopeEdits,
@@ -5119,18 +5361,33 @@ fn scope_edit(
     expect_changed: bool,
 ) -> Option<()> {
     let started = std::time::Instant::now();
-    let mut bytes = 0;
-    for entry in current {
-        if !fits(entry.name_start, entry.name_len, names.len()) {
-            return None;
-        }
-        bytes += entry.name_len;
+    let identity = scope_identity(scope);
+    let (scope_kind, scope_id) = identity;
+    if scratch.scope_cache_gen != scratch.interner.generation {
+        scratch.scope_cache.clear();
+        scratch.scope_cache_bytes = 0;
+        scratch.scope_cache_gen = scratch.interner.generation;
     }
+    let id_cached = current.len() >= SCOPE_CACHE_MIN_ENTRIES
+        && names_id.is_some()
+        && scratch.scope_cache.get(&identity).is_some_and(|cached| {
+            cached.names_id == names_id && cached.sorted_entries.len() == current.len()
+        });
+    let bytes = if id_cached {
+        scratch.scope_cache.get(&identity).unwrap().total_bytes
+    } else {
+        let mut bytes = 0;
+        for entry in current {
+            if !fits(entry.start(), entry.len(), names.len()) {
+                return None;
+            }
+            bytes += entry.len();
+        }
+        bytes
+    };
     work.scopes_compared += 1;
     work.entries_compared += current.len() as u64;
     work.bytes_compared += (size_of_val(current) + bytes) as u64;
-    let identity = scope_identity(scope);
-    let (scope_kind, scope_id) = identity;
     let mut scope_changed = false;
     match previous {
         None => {
@@ -5162,33 +5419,108 @@ fn scope_edit(
         work.rows_built += 1;
         build_ns = build_ns.saturating_add(elapsed_ns(built));
     }
-    let old = if previous.is_some() {
-        &prev_values[value_range(prev_values, identity)]
+    if id_cached
+        && previous.is_some()
+        && let PrevValues::Snapshot(prev_snap) = prev_values
+        && let Some((prev_entries, _, prev_names_id)) = PrevValues::snapshot_scope(
+            prev_snap,
+            ordinal,
+            identity,
+            &mut scratch.prev_snap_index,
+        )
+        && Some(prev_names_id) == names_id
+        && prev_entries.len() == current.len()
+    {
+        let cached = scratch.scope_cache.get(&identity).unwrap();
+        let before = value_edits.len();
+        let built = std::time::Instant::now();
+        for &(var_id, perm_idx) in &cached.sorted_entries {
+            let idx = perm_idx as usize;
+            let new_val = current[idx].value_raw;
+            if prev_entries[idx].value_raw != new_val {
+                let row = rows::ScriptVariableValueRow {
+                    scope_kind,
+                    scope_id,
+                    var_id,
+                    value_raw: new_val,
+                };
+                reserve(value_edits, 1).ok()?;
+                value_edits.push((row.key(), Some(row)));
+            }
+        }
+        if value_edits.len() > before {
+            if !scope_changed {
+                work.rows_built += 1;
+            }
+            work.entry_sets_changed += 1;
+            if !scope_changed {
+                work.rows_changed += 1;
+            }
+            build_ns = build_ns.saturating_add(elapsed_ns(built));
+        }
+        work.build_ns = work.build_ns.saturating_add(build_ns);
+        work.compare_ns = work
+            .compare_ns
+            .saturating_add(elapsed_ns(started).saturating_sub(build_ns));
+        return Some(());
+    }
+    let old: &[rows::ScriptVariableValueRow] = if previous.is_some() {
+        match prev_values {
+            PrevValues::Rows(prev_rows) => &prev_rows[value_range(prev_rows, identity)],
+            PrevValues::Snapshot(prev_snap) => {
+                let (entries, prev_names, prev_names_id) = PrevValues::snapshot_scope(
+                    prev_snap,
+                    ordinal,
+                    identity,
+                    &mut scratch.prev_snap_index,
+                )?;
+                if let Some(cached) = scratch.scope_cache.get(&identity)
+                    && cached.names_id == Some(prev_names_id)
+                    && cached.sorted_entries.len() == entries.len()
+                {
+                    prev_scope_rows.clear();
+                    reserve(prev_scope_rows, cached.sorted_entries.len()).ok()?;
+                    for &(var_id, perm_idx) in &cached.sorted_entries {
+                        prev_scope_rows.push(rows::ScriptVariableValueRow {
+                            scope_kind,
+                            scope_id,
+                            var_id,
+                            value_raw: entries[perm_idx as usize].value_raw,
+                        });
+                    }
+                } else {
+                    PrevValues::materialize_scope(
+                        entries,
+                        prev_names,
+                        identity,
+                        &scratch.interner,
+                        prev_scope_rows,
+                    )?;
+                }
+                prev_scope_rows.as_slice()
+            }
+        }
     } else {
         &[]
     };
-    if scratch.scope_cache_gen != scratch.interner.generation {
-        scratch.scope_cache.clear();
-        scratch.scope_cache_bytes = 0;
-        scratch.scope_cache_gen = scratch.interner.generation;
-    }
-    let cached_hit = current.len() >= SCOPE_CACHE_MIN_ENTRIES
-        && scratch
-            .scope_cache
-            .get(&identity)
-            .is_some_and(|cached| cached.matches(current, names, bytes));
+    let cached_hit = id_cached
+        || (current.len() >= SCOPE_CACHE_MIN_ENTRIES
+            && scratch
+                .scope_cache
+                .get(&identity)
+                .is_some_and(|cached| cached.matches(current, names, bytes)));
     if cached_hit {
         let cached = scratch.scope_cache.get(&identity).unwrap();
         let before = value_edits.len();
         let aligned = previous.is_some()
-            && old.len() == cached.sorted_ids.len()
+            && old.len() == cached.sorted_entries.len()
             && old
                 .iter()
-                .zip(&cached.sorted_ids)
-                .all(|(old_row, &id)| old_row.var_id == id);
+                .zip(&cached.sorted_entries)
+                .all(|(old_row, &(id, _))| old_row.var_id == id);
         if aligned {
             let built = std::time::Instant::now();
-            for (old_row, &perm_idx) in old.iter().zip(&cached.sorted_perm) {
+            for (old_row, &(_, perm_idx)) in old.iter().zip(&cached.sorted_entries) {
                 let new_val = current[perm_idx as usize].value_raw;
                 if old_row.value_raw != new_val {
                     let row = rows::ScriptVariableValueRow {
@@ -5214,11 +5546,11 @@ fn scope_edit(
         } else {
             let built = std::time::Instant::now();
             let (mut i, mut j) = (0_usize, 0_usize);
-            let sorted_len = cached.sorted_ids.len();
+            let sorted_len = cached.sorted_entries.len();
             while i < old.len() && j < sorted_len {
                 let old_row = &old[i];
-                let new_id = cached.sorted_ids[j];
-                let new_val = current[cached.sorted_perm[j] as usize].value_raw;
+                let (new_id, perm_idx) = cached.sorted_entries[j];
+                let new_val = current[perm_idx as usize].value_raw;
                 match old_row.var_id.cmp(&new_id) {
                     std::cmp::Ordering::Equal => {
                         if old_row.value_raw != new_val {
@@ -5258,8 +5590,8 @@ fn scope_edit(
                 i += 1;
             }
             while j < sorted_len {
-                let new_id = cached.sorted_ids[j];
-                let new_val = current[cached.sorted_perm[j] as usize].value_raw;
+                let (new_id, perm_idx) = cached.sorted_entries[j];
+                let new_val = current[perm_idx as usize].value_raw;
                 let row = rows::ScriptVariableValueRow {
                     scope_kind,
                     scope_id,
@@ -5304,7 +5636,7 @@ fn scope_edit(
             let mut sorted = true;
             let mut prev_id = 0_u32;
             for (orig_idx, entry) in current.iter().enumerate() {
-                let name = &names[entry.name_start..entry.name_start + entry.name_len];
+                let name = &names[entry.start()..entry.start() + entry.len()];
                 let var_id = scratch.interner.intern(name)?;
                 if !scratch.next_indexed.is_empty() && var_id <= prev_id {
                     sorted = false;
@@ -5382,50 +5714,98 @@ fn scope_edit(
                 .scope_cache
                 .get(&identity)
                 .map_or(0, CachedScope::heap_bytes);
+            let needed = if names_id.is_some() {
+                current.len().saturating_mul(8)
+            } else {
+                bytes.saturating_add(current.len().saturating_mul(12))
+            };
             let can_insert = (scratch.scope_cache.contains_key(&identity)
                 || scratch.scope_cache.len() < SCOPE_CACHE_MAX_SCOPES)
                 && scratch.scope_cache_bytes.saturating_sub(old_bytes)
-                    .saturating_add(bytes)
-                    .saturating_add(current.len() * 12)
+                    .saturating_add(needed)
                     <= SCOPE_CACHE_MAX_BYTES;
             if can_insert {
-                let is_new = !scratch.scope_cache.contains_key(&identity);
-                let built_cache = engine_allocation::advisory(|| {
-                    if is_new {
+                if let Some(existing) = scratch.scope_cache.get_mut(&identity) {
+                    let old_heap = existing.heap_bytes();
+                    let updated = engine_allocation::advisory(|| {
+                        if names_id.is_some() {
+                            existing.names = Vec::new();
+                            existing.lens = Vec::new();
+                        } else {
+                            existing.names.clear();
+                            existing.lens.clear();
+                            if existing.names.capacity() < bytes {
+                                reserve_exact(&mut existing.names, bytes).ok()?;
+                            }
+                            if existing.lens.capacity() < current.len() {
+                                reserve_exact(&mut existing.lens, current.len()).ok()?;
+                            }
+                            for entry in current {
+                                existing.names.extend_from_slice(
+                                    &names[entry.start()..entry.start() + entry.len()],
+                                );
+                                existing.lens.push(entry.name_len);
+                            }
+                        }
+                        existing.sorted_entries.clear();
+                        if existing.sorted_entries.capacity() < current.len() {
+                            reserve_exact(&mut existing.sorted_entries, current.len()).ok()?;
+                        }
+                        for &(var_id, orig_idx, _) in &scratch.next_indexed {
+                            existing.sorted_entries.push((var_id, orig_idx));
+                        }
+                        existing.names_id = names_id;
+                        existing.total_bytes = bytes;
+                        Some(())
+                    });
+                    let new_heap = existing.heap_bytes();
+                    scratch.scope_cache_bytes = scratch
+                        .scope_cache_bytes
+                        .saturating_sub(old_heap)
+                        .saturating_add(new_heap);
+                    if updated.is_none() {
+                        if let Some(removed) = scratch.scope_cache.remove(&identity) {
+                            scratch.scope_cache_bytes =
+                                scratch.scope_cache_bytes.saturating_sub(removed.heap_bytes());
+                        }
+                    }
+                } else {
+                    let built_cache = engine_allocation::advisory(|| {
                         engine_allocation::reserve_map(&mut scratch.scope_cache, 1).ok()?;
-                    }
-                    let mut cached_names = Vec::new();
-                    let mut cached_lens = Vec::new();
-                    let mut sorted_ids = Vec::new();
-                    let mut sorted_perm = Vec::new();
-                    reserve_exact(&mut cached_names, bytes).ok()?;
-                    reserve_exact(&mut cached_lens, current.len()).ok()?;
-                    reserve_exact(&mut sorted_ids, current.len()).ok()?;
-                    reserve_exact(&mut sorted_perm, current.len()).ok()?;
-                    for entry in current {
-                        cached_names.extend_from_slice(
-                            &names[entry.name_start..entry.name_start + entry.name_len],
-                        );
-                        cached_lens.push(u32::try_from(entry.name_len).ok()?);
-                    }
-                    for &(var_id, orig_idx, _) in &scratch.next_indexed {
-                        sorted_ids.push(var_id);
-                        sorted_perm.push(orig_idx);
-                    }
-                    Some(CachedScope {
-                        names: cached_names,
-                        lens: cached_lens,
-                        sorted_ids,
-                        sorted_perm,
-                    })
-                });
-                if let Some(entry) = built_cache {
-                    let new_bytes = entry.heap_bytes();
-                    if let Some(prev) = scratch.scope_cache.insert(identity, entry) {
+                        let mut cached_names = Vec::new();
+                        let mut cached_lens = Vec::new();
+                        let mut sorted_entries = Vec::new();
+                        if names_id.is_none() {
+                            reserve_exact(&mut cached_names, bytes).ok()?;
+                            reserve_exact(&mut cached_lens, current.len()).ok()?;
+                            for entry in current {
+                                cached_names.extend_from_slice(
+                                    &names[entry.start()..entry.start() + entry.len()],
+                                );
+                                cached_lens.push(entry.name_len);
+                            }
+                        }
+                        reserve_exact(&mut sorted_entries, current.len()).ok()?;
+                        for &(var_id, orig_idx, _) in &scratch.next_indexed {
+                            sorted_entries.push((var_id, orig_idx));
+                        }
+                        Some(CachedScope {
+                            names_id,
+                            total_bytes: bytes,
+                            names: cached_names,
+                            lens: cached_lens,
+                            sorted_entries,
+                        })
+                    });
+                    if let Some(entry) = built_cache {
+                        let new_bytes = entry.heap_bytes();
+                        if let Some(prev) = scratch.scope_cache.insert(identity, entry) {
+                            scratch.scope_cache_bytes =
+                                scratch.scope_cache_bytes.saturating_sub(prev.heap_bytes());
+                        }
                         scratch.scope_cache_bytes =
-                            scratch.scope_cache_bytes.saturating_sub(prev.heap_bytes());
+                            scratch.scope_cache_bytes.saturating_add(new_bytes);
                     }
-                    scratch.scope_cache_bytes = scratch.scope_cache_bytes.saturating_add(new_bytes);
                 }
             }
         } else {
@@ -5434,7 +5814,7 @@ fn scope_edit(
             let mut sorted = true;
             let mut prev_id = 0_u32;
             for entry in current {
-                let name = &names[entry.name_start..entry.name_start + entry.name_len];
+                let name = &names[entry.start()..entry.start() + entry.len()];
                 let var_id = scratch.interner.intern(name)?;
                 if !scratch.next_values.is_empty() && var_id <= prev_id {
                     sorted = false;
@@ -5539,7 +5919,7 @@ fn scope_values_match(
         if index > 0 && old[index - 1].var_id >= prev.var_id {
             return None;
         }
-        let name = &names[entry.name_start..entry.name_start + entry.name_len];
+        let name = &names[entry.start()..entry.start() + entry.len()];
         let Some(var_id) = interner.get(name) else {
             return Some(false);
         };
@@ -5567,7 +5947,7 @@ fn scope_values_match(
         seen[full] = (1_u64 << (from % 64)) - 1;
     }
     for entry in &current[from..] {
-        let name = &names[entry.name_start..entry.name_start + entry.name_len];
+        let name = &names[entry.start()..entry.start() + entry.len()];
         let Some(var_id) = interner.get(name) else {
             return Some(false);
         };
@@ -5593,7 +5973,7 @@ fn variable_row_from(
     let (scope_kind, scope_id) = scope_identity(scope);
     let mut entries = owned_vec(map_slice(raw_entries, |entry| rows::ScriptVariableEntry {
         name: owned_vec(copy_vec(
-            &names[entry.name_start..entry.name_start + entry.name_len],
+            &names[entry.start()..entry.start() + entry.len()],
         )),
         value_raw: entry.value_raw,
     }));
@@ -5700,15 +6080,17 @@ fn walk_variables(
             }
         } else if matches!(rows.outcome, Outcome::Rows { .. }) {
             let len = rows.outcome.len();
-            reuse.finish(
+            if let Some(snap) = reuse.finish(
                 true,
                 &rows.rows[..len],
                 &entries.first[..entries.len],
                 &names.first[..names.len],
                 delta,
-            );
+            ) {
+                *snapshot = Some(snap);
+            }
         } else {
-            reuse.finish(false, &[], &[], &[], delta);
+            let _ = reuse.finish(false, &[], &[], &[], delta);
         }
     }
 }
@@ -5960,7 +6342,7 @@ fn valid_variable_parts(
                 fits(row.entries_start, row.entries_len, read.entries_len)
                     && entries[row.entries_start..row.entries_start + row.entries_len]
                         .iter()
-                        .all(|entry| fits(entry.name_start, entry.name_len, read.bytes_len))
+                        .all(|entry| fits(entry.start(), entry.len(), read.bytes_len))
             })
         })
 }
@@ -9765,6 +10147,7 @@ mod tests {
             scopes: encoder.comparison_baseline::<tables::ScriptVariables>(1, hour, force),
             names: encoder.comparison_baseline::<tables::ScriptVariableNames>(1, hour, force),
             values: encoder.comparison_baseline::<tables::ScriptVariableValues>(1, hour, force),
+            values_token: None,
         }
     }
 
@@ -10075,8 +10458,8 @@ mod tests {
                 2 => capture.variable_entries.required = 0,
                 3 => capture.variable_names.len = capture.variable_names.first.len() + 1,
                 4 => capture.variable_names.required = 0,
-                5 => capture.variable_entries.first[0].name_start = usize::MAX,
-                6 => capture.variable_entries.first[0].name_len = usize::MAX,
+                5 => capture.variable_entries.first[0].name_start = u32::MAX,
+                6 => capture.variable_entries.first[0].name_len = u32::MAX,
                 _ => capture.variables.outcome = Outcome::Rows { len: 4 },
             }
             let views = capture.table_inputs(

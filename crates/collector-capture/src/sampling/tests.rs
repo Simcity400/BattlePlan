@@ -1335,6 +1335,32 @@ fn idle_parking_allocates_nothing_and_parked_eviction_keeps_priority_free_count_
     }
     assert_eq!(shared.frames.len(), 0);
     assert_eq!(shared.frame_priority.free_count(), 0);
+
+    let gated =
+        // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
+        unsafe { Shared::new(0, 0, 1) };
+    assert!(!gated.needs_steady_park());
+    for _ in 0..crate::frame_pool::STEADY_PARK_STREAK {
+        // SAFETY: This fixture owns its frame and worker state without a live attachment.
+        let index = unsafe { gated.take_frame(&mut 0) }.expect("steady frame");
+        // SAFETY: This fixture exclusively owns the taken slot.
+        assert!(unsafe { gated.recycle_frame_unfreed(index) }.is_none());
+    }
+    assert!(gated.needs_steady_park());
+    assert!(gated.detach_idle_steady_frame());
+    assert!(!gated.needs_steady_park());
+}
+
+#[test]
+fn park_core_buffers_parks_province_capture_buffers() {
+    let shared =
+        // SAFETY: Isolated unit test owns this Shared without any live attachment.
+        unsafe { Shared::new(0, 0, 1) };
+    let mut frame = shared.new_frame().expect("frame");
+    frame.provinces.rows.resize(4, Default::default());
+    frame.park_core_buffers();
+    assert!(frame.provinces.rows.is_empty());
+    assert_eq!(frame.provinces.copied_generation(), 0);
 }
 
 #[test]

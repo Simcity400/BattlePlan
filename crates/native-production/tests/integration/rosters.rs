@@ -186,10 +186,10 @@ fn campaign_read(loaded: bool, stats: usize, campaign_row: Option<fn(u32) -> Opt
                 icon_active: 1,
                 icon_kind: 0,
                 icon: b"GFX_zq_carbine".to_vec(),
-                design: replay_data::rows::Recorded::Value(VariantDesignState {
+                design: replay_data::rows::Recorded::Value(std::sync::Arc::new(VariantDesignState {
                     stat_cache: VariantStatsRow::cache_stats_for(stats).map(|index| VariantStatEntry { index, value: i64::from(index) * 100_000 + 25_000 }).collect(),
                     ..Default::default()
-                }),
+                })),
                 ..Default::default()
             },
             VariantDefinitionRow {
@@ -213,7 +213,7 @@ fn campaign_read(loaded: bool, stats: usize, campaign_row: Option<fn(u32) -> Opt
                 archetype_token: 11,
                 creator_link: KQB,
                 display_name: b"Plain Carbine".to_vec(),
-                design: replay_data::rows::Recorded::Value(VariantDesignState::default()),
+                design: replay_data::rows::Recorded::Value(std::sync::Arc::new(VariantDesignState::default())),
                 ..Default::default()
             },
             VariantDefinitionRow {
@@ -223,10 +223,10 @@ fn campaign_read(loaded: bool, stats: usize, campaign_row: Option<fn(u32) -> Opt
                 creator_link: KQB,
                 classifier_flags: dataset::variant_icons::CAPITAL_FLAG,
                 display_name: b"Zeqq Cruiser".to_vec(),
-                design: replay_data::rows::Recorded::Value(VariantDesignState {
+                design: replay_data::rows::Recorded::Value(std::sync::Arc::new(VariantDesignState {
                     stat_cache: VariantStatsRow::cache_stats_for(stats).map(|index| VariantStatEntry { index, value: if index == SHIP_SPEED { 3_150_000 } else { 0 } }).collect(),
                     ..Default::default()
-                }),
+                })),
                 ..Default::default()
             },
             VariantDefinitionRow { id: OLD_SHIP, equipment_token: 12, archetype_token: 12, creator_link: KQB, classifier_flags: dataset::variant_icons::CAPITAL_FLAG, display_name: b"Zeqq Monitor".to_vec(), ..Default::default() },
@@ -848,10 +848,10 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
                         archetype_token: 12,
                         creator_link: KQA,
                         display_name: b"Thunderer".to_vec(),
-                        design: replay_data::rows::Recorded::Value(VariantDesignState {
+                        design: replay_data::rows::Recorded::Value(std::sync::Arc::new(VariantDesignState {
                             stat_cache: vec![VariantStatEntry { index: 3, value: 1_000_000 }],
                             ..Default::default()
-                        }),
+                        })),
                         ..Default::default()
                     },
                     VariantDefinitionRow {
@@ -860,10 +860,10 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
                         archetype_token: 11,
                         creator_link: KQB,
                         display_name: b"Plain Carbine".to_vec(),
-                        design: replay_data::rows::Recorded::Value(VariantDesignState {
+                        design: replay_data::rows::Recorded::Value(std::sync::Arc::new(VariantDesignState {
                             stat_cache: vec![VariantStatEntry { index: 3, value: 500_000 + i64::from(h) * 100_000 }],
                             ..Default::default()
-                        }),
+                        })),
                         ..Default::default()
                     },
                 ],

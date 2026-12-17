@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 pub const N: usize = 1;
 pub const TABLES: [TableId; N] = [TableId::AirCountryRelations];
 
-pub const PARTS: usize = 8;
+pub const PARTS: usize = 1;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Capacities {
@@ -819,8 +819,9 @@ mod tests {
                 part.state = State::Copied;
             }
             let entries = counts.iter().map(|&count| count as usize).sum::<usize>();
+            let part_count = pack.parts.len();
             for slot in 1..=COUNTRIES {
-                let part = &mut pack.parts[slot % PARTS];
+                let part = &mut pack.parts[slot % part_count];
                 part.staged.push(native::Staged {
                     slot: slot as u32,
                     country: slot + 1,

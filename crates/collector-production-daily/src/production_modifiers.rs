@@ -419,6 +419,9 @@ impl Captured {
                 .sum::<usize>()
     }
     pub fn release_daily(&mut self) {
+        if self.daily_released {
+            return;
+        }
         self.first = Part::vacant();
         for extra in &mut self.extra {
             if let Some(part) = extra {
@@ -452,6 +455,9 @@ impl Captured {
         hour: i32,
         full: bool,
     ) -> [u64; N] {
+        if replay_data::cadence::should_walk(TABLES[0], hour, full) {
+            self.daily_released = false;
+        }
         self.split = std::mem::replace(&mut self.prepared, 1);
         let provided = self.provided.take();
         let slots = self.slots(0);
@@ -468,6 +474,7 @@ impl Captured {
         first..end
     }
     pub fn prepare_parts(&mut self, memory: &impl Memory, base: usize, starts: &[u32]) -> usize {
+        self.daily_released = false;
         let allocated = 1 + self.extra.iter().take_while(|part| part.is_some()).count();
         let parts = (starts.len() + 1).min(allocated).min(MAX_PARTS);
         self.starts[..parts - 1].copy_from_slice(&starts[..parts - 1]);

@@ -171,6 +171,7 @@ fn the_conversion_helpers_reproduce_single_thread_conversion_whatever_the_plan()
                     helper,
                 },
                 &helper_steps,
+                true,
             )
         };
         let (serial, _) = convert(None);

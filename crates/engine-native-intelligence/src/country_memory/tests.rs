@@ -555,7 +555,7 @@ fn negative_filter_learns_every_supported_width_and_reports_owned_storage() {
     assert_eq!(
         cache.allocated_bytes(),
         256 * (std::mem::size_of::<Entry>() + std::mem::size_of::<Option<engine_native_memory::country_identity::Country>>())
-            + 2 * 4 * std::mem::size_of::<u64>()
+            + 2 * 16 * std::mem::size_of::<u64>()
             + std::mem::size_of::<usize>()
             + std::mem::size_of::<u64>()
             + std::mem::size_of::<Box<[Option<engine_native_memory::country_identity::Country>]>>()

@@ -1506,3 +1506,85 @@ fn ascending_all_new_batch_matches_descending_and_rejects_duplicates() {
     dup_batch.value(0, Cell::U64(2)).unwrap();
     assert!(dup_writer.prepare(&mut dict, Coverage::Complete, &dup_batch).is_err());
 }
+
+#[test]
+fn freeze_cold_and_thaw_preserves_table_and_updates() {
+    let kinds = [Kind::U64, Kind::Opaque];
+    let mut dict = Dictionary::new();
+    let mut writer = TableWriter::new(&kinds).unwrap();
+    let mut batch = Batch::new();
+    let rows = 1_200usize;
+    let payload = [0x42u8; 512];
+    batch.begin(&kinds, rows).unwrap();
+    for key in 1..=(rows as u128) {
+        batch.key(key).unwrap();
+        batch.value(0, Cell::U64(key as u64)).unwrap();
+        batch.value(1, Cell::Opaque(&payload)).unwrap();
+    }
+    let prepared = writer
+        .prepare(&mut dict, Coverage::Complete, &batch)
+        .unwrap();
+    writer
+        .commit(
+            Some(prepared),
+            Evidence {
+                status: Status::Complete,
+                read: true,
+                sample: Sample::FromReadBit,
+            },
+            0,
+        )
+        .unwrap();
+    let warm_bytes = writer.held_bytes();
+    assert!(warm_bytes >= COLD_TABLE_MIN_BYTES);
+    let restart_before = writer.restart().unwrap();
+
+    assert!(writer.freeze_cold().unwrap());
+    assert!(writer.is_cold());
+    assert!(writer.held_bytes() * 2 < warm_bytes);
+    assert_eq!(writer.restart().unwrap(), restart_before);
+
+    writer
+        .commit(
+            None,
+            Evidence {
+                status: Status::Complete,
+                read: false,
+                sample: Sample::FromReadBit,
+            },
+            1,
+        )
+        .unwrap();
+    assert!(writer.is_cold());
+
+    let mut delta = Batch::new();
+    let changed_payload = [0x99u8; 512];
+    delta.begin(&kinds, rows).unwrap();
+    for key in 1..=(rows as u128) {
+        delta.key(key).unwrap();
+        delta.value(0, Cell::U64(key as u64)).unwrap();
+        let bytes = if key == 42 { &changed_payload } else { &payload };
+        delta.value(1, Cell::Opaque(bytes)).unwrap();
+    }
+    let prepared = writer
+        .prepare(&mut dict, Coverage::Complete, &delta)
+        .unwrap();
+    assert!(!writer.is_cold());
+    assert!(prepared.section.is_some());
+    writer
+        .commit(
+            Some(prepared),
+            Evidence {
+                status: Status::Complete,
+                read: true,
+                sample: Sample::FromReadBit,
+            },
+            2,
+        )
+        .unwrap();
+    let slot = writer.table().slot(42).unwrap();
+    assert_eq!(
+        writer.table().column(1).unwrap().cell(slot),
+        Some(Cell::Opaque(&changed_payload))
+    );
+}

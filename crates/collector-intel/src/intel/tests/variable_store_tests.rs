@@ -196,7 +196,7 @@ impl Hour {
                         .iter()
                         .map(|entry| {
                             (
-                                self.names[entry.name_start..][..entry.name_len].to_vec(),
+                                self.names[entry.start()..][..entry.len()].to_vec(),
                                 entry.value_raw,
                             )
                         })
@@ -665,7 +665,7 @@ fn quiet_snapshot_publishes_cow_changes_without_copying_flat_arenas() {
     assert_eq!(
         grown_entries
             .iter()
-            .map(|e| (&grown_names[e.name_start..e.name_start + e.name_len], e.value_raw))
+            .map(|e| (&grown_names[e.start()..e.start() + e.len()], e.value_raw))
             .collect::<Vec<_>>(),
         vec![(&b"country_var"[..], 200_000), (&b"cow_var"[..], 99)]
     );
@@ -782,7 +782,10 @@ fn variable_shards_preserve_scope_order_and_values_across_quiet_and_roster_reads
         assert_eq!(delta.changed, [0, 1, 3]);
         for (index, key) in KEYS.iter().enumerate() {
             let (_, _, entries, names) = snapshot.get(index).unwrap();
-            assert_eq!(names, *key);
+            assert_eq!(
+                &names[entries[0].start()..entries[0].start() + entries[0].len()],
+                *key
+            );
             if [0, 1, 3].contains(&index) {
                 assert_eq!(entries[0].value_raw, 100 + index as i64 + i64::from(roster));
             }
@@ -924,4 +927,249 @@ fn the_lent_variables_job_publishes_the_residual_walks_rows() {
             reason: "script variable acquisition panicked"
         }
     );
+}
+
+#[test]
+fn value_only_write_skips_heap_name_reads_while_structural_write_rewalks() {
+    let mut bytes = variable_scopes();
+    let watches = Watches::enabled(32);
+    let mut store = VariableStore::new();
+    settled(&bytes, &mut store, &watches);
+    let capture_snapshot = |bytes: &[u8], store: &mut VariableStore, sharded: bool| {
+        let memory = Calls {
+            bytes,
+            calls: RefCell::new(Vec::new()),
+        };
+        let dispatch = |mut shards: Vec<VariableShard>| {
+            for shard in &mut shards {
+                shard.capture(&memory, BASE);
+            }
+            Some(shards)
+        };
+        let mut reuse = VariableReuse::begin(store, &watches);
+        if sharded {
+            reuse.prepare_shards(2, &dispatch);
+        }
+        let mut delta = VariableDelta::default();
+        let (_, snap) = reuse
+            .quiet_hour_snapshot(&memory, BASE, GAME)
+            .expect("quiet snapshot");
+        reuse.finish_quiet(&mut delta);
+        (snap, memory.calls.into_inner(), delta)
+    };
+
+    let (initial, _, _) = capture_snapshot(&bytes, &mut store, false);
+    let (_, _, init_entries, init_names, init_id) = initial.get_with_id(0).unwrap();
+    assert_eq!(init_entries.len(), 1);
+    assert_eq!(
+        &init_names[init_entries[0].start()..init_entries[0].start() + init_entries[0].len()],
+        KEYS[0]
+    );
+
+    for (sharded, value) in [(false, 4242_i64), (true, 5353_i64)] {
+        let notification = watches.notify(STORES[0], site("get_mutable_value"));
+        set_value(&mut bytes, 0, value);
+        drop(notification);
+        let (after_value, calls, delta) = capture_snapshot(&bytes, &mut store, sharded);
+        assert_eq!(delta.changed, [0]);
+        assert!(
+            !calls.iter().any(|&addr| addr >= HEAP_KEY && addr < HEAP_KEY + 64),
+            "value-only mutation (sharded={sharded}) should skip heap CString reads, saw calls: {calls:x?}"
+        );
+        let (_, _, val_entries, val_names, val_id) = after_value.get_with_id(0).unwrap();
+        assert_eq!(val_entries[0].value_raw, value);
+        assert_eq!(
+            &val_names[val_entries[0].start()..val_entries[0].start() + val_entries[0].len()],
+            KEYS[0]
+        );
+        assert_eq!(val_id, init_id);
+    }
+
+    let replacement = b"global_variable_with_a_new__name";
+    assert_eq!(replacement.len(), KEYS[0].len());
+    let notification = watches.notify(STORES[0], site("erase_variable"));
+    put(&mut bytes, HEAP_KEY, replacement);
+    set_value(&mut bytes, 0, 9999);
+    drop(notification);
+    let (after_struct, calls, delta) = capture_snapshot(&bytes, &mut store, false);
+    assert_eq!(delta.changed, [0]);
+    assert!(
+        calls.iter().any(|&addr| addr >= HEAP_KEY && addr < HEAP_KEY + 64),
+        "structural mutation must re-read heap CString"
+    );
+    let (_, _, struct_entries, struct_names, struct_id) = after_struct.get_with_id(0).unwrap();
+    assert_eq!(struct_entries[0].value_raw, 9999);
+    assert_eq!(
+        &struct_names
+            [struct_entries[0].start()..struct_entries[0].start() + struct_entries[0].len()],
+        replacement
+    );
+    assert_ne!(struct_id, init_id);
+}
+
+#[test]
+fn flat_base_interns_shared_names_and_compacts_overrides() {
+    use crate::intel::variable_store::{FlatBase, HeldScope};
+    let mut all_names = Vec::new();
+    let mut all_entries = Vec::new();
+    let mut rows = Vec::new();
+    for scope_id in 0..40u32 {
+        let entries_start = all_entries.len();
+        for name in [b"shared_var_alpha".as_slice(), b"shared_var_beta".as_slice()] {
+            let start = all_names.len() as u32;
+            all_names.extend_from_slice(name);
+            all_entries.push(cvariables::Row {
+                name_start: start,
+                name_len: name.len() as u32,
+                value_raw: i64::from(scope_id) * 100,
+            });
+        }
+        rows.push(cvariables::ScopeRow {
+            scope: cvariables::Scope::Country(scope_id + 1),
+            entries_start,
+            entries_len: 2,
+            seed: Some(scope_id),
+        });
+    }
+    let flat = FlatBase::from_flat(&rows, &all_entries, &all_names).expect("flat base");
+    assert_eq!(
+        flat.names.len(),
+        b"shared_var_alpha".len() + b"shared_var_beta".len()
+    );
+    let mut snap = VariableSnapshot::from_base(flat).expect("snapshot");
+    let (_, _, e0, n0, id0) = snap.get_with_id(0).unwrap();
+    let (_, _, e1, n1, _) = snap.get_with_id(1).unwrap();
+    assert_eq!(e0[0].name_start, e1[0].name_start);
+    assert_eq!(&n0[e0[0].start()..e0[0].start() + e0[0].len()], b"shared_var_alpha");
+    assert_eq!(&n1[e1[1].start()..e1[1].start() + e1[1].len()], b"shared_var_beta");
+    let updated = HeldScope::from_normalized(
+        cvariables::Scope::Country(1),
+        Some(99),
+        &[
+            cvariables::Row {
+                name_start: 0,
+                name_len: b"shared_var_alpha".len() as u32,
+                value_raw: 777,
+            },
+            cvariables::Row {
+                name_start: b"shared_var_alpha".len() as u32,
+                name_len: b"shared_var_beta".len() as u32,
+                value_raw: 888,
+            },
+        ],
+        b"shared_var_alphashared_var_beta",
+    )
+    .unwrap();
+    let updated_id = updated.names_id;
+    assert_ne!(updated_id, id0);
+    assert!(snap.replace(0, updated).is_some());
+    snap.compact();
+    let (_, seed, ce, cn, cid) = snap.get_with_id(0).unwrap();
+    assert_eq!(seed, Some(99));
+    assert_eq!(cid, updated_id);
+    assert_eq!(ce[0].value_raw, 777);
+    assert_eq!(ce[1].value_raw, 888);
+    assert_eq!(&cn[ce[0].start()..ce[0].start() + ce[0].len()], b"shared_var_alpha");
+    assert_eq!(&cn[ce[1].start()..ce[1].start() + ce[1].len()], b"shared_var_beta");
+}
+
+#[test]
+fn first_walk_publishes_snapshot_for_meta_baseline_on_hour_one() {
+    use replay_frame::frame::{BaselineRetention, FrameEncoder, FrameInput, Metrics};
+
+    let bytes = variable_scopes();
+    let memory = SliceMemory {
+        base: 0,
+        bytes: &bytes,
+    };
+    let mut store = VariableStore::new();
+    let mut cap = Capacities::default();
+    cap.raise_for_script_variables(VariableDemand {
+        scopes: 16,
+        entries: 64,
+        bytes: 512,
+    });
+    let mut capture = Captured::with_capacities(&cap);
+    let mut encoder = FrameEncoder::new();
+    let mut scratch = ScriptVariableComparison::default();
+
+    for hour in 0..=1 {
+        walk_variables(
+            &memory,
+            BASE,
+            GAME,
+            &mut capture.variables,
+            &mut capture.variable_entries,
+            &mut capture.variable_names,
+            &mut capture.variable_snapshot,
+            &mut capture.variable_delta,
+            Some(&mut store),
+            None,
+        );
+        if hour == 0 {
+            assert!(
+                capture.variable_snapshot.is_some(),
+                "hour 0 full walk must publish its shallow snapshot for hour 1 meta-baseline diffing"
+            );
+        }
+        let baselines = VariableBaselines {
+            scopes: encoder
+                .slice_baseline(TableId::ScriptVariables, 1, hour, false)
+                .and_then(|(token, rows)| Some((token, rows.rows::<tables::ScriptVariables>()?))),
+            names: encoder
+                .slice_baseline(TableId::ScriptVariableNames, 1, hour, false)
+                .and_then(|(token, rows)| {
+                    Some((token, rows.rows::<tables::ScriptVariableNames>()?))
+                }),
+            values: encoder
+                .slice_baseline(TableId::ScriptVariableValues, 1, hour, false)
+                .and_then(|(token, rows)| {
+                    Some((token, rows.rows::<tables::ScriptVariableValues>()?))
+                }),
+            values_token: encoder.untracked_slice_token(
+                TableId::ScriptVariableValues,
+                1,
+                hour,
+                false,
+            ),
+        };
+        let stamp = Some((encoder.identity(), 1, hour));
+        let [scopes, names, values] =
+            capture.variables_inputs(capture.variables.outcome, baselines, stamp, &mut scratch);
+        if hour == 1 {
+            assert!(
+                matches!(scratch.work.map(|w| w.path), Some(Path::Changes)),
+                "hour 1 with Meta retention must diff against hour 0 snapshot, got {:?}",
+                scratch.work.map(|w| w.path)
+            );
+        }
+        let mut frame = FrameInput {
+            branch: 1,
+            hour,
+            tables: std::array::from_fn(|_| unavailable("fixture table").into()),
+            metrics: Metrics::default(),
+        };
+        frame.tables[TableId::ScriptVariables.index()] = scopes;
+        frame.tables[TableId::ScriptVariableNames.index()] = names;
+        frame.tables[TableId::ScriptVariableValues.index()] = values;
+        let mut encoded = std::array::from_fn(|_| None);
+        let prepared = encoder
+            .prepare_contained_keeping(
+                frame,
+                false,
+                &mut encoded,
+                |table| table != TableId::ScriptVariableValues,
+                |_, _| Ok(String::new()),
+            )
+            .unwrap();
+        encoder
+            .commit_retiring_mode(prepared, |table| {
+                if table == TableId::ScriptVariableValues {
+                    BaselineRetention::Meta
+                } else {
+                    BaselineRetention::Full
+                }
+            })
+            .unwrap();
+    }
 }

@@ -510,7 +510,7 @@ impl ReferenceReads {
             dirty_range: (0, 0, 0),
             last_country_root: None,
             last_commander_root: None,
-            last_state: None,
+            last_states: [None; 2],
         }
     }
 }

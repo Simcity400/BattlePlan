@@ -526,7 +526,7 @@ impl Campaign {
                 }
             }
             writer.defer_compactions(ended || self.defer_compactions);
-            writer.set_parallel_compression(ended || self.parallel_compression || self.defer_compactions);
+            writer.set_parallel_compression(ended || self.parallel_compression);
             self.capture_mode = writer.capture_mode().or(self.capture_mode);
             let mut host = SessionHost {
                 session_dir,

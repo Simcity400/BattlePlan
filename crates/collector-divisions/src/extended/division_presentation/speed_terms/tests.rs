@@ -1300,7 +1300,6 @@ const HOSTILITY_ARMIES: [(&[u32], u32); 9] = [
 ];
 
 fn hostility_world() -> World {
-    use engine_native_politics::cdiplomacy_status;
     use engine_native::{
         crelation::{self, status as crelation_status},
         cunit,

@@ -375,7 +375,7 @@ fn read_variables(
     let mut output: Vec<_> = rows[..len]
         .iter()
         .map(|row| MarketVariable {
-            name: names[row.name_start..row.name_start + row.name_len].to_vec(),
+            name: names[row.start()..row.start() + row.len()].to_vec(),
             amount_raw: row.value_raw,
         })
         .collect();

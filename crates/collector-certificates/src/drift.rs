@@ -2,15 +2,113 @@ use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_research::{
     cresearch_slot, ctechnology, ctechnology_status, research_inputs, research_modifiers,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
+
+static TECH_ZSTD: engine_allocation::zstd::Holder =
+    engine_allocation::zstd::Holder::new("drift technologies");
+const TECH_PACKED_STRIDE: usize = 49;
+
+fn pack_technologies(
+    compressor: &mut Option<engine_allocation::zstd::Compressor>,
+    scratch: &mut Vec<u8>,
+    rows: &[ctechnology::Row],
+    pointers: &[usize],
+) -> Option<Vec<u8>> {
+    if rows.is_empty() {
+        return Some(Vec::new());
+    }
+    let raw_len = rows.len().checked_mul(TECH_PACKED_STRIDE)?;
+    scratch.clear();
+    engine_allocation::reserve(scratch, raw_len).ok()?;
+    for (row, &pointer) in rows.iter().zip(pointers) {
+        scratch.extend_from_slice(&row.country.to_le_bytes());
+        scratch.extend_from_slice(&row.technology_handle.to_le_bytes());
+        scratch.extend_from_slice(&row.database_index.to_le_bytes());
+        scratch.extend_from_slice(&row.applied_bonus_count.to_le_bytes());
+        scratch.extend_from_slice(&row.classifier.to_le_bytes());
+        scratch.extend_from_slice(&row.level.to_le_bytes());
+        scratch.push(row.researched);
+        scratch.extend_from_slice(&row.progress_raw.to_le_bytes());
+        scratch.extend_from_slice(&row.ahead_reduction_years_raw.to_le_bytes());
+        scratch.extend_from_slice(&(pointer as u64).to_le_bytes());
+    }
+    let ctx = match compressor {
+        Some(ctx) => ctx,
+        None => compressor.insert(engine_allocation::zstd::Compressor::new(&TECH_ZSTD, -1).ok()?),
+    };
+    let bound = scratch
+        .len()
+        .saturating_add(scratch.len() >> 7)
+        .saturating_add(512);
+    let mut compressed = engine_allocation::vec(bound).ok()?;
+    ctx.compress_append(scratch, &mut compressed).ok()?;
+    if compressed.capacity() > compressed.len().saturating_add(256)
+        && let Ok(compact) = engine_allocation::copy_vec(&compressed)
+    {
+        compressed = compact;
+    }
+    Some(compressed)
+}
+
+fn unpack_technologies(
+    decompressor: &Mutex<Option<(engine_allocation::zstd::Decompressor, Vec<u8>)>>,
+    packed: &[u8],
+    len: usize,
+    rows: &mut [ctechnology::Row],
+    pointers: &mut [usize],
+) -> Result<(), &'static str> {
+    if len == 0 {
+        return Ok(());
+    }
+    let raw_len = len
+        .checked_mul(TECH_PACKED_STRIDE)
+        .ok_or("technology row count overflow")?;
+    let mut guard = decompressor
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (ctx, raw) = match guard.as_mut() {
+        Some(pair) => pair,
+        None => {
+            let ctx = engine_allocation::zstd::Decompressor::new(&TECH_ZSTD)
+                .map_err(|_| "technology decompression allocation failed")?;
+            guard.insert((ctx, Vec::new()))
+        }
+    };
+    if raw.len() < raw_len {
+        engine_allocation::reserve(raw, raw_len - raw.len())
+            .map_err(|_| "technology decompression allocation failed")?;
+        raw.resize(raw_len, 0);
+    }
+    let decoded = ctx
+        .decompress(&mut raw[..raw_len], packed)
+        .map_err(|_| "technology decompression failed")?;
+    if decoded != raw_len {
+        return Err("technology decompression size mismatch");
+    }
+    for (index, chunk) in raw[..raw_len].chunks_exact(TECH_PACKED_STRIDE).enumerate() {
+        rows[index] = ctechnology::Row {
+            country: u32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+            technology_handle: u32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+            database_index: i32::from_le_bytes(chunk[8..12].try_into().unwrap()),
+            applied_bonus_count: i32::from_le_bytes(chunk[12..16].try_into().unwrap()),
+            classifier: u32::from_le_bytes(chunk[16..20].try_into().unwrap()),
+            level: i32::from_le_bytes(chunk[20..24].try_into().unwrap()),
+            researched: chunk[24],
+            progress_raw: i64::from_le_bytes(chunk[25..33].try_into().unwrap()),
+            ahead_reduction_years_raw: i64::from_le_bytes(chunk[33..41].try_into().unwrap()),
+        };
+        pointers[index] = u64::from_le_bytes(chunk[41..49].try_into().unwrap()) as usize;
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Technologies {
     country: usize,
     status: usize,
     roster: Array,
-    rows: Vec<ctechnology::Row>,
-    pointers: Vec<usize>,
+    len: usize,
+    packed: Vec<u8>,
     assigned: Vec<usize>,
     assigned_pointers: Vec<usize>,
 }
@@ -75,12 +173,21 @@ pub enum Carried<T> {
 pub struct Store {
     technologies: HashMap<u32, Technologies>,
     research: HashMap<u32, Research>,
+    tech_compressor: Option<engine_allocation::zstd::Compressor>,
+    tech_pack_scratch: Vec<u8>,
+    tech_decompressor: Mutex<Option<(engine_allocation::zstd::Decompressor, Vec<u8>)>>,
 }
 
 impl Store {
     pub fn clear(&mut self) {
         self.technologies.clear();
         self.research.clear();
+        self.tech_compressor = None;
+        self.tech_pack_scratch = Vec::new();
+        *self
+            .tech_decompressor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub fn retain(&mut self, seen: &[u32]) {
@@ -119,6 +226,8 @@ impl Store {
     ) {
         let mut held = self.technologies.remove(&owner).unwrap_or_default();
         let technologies = &mut self.technologies;
+        let compressor = &mut self.tech_compressor;
+        let pack_scratch = &mut self.tech_pack_scratch;
         let kept = engine_allocation::advisory(|| {
             let slots = slots?;
             let status = status(memory, base, country).ok()?;
@@ -140,8 +249,11 @@ impl Store {
             held.country = country;
             held.status = status;
             held.roster = roster(memory, status)?;
-            copy_into(&mut held.rows, rows)?;
-            copy_into(&mut held.pointers, pointers)?;
+            if rows.len() != pointers.len() {
+                return None;
+            }
+            held.len = rows.len();
+            held.packed = pack_technologies(compressor, pack_scratch, rows, pointers)?;
             engine_allocation::reserve_map(technologies, 1).ok()
         });
         if kept.is_some() {
@@ -203,7 +315,7 @@ impl Store {
             Ok(false) => return Carried::Miss,
             Ok(true) => {}
         }
-        let len = held.rows.len();
+        let len = held.len;
         let Some(end) = start.checked_add(len) else {
             return Carried::Failed("technology row count overflow");
         };
@@ -216,8 +328,15 @@ impl Store {
             rows.resize(end, ctechnology::Row::default());
             pointers.resize(end, 0);
         }
-        rows[start..end].copy_from_slice(&held.rows);
-        pointers[start..end].copy_from_slice(&held.pointers);
+        if let Err(reason) = unpack_technologies(
+            &self.tech_decompressor,
+            &held.packed,
+            len,
+            &mut rows[start..end],
+            &mut pointers[start..end],
+        ) {
+            return Carried::Failed(reason);
+        }
         let progress = drift(memory, &held.assigned_pointers, ctechnology::LIVE_PROGRESS);
         if progress.is_partial() {
             engine_native_memory::batch_fallback::record(
@@ -229,7 +348,7 @@ impl Store {
             let value = if let Some(&value) = progress.get(index) {
                 value
             } else {
-                let Some(value) = held.pointers[row]
+                let Some(value) = pointers[start + row]
                     .checked_add(ctechnology::LIVE_PROGRESS)
                     .and_then(|at| read::<i64>(memory, at))
                 else {

@@ -2333,7 +2333,7 @@ mod tests {
         let designs = [design(7, 10_000_000, &[(0x3c, 6_000_000)], 0), design(8, 5_000_000, &[(0x04, 500_000)], 1)];
         let handle = (1_u64 << 32) | 7;
         let stat_cache = vec![VariantStatEntry { index: 0x04, value: 300_000 }];
-        let variants = [VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: OWN, design: Recorded::Value(VariantDesignState { stat_cache, ..VariantDesignState::default() }), ..Default::default() }];
+        let variants = [VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: OWN, design: Recorded::Value(std::sync::Arc::new(VariantDesignState { stat_cache, ..VariantDesignState::default() })), ..Default::default() }];
         let lanes = [VariantStatsRow { variant: handle, values: [Some(0); 10], ..Default::default() }];
         let rosters = [AvailableEquipmentVariantRow { country: OWN, roster_kind: 0, ordinal: 0, variant: handle }, AvailableEquipmentVariantRow { country: OWN, roster_kind: 2, ordinal: 0, variant: handle }];
         let features = [SimulationFeatureRow::default()];
@@ -2677,7 +2677,7 @@ mod tests {
             adjusters: Recorded::NotRecorded,
         }];
         let (older, newer) = ((1_u64 << 32) | 7, (2_u64 << 32) | 7);
-        let state = || Recorded::Value(VariantDesignState { stat_cache: vec![VariantStatEntry { index: 0x04, value: 0 }], ..VariantDesignState::default() });
+        let state = || Recorded::Value(std::sync::Arc::new(VariantDesignState { stat_cache: vec![VariantStatEntry { index: 0x04, value: 0 }], ..VariantDesignState::default() }));
         let variant = |id| VariantDefinitionRow { id, equipment_token: 31, archetype_token: KIT, creator_link: OWN, design: state(), ..Default::default() };
         let lane = |variant, cost| {
             let mut values = [Some(0); 10];

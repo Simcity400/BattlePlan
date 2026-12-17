@@ -6,7 +6,7 @@ use engine_native_air::cair_base::{
     RegistrationRow,
     WalkedBase,
 };
-use std::collections::HashMap;
+use super::FastMap;
 
 use super::HeldSegment;
 
@@ -33,8 +33,8 @@ pub struct DecodedCounts {
 
 #[derive(Debug, Default)]
 pub struct DecodedRegistrations {
-    kept: HashMap<u64, Kept>,
-    segments: HashMap<u64, (usize, u64, bool)>,
+    kept: FastMap<u64, Kept>,
+    segments: FastMap<u64, (usize, u64, bool)>,
     walking: Option<(u64, usize, u64)>,
     countries: Vec<u32>,
     pass: u64,

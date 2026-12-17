@@ -17,11 +17,13 @@ struct Held {
 pub struct Store {
     held: Vec<Held>,
     walks: u64,
+    generation: u64,
 }
 
 static STORE: Mutex<Store> = Mutex::new(Store {
     held: Vec::new(),
     walks: 0,
+    generation: 0,
 });
 
 pub struct Walk<'a, C: Changes + ?Sized> {
@@ -29,6 +31,7 @@ pub struct Walk<'a, C: Changes + ?Sized> {
     changes: &'a C,
     carried: u64,
     read: u64,
+    modified: bool,
 }
 
 pub struct Plan {
@@ -57,6 +60,7 @@ impl<'a, C: Changes + ?Sized> Walk<'a, C> {
             changes,
             carried: 0,
             read: 0,
+            modified: false,
         })
     }
 
@@ -138,6 +142,7 @@ impl<'a, C: Changes + ?Sized> Walk<'a, C> {
         read: Option<(&[container::Row], &[u8], &[i64])>,
     ) {
         self.read += 1;
+        self.modified = true;
         let Some((rows, tokens, values)) = read else {
             return;
         };
@@ -170,12 +175,24 @@ impl<'a, C: Changes + ?Sized> Walk<'a, C> {
         }
     }
 
-    pub fn finish(mut self, census: bool) {
+    pub fn finish(mut self, census: bool) -> Option<u64> {
         if census {
             let walk = self.store.walks;
+            let before = self.store.held.len();
             self.store.held.retain(|held| held.seen == walk);
+            if self.store.held.len() != before {
+                self.modified = true;
+            }
         }
         changes::record_countries(self.carried, self.read);
+        if !census {
+            self.store.generation = 0;
+            return None;
+        }
+        if self.modified || self.store.generation == 0 {
+            self.store.generation = collector_projection::projection::generation();
+        }
+        Some(self.store.generation)
     }
 }
 
@@ -192,6 +209,7 @@ impl Store {
         Self {
             held: Vec::new(),
             walks: 0,
+            generation: 0,
         }
     }
 }

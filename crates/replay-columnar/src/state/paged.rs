@@ -66,7 +66,8 @@ impl<'a, T> Iterator for IterPage<'a, T> {
 
 fn page<T: Copy>(from: &[T], len: usize, fill: T) -> io::Result<Page<T>> {
     let mut items = engine_allocation::vec(len)?;
-    items.extend_from_slice(from);
+    let copy_len = from.len().min(len);
+    items.extend_from_slice(&from[..copy_len]);
     items.resize(len, fill);
     Ok(Arc::new(engine_allocation::boxed_slice(items)?))
 }
@@ -377,13 +378,29 @@ impl<T: Copy + PartialEq> Paged<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PageRef<'a, T> {
+    Uniform(T),
+    Dense(&'a [T]),
+}
+
 impl<T: Copy> Paged<T> {
+    #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    #[inline]
+    pub(crate) fn page_ref(&self, page: usize) -> Option<PageRef<'_, T>> {
+        self.pages.get(page).map(|slot| match slot {
+            SlotPage::Uniform(value) => PageRef::Uniform(*value),
+            SlotPage::Dense(items) => PageRef::Dense(&items[..]),
+        })
     }
 
     #[inline]
@@ -563,6 +580,11 @@ impl PagedBits {
             .is_some_and(|word| word >> (bit % 64) & 1 == 1)
     }
 
+    #[inline]
+    pub(crate) fn word(&self, word: usize) -> u64 {
+        self.words.get(word).copied().unwrap_or(0)
+    }
+
     pub fn ones(&self) -> impl Iterator<Item = u32> + '_ {
         self.words.iter().enumerate().flat_map(|(index, &word)| {
             let mut rest = word;
@@ -699,6 +721,11 @@ impl Bools {
         (at < self.len).then(|| &BITS[usize::from(self.bits.get(at as u32))])
     }
 
+    #[inline]
+    pub(crate) fn word(&self, word: usize) -> u64 {
+        self.bits.word(word)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = bool> + '_ {
         (0..self.len).map(|at| self.bits.get(at as u32))
     }
@@ -760,7 +787,7 @@ impl Bools {
 }
 
 #[derive(Debug)]
-struct ListPage<T> {
+pub(crate) struct ListPage<T> {
     ends: Vec<u32>,
     items: Vec<T>,
 }
@@ -801,7 +828,7 @@ struct Edits<T> {
     items: Vec<T>,
 }
 
-const KEPT_EDIT_BYTES: usize = 0;
+const KEPT_EDIT_BYTES: usize = 64 * 1024;
 
 impl<T> Default for Edits<T> {
     fn default() -> Self {
@@ -889,7 +916,7 @@ impl<T: Copy> ListPage<T> {
     }
 
     #[inline]
-    fn cell(&self, at: usize) -> &[T] {
+    pub(crate) fn cell(&self, at: usize) -> &[T] {
         &self.items[self.start(at) as usize..self.ends[at] as usize]
     }
 
@@ -913,7 +940,7 @@ impl<T: Copy> ListPage<T> {
     fn grow(&mut self, slots: usize) -> io::Result<()> {
         let end = self.start(self.ends.len());
         let missing = slots - self.ends.len();
-        engine_allocation::reserve_exact(&mut self.ends, missing)?;
+        engine_allocation::reserve(&mut self.ends, missing)?;
         self.ends.resize(slots, end);
         Ok(())
     }
@@ -1119,6 +1146,11 @@ impl<T: Copy> Lists<T> {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    #[inline]
+    pub(crate) fn page_ref(&self, page: usize) -> Option<Option<&ListPage<T>>> {
+        self.pages.get(page).map(|p| p.as_deref())
     }
 
     #[inline]

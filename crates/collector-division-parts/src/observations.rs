@@ -5,21 +5,21 @@ use collector_observers::unit_history_changes;
 pub struct Taken {
     epoch: Option<u64>,
     touched: Vec<usize>,
-    filter: [u64; 8],
+    filter: [u64; 32],
 }
 
 #[inline]
 fn bloom_bits(receiver: usize) -> (usize, u64, usize, u64) {
     let hash = (receiver >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as usize);
-    let b1 = (hash >> 23) & 511;
-    let b2 = (hash >> 14) & 511;
+    let b1 = (hash >> 23) & 2047;
+    let b2 = (hash >> 12) & 2047;
     (b1 >> 6, 1_u64 << (b1 & 63), b2 >> 6, 1_u64 << (b2 & 63))
 }
 
 impl Taken {
     pub(crate) fn take(&mut self, take: impl FnOnce(&mut dyn FnMut(usize)) -> Option<u64>) {
         self.touched.clear();
-        self.filter = [0; 8];
+        self.filter = [0; 32];
         let touched = &mut self.touched;
         let mut kept = true;
         let epoch = take(&mut |receiver| {
@@ -42,7 +42,7 @@ impl Taken {
     fn clear(&mut self) {
         self.epoch = None;
         self.touched.clear();
-        self.filter = [0; 8];
+        self.filter = [0; 32];
     }
 
     #[inline]

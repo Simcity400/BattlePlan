@@ -1883,13 +1883,13 @@ fn variant_version_oracle_matches_raw_byte_zero_omission_and_old_absence() {
     );
 }
 
-fn cached_design() -> Recorded<replay_data::rows::VariantDesignState> {
-    Recorded::Value(replay_data::rows::VariantDesignState {
+fn cached_design() -> Recorded<std::sync::Arc<replay_data::rows::VariantDesignState>> {
+    Recorded::Value(std::sync::Arc::new(replay_data::rows::VariantDesignState {
         stat_cache: VariantStatsRow::cache_stats()
             .map(|index| replay_data::rows::VariantStatEntry { index, value: 0 })
             .collect(),
         ..Default::default()
-    })
+    }))
 }
 
 #[test]
@@ -1936,7 +1936,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
                 origin_link: 1,
                 append_variant_name: 1,
                 version: Recorded::Value(0),
-                design: Recorded::Value(replay_data::rows::VariantDesignState {
+                design: Recorded::Value(std::sync::Arc::new(replay_data::rows::VariantDesignState {
                     parent: Some((2_u64 << 32) | 70),
                     max_version: 7,
                     is_frame: 255,
@@ -1959,7 +1959,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
                         value: 10_000,
                     }],
                     ..Default::default()
-                }),
+                })),
                 ..Default::default()
             }]));
         *frame.tables[TableId::DesignOrganisationLiveness.index()] =
@@ -1988,10 +1988,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         else {
             unreachable!()
         };
-        rows[0]
-            .design
-            .require_mut("design")
-            .unwrap()
+        std::sync::Arc::make_mut(rows[0].design.require_mut("design").unwrap())
             .can_upgrade_modules = 0;
         let mut report = Report::default();
         compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
@@ -2002,7 +1999,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         else {
             unreachable!()
         };
-        let design = rows[0].design.require_mut("design").unwrap();
+        let design = std::sync::Arc::make_mut(rows[0].design.require_mut("design").unwrap());
         design.can_upgrade_modules = 1;
         design.stat_cache.push(replay_data::rows::VariantStatEntry { index: 78, value: 0 });
         let mut report = Report::default();
@@ -2013,7 +2010,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         else {
             unreachable!()
         };
-        let design = rows[0].design.require_mut("design").unwrap();
+        let design = std::sync::Arc::make_mut(rows[0].design.require_mut("design").unwrap());
         design.stat_cache.clear();
         let mut report = Report::default();
         compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
@@ -2024,7 +2021,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         else {
             unreachable!()
         };
-        rows[0].design.require_mut("design").unwrap().stat_cache = cached_design().require("design").unwrap().stat_cache.clone();
+        std::sync::Arc::make_mut(rows[0].design.require_mut("design").unwrap()).stat_cache = cached_design().require("design").unwrap().stat_cache.clone();
         let TableView::Complete(TableRows::VariantBonusSnapshots(snapshots)) =
             &mut *frame.tables[TableId::VariantBonusSnapshots.index()]
         else {

@@ -45,6 +45,7 @@ pub struct Captured {
     rows: CaptureRows<cnaval_base::Row>,
     countries: Arena<u32>,
     country_tags: std::collections::HashMap<u32, Option<Vec<u8>>>,
+    country_tags_key: Option<(usize, usize, usize, u32, u64)>,
 }
 
 impl Captured {
@@ -59,6 +60,7 @@ impl Captured {
             rows: CaptureRows::new(c.rows),
             countries: Arena::new(c.countries),
             country_tags: std::collections::HashMap::new(),
+            country_tags_key: None,
         }
     }
 
@@ -67,7 +69,6 @@ impl Captured {
         self.management = Default::default();
         self.rows.reset();
         self.countries.reset();
-        self.country_tags.clear();
     }
 
     pub fn allocated_bytes(&self) -> usize {
@@ -157,11 +158,35 @@ impl Captured {
         self.rows.outcome = walked.outcome;
         self.countries.len = walked.countries;
         self.countries.required = walked.required_countries;
-        self.country_tags.clear();
+        let tags_key = state
+            .checked_add(engine_native::cgame_state::COUNTRY_TAGS)
+            .and_then(|addr| {
+                engine_native_memory::cpdx_array::Array::read(
+                    memory,
+                    addr,
+                    engine_native_memory::msvc_string::STRIDE,
+                )
+            })
+            .and_then(|tags| {
+                let seed = engine_native_memory::read::<u64>(
+                    memory,
+                    state.checked_add(engine_native::cgame_state::CAMPAIGN_SEED)?,
+                )?;
+                Some((base, state, tags.data, tags.count, seed))
+            });
+        if tags_key.is_none() || tags_key != self.country_tags_key {
+            self.country_tags.clear();
+            self.country_tags_key = tags_key;
+        }
         for &country in &self.countries.first[..walked.countries] {
-            self.country_tags
-                .entry(country)
-                .or_insert_with(|| cnaval_base::country_text(memory, base, state, country).ok());
+            if country == 0 {
+                self.country_tags
+                    .insert(0, cnaval_base::country_text(memory, base, state, 0).ok());
+            } else {
+                self.country_tags
+                    .entry(country)
+                    .or_insert_with(|| cnaval_base::country_text(memory, base, state, country).ok());
+            }
         }
         [qpc().saturating_sub(begin).max(0) as u64, 0, 0]
     }

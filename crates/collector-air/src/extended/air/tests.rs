@@ -368,20 +368,20 @@ fn registration_failures_name_the_country_and_region_and_do_not_survive_reset() 
         region: Some(9),
     };
     assert!(matches!(
-        captured.registration_table(),
-        TableView::Unavailable { reason }
+        captured.registration_input(None),
+        TableInput::Sampled(TableView::Unavailable { reason })
             if reason == "active mission region vector missing or invalid (country slot 17, region 9)"
     ));
     captured.registration_failure.region = None;
     assert!(matches!(
-        captured.registration_table(),
-        TableView::Unavailable { reason }
+        captured.registration_input(None),
+        TableInput::Sampled(TableView::Unavailable { reason })
             if reason == "active mission region vector missing or invalid (country slot 17)"
     ));
     captured.fail_missions_rows("air mission job failed");
     assert!(matches!(
-        captured.registration_table(),
-        TableView::Unavailable { reason } if reason == "air mission job failed"
+        captured.registration_input(None),
+        TableInput::Sampled(TableView::Unavailable { reason }) if reason == "air mission job failed"
     ));
     assert_eq!(captured.registration_failure, Default::default());
     captured.registration_failure.country_slot = Some(17);

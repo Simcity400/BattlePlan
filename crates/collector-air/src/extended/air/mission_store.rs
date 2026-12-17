@@ -78,6 +78,24 @@ struct Plan {
 }
 
 #[derive(Default)]
+pub(super) struct ReferenceCache {
+    pub(super) key: Option<(usize, usize, (u64, u64))>,
+    pub(super) entries: super::FastMap<u64, collector_air_sorties::air_reference_witness::BaseWitness>,
+}
+
+impl ReferenceCache {
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.entries.clear();
+    }
+
+    pub(super) fn allocated_bytes(&self) -> usize {
+        self.entries.capacity()
+            * size_of::<(u64, collector_air_sorties::air_reference_witness::BaseWitness)>()
+    }
+}
+
+#[derive(Default)]
 pub struct MissionStore {
     current: Held,
     previous: Held,
@@ -87,6 +105,7 @@ pub struct MissionStore {
     forgotten: bool,
     orders: order::Orders,
     pub transfers: super::transfers::Store,
+    pub(super) references: ReferenceCache,
 }
 
 impl MissionStore {
@@ -113,6 +132,7 @@ impl MissionStore {
             self.previous.clear();
             self.orders.clear();
             self.transfers.clear();
+            self.references.clear();
         }
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
@@ -159,7 +179,8 @@ impl MissionStore {
             + self.previous.measure()
             + self.plans.capacity() * size_of::<Plan>()
             + self.orders.allocated_bytes()
-            + self.transfers.allocated_bytes();
+            + self.transfers.allocated_bytes()
+            + self.references.allocated_bytes();
     }
 }
 

@@ -1,11 +1,10 @@
-use crate::{Snapshot, changes};
+use crate::{FastMap, Snapshot, changes};
 use engine_native_memory::{Memory, read};
 use engine_native::ccountry;
 use engine_native_naval::naval_management as native;
 use engine_sites::Rva;
 use replay_data::rows::*;
 use std::{
-    collections::HashMap,
     hash::Hash,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -45,18 +44,18 @@ enum Entry {
 #[derive(Default)]
 struct Store {
     epoch: Option<u64>,
-    entries: HashMap<usize, Entry>,
-    countries: HashMap<u32, NavalRepairCountryRow>,
-    fleets: HashMap<u64, NavalRepairFleetRow>,
-    tasks: HashMap<u64, NavalRepairTaskForceRow>,
-    composition: HashMap<u128, NavalTaskForceCompositionRow>,
-    composition_lengths: HashMap<(u64, u8), usize>,
-    ships: HashMap<u64, NavalRefitShipRow>,
-    lines: HashMap<u64, NavalRefitProgressRow>,
-    line_receivers: HashMap<u64, (usize, usize)>,
+    entries: FastMap<usize, Entry>,
+    countries: FastMap<u32, NavalRepairCountryRow>,
+    fleets: FastMap<u64, NavalRepairFleetRow>,
+    tasks: FastMap<u64, NavalRepairTaskForceRow>,
+    composition: FastMap<u128, NavalTaskForceCompositionRow>,
+    composition_lengths: FastMap<(u64, u8), usize>,
+    ships: FastMap<u64, NavalRefitShipRow>,
+    lines: FastMap<u64, NavalRefitProgressRow>,
+    line_receivers: FastMap<u64, (usize, usize)>,
     composition_scratch: Vec<native::CompositionEntry>,
-    children: HashMap<u128, NavalRepairChildRow>,
-    child_lengths: HashMap<u64, usize>,
+    children: FastMap<u128, NavalRepairChildRow>,
+    child_lengths: FastMap<u64, usize>,
     child_scratch: Vec<u64>,
     dirty: Vec<usize>,
     changed: [bool; 7],
@@ -112,7 +111,7 @@ impl Drop for Owned {
 }
 
 fn insert<K: Copy + Eq + Hash, V: PartialEq>(
-    map: &mut HashMap<K, V>,
+    map: &mut FastMap<K, V>,
     key: K,
     value: V,
 ) -> Result<bool, &'static str> {
@@ -407,6 +406,7 @@ impl<'a, M: Memory> Session<'a, M> {
                     }
                 }
             }
+            engine_native::cfleet::CensusVisit::TaskForceFields(_) => {}
         }
     }
 

@@ -629,7 +629,10 @@ struct ObservedMovementMemory<'a> {
 impl engine_native_memory::Memory for ObservedMovementMemory<'_> {
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {
         self.reads.borrow_mut().push(address);
-        self.fault != Some(address) && self.source.copy(address, output)
+        !self
+            .fault
+            .is_some_and(|fault| address <= fault && fault < address.saturating_add(output.len()))
+            && self.source.copy(address, output)
     }
 }
 
@@ -652,7 +655,9 @@ impl<'a> ScalarBatchMemory<'a> {
 impl engine_native_memory::Memory for ScalarBatchMemory<'_> {
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {
         self.reads.borrow_mut().push((address, output.len()));
-        if self.fault.get() == Some(address) {
+        if self.fault.get().is_some_and(|fault| {
+            address <= fault && fault < address.saturating_add(output.len())
+        }) {
             output.fill(255);
             return false;
         }
@@ -903,7 +908,10 @@ fn presentation_scalar_batches_preserve_success_trace_and_early_guards() {
             .reads
             .borrow()
             .iter()
-            .filter(|&&(address, _)| { address == A1 + carmy::COUNTER_ATTRITION })
+            .filter(|&&(address, len)| {
+                let target = A1 + carmy::COUNTER_ATTRITION;
+                address <= target && target + 8 <= address.saturating_add(len)
+            })
             .count(),
         1,
         "Status consumes the shared counter scalar without rereading it"
@@ -1596,7 +1604,10 @@ fn optional_arrow_styles_preserve_all_movement_rows_and_read_once_without_retry(
                         .reads
                         .borrow()
                         .iter()
-                        .filter(|&&read| read == (address, len))
+                        .filter(|&&(read_addr, read_len)| {
+                            read_addr <= address
+                                && address + len <= read_addr.saturating_add(read_len)
+                        })
                         .count(),
                     1
                 );
@@ -1916,12 +1927,15 @@ fn movement_combat_hits_do_not_hide_later_first_pointer_failure() {
         for (memory, gathered) in [(&direct, 0), (&owned, 1)] {
             for pointer in [A1, A2, A3] {
                 for field in [crate::cunit::WITHDRAWAL, crate::cunit::MOVEMENT_PRIORITY] {
+                    let target = pointer + field;
                     assert_eq!(
                         memory
                             .reads
                             .borrow()
                             .iter()
-                            .filter(|&&(address, _)| address == pointer + field)
+                            .filter(|&&(address, len)| {
+                                address <= target && target < address.saturating_add(len)
+                            })
                             .count(),
                         gathered
                     );

@@ -882,6 +882,218 @@ pub fn requested_effective_many_memo(
         visit(key, requested_effective_memo(memory, base, address, key, memo));
     }
 }
+
+pub fn requested_effective_many_with_census_memo(
+    memory: &impl Memory,
+    base: usize,
+    address: usize,
+    explicit_keys: &[u32],
+    census_keys: &[u32],
+    skip_census_keys: &[u32],
+    scratch: &mut Vec<u8>,
+    memo: &crate::modifier_definition::DefinitionMemo,
+    mut visit: impl FnMut(u32, Result<i64, &'static str>),
+) {
+    if explicit_keys.is_empty() && census_keys.is_empty() {
+        return;
+    }
+    if census_keys.is_empty() {
+        requested_effective_many_memo(memory, base, address, explicit_keys, scratch, memo, visit);
+        return;
+    }
+    let header = match read::<[u8; 16]>(memory, address) {
+        Some(bytes) => {
+            let data = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+            let count = i32::from_le_bytes(bytes[COUNT..COUNT + 4].try_into().unwrap());
+            Ok((data, count))
+        }
+        None => read::<u64>(memory, address)
+            .ok_or("strategic action modifier data unreadable")
+            .and_then(|data| {
+                let count = address
+                    .checked_add(COUNT)
+                    .and_then(|p| read::<i32>(memory, p))
+                    .ok_or("strategic action modifier count unreadable")?;
+                Ok((data as usize, count))
+            }),
+    };
+    let (data, count) = match header {
+        Ok((data, count)) if count >= 0 => (data, count as usize),
+        Ok(_) => {
+            let err = Err("strategic action modifier count negative");
+            for &key in explicit_keys {
+                visit(key, err);
+            }
+            for &key in census_keys {
+                if explicit_keys.binary_search(&key).is_err()
+                    && skip_census_keys.binary_search(&key).is_err()
+                {
+                    visit(key, err);
+                }
+            }
+            return;
+        }
+        Err(reason) => {
+            for &key in explicit_keys {
+                visit(key, Err(reason));
+            }
+            for &key in census_keys {
+                if explicit_keys.binary_search(&key).is_err()
+                    && skip_census_keys.binary_search(&key).is_err()
+                {
+                    visit(key, Err(reason));
+                }
+            }
+            return;
+        }
+    };
+    if count == 0 {
+        for &key in explicit_keys {
+            visit(key, Ok(0));
+        }
+        return;
+    }
+    if data.checked_add(count * modifier_entry::STRIDE).is_none() {
+        let err = Err("strategic action modifier extent overflow");
+        for &key in explicit_keys {
+            visit(key, err);
+        }
+        for &key in census_keys {
+            if explicit_keys.binary_search(&key).is_err()
+                && skip_census_keys.binary_search(&key).is_err()
+            {
+                visit(key, err);
+            }
+        }
+        return;
+    }
+    if count <= REQUESTED_EFFECTIVE_BULK_MAX && data != 0 {
+        let byte_len = count * modifier_entry::STRIDE;
+        let reserved = engine_allocation::advisory(|| {
+            engine_allocation::reserve(scratch, byte_len.saturating_sub(scratch.len()))
+        })
+        .is_ok();
+        if reserved {
+            scratch.resize(byte_len, 0);
+            if engine_native_memory::read_slice(memory, data, &mut scratch[..byte_len]) {
+                let entries = &scratch[..byte_len];
+                let lookup_local = |key: u32| {
+                    let mut first = 0usize;
+                    let mut remaining = count;
+                    while remaining != 0 {
+                        let old = remaining;
+                        remaining >>= 1;
+                        let candidate = first + remaining;
+                        let offset = candidate * modifier_entry::STRIDE;
+                        let candidate_key =
+                            u32::from_le_bytes(entries[offset..offset + 4].try_into().unwrap());
+                        if candidate_key < key {
+                            first = candidate + (old & 1);
+                        }
+                    }
+                    if first == count {
+                        return Ok(0);
+                    }
+                    let offset = first * modifier_entry::STRIDE;
+                    let found =
+                        u32::from_le_bytes(entries[offset..offset + 4].try_into().unwrap());
+                    if key < found {
+                        return Ok(0);
+                    }
+                    let raw = i64::from_le_bytes(
+                        entries[offset + modifier_entry::VALUE..offset + modifier_entry::VALUE + 8]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    crate::modifier_definition::effective_lazy_memo(
+                        memory,
+                        base,
+                        key,
+                        || Ok(raw),
+                        memo,
+                    )
+                };
+                for &key in explicit_keys {
+                    visit(key, lookup_local(key));
+                }
+                let mut prev_key = None;
+                let mut ordered = true;
+                for entry in entries.chunks_exact(modifier_entry::STRIDE) {
+                    let key = u32::from_le_bytes(entry[..4].try_into().unwrap());
+                    if prev_key.is_some_and(|prev| key <= prev) {
+                        ordered = false;
+                        break;
+                    }
+                    prev_key = Some(key);
+                }
+                if ordered {
+                    let mut cursor = 0usize;
+                    for entry in entries.chunks_exact(modifier_entry::STRIDE) {
+                        if cursor >= census_keys.len() {
+                            break;
+                        }
+                        let key = u32::from_le_bytes(entry[..4].try_into().unwrap());
+                        match census_keys[cursor..].binary_search(&key) {
+                            Ok(rel) => {
+                                cursor += rel + 1;
+                                if explicit_keys.binary_search(&key).is_ok()
+                                    || skip_census_keys.binary_search(&key).is_ok()
+                                {
+                                    continue;
+                                }
+                                let raw = i64::from_le_bytes(
+                                    entry[modifier_entry::VALUE..modifier_entry::VALUE + 8]
+                                        .try_into()
+                                        .unwrap(),
+                                );
+                                let effective = crate::modifier_definition::effective_lazy_memo(
+                                    memory,
+                                    base,
+                                    key,
+                                    || Ok(raw),
+                                    memo,
+                                );
+                                if effective != Ok(0) {
+                                    visit(key, effective);
+                                }
+                            }
+                            Err(rel) => {
+                                cursor += rel;
+                            }
+                        }
+                    }
+                } else {
+                    for &key in census_keys {
+                        if explicit_keys.binary_search(&key).is_ok()
+                            || skip_census_keys.binary_search(&key).is_ok()
+                        {
+                            continue;
+                        }
+                        let effective = lookup_local(key);
+                        if effective != Ok(0) {
+                            visit(key, effective);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
+    for &key in explicit_keys {
+        visit(key, requested_effective_memo(memory, base, address, key, memo));
+    }
+    for &key in census_keys {
+        if explicit_keys.binary_search(&key).is_ok()
+            || skip_census_keys.binary_search(&key).is_ok()
+        {
+            continue;
+        }
+        let effective = requested_effective_memo(memory, base, address, key, memo);
+        if effective != Ok(0) {
+            visit(key, effective);
+        }
+    }
+}
 fn requested_operand(
     memory: &impl Memory,
     base: usize,

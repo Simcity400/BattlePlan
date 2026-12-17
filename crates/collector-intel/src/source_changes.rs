@@ -497,7 +497,6 @@ impl Store {
                 let applied = self.owners[index].apply(*event)?;
                 changed.merge(applied);
                 if applied.contributions {
-                    self.owners[index].cached_contributions = None;
                     self.dirty_contributions.push(index);
                 }
                 reindex |= event.kind == state::RESET;
@@ -509,7 +508,6 @@ impl Store {
                 let acquired = self.owners[index].acquire(memory)?;
                 changed.merge(acquired);
                 if acquired.contributions {
-                    self.owners[index].cached_contributions = None;
                     self.dirty_contributions.push(index);
                 }
             }
@@ -528,20 +526,90 @@ impl Store {
                     self.contributions_generation
                 };
                 let generation = CONTRIBUTIONS_GENERATION.fetch_add(1, Ordering::Relaxed);
-                let mut dirty_owners = Vec::new();
+                let mut touched_keys = None;
                 contributions.clear();
+                self.dirty_contributions.sort_unstable();
+                self.dirty_contributions.dedup();
                 if !full_contributions && !self.dirty_contributions.is_empty() {
-                    self.dirty_contributions.sort_unstable();
-                    self.dirty_contributions.dedup();
-                    allocation::reserve_exact(&mut dirty_owners, self.dirty_contributions.len())
-                        .map_err(|_| "intel dirty contribution owners allocation failed")?;
+                    let mut keys = Vec::new();
+                    let mut can_keyed = true;
                     for &index in &self.dirty_contributions {
                         let owner = &mut self.owners[index];
-                        dirty_owners.push(owner.seed.owner);
-                        let rows = owner.contribution_arc()?;
-                        allocation::reserve(contributions, rows.len())
-                            .map_err(|_| "intel contribution rows allocation failed")?;
-                        contributions.extend_from_slice(&rows);
+                        let prev = owner.cached_contributions.take();
+                        let next = owner.contribution_arc()?;
+                        if !can_keyed {
+                            continue;
+                        }
+                        let Some(prev) = prev else {
+                            can_keyed = false;
+                            continue;
+                        };
+                        let (mut pi, mut ni) = (0usize, 0usize);
+                        let (ps, ns) = (prev.as_slice(), next.as_slice());
+                        while pi < ps.len() && ni < ns.len() {
+                            let pk = ps[pi].key();
+                            let nk = ns[ni].key();
+                            match pk.cmp(&nk) {
+                                std::cmp::Ordering::Equal => {
+                                    if ps[pi] != ns[ni] {
+                                        allocation::reserve(&mut keys, 1).map_err(|_| {
+                                            "intel contribution keys allocation failed"
+                                        })?;
+                                        allocation::reserve(contributions, 1).map_err(|_| {
+                                            "intel contribution rows allocation failed"
+                                        })?;
+                                        keys.push(nk);
+                                        contributions.push(ns[ni]);
+                                    }
+                                    pi += 1;
+                                    ni += 1;
+                                }
+                                std::cmp::Ordering::Less => {
+                                    allocation::reserve(&mut keys, 1).map_err(|_| {
+                                        "intel contribution keys allocation failed"
+                                    })?;
+                                    keys.push(pk);
+                                    pi += 1;
+                                }
+                                std::cmp::Ordering::Greater => {
+                                    allocation::reserve(&mut keys, 1).map_err(|_| {
+                                        "intel contribution keys allocation failed"
+                                    })?;
+                                    allocation::reserve(contributions, 1).map_err(|_| {
+                                        "intel contribution rows allocation failed"
+                                    })?;
+                                    keys.push(nk);
+                                    contributions.push(ns[ni]);
+                                    ni += 1;
+                                }
+                            }
+                        }
+                        if pi < ps.len() {
+                            allocation::reserve(&mut keys, ps.len() - pi)
+                                .map_err(|_| "intel contribution keys allocation failed")?;
+                            for row in &ps[pi..] {
+                                keys.push(row.key());
+                            }
+                        }
+                        if ni < ns.len() {
+                            allocation::reserve(&mut keys, ns.len() - ni)
+                                .map_err(|_| "intel contribution keys allocation failed")?;
+                            allocation::reserve(contributions, ns.len() - ni)
+                                .map_err(|_| "intel contribution rows allocation failed")?;
+                            for row in &ns[ni..] {
+                                keys.push(row.key());
+                                contributions.push(*row);
+                            }
+                        }
+                    }
+                    if can_keyed {
+                        touched_keys = Some(keys);
+                    } else {
+                        contributions.clear();
+                    }
+                } else {
+                    for &index in &self.dirty_contributions {
+                        self.owners[index].cached_contributions = None;
                     }
                 }
                 let mut all_owners = Vec::new();
@@ -557,7 +625,7 @@ impl Store {
                 Some(crate::retained_snapshot::ContributionsDelta {
                     prev_generation,
                     generation,
-                    dirty_owners,
+                    touched_keys,
                     dirty_rows: std::mem::take(contributions),
                     all_owners,
                     total_len,
@@ -613,6 +681,11 @@ impl Store {
         self.valid = result.is_ok();
         if !self.valid {
             self.contributions_generation = 0;
+            for &index in &self.dirty_contributions {
+                if let Some(owner) = self.owners.get_mut(index) {
+                    owner.cached_contributions = None;
+                }
+            }
         }
         self.epoch = epoch;
         self.failure = failure;

@@ -838,7 +838,7 @@ fn designed_rows() -> DesignedRows {
     let design = |token, design| SubunitDesignRow { scope: SubunitDesignRow::GLOBAL, token, design, listing: Recorded::NotRecorded, cost_modifier: Recorded::NotRecorded, adjusters: Recorded::NotRecorded };
     let handle = design_handle(1);
     let stat_cache = [(0x04_u32, 300_000), (0x01, 2_000_000)].map(|(index, value)| replay_data::rows::VariantStatEntry { index, value }).to_vec();
-    let variant = VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: KRR, design: Recorded::Value(VariantDesignState { stat_cache, ..VariantDesignState::default() }), ..Default::default() };
+    let variant = VariantDefinitionRow { id: handle, equipment_token: 31, archetype_token: KIT, creator_link: KRR, design: Recorded::Value(Arc::new(VariantDesignState { stat_cache, ..VariantDesignState::default() })), ..Default::default() };
     let lane = VariantStatsRow { variant: handle, values: [Some(0), Some(0), Some(0), Some(0), Some(400_000), Some(90_000), Some(0), Some(0), Some(0), Some(50_000)], ..Default::default() };
     let roster = |roster_kind| AvailableEquipmentVariantRow { country: KRR, roster_kind, ordinal: 0, variant: handle };
     let cell = |token| TemplateCell { token, local: 0, occupied: token != 0 };

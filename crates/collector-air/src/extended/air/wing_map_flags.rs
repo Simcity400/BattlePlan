@@ -17,6 +17,10 @@ struct Entry {
 pub struct Store {
     previous: Vec<Entry>,
     current: Vec<Entry>,
+    previous_index: Vec<(usize, u32)>,
+    previous_index_ready: bool,
+    previous_unique: bool,
+    in_order: bool,
     cursor: usize,
     previous_quiet: Option<(u64, u64)>,
     current_quiet: Option<(u64, u64)>,
@@ -36,15 +40,66 @@ impl Store {
         if invalidate {
             self.current.clear();
             self.previous_quiet = None;
+            self.previous_unique = false;
         } else {
             self.previous_quiet = self.current_quiet.take();
         }
         self.current_quiet = collector_observers::wing_changes::map_quiet();
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
+        self.previous_index_ready = false;
+        self.in_order = true;
         self.cursor = 0;
         self.training_groups.clear();
         self.ensure_capacity(wings);
+    }
+    fn find_previous(&mut self, address: usize) -> Option<Entry> {
+        if let Some(entry) = self.previous.get(self.cursor)
+            && entry.address == address
+        {
+            self.cursor += 1;
+            return Some(*entry);
+        }
+        self.in_order = false;
+        if self.previous.is_empty() {
+            return None;
+        }
+        if !self.previous_index_ready {
+            self.previous_index.clear();
+            let need = self.previous.len();
+            if need <= self.previous_index.capacity()
+                || allocation::advisory(|| allocation::reserve(&mut self.previous_index, need))
+                    .is_ok()
+            {
+                self.previous_index.extend(
+                    self.previous
+                        .iter()
+                        .enumerate()
+                        .map(|(i, entry)| (entry.address, i as u32)),
+                );
+                self.previous_index.sort_unstable_by_key(|&(a, _)| a);
+                self.previous_index_ready = true;
+            }
+        }
+        if self.previous_index_ready {
+            self.previous_index
+                .binary_search_by_key(&address, |&(a, _)| a)
+                .ok()
+                .map(|pos| {
+                    let idx = self.previous_index[pos].1 as usize;
+                    self.cursor = idx + 1;
+                    self.previous[idx]
+                })
+        } else {
+            self.previous
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.address == address)
+                .map(|(idx, entry)| {
+                    self.cursor = idx + 1;
+                    *entry
+                })
+        }
     }
     pub fn ensure_capacity(&mut self, wings: usize) -> bool {
         let flags = wings.checked_mul(2).is_some_and(|demand| {
@@ -63,6 +118,7 @@ impl Store {
     }
     pub fn allocated_bytes(&self) -> u64 {
         ((self.previous.capacity() + self.current.capacity()) * size_of::<Entry>()
+            + self.previous_index.capacity() * size_of::<(usize, u32)>()
             + self.training_groups.capacity() * size_of::<(u32, u64, u64)>()) as u64
             + self.raid.allocated_bytes()
     }
@@ -94,20 +150,7 @@ impl Store {
         if self.current.len() == self.current.capacity() {
             return None;
         }
-        let found = if let Some(entry) = self.previous.get(self.cursor)
-            && entry.address == address
-        {
-            self.cursor += 1;
-            Some(*entry)
-        } else {
-            self.previous
-                .binary_search_by_key(&address, |entry| entry.address)
-                .ok()
-                .map(|index| {
-                    self.cursor = index + 1;
-                    self.previous[index]
-                })
-        };
+        let found = self.find_previous(address);
         if self.current_quiet.is_some()
             && self.current_quiet == self.previous_quiet
             && let Some(entry) = found
@@ -256,24 +299,60 @@ impl Store {
         if self.current_quiet.is_some() && collector_observers::wing_changes::map_quiet() != self.current_quiet {
             self.current_quiet = None;
         }
-        let sorted = self.current.windows(2).all(|w| w[0].address < w[1].address);
-        if !sorted {
-            self.current.sort_unstable_by_key(|entry| entry.address);
-            let mut index = 0;
-            while index < self.current.len() {
-                let mut end = index + 1;
-                while end < self.current.len()
-                    && self.current[end].address == self.current[index].address
-                {
-                    end += 1;
-                }
-                if end - index > 1 {
-                    self.current.drain(index..end);
-                } else {
+        if !(self.in_order && self.previous_unique) && self.current.len() > 1 {
+            self.previous_index.clear();
+            self.previous_index_ready = false;
+            let need = self.current.len();
+            if need <= self.previous_index.capacity()
+                || allocation::advisory(|| allocation::reserve(&mut self.previous_index, need))
+                    .is_ok()
+            {
+                self.previous_index.extend(
+                    self.current
+                        .iter()
+                        .enumerate()
+                        .map(|(i, entry)| (entry.address, i as u32)),
+                );
+                self.previous_index.sort_unstable_by_key(|&(a, _)| a);
+                let mut has_dup = false;
+                let mut index = 0;
+                while index < self.previous_index.len() {
+                    let mut end = index + 1;
+                    while end < self.previous_index.len()
+                        && self.previous_index[end].0 == self.previous_index[index].0
+                    {
+                        end += 1;
+                    }
+                    if end - index > 1 {
+                        has_dup = true;
+                        for &(_, idx) in &self.previous_index[index..end] {
+                            self.current[idx as usize].address = 0;
+                        }
+                    }
                     index = end;
+                }
+                if has_dup {
+                    self.current.retain(|entry| entry.address != 0);
+                }
+            } else {
+                self.current.sort_unstable_by_key(|entry| entry.address);
+                let mut index = 0;
+                while index < self.current.len() {
+                    let mut end = index + 1;
+                    while end < self.current.len()
+                        && self.current[end].address == self.current[index].address
+                    {
+                        end += 1;
+                    }
+                    if end - index > 1 {
+                        self.current.drain(index..end);
+                    } else {
+                        index = end;
+                    }
                 }
             }
         }
+        self.previous_unique = true;
         self.previous.clear();
     }
 }

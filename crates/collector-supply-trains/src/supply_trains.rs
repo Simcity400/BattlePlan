@@ -316,6 +316,15 @@ impl Part {
         self.nodes.grow(&mut c.nodes);
         self.paths.grow(&mut c.paths);
     }
+    fn record_demand(&mut self, c: &mut Capacities) {
+        self.nodes.record_demand(&mut c.nodes);
+        self.paths.record_demand(&mut c.paths);
+    }
+    fn release(&mut self) {
+        self.nodes.release();
+        self.paths.release();
+        self.provinces = Default::default();
+    }
     pub fn capture(
         &mut self,
         memory: &impl Memory,
@@ -406,6 +415,18 @@ impl Trains {
         self.access.grow(&mut c.access);
         self.access_runs.grow(&mut c.access_runs);
     }
+    fn record_demand(&mut self, c: &mut Capacities) {
+        self.countries.record_demand(&mut c.countries);
+        self.entries.record_demand(&mut c.entries);
+        self.access.record_demand(&mut c.access);
+        self.access_runs.record_demand(&mut c.access_runs);
+    }
+    fn release(&mut self) {
+        self.countries.release();
+        self.entries.release();
+        self.access.release();
+        self.access_runs.release();
+    }
     pub fn capture(
         &mut self,
         memory: &impl Memory,
@@ -448,6 +469,7 @@ pub struct Captured {
     trains: Trains,
     selection: SliceSelection,
     terminal_failure: Option<&'static str>,
+    transient_released: bool,
 }
 impl Captured {
     pub fn vacant() -> Self {
@@ -456,6 +478,7 @@ impl Captured {
             trains: Trains::vacant(),
             selection: SliceSelection::new(),
             terminal_failure: None,
+            transient_released: false,
         }
     }
 
@@ -465,6 +488,7 @@ impl Captured {
             trains: Trains::new(c),
             selection: SliceSelection::new(),
             terminal_failure: None,
+            transient_released: false,
         }
     }
 
@@ -493,11 +517,27 @@ impl Captured {
     pub fn allocated_bytes(&self) -> usize {
         self.parts.iter().map(Part::allocated_bytes).sum::<usize>() + self.trains.allocated_bytes()
     }
-    pub fn grow(&mut self, c: &mut Capacities) {
-        for part in &mut self.parts {
-            part.grow(c);
+    pub fn release_transient(&mut self) {
+        if self.allocated_bytes() > 4 * 1024 * 1024 {
+            for part in &mut self.parts {
+                part.release();
+            }
+            self.trains.release();
+            self.transient_released = true;
         }
-        self.trains.grow(c);
+    }
+    pub fn grow(&mut self, c: &mut Capacities) {
+        if self.transient_released {
+            for part in &mut self.parts {
+                part.record_demand(c);
+            }
+            self.trains.record_demand(c);
+        } else {
+            for part in &mut self.parts {
+                part.grow(c);
+            }
+            self.trains.grow(c);
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]

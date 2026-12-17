@@ -10,18 +10,20 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, GetThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
-    THREAD_PRIORITY_NORMAL, WaitOnAddress, WakeByAddressAll,
+    THREAD_PRIORITY_BELOW_NORMAL, WaitOnAddress, WakeByAddressAll,
 };
 
 pub(crate) fn beside_readers() -> usize {
-    collector_workers::acquisition::usable_cpus()
-        .saturating_sub(3)
-        .clamp(4, collector_workers::acquisition::MAX_WORKERS)
+    collector_workers::cpu_sets::physical_cores()
+        .map(|cores| cores.saturating_sub(2))
+        .unwrap_or_else(|| collector_workers::acquisition::usable_cpus() / 2)
+        .clamp(2, collector_workers::acquisition::MAX_WORKERS)
 }
 
 pub(crate) fn hurried_readers() -> usize {
-    collector_workers::acquisition::usable_cpus()
-        .saturating_sub(2)
+    collector_workers::cpu_sets::physical_cores()
+        .map(|cores| cores.saturating_sub(1))
+        .unwrap_or_else(|| collector_workers::acquisition::usable_cpus() / 2)
         .clamp(4, collector_workers::acquisition::MAX_WORKERS)
 }
 
@@ -435,13 +437,7 @@ fn beside(
     unsafe { away.follow(game) };
     CONFINED.store(away.confined(), Ordering::SeqCst);
     let own = unsafe { GetCurrentThread() };
-    let desired = if away.confined()
-        && collector_workers::cpu_sets::away_covers(game, beside_readers().saturating_add(1))
-    {
-        THREAD_PRIORITY_ABOVE_NORMAL
-    } else {
-        THREAD_PRIORITY_NORMAL
-    };
+    let desired = THREAD_PRIORITY_BELOW_NORMAL;
     if *priority != desired {
         unsafe { SetThreadPriority(own, desired) };
         *priority = desired;
@@ -540,11 +536,9 @@ fn capture_beside(
         return;
     }
     CAPTURED_WORLD.store(world, Ordering::SeqCst);
+    let elapsed_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
     BESIDE_CAPTURES.fetch_add(1, Ordering::Relaxed);
-    BESIDE_NS.fetch_add(
-        u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-        Ordering::Relaxed,
-    );
+    BESIDE_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
 }
 
 pub fn status() -> impl serde::Serialize {

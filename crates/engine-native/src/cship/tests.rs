@@ -815,9 +815,11 @@ fn full_model_reads() -> Vec<(usize, usize, &'static str)> {
 
 #[test]
 fn model_hull_reuse_retains_exact_bytes_and_bounded_native_savings() {
-    for (heap, len, extra_calls, extra_bytes) in
-        [(false, 3, 0, 0), (true, 0, 1, 1), (true, 256, 2, 257)]
-    {
+    for (heap, len, extra_calls, extra_bytes) in [
+        (false, 3, 0, 0),
+        (true, 0, 1, 1),
+        (true, MODEL_TEXT_CAPACITY, 2, MODEL_TEXT_CAPACITY + 1),
+    ] {
         let mut bytes = full_model_fixture();
         let sprite = DEFINITIONS[0] + cequipment_type::HULL_SPRITE;
         bytes[sprite..sprite + 32].fill(0);

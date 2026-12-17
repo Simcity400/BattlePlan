@@ -102,8 +102,6 @@ pub(super) fn take(batch: &mut Batch) -> Result<Repairs, &'static str> {
     }
     let mut pointers = lock(&DIRTY).take().unwrap_or_default();
     pointers.clear();
-    engine_allocation::reserve_set(&mut pointers, MARKS.registered() + store.watched.len())
-        .map_err(|_| "variant repair allocation failed")?;
     let mut published = std::mem::take(&mut store.published.pointers);
     if std::mem::take(&mut store.published.overflowed) {
         published.clear();
@@ -111,6 +109,9 @@ pub(super) fn take(batch: &mut Batch) -> Result<Repairs, &'static str> {
             .map_err(|_| "variant repair allocation failed")?;
         published.extend(store.watched.keys().copied());
     }
+    let initial_cap = published.len().max(64);
+    engine_allocation::reserve_set(&mut pointers, initial_cap)
+        .map_err(|_| "variant repair allocation failed")?;
     for &pointer in &published {
         if !store.watched.contains_key(&pointer) {
             continue;
@@ -124,11 +125,23 @@ pub(super) fn take(batch: &mut Batch) -> Result<Repairs, &'static str> {
     }
     published.clear();
     store.published.pointers = published;
+    let mut mark_oom = false;
     MARKS
         .take(|pointer| {
-            pointers.insert(pointer);
+            if !mark_oom {
+                if pointers.len() == pointers.capacity()
+                    && engine_allocation::reserve_set(&mut pointers, 64).is_err()
+                {
+                    mark_oom = true;
+                    return;
+                }
+                pointers.insert(pointer);
+            }
         })
         .ok_or("variant repair marks have a running writer or changed epoch")?;
+    if mark_oom {
+        return Err("variant repair allocation failed");
+    }
     repairs.lost = pointers.len();
 
     repairs.watches =
@@ -287,6 +300,31 @@ impl<M: Memory> Memory for Surviving<'_, M> {
         let Some(count) = layout.count(sources, destination.len()) else {
             return 0;
         };
+        let mut any_overlap = false;
+        'check: for row in 0..sources.len() {
+            let Some(pointer) = sources.pointer(row).filter(|&pointer| pointer != 0) else {
+                any_overlap = true;
+                break;
+            };
+            for field in layout.fields() {
+                if field.len != 0 {
+                    let Some(address) = pointer
+                        .checked_add(field.source_offset)
+                        .filter(|&address| address.checked_add(field.len).is_some())
+                    else {
+                        any_overlap = true;
+                        break 'check;
+                    };
+                    if self.overlaps_removed(address, field.len) {
+                        any_overlap = true;
+                        break 'check;
+                    }
+                }
+            }
+        }
+        if !any_overlap {
+            return self.source.copy_records(sources, layout, destination);
+        }
         let mut completed = 0;
         for row in 0..sources.len() {
             for field in layout.fields() {

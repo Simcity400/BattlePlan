@@ -39,6 +39,11 @@ impl Work {
         self.ticks[kind] += crate::clock::qpc().saturating_sub(started).max(0) as u64;
     }
 
+    pub fn note_count(&mut self, kind: usize, count: u64, ticks: u64) {
+        self.bases[kind] += count;
+        self.ticks[kind] += ticks;
+    }
+
     pub fn splice(&mut self, spans: usize, bytes: usize) {
         self.spliced[0] += spans as u64;
         self.spliced[1] += bytes as u64;

@@ -70,6 +70,9 @@ impl Captured {
             + self.kinds.capacity() * size_of::<availability::Kind>()
     }
     pub fn release_daily(&mut self) {
+        if self.daily_released {
+            return;
+        }
         self.last_capacity.rows = self.last_capacity.rows.max(self.rows.rows.len());
         self.last_capacity.available = self.last_capacity.available.max(self.available.rows.len());
         self.rows.release();

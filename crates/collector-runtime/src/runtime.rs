@@ -4245,6 +4245,7 @@ fn grow_idle_frames(shared: &Shared, sizing: &SizingShared, capacities: &mut Buf
         .extended
         .combat_progress
         .presize(&live, shared.base);
+    let mut unparked_grown = 0usize;
     for idle_index in 0..
         // SAFETY: This is the runtime's frame pool for the current session.
         unsafe { shared.frames() }.made()
@@ -4263,11 +4264,17 @@ fn grow_idle_frames(shared: &Shared, sizing: &SizingShared, capacities: &mut Buf
             // SAFETY: This is the runtime's frame pool for the current session.
             shared.frames()[idle_index].captured_mut()
         };
-        // SAFETY: Sizing holds exclusive `&mut` access to this idle frame while session observer
-        // storage stays live and teardown is excluded; shared observers synchronize concurrent growth.
-        unsafe { capacities.grow_frame(idle) };
-        shared.set_frame_bytes(idle_index, idle.allocated_bytes() as u64);
-        sizing.account_homes(shared);
+        let is_unparked = !idle.extended.is_parked();
+        if !(is_unparked && shared.large_frame_pool() && unparked_grown >= 1) {
+            // SAFETY: Sizing holds exclusive `&mut` access to this idle frame while session observer
+            // storage stays live and teardown is excluded; shared observers synchronize concurrent growth.
+            unsafe { capacities.grow_frame(idle) };
+            shared.set_frame_bytes(idle_index, idle.allocated_bytes() as u64);
+            sizing.account_homes(shared);
+            if is_unparked {
+                unparked_grown += 1;
+            }
+        }
         // SAFETY: The sizing owner exclusively holds the idle slot and is returning it once.
         unsafe { shared.restore_idle_frame_prepared(idle_index) };
     }
@@ -4973,6 +4980,9 @@ fn spool_loop(
             if collector_memory::terminal::failed() {
                 return Err("collector allocation failed");
             }
+            collector_workers::private_heap::PRIVATE_HEAP.flush_thread_cache();
+            collector_workers::private_heap::PRIVATE_HEAP.trim_large_if_needed();
+            collector_workers::private_heap::PRIVATE_HEAP.reclaim_empty_slabs();
             let terminal_status = collector_status::status::serialize(
                 &spool_status(
                     &processor,
@@ -5117,7 +5127,8 @@ struct SizingShared {
     capacities: engine_allocation::SharedBox<collector_capture::frame_capacities::Capacities>,
     capacities_version: AtomicU64,
     idle_growth_requested: AtomicBool,
-    home_accounted: Mutex<[usize; 3]>,
+    home_accounted: Mutex<[usize; 5]>,
+    recycle_count: AtomicU64,
     pass_requested: AtomicBool,
     hint_demand: AtomicBool,
     settled_world: AtomicU64,
@@ -5149,7 +5160,10 @@ impl SizingShared {
                 unsafe { shared.country_intel() }.allocated_bytes(),
                 0,
                 0,
+                0,
+                0,
             ]),
+            recycle_count: AtomicU64::new(0),
             pass_requested: AtomicBool::new(false),
             hint_demand: AtomicBool::new(false),
             settled_world: AtomicU64::new(u64::MAX),
@@ -5228,6 +5242,14 @@ impl SizingShared {
                 // SAFETY: The sizing pass uses its session's live shared storage.
                 unsafe { shared.naval_combat_home() },
             ),
+            collector_divisions::extended::division_presentation::home_allocated_bytes(
+                // SAFETY: The sizing pass uses its session's live shared storage.
+                unsafe { shared.presentation_parts_home() },
+            ),
+            collector_stability::country_stability::home_allocated_bytes(
+                // SAFETY: The sizing pass uses its session's live shared storage.
+                unsafe { shared.stability_parts_home() },
+            ),
         ];
         for (slot, bytes) in accounted.iter_mut().zip(current) {
             let previous = *slot;
@@ -5255,7 +5277,10 @@ impl SizingShared {
     ) {
         // SAFETY: This stage owns the installed frame slot.
         unsafe { shared.frame_stage(index, sampling::FrameStage::Recycle) };
-        let mut proposal = *self.capacities.lock();
+        let (mut version, mut proposal) = {
+            let guard = self.capacities.lock();
+            (self.capacities_version.load(Ordering::Acquire), *guard)
+        };
         let admitted = {
             let frame = unsafe {
                 // SAFETY: This is the runtime's frame pool for the current session.
@@ -5264,6 +5289,7 @@ impl SizingShared {
             frame.clock.is_some().then_some(frame.world_generation)
         };
         loop {
+            let before_proposal = proposal;
             {
                 let frame = unsafe {
                     // SAFETY: This is the runtime's frame pool for the current session.
@@ -5278,13 +5304,31 @@ impl SizingShared {
                     unsafe { shared.offer_country_cache(required_cells) };
                 }
             }
+            let count = self.recycle_count.fetch_add(1, Ordering::Relaxed);
+            let unchanged = proposal == before_proposal;
+            let recount = !unchanged || count < 4 || (count & 31) == 0;
             // SAFETY: This owner has finished using the frame and no other stage or helper borrows
             // it.
-            unsafe { shared.prepare_frame_for_reuse(index) };
-            self.account_homes(shared);
+            unsafe { shared.prepare_frame_for_reuse_steady(index, recount) };
+            if recount {
+                self.account_homes(shared);
+            }
             #[cfg(test)]
             if let Some(check) = lock(&self.before_recycle_publish).take() {
                 check(self, shared);
+            }
+            if unchanged && self.capacities_version.load(Ordering::Acquire) == version {
+                let surplus =
+                // SAFETY: This is the last owner of the installed slot and all other uses have
+                // ended.
+                unsafe { shared.recycle_frame_unfreed(index) };
+                if let Some(generation) = admitted
+                    && collector_lifetime::world_lifetime::token() == Some(generation)
+                {
+                    self.settled_world.store(generation, Ordering::Release);
+                }
+                free(surplus);
+                return;
             }
             let mut capacities = self.capacities.lock();
             self.merge_capacities(&mut capacities, proposal);
@@ -5302,6 +5346,7 @@ impl SizingShared {
                 free(surplus);
                 return;
             }
+            version = self.capacities_version.load(Ordering::Acquire);
             proposal = *capacities;
             drop(capacities);
         }
@@ -5577,10 +5622,14 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
             collector_workers::frame_priority::Role::Sizing,
         )
     };
-    let mut next_pass = Instant::now();
-    let mut last_pass = Instant::now() - SIZING_IDLE_WAIT;
-    let mut last_reclaim = Instant::now();
-    let mut followup_reclaims: u8 = 1;
+    let started = Instant::now();
+    let mut next_pass = started;
+    let mut last_pass = started - SIZING_IDLE_WAIT;
+    let mut last_reclaim = started;
+    let mut periodic_flushed = false;
+    let mut warmup_flushed = false;
+    let mut warmup_reclaimed = false;
+    let mut post_park_reclaim_at: Option<Instant> = None;
     let mut last_freed =
         // SAFETY: This is the runtime's frame pool for the current session.
         unsafe { shared.frames() }.freed_count();
@@ -5596,7 +5645,6 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
             )
         };
         collector_memory::terminal::set_context(*lock(&sizing.context));
-        let mut reclaim_now = false;
         let retired = std::mem::take(&mut *lock(&sizing.retired));
         if !retired.is_empty() {
             let _span =
@@ -5604,42 +5652,73 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
             unsafe { phases.span(Phase::Retire) };
             drop(retired);
         }
+        let mut parked_or_retired = false;
         if shared.has_retired_parked() {
             let _span =
             // SAFETY: This worker records phases on the counters assigned to its spool role.
             unsafe { phases.span(Phase::Retire) };
-            reclaim_now |= shared.drain_retired_parked();
+            parked_or_retired |= shared.drain_retired_parked();
         }
         if shared.drain_surplus_parked() {
-            reclaim_now = true;
+            parked_or_retired = true;
         }
         if shared.needs_steady_park() && shared.park_idle_steady_frame() {
-            reclaim_now = true;
+            parked_or_retired = true;
         }
+        let _ = collector_observers::event_feed_observer::drop_retired();
         let freed =
             // SAFETY: This is the runtime's frame pool for the current session.
             unsafe { shared.frames() }.freed_count();
         if freed != last_freed {
             last_freed = freed;
-            reclaim_now = true;
+            parked_or_retired = true;
         }
-        let reclaim_interval = |followups: u8| {
-            if followups > 0 {
-                Duration::from_secs(120)
-            } else {
-                Duration::from_secs(300)
-            }
-        };
-        if (reclaim_now && last_reclaim.elapsed() >= Duration::from_secs(300))
-            || last_reclaim.elapsed() >= reclaim_interval(followup_reclaims)
+        let now = Instant::now();
+        if parked_or_retired {
+            collector_workers::private_heap::PRIVATE_HEAP.request_thread_cache_flush();
+            let earliest = (now + Duration::from_secs(2)).max(last_reclaim + Duration::from_secs(6));
+            post_park_reclaim_at = Some(post_park_reclaim_at.map_or(earliest, |prev| prev.min(earliest)));
+        }
+        const WARMUP_FLUSH_SECS: u64 = 3;
+        const WARMUP_RECLAIM_SECS: u64 = 4;
+        const PERIODIC_FLUSH_SECS: u64 = 19;
+        let reclaim_interval = Duration::from_secs(20);
+        let since_start = now.saturating_duration_since(started);
+        if !warmup_flushed && since_start >= Duration::from_secs(WARMUP_FLUSH_SECS) {
+            warmup_flushed = true;
+            collector_workers::private_heap::PRIVATE_HEAP.request_thread_cache_flush();
+        }
+        if !periodic_flushed
+            && now.saturating_duration_since(last_reclaim) >= Duration::from_secs(PERIODIC_FLUSH_SECS)
         {
-            last_reclaim = Instant::now();
-            if reclaim_now {
-                followup_reclaims = followup_reclaims.max(1);
-            } else {
-                followup_reclaims = followup_reclaims.saturating_sub(1);
+            periodic_flushed = true;
+            collector_workers::private_heap::PRIVATE_HEAP.request_thread_cache_flush();
+        }
+        let warmup_reclaim_due =
+            !warmup_reclaimed && since_start >= Duration::from_secs(WARMUP_RECLAIM_SECS);
+        let post_park_due = post_park_reclaim_at.is_some_and(|at| now >= at);
+        let periodic_due = now.saturating_duration_since(last_reclaim) >= reclaim_interval;
+        if warmup_reclaim_due {
+            warmup_reclaimed = true;
+            if post_park_due {
+                post_park_reclaim_at = None;
             }
-            collector_workers::private_heap::PRIVATE_HEAP.reclaim_empty_slabs();
+            last_reclaim = now;
+            periodic_flushed = false;
+            collector_capture::decode::trim_idle_job_pools();
+            collector_workers::private_heap::PRIVATE_HEAP.trim_large_if_needed();
+            collector_workers::private_heap::PRIVATE_HEAP.reclaim_warmup();
+        } else if post_park_due {
+            post_park_reclaim_at = None;
+            last_reclaim = now;
+            periodic_flushed = false;
+            collector_workers::private_heap::PRIVATE_HEAP.trim_large_if_needed();
+            collector_workers::private_heap::PRIVATE_HEAP.reclaim_warmup();
+        } else if periodic_due {
+            last_reclaim = now;
+            periodic_flushed = false;
+            collector_capture::decode::trim_idle_job_pools();
+            collector_workers::private_heap::PRIVATE_HEAP.reclaim_steady();
         }
         let now = Instant::now();
         let due = now >= next_pass;
@@ -5678,7 +5757,18 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
         let _span =
         // SAFETY: This worker records phases on the counters assigned to its spool role.
         unsafe { phases.span(Phase::Wait) };
-        let next_reclaim = last_reclaim + reclaim_interval(followup_reclaims);
+        let mut next_reclaim = last_reclaim + reclaim_interval;
+        if !warmup_flushed {
+            next_reclaim = next_reclaim.min(started + Duration::from_secs(WARMUP_FLUSH_SECS));
+        } else if !warmup_reclaimed {
+            next_reclaim = next_reclaim.min(started + Duration::from_secs(WARMUP_RECLAIM_SECS));
+        }
+        if let Some(at) = post_park_reclaim_at {
+            next_reclaim = next_reclaim.min(at);
+        }
+        if !periodic_flushed {
+            next_reclaim = next_reclaim.min(last_reclaim + Duration::from_secs(PERIODIC_FLUSH_SECS));
+        }
         let wake_at = next_pass.min(next_reclaim);
         std::thread::park_timeout(wake_at.saturating_duration_since(Instant::now()));
     }
@@ -8131,10 +8221,32 @@ mod tests {
             unsafe { shared.country_intel() }.clone(),
         );
         loan.grow(&mut rows);
-        let added =
+        collector_divisions::extended::division_presentation::deposit_status_parts_for_test(
             // SAFETY: Sizing and the test use only the home associated with these session frames.
-            unsafe { shared.country_intel() }.allocated_bytes() - before;
-        assert!(added > 0);
+            unsafe { shared.presentation_parts_home() },
+            2,
+        );
+        collector_stability::country_stability::deposit_part_for_test(
+            // SAFETY: Sizing and the test use only the home associated with these session frames.
+            unsafe { shared.stability_parts_home() },
+        );
+        let presentation_added =
+            collector_divisions::extended::division_presentation::home_allocated_bytes(
+                // SAFETY: Sizing and the test use only the home associated with these session frames.
+                unsafe { shared.presentation_parts_home() },
+            );
+        let stability_added = collector_stability::country_stability::home_allocated_bytes(
+            // SAFETY: Sizing and the test use only the home associated with these session frames.
+            unsafe { shared.stability_parts_home() },
+        );
+        assert!(presentation_added > 0);
+        assert!(stability_added > 0);
+        let added = (
+            // SAFETY: Sizing and the test use only the home associated with these session frames.
+            unsafe { shared.country_intel() }.allocated_bytes() - before
+        ) + presentation_added
+            + stability_added;
+        assert!(added > presentation_added + stability_added);
         std::thread::scope(|scope| {
             for _ in held {
                 let shared = &shared;

@@ -140,6 +140,9 @@ impl Captured {
             + self.nested_bytes
     }
     pub fn release_daily(&mut self) {
+        if self.daily_released {
+            return;
+        }
         self.last_capacity.organisations = self
             .last_capacity
             .organisations

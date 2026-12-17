@@ -361,16 +361,6 @@ impl<T: Clone> Store<T> {
         quiet.then_some((at, held.certificate))
     }
 
-    #[cfg(test)]
-    pub fn keep(
-        &mut self,
-        base: usize,
-        seed: &DivisionSeed,
-        at: usize,
-        touched: bool,
-    ) -> Result<T, &'static str> {
-        self.keep_with_vtables(Vtables::resolve(base), seed, at, touched)
-    }
     pub fn keep_with_vtables(
         &mut self,
         vtables: Vtables,
@@ -574,6 +564,26 @@ impl<T: Clone> Store<T> {
             .filter(|held| held.army == seed.pointer)?;
         let quiet = if held.current {
             taken.quiet(receiver, held.certificate.0)
+        } else {
+            self.daily && epoch == held.certificate.0
+        };
+        quiet.then(|| (held.certificate, held.value.clone()))
+    }
+
+    #[inline]
+    pub(super) fn prefetch_quiet_untouched_hint(
+        &self,
+        index: usize,
+        seed: &DivisionSeed,
+        epoch: u64,
+        order: &mut Order,
+        hint: Option<usize>,
+    ) -> Option<((u64, u64), T)> {
+        let held = self
+            .prefetch_held_at_hint(index, seed.division, order, hint)
+            .filter(|held| held.army == seed.pointer)?;
+        let quiet = if held.current {
+            held.certificate.0 == epoch
         } else {
             self.daily && epoch == held.certificate.0
         };

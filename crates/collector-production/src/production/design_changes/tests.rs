@@ -372,7 +372,7 @@ fn variant_current_census_compares_deep_state_without_allocating_and_clones_only
                 .map(|id| rows::VariantDefinitionRow {
                     id,
                     version: rows::Recorded::Value(0),
-                    design: rows::Recorded::Value(state.as_ref().clone()),
+                    design: rows::Recorded::Value(std::sync::Arc::clone(&state)),
                     ..Default::default()
                 })
                 .collect(),
@@ -461,7 +461,7 @@ fn variant_observed_edits_replace_only_the_changed_design_and_keep_last_edit() {
     let definitions: Vec<_> = (1..=5_000)
         .map(|id| rows::VariantDefinitionRow {
             id,
-            design: rows::Recorded::Value(rows::VariantDesignState::default()),
+            design: rows::Recorded::Value(std::sync::Arc::new(rows::VariantDesignState::default())),
             ..Default::default()
         })
         .collect();
@@ -477,7 +477,7 @@ fn variant_observed_edits_replace_only_the_changed_design_and_keep_last_edit() {
             definition: rows::VariantDefinitionRow {
                 id: 37,
                 display_name: name.to_vec(),
-                design: rows::Recorded::Value(rows::VariantDesignState::default()),
+                design: rows::Recorded::Value(std::sync::Arc::new(rows::VariantDesignState::default())),
                 ..Default::default()
             }
             .into(),
@@ -939,7 +939,7 @@ fn reused_definition_edits_keep_intermediate_validation_refusals() {
         TableView::Complete(rows::TableRows::VariantDefinitions(vec![
             rows::VariantDefinitionRow {
                 id: 37,
-                design: rows::Recorded::Value(rows::VariantDesignState::default()),
+                design: rows::Recorded::Value(std::sync::Arc::new(rows::VariantDesignState::default())),
                 ..Default::default()
             },
         ]))
@@ -987,7 +987,7 @@ fn shared_variant_projection_reuses_quiet_groups_and_keeps_identical_frame_bytes
     let definitions: Vec<_> = (1..=5_000)
         .map(|id| rows::VariantDefinitionRow {
             id,
-            design: rows::Recorded::Value(rows::VariantDesignState::default()),
+            design: rows::Recorded::Value(std::sync::Arc::new(rows::VariantDesignState::default())),
             ..Default::default()
         })
         .collect();
@@ -1123,7 +1123,7 @@ fn burst_definition(id: u64, name: &[u8]) -> rows::VariantDefinitionRow {
     rows::VariantDefinitionRow {
         id,
         display_name: name.to_vec(),
-        design: rows::Recorded::Value(rows::VariantDesignState::default()),
+        design: rows::Recorded::Value(std::sync::Arc::new(rows::VariantDesignState::default())),
         ..Default::default()
     }
 }
@@ -1219,7 +1219,7 @@ fn membership_burst_preserves_terminal_definitions_and_every_history_row_in_fram
     expected[2] = burst_definition(3, b"republished");
     expected[2_499] = burst_definition(2_500, b"b");
     expected[2_499].obsolete = 1;
-    let state = expected[2_499].design.require_mut("fixture").unwrap();
+    let state = std::sync::Arc::make_mut(expected[2_499].design.require_mut("fixture").unwrap());
     state.bonus_sources = vec![7];
     state.named_sources = vec![11];
     [
@@ -1279,7 +1279,7 @@ fn membership_burst_preserves_terminal_definitions_and_every_history_row_in_fram
 #[test]
 fn a_flags_row_naming_flags_its_design_holds_stays_out_of_the_table() {
     let mut baseline: Vec<_> = (1..=3).map(|id| burst_definition(id, b"base")).collect();
-    let state = baseline[0].design.require_mut("fixture").unwrap();
+    let state = std::sync::Arc::make_mut(baseline[0].design.require_mut("fixture").unwrap());
     [
         state.can_upgrade_type,
         state.can_upgrade_variant,

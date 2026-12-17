@@ -3716,7 +3716,6 @@ pub(super) fn copy_air_bases_parallel_inner(
                 break;
             }
             if let Some((handle, cert, row)) = carried_row {
-                let reg_started = qpc();
                 let carry_hit = job.registration_store.as_deref_mut().and_then(|store| {
                     store.visit();
                     store
@@ -3752,7 +3751,7 @@ pub(super) fn copy_air_bases_parallel_inner(
                         if let Some(store) = job.registration_store.as_deref_mut() {
                             store.carried();
                         }
-                        job.registration_work.note(Work::CARRIED, reg_started);
+                        job.registration_work.note_count(Work::CARRIED, 1, 0);
                         if allocation::advisory(|| allocation::reserve(&mut state_plan, 1)).is_err()
                         {
                             plan_ok = false;
@@ -3866,10 +3865,10 @@ pub(super) fn copy_air_bases_parallel_inner(
             copy_ticks: ticks,
         };
     }
-    let shard_count = if total_work < 4 {
+    let shard_count = if total_work < 16 {
         1
     } else {
-        lanes.clamp(1, 6).min(total_work)
+        total_work.div_ceil(16).clamp(1, lanes.clamp(1, 6))
     };
 
     let link_cap = job.seen_link_index.len().max(countries as usize);

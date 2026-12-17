@@ -74,7 +74,7 @@ pub struct WeatherCarry {
     provinces: Vec<u8>,
     combat: Vec<Option<RegionModifiers>>,
     pub(super) air_efficiency: Vec<air_efficiency::Tree>,
-    province_modifiers: ProvinceModifiers,
+    province_modifiers: Option<SharedBox<ProvinceModifiers>>,
     province_statics: Option<SharedBox<ProvinceStatics>>,
     custom_sea: super::entries::CustomSea,
     hour: i32,
@@ -96,7 +96,7 @@ impl Default for WeatherCarry {
             provinces: Vec::new(),
             combat: Vec::new(),
             air_efficiency: Vec::new(),
-            province_modifiers: ProvinceModifiers::default(),
+            province_modifiers: None,
             province_statics: None,
             custom_sea: Default::default(),
             hour: 0,
@@ -636,47 +636,146 @@ fn capture_province_modifiers_timed(memory: &impl Memory, job: &mut WeatherJob) 
         return;
     };
     let count = array.count;
-    job.province_modifiers.clear();
-    job.province_modifiers.reserve_slots(count as usize);
     let mut scratch = std::mem::take(&mut job.province_scratch);
-    let window = match job.carry.as_deref() {
+    let carried = match job.carry.as_deref() {
         Some(carry)
-            if carry.provinces_followed && carry.province_modifiers.len() == count as usize =>
+            if carry.provinces_followed
+                && carry
+                    .province_modifiers
+                    .as_deref()
+                    .is_some_and(|held| held.len() == count as usize) =>
         {
-            carry.window(Part::Provinces)
+            carry
+                .window(Part::Provinces)
+                .zip(carry.province_modifiers.as_ref())
         }
         _ => None,
     };
-    job.modifiers_windowed = window.is_some();
-    if window.is_some() {
+    job.modifiers_windowed = carried.is_some();
+    if carried.is_some() {
         MODIFIER_WINDOW_HOURS.fetch_add(1, Relaxed);
     } else {
         MODIFIER_FULL_HOURS.fetch_add(1, Relaxed);
     }
-    let carried = job.carry.as_deref().map(|carry| &carry.province_modifiers);
-    for slot in 0..count {
-        let entries = match (window, carried) {
-            (Some(window), Some(carried)) if !in_window(slot, window, count) => {
-                carried.get(slot as usize)
+    if let Some(((first, visits), held)) = carried {
+        let mut window_entries = ProvinceModifiers::default();
+        window_entries.reserve_slots(visits as usize);
+        let mut any_changed = false;
+        let mut alloc_ok = true;
+        for step in 0..visits {
+            let slot = ((u64::from(first) + u64::from(step)) % u64::from(count)) as u32;
+            let entries = read_province(memory, array, slot, &mut scratch).then_some(&scratch[..]);
+            if entries.is_none() {
+                MODIFIER_REFUSALS.fetch_add(1, Relaxed);
+                any_changed = true;
+            } else if entries != held.get(slot as usize) {
+                any_changed = true;
             }
-            _ => read_province(memory, array, slot, &mut scratch).then_some(&scratch[..]),
-        };
+            if !window_entries.push(entries) {
+                MODIFIER_REFUSALS.fetch_add(u64::from(visits - step), Relaxed);
+                alloc_ok = false;
+                break;
+            }
+        }
+        job.province_scratch = scratch;
+        if alloc_ok && !any_changed {
+            job.province_modifiers = Some(SharedBox::clone(held));
+            return;
+        }
+        let mut fresh = ProvinceModifiers::default();
+        fresh.reserve_slots(count as usize);
+        let first_u = first as usize;
+        let visits_u = visits as usize;
+        let count_u = count as usize;
+        let mut built = true;
+        if first_u + visits_u <= count_u {
+            let end_u = first_u + visits_u;
+            if !fresh.push_range_from(held, 0..first_u) {
+                MODIFIER_REFUSALS.fetch_add(u64::from(count), Relaxed);
+                built = false;
+            } else {
+                for step in 0..visits_u {
+                    let entries = (step < window_entries.len())
+                        .then(|| window_entries.get(step))
+                        .flatten();
+                    if !fresh.push(entries) {
+                        MODIFIER_REFUSALS.fetch_add((count_u - (first_u + step)) as u64, Relaxed);
+                        built = false;
+                        break;
+                    }
+                }
+                if built && !fresh.push_range_from(held, end_u..count_u) {
+                    MODIFIER_REFUSALS.fetch_add((count_u - end_u) as u64, Relaxed);
+                    built = false;
+                }
+            }
+        } else {
+            let wrap_end = (first_u + visits_u) - count_u;
+            let tail_len = count_u - first_u;
+            for slot in 0..wrap_end {
+                let step = tail_len + slot;
+                let entries = (step < window_entries.len())
+                    .then(|| window_entries.get(step))
+                    .flatten();
+                if !fresh.push(entries) {
+                    MODIFIER_REFUSALS.fetch_add((count_u - slot) as u64, Relaxed);
+                    built = false;
+                    break;
+                }
+            }
+            if built && !fresh.push_range_from(held, wrap_end..first_u) {
+                MODIFIER_REFUSALS.fetch_add((count_u - wrap_end) as u64, Relaxed);
+                built = false;
+            }
+            if built {
+                for step in 0..tail_len {
+                    let entries = (step < window_entries.len())
+                        .then(|| window_entries.get(step))
+                        .flatten();
+                    if !fresh.push(entries) {
+                        MODIFIER_REFUSALS.fetch_add((tail_len - step) as u64, Relaxed);
+                        built = false;
+                        break;
+                    }
+                }
+            }
+        }
+        let whole = built && fresh.len() == count_u && fresh.complete();
+        let shared = engine_allocation::shared(fresh).ok();
+        if let Some(carry) = job.carry.as_deref_mut() {
+            carry.province_modifiers = if whole {
+                shared.as_ref().map(SharedBox::clone)
+            } else {
+                None
+            };
+        }
+        job.province_modifiers = shared;
+        return;
+    }
+
+    let mut fresh = ProvinceModifiers::default();
+    fresh.reserve_slots(count as usize);
+    for slot in 0..count {
+        let entries = read_province(memory, array, slot, &mut scratch).then_some(&scratch[..]);
         if entries.is_none() {
             MODIFIER_REFUSALS.fetch_add(1, Relaxed);
         }
-        if !job.province_modifiers.push(entries) {
+        if !fresh.push(entries) {
             MODIFIER_REFUSALS.fetch_add(u64::from(count - slot), Relaxed);
             break;
         }
     }
     job.province_scratch = scratch;
+    let whole = fresh.len() == count as usize && fresh.complete();
+    let shared = engine_allocation::shared(fresh).ok();
     if let Some(carry) = job.carry.as_deref_mut() {
-        let whole =
-            job.province_modifiers.len() == count as usize && job.province_modifiers.complete();
-        if !(whole && carry.province_modifiers.copy_from(&job.province_modifiers)) {
-            carry.province_modifiers.clear();
-        }
+        carry.province_modifiers = if whole {
+            shared.as_ref().map(SharedBox::clone)
+        } else {
+            None
+        };
     }
+    job.province_modifiers = shared;
 }
 
 pub(super) fn capture_province_statics(memory: &impl Memory, job: &mut WeatherJob) {

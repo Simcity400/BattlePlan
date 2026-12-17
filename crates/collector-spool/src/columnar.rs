@@ -279,6 +279,14 @@ impl Columnar {
         matches!(self, Self::Live(_))
     }
 
+    pub(crate) fn clear_shared(&mut self, table: TableId) {
+        if let Self::Live(live) = self
+            && let Some(run) = live.run.as_mut()
+        {
+            run.frames.clear_shared(table);
+        }
+    }
+
     pub(crate) fn has_complete(&self, table: TableId, branch: u64, hour: i32) -> bool {
         match self {
             Self::Live(live) => live.run.as_ref().is_some_and(|run| {

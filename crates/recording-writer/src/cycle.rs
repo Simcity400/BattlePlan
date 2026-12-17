@@ -189,7 +189,7 @@ impl Cycles {
                 self.job = Some(Job { thread, urgent, stop });
                 self.unpublished = Some((writer.file().revision(), length));
                 let file = writer.file();
-                on_own_thread(move || file.lay(Pending { length, from }))
+                on_own_thread(&self.pace, move || file.lay(Pending { length, from }))
             }
         }
     }
@@ -224,11 +224,14 @@ impl Cycles {
     }
 
     fn inline(&self, read: Arc<dyn ReadAt + Send + Sync>, length: u64, from: u64, threads: usize) -> io::Result<Image> {
-        let (codec, budget, spent) = (self.codec, self.budget, &*self.spent);
+        let (codec, budget, spent, pace) = (self.codec, self.budget, &*self.spent, Arc::clone(&self.pace));
         thread::scope(|scope| {
             scope
                 .spawn(move || {
                     let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
+                    if !pace.promoted() {
+                        pace.background();
+                    }
                     let out = (|| {
                         let input = open_at_length(read, length)?;
                         layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) })
@@ -244,7 +247,7 @@ impl Cycles {
     fn install<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, image: Image) -> io::Result<()> {
         let file = writer.file();
         let floor = self.floor;
-        let installed = on_own_thread(move || -> io::Result<Option<(Revision, Option<Revision>)>> {
+        let installed = on_own_thread(&self.pace, move || -> io::Result<Option<(Revision, Option<Revision>)>> {
             let Some(revision) = file.install(image)? else { return Ok(None) };
             let settled = file.settle(CHAINS, floor)?;
             Ok(Some((revision, settled)))
@@ -274,7 +277,7 @@ impl Cycles {
     pub fn taken_up<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>) -> io::Result<()> {
         let file = writer.file();
         let floor = self.floor;
-        let settled = on_own_thread(move || file.settle(CHAINS, floor))?;
+        let settled = on_own_thread(&self.pace, move || file.settle(CHAINS, floor))?;
         writer.rebased();
         if let Some(revision) = settled {
             self.newest = Some(revision);
@@ -289,7 +292,7 @@ impl Cycles {
         {
             self.stop();
             let file = writer.file();
-            on_own_thread(move || file.unlay_unpublished(published))?;
+            on_own_thread(&self.pace, move || file.unlay_unpublished(published))?;
         }
         if !self.on || !writer.file().at_rest() {
             self.stop();
@@ -339,11 +342,15 @@ impl Drop for Cycles {
     }
 }
 
-fn on_own_thread<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+fn on_own_thread<T: Send>(pace: &Arc<dyn Pace>, work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    let pace = Arc::clone(pace);
     let out = thread::scope(|scope| {
         scope
             .spawn(move || {
                 let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("cycle_own"), engine_allocation::labels::Kind::Seal);
+                if !pace.promoted() {
+                    pace.background();
+                }
                 let result = work();
                 engine_allocation::collect_now();
                 result

@@ -5,7 +5,7 @@ fn main() {
     {
         let mut build = cc::Build::new();
         let compiler = build.get_compiler();
-        if compiler.is_like_clang_cl() {
+        if compiler.is_like_clang_cl() || compiler.is_like_msvc() {
             build.flag("/EHa");
         } else if compiler.is_like_clang() {
             panic!("seh_read.c needs clang-cl, whose /EHa keeps its guarded reads handled");

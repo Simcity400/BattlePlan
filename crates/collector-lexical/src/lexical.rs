@@ -42,6 +42,7 @@ pub struct Captured {
     rows: CaptureRows<cpdx_lexer::Row>,
     text: Arena<u8>,
     pub raw_mode: bool,
+    static_released: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,12 +53,25 @@ pub struct LexicalConversionStats {
 
 pub struct LexicalConversion<'a> {
     cached: Option<&'a Arc<TableRows>>,
+    slice_meta: Option<(replay_frame::frame::BaselineToken, Option<usize>)>,
     stats: &'a mut LexicalConversionStats,
 }
 
 impl<'a> LexicalConversion<'a> {
     pub fn new(cached: Option<&'a Arc<TableRows>>, stats: &'a mut LexicalConversionStats) -> Self {
-        Self { cached, stats }
+        Self {
+            cached,
+            slice_meta: None,
+            stats,
+        }
+    }
+
+    pub fn with_slice_meta(
+        mut self,
+        slice_meta: Option<(replay_frame::frame::BaselineToken, Option<usize>)>,
+    ) -> Self {
+        self.slice_meta = slice_meta;
+        self
     }
 }
 
@@ -67,6 +81,7 @@ impl Captured {
             rows: CaptureRows::new(capacity.rows),
             text: Arena::new(capacity.text),
             raw_mode: false,
+            static_released: false,
         }
     }
 
@@ -80,8 +95,13 @@ impl Captured {
     }
 
     pub fn release_static(&mut self) {
+        if self.static_released {
+            self.reset();
+            return;
+        }
         self.rows.rows = Vec::new();
         self.text.first = Vec::new();
+        self.static_released = true;
         self.reset();
     }
 
@@ -90,11 +110,18 @@ impl Captured {
             return;
         }
         grow_capacity(&mut capacity.rows, self.rows.rows.len());
-        self.rows.grow(&mut capacity.rows);
         capacity.text = capacity
             .text
             .max(self.text.first.len())
             .max(self.text.required);
+        if self.static_released
+            && !matches!(self.rows.outcome, Outcome::Truncated { .. })
+            && self.text.required <= self.text.len
+        {
+            return;
+        }
+        self.static_released = false;
+        self.rows.grow(&mut capacity.rows);
         grow_vec(&mut self.text.first, capacity.text);
     }
 
@@ -151,6 +178,7 @@ impl Captured {
             return [0];
         }
         let _reads = read_accounting::table(TableId::LexicalTokens);
+        self.static_released = false;
         let start = qpc();
         let first = cpdx_lexer::walk(memory, base, &mut self.rows.rows, &mut self.text.first);
         self.rows.outcome = first.outcome;
@@ -179,20 +207,63 @@ impl Captured {
             && self.text.required == self.text.len
             && let Some(cached) = reuse.cached
             && let Some(previous) = cached.rows::<tables::LexicalTokens>()
-            && rows.len() == previous.len()
-            && rows
-                .iter()
-                .zip(previous)
-                .enumerate()
-                .all(|(index, (row, prior))| {
-                    row.token as usize == index
-                        && row.token == prior.token
-                        && &bytes[row.text_start..row.text_start + row.text_len]
-                            == prior.literal.as_slice()
-                })
         {
-            reuse.stats.hits = reuse.stats.hits.saturating_add(1);
-            return [TableInput::SharedComplete(Arc::clone(cached))];
+            if rows.len() == previous.len()
+                && rows
+                    .iter()
+                    .zip(previous)
+                    .enumerate()
+                    .all(|(index, (row, prior))| {
+                        row.token as usize == index
+                            && row.token == prior.token
+                            && &bytes[row.text_start..row.text_start + row.text_len]
+                                == prior.literal.as_slice()
+                    })
+            {
+                reuse.stats.hits = reuse.stats.hits.saturating_add(1);
+                return [TableInput::SharedComplete(Arc::clone(cached))];
+            }
+            if rows.len() > previous.len()
+                && let Some((token, prev_len)) = reuse.slice_meta
+                && prev_len.is_none_or(|len| len == previous.len())
+                && rows[..previous.len()]
+                    .iter()
+                    .zip(previous)
+                    .enumerate()
+                    .all(|(index, (row, prior))| {
+                        row.token as usize == index
+                            && row.token == prior.token
+                            && &bytes[row.text_start..row.text_start + row.text_len]
+                                == prior.literal.as_slice()
+                    })
+                && rows[previous.len()..]
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, row)| row.token as usize == previous.len() + offset)
+            {
+                let added_slice = &rows[previous.len()..];
+                if let Ok((keys, added_rows)) = (|| -> std::io::Result<_> {
+                    let mut keys = engine_allocation::vec(added_slice.len())?;
+                    let mut added_rows = engine_allocation::vec(added_slice.len())?;
+                    for row in added_slice {
+                        keys.push(u128::from(row.token));
+                        added_rows.push(rows::LexicalTokenRow {
+                            token: row.token,
+                            literal: copy_vec(&bytes[row.text_start..row.text_start + row.text_len])?,
+                        });
+                    }
+                    Ok((keys, added_rows))
+                })() {
+                    reuse.stats.hits = reuse.stats.hits.saturating_add(1);
+                    return [TableInput::SliceUpdate {
+                        token,
+                        update: Arc::new(replay_data::sliced::SliceUpdate::keyed(
+                            keys,
+                            TableRows::LexicalTokens(added_rows),
+                        )),
+                    }];
+                }
+            }
         }
         if !matches!(
             self.outcomes()[0],
@@ -766,7 +837,7 @@ fn copy_token_text(
     true
 }
 
-const HEAP_BATCH: usize = 16;
+const HEAP_BATCH: usize = 32;
 const HEAP_SPANS: usize = HEAP_BATCH * 2;
 const HEAP_BATCH_MAX_LEN: usize = 4096;
 
@@ -835,12 +906,16 @@ fn flush_heap_batch(
         total_bytes = next_total;
     }
     let base_len = job.bytes.len();
+    let prev_cap = job.bytes.capacity();
     if all_valid
         && base_len
             .checked_add(total_bytes)
             .is_some_and(|end| end <= u32::MAX as usize)
         && engine_allocation::reserve(&mut job.bytes, total_bytes).is_ok()
     {
+        if job.bytes.capacity() != prev_cap {
+            job.update_charge();
+        }
         job.bytes.resize(base_len + total_bytes, 0);
         let mut rest = &mut job.bytes[base_len..];
         let mut destinations: [&mut [u8]; HEAP_SPANS] = std::array::from_fn(|i| {
@@ -866,7 +941,6 @@ fn flush_heap_batch(
             keep_bytes = base_len + span_offsets[s] + lengths[s];
         }
         if completed_spans == span_count {
-            job.update_charge();
             return true;
         }
         let fail_entry = &batch[span_tokens[completed_spans]];
@@ -880,7 +954,6 @@ fn flush_heap_batch(
         job.fault = true;
         job.bytes.truncate(keep_bytes);
         job.tokens.truncate(fail_entry.token_index + 1);
-        job.update_charge();
         return false;
     }
     for entry in &batch[..n] {
@@ -1046,6 +1119,7 @@ impl Captured {
         let (rows, text) = complete.unwrap_or((job.tokens.len(), job.bytes.len()));
         let rows_capacity = rows.max(self.rows.rows.len());
         let text_capacity = text.max(self.text.first.len());
+        self.static_released = false;
         if engine_allocation::resize_default(&mut self.rows.rows, rows_capacity).is_err()
             || engine_allocation::resize_default(&mut self.text.first, text_capacity).is_err()
         {
@@ -2331,6 +2405,62 @@ mod conversion_tests {
             assert!(matches!(result, TableInput::Sampled(_)));
         }
         assert_eq!((stats.hits, stats.misses), (2, 8));
+
+        let mut appended = lexical_reuse_fixture(9);
+        appended.rows.rows[3] = cpdx_lexer::Row {
+            token: 3,
+            text_start: 5,
+            text_len: 3,
+        };
+        appended.text.first[5..8].copy_from_slice(b"new");
+        appended.text.len = 8;
+        appended.text.required = 8;
+        appended.rows.outcome = Outcome::Rows { len: 4 };
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        let mut baseline = std::array::from_fn(|_| {
+            TableInput::Sampled(crate::table_conversion::unavailable("outside lexical fixture"))
+        });
+        baseline[TableId::LexicalTokens.index()] = TableInput::SharedComplete(Arc::clone(&previous));
+        encoder
+            .encode_input(
+                replay_frame::frame::FrameInput {
+                    branch: 1,
+                    hour: 0,
+                    tables: baseline,
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let meta = encoder.slice_meta(TableId::LexicalTokens, 1, 1, false);
+        assert!(meta.is_some());
+        let mut reuse = LexicalConversion::new(Some(&previous), &mut stats).with_slice_meta(meta);
+        let [result] = appended.table_inputs(Some(&mut reuse));
+        let TableInput::SliceUpdate { update, .. } = &result else {
+            panic!("expected incremental lexical slice update");
+        };
+        assert!(update.fits(&previous));
+        let merged = update.merged(&previous).unwrap();
+        let TableView::Complete(expected) = appended.tables()[0].clone() else {
+            panic!()
+        };
+        assert_eq!(merged, expected);
+        let mut next_frame = std::array::from_fn(|_| {
+            TableInput::Sampled(crate::table_conversion::unavailable("outside lexical fixture"))
+        });
+        next_frame[TableId::LexicalTokens.index()] = result;
+        encoder
+            .encode_input(
+                replay_frame::frame::FrameInput {
+                    branch: 1,
+                    hour: 1,
+                    tables: next_frame,
+                    metrics: replay_frame::frame::Metrics::default(),
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!((stats.hits, stats.misses), (3, 8));
     }
 
     #[test]

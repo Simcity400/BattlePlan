@@ -27,6 +27,7 @@ fn shared_baselines(encoder: &FrameEncoder, hour: i32, force: bool) -> VariableB
         values: encoder
             .slice_baseline(TableId::ScriptVariableValues, 1, hour, force)
             .and_then(|(token, rows)| Some((token, rows.rows::<tables::ScriptVariableValues>()?))),
+        values_token: encoder.untracked_slice_token(TableId::ScriptVariableValues, 1, hour, force),
     }
 }
 
@@ -238,8 +239,8 @@ fn captured(scopes: &[Scope]) -> Captured {
         };
         for (name, value) in values {
             capture.variable_entries.first[entry] = cvariables::Row {
-                name_start: byte,
-                name_len: name.len(),
+                name_start: byte as u32,
+                name_len: name.len() as u32,
                 value_raw: *value,
             };
             capture.variable_names.first[byte..byte + name.len()].copy_from_slice(name.as_bytes());
@@ -738,4 +739,143 @@ fn complete_no_baseline_preserves_interned_variable_ids() {
     };
     let val_pairs3: Vec<(u32, i64)> = vals3.iter().map(|r| (r.var_id, r.value_raw)).collect();
     assert_eq!(val_pairs3, vec![(0, 20), (1, 77)]);
+}
+
+#[test]
+fn meta_values_snapshot_diff_matches_full_baseline() {
+    use crate::intel::variable_store::{FlatBase, HeldScope, VariableSnapshot};
+
+    let build_capture = |scopes: &[(cvariables::Scope, Option<u32>, Vec<(&str, i64)>)]| {
+        let mut all_names = Vec::new();
+        let mut all_entries = Vec::new();
+        let mut rows = Vec::new();
+        for (scope, seed, vars) in scopes {
+            let entries_start = all_entries.len();
+            for (name, val) in vars {
+                let start = all_names.len() as u32;
+                all_names.extend_from_slice(name.as_bytes());
+                all_entries.push(cvariables::Row {
+                    name_start: start,
+                    name_len: name.len() as u32,
+                    value_raw: *val,
+                });
+            }
+            rows.push(cvariables::ScopeRow {
+                scope: *scope,
+                entries_start,
+                entries_len: vars.len(),
+                seed: *seed,
+            });
+        }
+        let flat = FlatBase::from_flat(&rows, &all_entries, &all_names).unwrap();
+        let snap = VariableSnapshot::from_base(flat).unwrap();
+        let mut capture = Captured::vacant();
+        capture.variables.outcome = Outcome::Rows { len: snap.len() };
+        capture.variable_snapshot = Some(snap);
+        capture
+    };
+
+    let h0 = build_capture(&[
+        (cvariables::Scope::Country(1), Some(10), vec![("a", 1), ("b", 2), ("c", 3)]),
+        (cvariables::Scope::Country(2), Some(20), vec![("b", 20), ("d", 40)]),
+    ]);
+    let mut h1 = build_capture(&[
+        (cvariables::Scope::Country(1), Some(10), vec![("a", 1), ("b", 22), ("c", 3)]),
+        (cvariables::Scope::Country(2), Some(20), vec![("b", 20), ("d", 40)]),
+    ]);
+    let mut snap1 = h0.variable_snapshot.as_ref().unwrap().shallow_clone().unwrap();
+    let (_, _, e0, n0, id0) = snap1.get_with_id(0).unwrap();
+    let mut patched = e0.to_vec();
+    patched[1].value_raw = 22;
+    let held = HeldScope::from_normalized_with_id(
+        cvariables::Scope::Country(1),
+        Some(10),
+        &patched,
+        n0,
+        id0,
+    )
+    .unwrap();
+    snap1.replace(0, held).unwrap();
+    h1.variable_snapshot = Some(snap1);
+
+    let h2 = build_capture(&[
+        (cvariables::Scope::Country(1), Some(11), vec![("a", 1), ("b", 22), ("e", 99)]),
+    ]);
+    let h3 = build_capture(&[
+        (cvariables::Scope::Country(1), Some(11), vec![("a", 1), ("b", 22), ("e", 99)]),
+    ]);
+
+    let mut full_enc = FrameEncoder::new();
+    let mut meta_enc = FrameEncoder::new();
+    let mut full_scratch = ScriptVariableComparison::default();
+    let mut meta_scratch = ScriptVariableComparison::default();
+
+    for (hour, cap) in [(0, &h0), (1, &h1), (2, &h2), (3, &h3)] {
+        let full_base = shared_baselines(&full_enc, hour, false);
+        let full_in = cap.variables_inputs(
+            cap.variables.outcome,
+            full_base,
+            Some((full_enc.identity(), 1, hour)),
+            &mut full_scratch,
+        );
+        let meta_base = VariableBaselines {
+            scopes: meta_enc
+                .slice_baseline(TableId::ScriptVariables, 1, hour, false)
+                .and_then(|(t, r)| Some((t, r.rows::<tables::ScriptVariables>()?))),
+            names: meta_enc
+                .slice_baseline(TableId::ScriptVariableNames, 1, hour, false)
+                .and_then(|(t, r)| Some((t, r.rows::<tables::ScriptVariableNames>()?))),
+            values: None,
+            values_token: meta_enc.untracked_slice_token(TableId::ScriptVariableValues, 1, hour, false),
+        };
+        let meta_in = cap.variables_inputs(
+            cap.variables.outcome,
+            meta_base,
+            Some((meta_enc.identity(), 1, hour)),
+            &mut meta_scratch,
+        );
+
+        if hour > 0 {
+            let TableInput::SliceUpdate { token, update: meta_upd } = &meta_in[2] else {
+                panic!("hour {hour}: expected SliceUpdate for untracked meta values, got {:?}", meta_in[2]);
+            };
+            assert!(token.is_untracked());
+            match &full_in[2] {
+                TableInput::ComparedEqual(_) => {
+                    assert!(meta_upd.keys.is_empty() && meta_upd.rows.is_empty());
+                }
+                TableInput::SliceUpdate { update: full_upd, .. } => {
+                    assert_eq!(meta_upd.keys, full_upd.keys, "hour {hour} keys");
+                    assert_eq!(meta_upd.rows, full_upd.rows, "hour {hour} rows");
+                }
+                other => panic!("unexpected full_in[2] at hour {hour}: {other:?}"),
+            }
+        }
+        let mut segs = std::array::from_fn(|_| None);
+        let full_prep = full_enc
+            .prepare_rounded_contained_keeping(variables_frame(hour, full_in), false, &mut segs, |_| true, |_, _| unreachable!())
+            .unwrap();
+        let _ = full_enc
+            .commit_retiring_mode(full_prep, |_| replay_frame::frame::BaselineRetention::Full)
+            .unwrap();
+        let meta_prep = meta_enc
+            .prepare_rounded_contained_keeping(
+                variables_frame(hour, meta_in),
+                false,
+                &mut segs,
+                |t| t != TableId::ScriptVariableValues,
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        let _ = meta_enc
+            .commit_retiring_mode(meta_prep, |t| {
+                if t == TableId::ScriptVariableValues {
+                    replay_frame::frame::BaselineRetention::Meta
+                } else {
+                    replay_frame::frame::BaselineRetention::Full
+                }
+            })
+            .unwrap();
+        assert!(meta_enc.committed_rows(TableId::ScriptVariableValues).is_none());
+    }
 }

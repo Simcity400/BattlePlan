@@ -1923,7 +1923,7 @@ fn lazy_clean_materialization_refuses_allocation_failure_without_caching_none() 
     for ordinal in 1.. {
         let clean = &fast.fast_clean.as_ref().expect("clean snapshot").clean;
         let guard = collector_test_support::NullGuard::new(ordinal);
-        let materialized = clean.tables();
+        let materialized = clean.raw.materialize();
         let denied = collector_test_support::DENIALS.load(std::sync::atomic::Ordering::Relaxed);
         drop(guard);
         assert!(!HOOK_FIRED.with(std::cell::Cell::get), "ordinal {ordinal}");

@@ -6,7 +6,13 @@ use crate::{
 };
 #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 use std::ptr::NonNull;
-use std::{cell::Cell, ops::{AddAssign, SubAssign}};
+use std::{
+    cell::Cell,
+    ops::{AddAssign, SubAssign},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+static ACTIVE_OBSERVERS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadCounts {
@@ -45,7 +51,17 @@ impl ReadCounts {
     }
 
     pub fn replace_observer(observer: Option<ReadObserver>) -> Option<ReadObserver> {
-        OBSERVER.replace(observer)
+        let previous = OBSERVER.replace(observer);
+        match (previous.is_some(), observer.is_some()) {
+            (false, true) => {
+                ACTIVE_OBSERVERS.fetch_add(1, Ordering::Relaxed);
+            }
+            (true, false) => {
+                ACTIVE_OBSERVERS.fetch_sub(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        previous
     }
 
     #[inline]
@@ -113,8 +129,10 @@ impl<M> CountedMemory<M> {
         #[cfg(not(all(windows, target_env = "msvc", target_arch = "x86_64")))]
         counts.add_current();
 
-        if let Some(observe) = OBSERVER.get() {
-            observe(ReadChange::Add(counts));
+        if ACTIVE_OBSERVERS.load(Ordering::Relaxed) != 0 {
+            if let Some(observe) = OBSERVER.get() {
+                observe(ReadChange::Add(counts));
+            }
         }
     }
 }
@@ -213,6 +231,10 @@ impl<M: Memory> Memory for CountedMemory<M> {
         let _timer = crate::acquisition_profile::Timer::new(true);
         let completed = self.0.copy_records(sources, layout, destination);
         let (spans, bytes) = match layout.count(sources, destination.len()) {
+            Some(count) if completed == count => (
+                sources.len().saturating_mul(layout.nonempty()),
+                sources.len().saturating_mul(layout.row_bytes()),
+            ),
             Some(count) => {
                 let requested = completed
                     .saturating_add(usize::from(completed < count))

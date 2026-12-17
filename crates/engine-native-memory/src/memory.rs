@@ -75,6 +75,14 @@ impl<'a> RecordLayout<'a> {
         self.fields.len()
     }
 
+    pub const fn nonempty(&self) -> usize {
+        self.nonempty
+    }
+
+    pub const fn row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+
     #[inline(always)]
     pub fn completed_bytes(&self, completed: usize) -> usize {
         if self.fields.is_empty() {
@@ -381,6 +389,43 @@ fn record_source_prefix(sources: RecordSources<'_>, layout: &RecordLayout<'_>) -
         && is_canonical_range(first_start, last_end - first_start)
     {
         return sources.len() * layout.fields.len();
+    }
+    if let (RecordSources::Pointers(pointers), Some((first, end))) = (sources, layout.envelope) {
+        const USER_LIMIT: usize = 1usize << 47;
+        let fast_limit = USER_LIMIT.checked_sub(end);
+        let mut completed = 0;
+        let fields_len = layout.fields.len();
+        for &pointer in pointers {
+            if let Some(limit) = fast_limit
+                && pointer.wrapping_sub(1) < limit
+            {
+                completed += fields_len;
+                continue;
+            }
+            if pointer != 0
+                && pointer.checked_add(end).is_some()
+                && is_canonical_range(pointer + first, end - first)
+            {
+                completed += fields_len;
+                continue;
+            }
+            for field in layout.fields {
+                if field.len != 0 {
+                    let Some(address) = (pointer != 0)
+                        .then_some(pointer)
+                        .and_then(|p| p.checked_add(field.source_offset))
+                        .filter(|&address| address.checked_add(field.len).is_some())
+                    else {
+                        return completed;
+                    };
+                    if !is_canonical_range(address, field.len) {
+                        return completed;
+                    }
+                }
+                completed += 1;
+            }
+        }
+        return completed;
     }
     let mut completed = 0;
     for row in 0..sources.len() {

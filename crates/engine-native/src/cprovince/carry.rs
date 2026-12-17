@@ -24,6 +24,13 @@ pub struct RowStore {
     building_epoch: Option<u64>,
     header: Array,
     held: Vec<Held>,
+    held_len: usize,
+    pointer_bytes: Vec<u8>,
+    scratch_bytes: Vec<u8>,
+    has_border_conflict: bool,
+    needs_bunker_refresh: bool,
+    all_carried: bool,
+    generation: u64,
     marks: Vec<u32>,
     state_marks: Vec<u32>,
     modifier_marks: Vec<u32>,
@@ -67,6 +74,12 @@ impl RowStore {
         self.modifier_marks.clear();
         self.modifier_take = None;
         self.carried.clear();
+        self.all_carried = false;
+        self.held_len = 0;
+        self.pointer_bytes.clear();
+        self.has_border_conflict = false;
+        self.needs_bunker_refresh = false;
+        self.generation = self.generation.wrapping_add(1).max(1);
     }
 
     pub fn holds(&self) -> bool {
@@ -83,6 +96,8 @@ impl RowStore {
 
     fn measure(&self) -> usize {
         self.held.capacity() * size_of::<Held>()
+            + self.pointer_bytes.capacity()
+            + self.scratch_bytes.capacity()
             + (self.marks.capacity()
                 + self.state_marks.capacity()
                 + self.modifier_marks.capacity()
@@ -103,11 +118,21 @@ impl RowStore {
         let mut at = [0_usize; BATCH_ROWS];
         let mut pointers = [0_usize; BATCH_ROWS];
         let mut raw = [0_u8; BATCH_ROWS * AREA_BYTES];
+        let total = if self.all_carried {
+            self.held_len
+        } else {
+            self.carried.len()
+        };
+        let mut refreshed_any = false;
         let mut next = 0;
-        while next < self.carried.len() {
+        while next < total {
             let mut count = 0;
-            while count < BATCH_ROWS && next < self.carried.len() {
-                let index = self.carried[next] as usize;
+            while count < BATCH_ROWS && next < total {
+                let index = if self.all_carried {
+                    next
+                } else {
+                    self.carried[next] as usize
+                };
                 next += 1;
                 let (Some(row), Some(current)) = (rows.get(index), areas.get(index)) else {
                     return Err("carried province row out of range");
@@ -121,6 +146,7 @@ impl RowStore {
             if count == 0 {
                 continue;
             }
+            refreshed_any = true;
             if memory.copy_records(
                 RecordSources::Pointers(&pointers[..count]),
                 &AREA_LAYOUT,
@@ -151,11 +177,18 @@ impl RowStore {
                 }
             }
         }
+        if refreshed_any {
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
         Ok(())
     }
 
     pub(super) fn carried_rows(&self) -> usize {
-        self.carried.len()
+        if self.all_carried {
+            self.held_len
+        } else {
+            self.carried.len()
+        }
     }
 }
 
@@ -178,6 +211,7 @@ const AREA_LAYOUT: RecordLayout<'static> =
 pub(super) struct Hour<'a> {
     pub store: &'a mut RowStore,
     pub take: Option<[u64; 2]>,
+    pub copied_generation: &'a mut u64,
 }
 
 #[expect(
@@ -198,9 +232,11 @@ pub(super) fn walk(
 ) -> Outcome {
     let take = hour.take;
     let store = &mut *hour.store;
+    let copied_generation = &mut *hour.copied_generation;
     let required = array.count as usize - 1;
     store.counts = Counts::default();
     store.carried.clear();
+    store.all_carried = false;
     for marks in [
         &mut store.marks,
         &mut store.state_marks,
@@ -226,10 +262,21 @@ pub(super) fn walk(
             .is_ok();
     let outcome = if eligible {
         carry(
-            store, memory, base, game_state, array, output, areas, conflicts, conflict, states,
+            store,
+            copied_generation,
+            memory,
+            base,
+            game_state,
+            array,
+            output,
+            areas,
+            conflicts,
+            conflict,
+            states,
             bunkers,
         )
     } else {
+        *copied_generation = 0;
         let outcome = read_rows(
             memory, base, game_state, array, output, areas, conflicts, conflict, states,
         );
@@ -243,9 +290,18 @@ pub(super) fn walk(
                 && (eligible
                     || areas
                         .get(..len)
-                        .is_some_and(|areas| hold(store, array, &output[..len], areas)))
+                        .is_some_and(|areas| {
+                            let ok = hold(store, array, &output[..len], areas);
+                            if ok {
+                                *copied_generation = store.generation;
+                            }
+                            ok
+                        }))
         }
-        _ => false,
+        _ => {
+            *copied_generation = 0;
+            false
+        }
     };
     if held {
         store.epochs = take;
@@ -265,18 +321,34 @@ pub(super) fn walk(
 }
 
 fn hold(store: &mut RowStore, array: Array, rows: &[Row], areas: &[Pointers]) -> bool {
+    let required = array.count as usize - 1;
+    let ptr_bytes_len = required * 8;
     store.held.clear();
+    store.pointer_bytes.clear();
     if engine_allocation::advisory(|| {
-        engine_allocation::resize_default(&mut store.held, array.count as usize)
+        engine_allocation::resize_default(&mut store.held, array.count as usize)?;
+        engine_allocation::resize(&mut store.pointer_bytes, ptr_bytes_len, 0u8)?;
+        engine_allocation::resize(&mut store.scratch_bytes, ptr_bytes_len, 0u8)
     })
     .is_err()
     {
         return false;
     }
+    let mut has_border_conflict = false;
+    let mut needs_bunker_refresh = false;
     for (row, areas) in rows.iter().zip(areas) {
         let Some(held) = store.held.get_mut(row.id as usize) else {
             return false;
         };
+        if row.move_gate & Row::MOVE_BORDER_CONFLICT != 0 {
+            has_border_conflict = true;
+        }
+        if row.fort_positive != 0 && (row.controller as i32) > 0 && row.fort_bunker.is_none() {
+            needs_bunker_refresh = true;
+        }
+        let slot_off = (row.id as usize - 1) * 8;
+        store.pointer_bytes[slot_off..slot_off + 8]
+            .copy_from_slice(&(areas.province as u64).to_le_bytes());
         *held = Held {
             pointer: areas.province,
             state_ptr: None,
@@ -289,6 +361,10 @@ fn hold(store: &mut RowStore, array: Array, rows: &[Row], areas: &[Pointers]) ->
             areas: *areas,
         };
     }
+    store.held_len = rows.len();
+    store.has_border_conflict = has_border_conflict;
+    store.needs_bunker_refresh = needs_bunker_refresh;
+    store.generation = store.generation.wrapping_add(1).max(1);
     true
 }
 
@@ -306,6 +382,7 @@ enum Kind {
 )]
 fn carry(
     store: &mut RowStore,
+    copied_generation: &mut u64,
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -318,6 +395,39 @@ fn carry(
     bunkers: bool,
 ) -> Outcome {
     store.counts.quiet = store.marks.is_empty() && store.state_marks.is_empty();
+    let required = array.count as usize - 1;
+    let ptr_bytes_len = required * 8;
+    if store.counts.quiet
+        && bunkers
+        && store.modifier_marks.is_empty()
+        && !store.has_border_conflict
+        && !store.needs_bunker_refresh
+        && store.held_len != 0
+        && store.held_len <= output.len()
+        && store.held_len <= areas.len()
+        && store.pointer_bytes.len() == ptr_bytes_len
+        && store.scratch_bytes.len() == ptr_bytes_len
+        && let Some(start_addr) = array.element(1, 8)
+        && memory.copy(start_addr, &mut store.scratch_bytes[..ptr_bytes_len])
+        && store.scratch_bytes[..ptr_bytes_len] == store.pointer_bytes[..ptr_bytes_len]
+    {
+        let len = store.held_len;
+        if *copied_generation != store.generation {
+            let mut out_idx = 0usize;
+            for held in &store.held[1..array.count as usize] {
+                if held.pointer != 0 {
+                    output[out_idx] = held.row;
+                    areas[out_idx] = held.areas;
+                    out_idx += 1;
+                }
+            }
+            debug_assert_eq!(out_idx, len);
+            *copied_generation = store.generation;
+        }
+        store.all_carried = true;
+        store.counts.carried = len as u64;
+        return Outcome::Rows { len };
+    }
     store.bunker_cache.clear();
     let mut batch = ProvinceBatch::new();
     let mut movement = MovementBatch::new();
@@ -481,10 +591,39 @@ fn carry(
         first += batch.len as u32;
     }
     if len == 0 {
+        *copied_generation = 0;
         Outcome::Unavailable {
             reason: "province table has no readable provinces",
         }
     } else {
+        if store.counts.read != 0 || store.counts.refreshed != 0 || store.held_len != len {
+            store.held_len = len;
+            let mut has_border_conflict = false;
+            let mut needs_bunker_refresh = false;
+            if store.pointer_bytes.len() == ptr_bytes_len {
+                for slot in 1..array.count as usize {
+                    let held = &store.held[slot];
+                    let off = (slot - 1) * 8;
+                    store.pointer_bytes[off..off + 8]
+                        .copy_from_slice(&(held.pointer as u64).to_le_bytes());
+                    if held.pointer != 0 {
+                        if held.row.move_gate & Row::MOVE_BORDER_CONFLICT != 0 {
+                            has_border_conflict = true;
+                        }
+                        if held.row.fort_positive != 0
+                            && (held.row.controller as i32) > 0
+                            && held.row.fort_bunker.is_none()
+                        {
+                            needs_bunker_refresh = true;
+                        }
+                    }
+                }
+            }
+            store.has_border_conflict = has_border_conflict;
+            store.needs_bunker_refresh = needs_bunker_refresh;
+            store.generation = store.generation.wrapping_add(1).max(1);
+        }
+        *copied_generation = store.generation;
         Outcome::Rows { len }
     }
 }

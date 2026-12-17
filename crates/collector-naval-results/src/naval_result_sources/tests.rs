@@ -1,3 +1,4 @@
+#[cfg(test)]
 use engine_native_parts::creference_registry;
 use super::*;
 #[cfg(test)]

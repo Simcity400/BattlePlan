@@ -4,9 +4,13 @@ use super::{
 };
 use crate::{
     BranchId, Hour, KEYFRAME_INTERVAL,
-    codec::{invalid_static as invalid, put_bytes, put_string},
+    codec::{Decoder, invalid_static as invalid, put_bytes, put_string},
     rows::{ChangedRows, Field, RowCodec, RowsPairVisit, RowsVisit, TableId, TableRows, TableSchema},
 };
+
+static COLD_BASELINE_ZSTD: engine_allocation::zstd::Holder =
+    engine_allocation::zstd::Holder::new("cold encoder baseline");
+const COLD_BASELINE_MIN_BYTES: usize = 256 * 1024;
 use engine_allocation as allocation;
 use std::{
     io,
@@ -108,9 +112,16 @@ pub enum BaselineRetention {
     Full,
 }
 
+pub(super) struct ColdBaseline {
+    bytes: Vec<u8>,
+    len: usize,
+    shared: bool,
+}
+
 pub(super) enum BaselineRows {
     Owned(TableRows),
     Shared(Arc<TableRows>),
+    Cold(Box<ColdBaseline>),
     Meta { len: Option<usize>, shared: bool },
 }
 
@@ -119,7 +130,7 @@ impl BaselineRows {
         match self {
             Self::Owned(rows) => Some(rows),
             Self::Shared(rows) => Some(rows),
-            Self::Meta { .. } => None,
+            Self::Cold(_) | Self::Meta { .. } => None,
         }
     }
 }
@@ -157,6 +168,9 @@ impl PreparedFrame {
     }
     pub fn take_frame(&mut self) -> EncodedFrame {
         self.frame.take().expect("prepared record already taken")
+    }
+    pub fn unchanged_tables(&self) -> &[bool; TABLE_COUNT] {
+        &self.unchanged
     }
 
     pub fn take_frame_keeping(
@@ -244,6 +258,7 @@ pub struct FrameEncoder {
     identity: u64,
     pub(super) revision: u64,
     deleted: Vec<u8>,
+    unencoded_filter: Option<fn(TableId) -> bool>,
 }
 
 impl Default for FrameEncoder {
@@ -254,6 +269,7 @@ impl Default for FrameEncoder {
             keyframe_hour: None,
             revision: 0,
             deleted: Vec::new(),
+            unencoded_filter: None,
             identity: NEXT_ID
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("encoder identity space exhausted"),
@@ -271,10 +287,13 @@ impl FrameEncoder {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    pub fn is_fresh(&self) -> bool {
+        self.state.branch.is_none() && self.state.last_hour.is_none() && self.revision == 0
+    }
     pub fn has_shared_rows(&self, table: TableId) -> bool {
         matches!(
             self.state.tables[table.index()],
-            Some((_, BaselineRows::Owned(_) | BaselineRows::Shared(_)))
+            Some((_, BaselineRows::Owned(_) | BaselineRows::Shared(_) | BaselineRows::Cold(_)))
         )
     }
     fn needs_keyframe(&self, branch: BranchId, hour: Hour, force: bool) -> bool {
@@ -285,13 +304,51 @@ impl FrameEncoder {
             })
     }
 
+    pub fn set_unencoded_filter(&mut self, filter: Option<fn(TableId) -> bool>) {
+        self.unencoded_filter = filter;
+    }
+
+    fn table_needs_keyframe(&self, table: TableId, branch: BranchId, hour: Hour, force: bool) -> bool {
+        if self.unencoded_filter.is_some_and(|unencoded| unencoded(table)) {
+            force || self.state.branch != Some(branch)
+        } else {
+            self.needs_keyframe(branch, hour, force)
+        }
+    }
+
+    pub fn will_keyframe(&self, branch: BranchId, hour: Hour, force: bool) -> bool {
+        self.needs_keyframe(branch, hour, force)
+    }
+
     pub fn can_carry(&self, table: TableId, branch: BranchId, hour: Hour, force: bool) -> bool {
         crate::cadence::is_staggered(table)
             && !self.needs_keyframe(branch, hour, force)
             && self.state.last_hour.is_some_and(|previous| hour > previous)
-            && self.state.tables[table.index()]
-                .as_ref()
-                .is_some_and(|(_, rows)| rows.rows().is_some())
+            && self.state.tables[table.index()].as_ref().is_some_and(|(_, rows)| {
+                matches!(
+                    rows,
+                    BaselineRows::Owned(_) | BaselineRows::Shared(_) | BaselineRows::Cold(_)
+                )
+            })
+    }
+
+    fn can_carry_unencoded(
+        &self,
+        table: TableId,
+        branch: BranchId,
+        hour: Hour,
+        force: bool,
+    ) -> bool {
+        crate::cadence::is_staggered(table)
+            && !force
+            && self.state.branch == Some(branch)
+            && self.state.last_hour.is_some_and(|previous| hour > previous)
+            && self.state.tables[table.index()].as_ref().is_some_and(|(_, rows)| {
+                matches!(
+                    rows,
+                    BaselineRows::Owned(_) | BaselineRows::Shared(_) | BaselineRows::Cold(_)
+                )
+            })
     }
 
     pub fn keyframe_carry(
@@ -319,7 +376,7 @@ impl FrameEncoder {
         force: bool,
     ) -> Option<(BaselineToken, &BaselineRows)> {
         if table == TableId::Clock
-            || self.needs_keyframe(branch, hour, force)
+            || self.table_needs_keyframe(table, branch, hour, force)
             || self
                 .state
                 .last_hour
@@ -337,7 +394,8 @@ impl FrameEncoder {
                 branch,
                 hour,
                 baseline: *baseline,
-                row_updates: matches!(values, BaselineRows::Owned(_))
+                row_updates: (matches!(values, BaselineRows::Owned(_))
+                    || matches!(values, BaselineRows::Cold(cold) if !cold.shared))
                     && table != TableId::Countries
                     && !crate::cadence::is_staggered(table),
                 untracked: false,
@@ -381,6 +439,110 @@ impl FrameEncoder {
         rows.rows()
     }
 
+    pub fn is_cold(&self, table: TableId) -> bool {
+        matches!(
+            self.state.tables[table.index()],
+            Some((_, BaselineRows::Cold(_)))
+        )
+    }
+
+    pub fn table_bytes(&self, table: TableId) -> usize {
+        match self.state.tables[table.index()].as_ref() {
+            Some((_, BaselineRows::Owned(rows))) => {
+                rows.allocated_bytes().saturating_add(rows.heap_bytes())
+            }
+            Some((_, BaselineRows::Shared(arc))) => {
+                arc.allocated_bytes().saturating_add(arc.heap_bytes())
+            }
+            Some((_, BaselineRows::Cold(cold))) => cold.bytes.capacity(),
+            _ => 0,
+        }
+    }
+
+    pub fn freeze_cold(&mut self, table: TableId) -> io::Result<bool> {
+        let Some((hour, current)) = self.state.tables[table.index()].as_ref() else {
+            return Ok(false);
+        };
+        let (rows, shared) = match current {
+            BaselineRows::Owned(rows) => (rows, false),
+            BaselineRows::Shared(arc) => (arc.as_ref(), true),
+            BaselineRows::Cold(_) | BaselineRows::Meta { .. } => {
+                return Ok(false);
+            }
+        };
+        let live_bytes = rows.allocated_bytes().saturating_add(rows.heap_bytes());
+        if live_bytes < COLD_BASELINE_MIN_BYTES {
+            return Ok(false);
+        }
+        let len = rows.len();
+        let hour = *hour;
+        let mut raw = Vec::new();
+        rows.encode_rows(&mut raw).map_err(row_encoding)?;
+        let mut compressor = engine_allocation::zstd::Compressor::new(&COLD_BASELINE_ZSTD, -3)?;
+        let mut compressed = Vec::new();
+        compressor
+            .compress_stream(&raw, &mut compressed)
+            .map_err(|error| error.invalid())?;
+        drop(compressor);
+        drop(raw);
+        if compressed.len().saturating_mul(4) >= live_bytes.saturating_mul(3) {
+            return Ok(false);
+        }
+        if compressed.capacity() > compressed.len().saturating_add(4096)
+            && let Ok(compact) = allocation::copy_vec(&compressed)
+        {
+            compressed = compact;
+        }
+        let cold = allocation::boxed(ColdBaseline {
+            bytes: compressed,
+            len,
+            shared,
+        })?;
+        self.state.tables[table.index()] = Some((hour, BaselineRows::Cold(cold)));
+        Ok(true)
+    }
+
+    pub fn thaw_table(&mut self, table: TableId) -> io::Result<()> {
+        let Some((hour, BaselineRows::Cold(cold))) =
+            self.state.tables[table.index()].as_ref()
+        else {
+            return Ok(());
+        };
+        let hour = *hour;
+        let len = cold.len;
+        let shared = cold.shared;
+        let bytes = cold.bytes.as_slice();
+        let raw_len = engine_allocation::zstd::content_size(bytes)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| invalid("cold encoder baseline has no content size"))?;
+        let mut decompressor = engine_allocation::zstd::Decompressor::new(&COLD_BASELINE_ZSTD)?;
+        let mut raw = allocation::vec(raw_len)?;
+        decompressor
+            .decompress_append(bytes, &mut raw)
+            .map_err(|error| error.invalid())?;
+        drop(decompressor);
+        let mut decoder = Decoder::new(&raw);
+        let rows = table.decode_rows(len, &mut decoder)?;
+        decoder.finish()?;
+        drop(raw);
+        let restored = if shared {
+            BaselineRows::Shared(Arc::new(rows))
+        } else {
+            BaselineRows::Owned(rows)
+        };
+        self.state.tables[table.index()] = Some((hour, restored));
+        Ok(())
+    }
+
+    pub fn thaw_all(&mut self) -> io::Result<()> {
+        for table in TableId::ALL {
+            if self.is_cold(table) {
+                self.thaw_table(table)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn committed_hour(&self, table: TableId) -> Option<Hour> {
         self.state.tables[table.index()].as_ref().map(|(hour, _)| *hour)
     }
@@ -418,7 +580,9 @@ impl FrameEncoder {
         force: bool,
     ) -> Option<(BaselineToken, &[T::Row])> {
         let (mut token, values) = self.token(T::ID, branch, hour, force)?;
-        token.row_updates = matches!(values, BaselineRows::Owned(_)) && T::ID != TableId::Countries;
+        token.row_updates = (matches!(values, BaselineRows::Owned(_))
+            || matches!(values, BaselineRows::Cold(cold) if !cold.shared))
+            && T::ID != TableId::Countries;
         Some((token, values.rows()?.rows::<T>()?))
     }
 
@@ -452,7 +616,7 @@ impl FrameEncoder {
     ) -> Option<(BaselineToken, &Arc<TableRows>)> {
         match self.token(table, branch, hour, force)? {
             (token, BaselineRows::Shared(rows)) => Some((token, rows)),
-            (_, BaselineRows::Owned(_) | BaselineRows::Meta { .. }) => None,
+            (_, BaselineRows::Owned(_) | BaselineRows::Cold(_) | BaselineRows::Meta { .. }) => None,
         }
     }
 
@@ -465,15 +629,16 @@ impl FrameEncoder {
     ) -> Option<(BaselineToken, Option<usize>)> {
         match self.token(table, branch, hour, force)? {
             (token, BaselineRows::Shared(rows)) => Some((token, Some(rows.len()))),
+            (token, BaselineRows::Cold(cold)) if cold.shared => Some((token, Some(cold.len))),
             (token, BaselineRows::Meta { len, shared: true }) => Some((token, *len)),
-            (_, BaselineRows::Owned(_) | BaselineRows::Meta { shared: false, .. }) => None,
+            (_, BaselineRows::Owned(_) | BaselineRows::Cold(_) | BaselineRows::Meta { shared: false, .. }) => None,
         }
     }
 
     pub fn shared_baseline(&self, table: TableId) -> Option<&Arc<TableRows>> {
         match self.state.tables[table.index()].as_ref()? {
             (_, BaselineRows::Shared(rows)) => Some(rows),
-            (_, BaselineRows::Owned(_) | BaselineRows::Meta { .. }) => None,
+            (_, BaselineRows::Owned(_) | BaselineRows::Cold(_) | BaselineRows::Meta { .. }) => None,
         }
     }
 
@@ -484,7 +649,7 @@ impl FrameEncoder {
         hour: Hour,
         force: bool,
     ) -> Option<&Arc<TableRows>> {
-        if !self.needs_keyframe(branch, hour, force)
+        if !self.table_needs_keyframe(table, branch, hour, force)
             || self.state.branch != Some(branch)
             || self.state.last_hour?.checked_add(1) != Some(hour)
         {
@@ -857,10 +1022,10 @@ impl FrameEncoder {
             new_branch,
             ..
         } = *context;
+        let table_keyframe = force || new_branch;
         Ok(match view {
             TableInput::SharedComplete(values) => {
-                if !keyframe
-                    && !new_branch
+                if !table_keyframe
                     && let Some((_, BaselineRows::Shared(previous))) =
                         self.state.tables[table.index()].as_ref()
                     && Arc::ptr_eq(values, previous)
@@ -874,7 +1039,7 @@ impl FrameEncoder {
                 }
             }
             TableInput::ComparedEqual(token) => {
-                self.validate_comparison(*token, table, branch, hour, keyframe)?;
+                self.validate_comparison(*token, table, branch, hour, table_keyframe)?;
                 true
             }
             TableInput::ComparedChanges {
@@ -882,7 +1047,7 @@ impl FrameEncoder {
                 indices,
                 rows,
             } => {
-                self.validate_comparison(*token, table, branch, hour, keyframe)?;
+                self.validate_comparison(*token, table, branch, hour, table_keyframe)?;
                 let Some((_, BaselineRows::Owned(previous))) =
                     self.state.tables[table.index()].as_ref()
                 else {
@@ -923,7 +1088,7 @@ impl FrameEncoder {
                 update.owners.is_empty() && update.keys.is_empty() && update.rows.is_empty()
             }
             TableInput::SliceUpdate { token, update } => {
-                self.validate_comparison(*token, table, branch, hour, keyframe)?;
+                self.validate_comparison(*token, table, branch, hour, table_keyframe)?;
                 match self.state.tables[table.index()].as_ref() {
                     Some((_, BaselineRows::Shared(previous))) => {
                         if !update.fits(previous) {
@@ -947,7 +1112,7 @@ impl FrameEncoder {
                 update,
                 ..
             } => {
-                self.validate_comparison(*token, table, branch, hour, keyframe)?;
+                self.validate_comparison(*token, table, branch, hour, table_keyframe)?;
                 let Some((_, BaselineRows::Shared(previous))) =
                     self.state.tables[table.index()].as_ref()
                 else {
@@ -981,7 +1146,7 @@ impl FrameEncoder {
                     return Err(invalid("unavailable table needs a reason"));
                 }
                 reason == crate::cadence::SKIPPED_REASON
-                    && self.can_carry(table, branch, hour, force)
+                    && self.can_carry_unencoded(table, branch, hour, force)
             }
         })
     }
@@ -1219,7 +1384,7 @@ impl FrameEncoder {
             }
             if matches!(
                 self.state.tables[index],
-                Some((_, BaselineRows::Owned(_) | BaselineRows::Shared(_)))
+                Some((_, BaselineRows::Owned(_) | BaselineRows::Shared(_) | BaselineRows::Cold(_)))
             ) {
                 need += 1;
             }
@@ -1309,6 +1474,10 @@ impl FrameEncoder {
                                 len: Some(rows.len()),
                                 shared: true,
                             }),
+                            BaselineRows::Cold(cold) => Some(BaselineRows::Meta {
+                                len: Some(cold.len),
+                                shared: cold.shared,
+                            }),
                             BaselineRows::Meta { .. } => None,
                         };
                         if let Some(meta) = meta {
@@ -1365,10 +1534,17 @@ impl FrameEncoder {
                             .expect("unchanged table has a validated baseline");
                         baseline.0 = source.hour;
                         match view {
-                            TableInput::SharedComplete(rows) => push_baseline(
-                                &mut retired,
-                                std::mem::replace(&mut baseline.1, BaselineRows::Shared(rows)),
-                            ),
+                            TableInput::SharedComplete(rows) => {
+                                if matches!(&baseline.1, BaselineRows::Shared(prev) if Arc::ptr_eq(prev, &rows))
+                                {
+                                    drop(rows);
+                                } else {
+                                    push_baseline(
+                                        &mut retired,
+                                        std::mem::replace(&mut baseline.1, BaselineRows::Shared(rows)),
+                                    );
+                                }
+                            }
                             view => push_input(&mut retired, view),
                         }
                     } else if let TableInput::ComparedChanges { indices, rows, .. } = view {

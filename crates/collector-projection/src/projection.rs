@@ -89,7 +89,6 @@ impl ProjectionScratch {
         order.held = None;
         order.ledger_stamp = None;
     }
-
 }
 
 #[derive(Clone, Copy)]
@@ -864,8 +863,9 @@ impl Record<'_> {
 struct Ledger<C> {
     keys: Vec<u128>,
     fixed: Vec<Option<C>>,
-    ends: Vec<usize>,
+    spans: Vec<(u32, u32)>,
     bytes: Vec<u8>,
+    live_bytes: usize,
 }
 
 impl<C> Default for Ledger<C> {
@@ -873,8 +873,9 @@ impl<C> Default for Ledger<C> {
         Self {
             keys: Vec::new(),
             fixed: Vec::new(),
-            ends: Vec::new(),
+            spans: Vec::new(),
             bytes: Vec::new(),
+            live_bytes: 0,
         }
     }
 }
@@ -883,13 +884,16 @@ impl<C> Ledger<C> {
     fn clear(&mut self) {
         self.keys.clear();
         self.fixed.clear();
-        self.ends.clear();
+        self.spans.clear();
         self.bytes.clear();
+        self.live_bytes = 0;
     }
 
+    #[inline]
     fn span(&self, at: usize) -> &[u8] {
-        let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
-        &self.bytes[start..self.ends[at]]
+        let (start, len) = self.spans[at];
+        let start = start as usize;
+        &self.bytes[start..start + len as usize]
     }
 }
 
@@ -901,6 +905,8 @@ struct Ledgers<C> {
     index: std::collections::HashMap<u128, usize, foldhash::fast::FixedState>,
     row_bytes: Vec<u8>,
     fixed_patches: Vec<(usize, Option<C>)>,
+    byte_patches: Vec<(usize, u32, u32)>,
+    patch_bytes: Vec<u8>,
 }
 
 impl<C> Default for Ledgers<C> {
@@ -913,6 +919,8 @@ impl<C> Default for Ledgers<C> {
             index: std::collections::HashMap::with_hasher(foldhash::fast::FixedState::default()),
             row_bytes: Vec::new(),
             fixed_patches: Vec::new(),
+            byte_patches: Vec::new(),
+            patch_bytes: Vec::new(),
         }
     }
 }
@@ -981,15 +989,17 @@ impl Projection<'_> {
             index,
             row_bytes,
             fixed_patches,
+            byte_patches,
+            patch_bytes,
         } = &mut *ledgers;
         let mut building_next = !aligned_eligible;
         let mut max_row_bytes = 0_usize;
         if building_next {
             next.clear();
-            let bytes_need = held.bytes.len();
+            let bytes_need = held.live_bytes;
             let reserved = engine_allocation::reserve(&mut next.keys, source.len())
                 .and_then(|_| engine_allocation::reserve(&mut next.fixed, source.len()))
-                .and_then(|_| engine_allocation::reserve(&mut next.ends, source.len()))
+                .and_then(|_| engine_allocation::reserve(&mut next.spans, source.len()))
                 .and_then(|_| {
                     if next.bytes.capacity() < bytes_need {
                         engine_allocation::reserve(&mut next.bytes, bytes_need)
@@ -1003,9 +1013,12 @@ impl Projection<'_> {
         }
         let mut aligned = aligned_eligible;
         let mut first_unaligned = 0;
+        let mut appended_patch_bytes = 0_usize;
         if aligned {
             edits.clear();
             fixed_patches.clear();
+            byte_patches.clear();
+            patch_bytes.clear();
         }
         for (at, row) in source.iter().enumerate() {
             if !building_next {
@@ -1020,7 +1033,8 @@ impl Projection<'_> {
                 }
                 let row_key = key(row);
                 if held.keys.get(at) == Some(&row_key) {
-                    let same_bytes = row_bytes.as_slice() == held.span(at);
+                    let held_span = held.span(at);
+                    let same_bytes = row_bytes.as_slice() == held_span;
                     if fixed.is_some() && fixed == held.fixed[at] && same_bytes {
                         continue;
                     }
@@ -1038,13 +1052,47 @@ impl Projection<'_> {
                         return unavailable("collector allocation failed").into();
                     }
                     edits.push((row_key, Some((at, kept))));
-                    if same_bytes {
+                    if fixed != held.fixed[at] {
                         if fixed_patches.len() == fixed_patches.capacity()
                             && engine_allocation::reserve(fixed_patches, 1).is_err()
                         {
                             return unavailable("collector allocation failed").into();
                         }
                         fixed_patches.push((at, fixed));
+                    }
+                    if same_bytes {
+                        continue;
+                    }
+                    let growth = if row_bytes.len() == held_span.len() {
+                        0
+                    } else {
+                        row_bytes.len()
+                    };
+                    let patch_start = patch_bytes.len();
+                    if patch_start
+                        .checked_add(row_bytes.len())
+                        .is_some_and(|end| end <= u32::MAX as usize)
+                        && held
+                            .bytes
+                            .len()
+                            .checked_add(appended_patch_bytes)
+                            .and_then(|n| n.checked_add(growth))
+                            .is_some_and(|end| end <= u32::MAX as usize)
+                    {
+                        if byte_patches.len() == byte_patches.capacity()
+                            && engine_allocation::reserve(byte_patches, 1).is_err()
+                        {
+                            return unavailable("collector allocation failed").into();
+                        }
+                        if patch_bytes.capacity() - patch_start < row_bytes.len()
+                            && engine_allocation::reserve(patch_bytes, row_bytes.len()).is_err()
+                        {
+                            return unavailable("collector allocation failed").into();
+                        }
+                        patch_bytes.extend_from_slice(row_bytes);
+                        byte_patches.push((at, patch_start as u32, row_bytes.len() as u32));
+                        appended_patch_bytes += growth;
+                        max_row_bytes = max_row_bytes.max(row_bytes.len());
                         continue;
                     }
                 } else {
@@ -1052,12 +1100,11 @@ impl Projection<'_> {
                     first_unaligned = at;
                 }
                 {
-                    let prefix_bytes = at.checked_sub(1).map_or(0, |before| held.ends[before]);
-                    let bytes_need = held.bytes.len().max(prefix_bytes + row_bytes.len());
+                    let bytes_need = held.live_bytes.saturating_add(row_bytes.len());
                     next.clear();
                     let reserved = engine_allocation::reserve(&mut next.keys, source.len())
                         .and_then(|_| engine_allocation::reserve(&mut next.fixed, source.len()))
-                        .and_then(|_| engine_allocation::reserve(&mut next.ends, source.len()))
+                        .and_then(|_| engine_allocation::reserve(&mut next.spans, source.len()))
                         .and_then(|_| {
                             if next.bytes.capacity() < bytes_need {
                                 engine_allocation::reserve(&mut next.bytes, bytes_need)
@@ -1074,13 +1121,49 @@ impl Projection<'_> {
                         next.fixed[patch_at] = patch_fixed;
                     }
                     fixed_patches.clear();
-                    next.ends.extend_from_slice(&held.ends[..at]);
-                    next.bytes.extend_from_slice(&held.bytes[..prefix_bytes]);
+                    let mut patch_cursor = 0_usize;
+                    for i in 0..at {
+                        let slice = if patch_cursor < byte_patches.len()
+                            && byte_patches[patch_cursor].0 == i
+                        {
+                            let (_, ps, pl) = byte_patches[patch_cursor];
+                            patch_cursor += 1;
+                            &patch_bytes[ps as usize..ps as usize + pl as usize]
+                        } else {
+                            held.span(i)
+                        };
+                        let start = next.bytes.len();
+                        if next.bytes.capacity() - start < slice.len()
+                            && engine_allocation::reserve(&mut next.bytes, slice.len()).is_err()
+                        {
+                            return unavailable("collector allocation failed").into();
+                        }
+                        if start.checked_add(slice.len()).is_none_or(|e| e > u32::MAX as usize) {
+                            return unavailable("collector allocation failed").into();
+                        }
+                        next.bytes.extend_from_slice(slice);
+                        next.spans.push((start as u32, slice.len() as u32));
+                        next.live_bytes += slice.len();
+                    }
+                    byte_patches.clear();
+                    patch_bytes.clear();
+                    let start = next.bytes.len();
+                    if next.bytes.capacity() - start < row_bytes.len()
+                        && engine_allocation::reserve(&mut next.bytes, row_bytes.len()).is_err()
+                    {
+                        return unavailable("collector allocation failed").into();
+                    }
+                    if start
+                        .checked_add(row_bytes.len())
+                        .is_none_or(|e| e > u32::MAX as usize)
+                    {
+                        return unavailable("collector allocation failed").into();
+                    }
                     next.bytes.extend_from_slice(row_bytes);
-                    let end = next.bytes.len();
                     next.keys.push(row_key);
                     next.fixed.push(fixed);
-                    next.ends.push(end);
+                    next.spans.push((start as u32, row_bytes.len() as u32));
+                    next.live_bytes += row_bytes.len();
                     max_row_bytes = max_row_bytes.max(row_bytes.len());
                     building_next = true;
                 }
@@ -1096,7 +1179,11 @@ impl Projection<'_> {
                 return unavailable("collector allocation failed").into();
             }
             let end = next.bytes.len();
-            max_row_bytes = max_row_bytes.max(end - start);
+            if end > u32::MAX as usize {
+                return unavailable("collector allocation failed").into();
+            }
+            let len = end - start;
+            max_row_bytes = max_row_bytes.max(len);
             let row_key = key(row);
             if aligned {
                 if held.keys.get(at) == Some(&row_key) {
@@ -1124,7 +1211,8 @@ impl Projection<'_> {
             }
             next.keys.push(row_key);
             next.fixed.push(fixed);
-            next.ends.push(end);
+            next.spans.push((start as u32, len as u32));
+            next.live_bytes += len;
         }
         if building_next && row_bytes.capacity() < max_row_bytes {
             row_bytes.clear();
@@ -1193,29 +1281,84 @@ impl Projection<'_> {
                 index,
                 row_bytes,
                 fixed_patches,
+                byte_patches,
+                patch_bytes,
             } = &mut *ledgers;
+            let mut keep_ledger = true;
             if building_next {
                 std::mem::swap(held, next);
                 if next.keys.capacity() * size_of::<u128>()
                     + next.fixed.capacity() * size_of::<Option<C>>()
-                    + next.ends.capacity() * size_of::<usize>()
+                    + next.spans.capacity() * size_of::<(u32, u32)>()
                     + next.bytes.capacity()
-                    > 4 * 1024 * 1024
+                    > 128 * 1024
                 {
                     *next = Ledger::default();
                 }
             } else {
-                for &(patch_at, patch_fixed) in fixed_patches.iter() {
-                    held.fixed[patch_at] = patch_fixed;
+                if appended_patch_bytes > 0
+                    && held.bytes.capacity() - held.bytes.len() < appended_patch_bytes
+                    && engine_allocation::reserve(&mut held.bytes, appended_patch_bytes).is_err()
+                {
+                    keep_ledger = false;
+                }
+                if keep_ledger {
+                    for &(patch_at, patch_fixed) in fixed_patches.iter() {
+                        held.fixed[patch_at] = patch_fixed;
+                    }
+                    for &(patch_at, patch_start, patch_len) in byte_patches.iter() {
+                        let src = &patch_bytes
+                            [patch_start as usize..patch_start as usize + patch_len as usize];
+                        let (old_start, old_len) = held.spans[patch_at];
+                        if old_len == patch_len {
+                            let old_start = old_start as usize;
+                            held.bytes[old_start..old_start + old_len as usize]
+                                .copy_from_slice(src);
+                        } else {
+                            let new_start = held.bytes.len() as u32;
+                            held.bytes.extend_from_slice(src);
+                            held.spans[patch_at] = (new_start, patch_len);
+                            held.live_bytes = held
+                                .live_bytes
+                                .saturating_sub(old_len as usize)
+                                .saturating_add(patch_len as usize);
+                        }
+                    }
+                    if source.len() < held.keys.len() {
+                        for &(_, len) in &held.spans[source.len()..] {
+                            held.live_bytes = held.live_bytes.saturating_sub(len as usize);
+                        }
+                        held.keys.truncate(source.len());
+                        held.fixed.truncate(source.len());
+                        held.spans.truncate(source.len());
+                    }
+                    if held.bytes.len() > held.live_bytes.saturating_mul(2).saturating_add(65_536) {
+                        next.bytes.clear();
+                        let reserved = if next.bytes.capacity() < held.live_bytes {
+                            engine_allocation::reserve(&mut next.bytes, held.live_bytes)
+                        } else {
+                            Ok(())
+                        };
+                        if reserved.is_ok() {
+                            for span in &mut held.spans {
+                                let (old_start, len) = *span;
+                                let new_start = next.bytes.len() as u32;
+                                next.bytes.extend_from_slice(
+                                    &held.bytes[old_start as usize..old_start as usize + len as usize],
+                                );
+                                *span = (new_start, len);
+                            }
+                            std::mem::swap(&mut held.bytes, &mut next.bytes);
+                            next.bytes.clear();
+                            if next.bytes.capacity() > 128 * 1024 {
+                                next.bytes = Vec::new();
+                            }
+                        }
+                    }
                 }
                 fixed_patches.clear();
-                if source.len() < held.keys.len() {
-                    let keep_bytes = source.len().checked_sub(1).map_or(0, |last| held.ends[last]);
-                    held.keys.truncate(source.len());
-                    held.fixed.truncate(source.len());
-                    held.ends.truncate(source.len());
-                    held.bytes.truncate(keep_bytes);
-                }
+                byte_patches.clear();
+                patch_bytes.clear();
             }
             if seen.capacity() > 16_384 {
                 *seen = Vec::new();
@@ -1226,10 +1369,16 @@ impl Projection<'_> {
             if fixed_patches.capacity() > 8_192 {
                 *fixed_patches = Vec::new();
             }
+            if byte_patches.capacity() > 8_192 {
+                *byte_patches = Vec::new();
+            }
+            if patch_bytes.capacity() > 256 * 1024 {
+                *patch_bytes = Vec::new();
+            }
             if row_bytes.capacity() > 256 * 1024 {
                 *row_bytes = Vec::new();
             }
-            if index.capacity() > 16_384 {
+            if index.capacity() > 2_048 {
                 *index = std::collections::HashMap::with_hasher(foldhash::fast::FixedState::default());
             }
             let mut order = self.scratch.table(S::ID);
@@ -1247,8 +1396,10 @@ impl Projection<'_> {
                 }
                 _ => {}
             }
-            order.ledger = Some(ledgers);
-            order.ledger_stamp = Some((encoder.identity(), self.branch, self.hour));
+            if keep_ledger {
+                order.ledger = Some(ledgers);
+                order.ledger_stamp = Some((encoder.identity(), self.branch, self.hour));
+            }
         }
         input
     }

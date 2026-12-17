@@ -145,6 +145,9 @@ pub fn take(visit: impl FnMut(usize)) -> Option<u64> {
 pub fn take_operands(visit: impl FnMut(usize)) -> Option<u64> {
     OPERANDS.take(visit)
 }
+pub fn take_states(visit: impl FnMut(usize)) -> Option<u64> {
+    STATES.take(visit)
+}
 pub fn take_lifetimes(visit: impl FnMut(usize)) -> Option<u64> {
     let stamp = variant_capability()?;
     if VARIANT_ACTIVE.load(Ordering::SeqCst) != 0 {

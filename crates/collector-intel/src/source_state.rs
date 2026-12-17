@@ -516,6 +516,20 @@ impl Owner {
         Ok(())
     }
 
+    fn contribution_row_count(&self) -> usize {
+        let mut count = self.allied.entries.len() + 1 + self.cryptology.entries.len() + 1;
+        for pools in &self.contributions {
+            count += 1;
+            for entries in pools {
+                count += entries.len() + 1;
+            }
+        }
+        for state in &self.dynamics {
+            count += state.values.len() + 1 + state.accumulators.len() + 1;
+        }
+        count
+    }
+
     pub fn contribution_arc(
         &mut self,
     ) -> Result<allocation::SharedBox<Vec<IntelContributionRow>>, &'static str> {
@@ -523,6 +537,8 @@ impl Owner {
             return Ok(allocation::SharedBox::clone(cached));
         }
         let mut rows = Vec::new();
+        allocation::reserve_exact(&mut rows, self.contribution_row_count())
+            .map_err(|_| "intel contribution rows allocation failed")?;
         self.contribution_rows(&mut rows)?;
         let shared = allocation::shared(rows)
             .map_err(|_| "intel contribution snapshot allocation failed")?;

@@ -175,18 +175,6 @@ impl Cache {
         let quiet_before = signals.quiet();
         let mut available = quiet_before.is_some() || signals.available();
         let fast_quiet = quiet_before.is_some() && quiet_before == self.last_quiet;
-        self.next.clear();
-        self.lookup.clear();
-        if available {
-            available = engine_allocation::advisory(|| {
-                if self.next.capacity() < count {
-                    engine_allocation::reserve(&mut self.next, count)
-                } else {
-                    Ok(())
-                }
-            })
-            .is_ok();
-        }
         let key_at = |index: usize, unit: &StatusUnitInputs| -> Result<Key, &'static str> {
             Ok(Key {
                 base,
@@ -201,6 +189,45 @@ impl Cache {
                 authenticated: super::status_parts::census_authenticated(&seeds[index]),
             })
         };
+        #[cfg(not(feature = "order_membership_oracle"))]
+        if fast_quiet && available && self.leaves.len() == count {
+            let mut all_matched = true;
+            for index in 0..count {
+                let entry = &self.leaves[index];
+                let unit = &mut packet.units[index];
+                let key = key_at(index, unit)?;
+                if entry.division == key.division
+                    && let Some((value, cert)) = entry.leaf.value.current()
+                    && cert.key == key
+                {
+                    unit.has_order = Some(Ok(value.has_order));
+                    unit.membership = usize::MAX;
+                } else {
+                    all_matched = false;
+                    break;
+                }
+            }
+            if all_matched {
+                if signals.quiet() == quiet_before {
+                    self.last_quiet = quiet_before;
+                    return Ok(());
+                }
+                self.last_quiet = None;
+                return self.acquire(memory, base, seeds, packet, signals);
+            }
+        }
+        self.next.clear();
+        self.lookup.clear();
+        if available {
+            available = engine_allocation::advisory(|| {
+                if self.next.capacity() < count {
+                    engine_allocation::reserve(&mut self.next, count)
+                } else {
+                    Ok(())
+                }
+            })
+            .is_ok();
+        }
         let mut lookup_built = false;
         let mut shift: isize = 0;
         let leaves = &mut self.leaves;

@@ -17,7 +17,7 @@ local_subunit_changes = []
 [dependencies]
 engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
-engine-allocation.workspace = true
+engine-allocation = { workspace = true, features = ["zstd"] }
 engine-deployment.workspace = true
 engine-mutations.workspace = true
 engine-native.workspace = true

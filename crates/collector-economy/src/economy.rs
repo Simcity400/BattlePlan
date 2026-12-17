@@ -228,6 +228,9 @@ impl Captured {
     }
 
     pub fn release_daily(&mut self) {
+        if self.daily_released {
+            return;
+        }
         self.last_capacity.rows[0] = self.last_capacity.rows[0].max(self.fuel.rows.len());
         self.last_capacity.rows[1] = self.last_capacity.rows[1].max(self.experience.rows.len());
         self.last_capacity.rows[3] = self.last_capacity.rows[3].max(self.hubs.rows.len());

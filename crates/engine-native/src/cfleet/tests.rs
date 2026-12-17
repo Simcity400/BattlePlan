@@ -902,7 +902,7 @@ fn counter_inputs_read_mission_links_colour_and_ordered_roster_with_bounds() {
     );
     assert_eq!(
         (census.calls(), census.spans(), census.bytes()),
-        (7, 12, 116)
+        (5, 12, 116)
     );
 
     put64(&mut bytes, REGIONS + 16, 0);

@@ -76,6 +76,8 @@ fn character_shadow_exact_hits_keep_current_arcs_and_ignore_unused_pool_tails() 
             &current.characters,
             &mut shadow.characters,
             Some(&cached[0]),
+            None,
+            false,
             |_, _| panic!("an exact validated hit must not rescan row ranges"),
             || panic!("an exact validated hit must not convert"),
         ),

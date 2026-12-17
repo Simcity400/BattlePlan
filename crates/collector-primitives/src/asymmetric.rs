@@ -18,7 +18,8 @@ const OVERFLOW_SENTINEL: usize = THREAD_SLOTS;
 const QUIESCENCE_OFF: u8 = 0;
 const QUIESCENCE_ARMING: u8 = 1;
 const QUIESCENCE_ACTIVE: u8 = 2;
-const TAG_BUCKETS: usize = 64;
+const TAG_BUCKETS: usize = 256;
+const EPOCH_STEP: u64 = 1_u64 << 32;
 
 #[repr(align(64))]
 struct ThreadSlot {
@@ -36,36 +37,65 @@ impl ThreadSlot {
 }
 
 #[repr(align(64))]
-struct TagCounters([AtomicU64; TAG_BUCKETS]);
+struct TagBucket {
+    writes: AtomicU64,
+    cleansed: AtomicU64,
+    recleanse_armed: AtomicU64,
+}
+
+impl TagBucket {
+    const fn new() -> Self {
+        Self {
+            writes: AtomicU64::new(0),
+            cleansed: AtomicU64::new(0),
+            recleanse_armed: AtomicU64::new(0),
+        }
+    }
+}
 
 static SLOTS: [ThreadSlot; THREAD_SLOTS] = [const { ThreadSlot::new() }; THREAD_SLOTS];
 static CLAIMED: AtomicUsize = AtomicUsize::new(0);
 static QUIESCENCE: AtomicU8 = AtomicU8::new(QUIESCENCE_OFF);
-static TAG_WRITES: TagCounters = TagCounters([const { AtomicU64::new(0) }; TAG_BUCKETS]);
-static TAG_CLEANSED: TagCounters = TagCounters([const { AtomicU64::new(0) }; TAG_BUCKETS]);
+static QUIESCENCE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static TAG_STATE: [TagBucket; TAG_BUCKETS] = [const { TagBucket::new() }; TAG_BUCKETS];
 
 thread_local! {
     static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
-const _: () = assert!(TAG_BUCKETS == 64);
+const _: () = assert!(TAG_BUCKETS == 256);
 
 #[inline(always)]
 fn tag_bucket(tag: usize) -> usize {
-    ((tag as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize
+    ((tag as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize
 }
 
 #[inline(always)]
 fn tag_broken(tag: usize) -> bool {
-    let bucket = tag_bucket(tag);
-    TAG_WRITES.0[bucket].load(SeqCst) != TAG_CLEANSED.0[bucket].load(SeqCst)
+    let epoch = QUIESCENCE_EPOCH.load(Acquire);
+    let bucket = &TAG_STATE[tag_bucket(tag)];
+    let writes = bucket.writes.load(SeqCst);
+    writes >= epoch && writes != bucket.cleansed.load(SeqCst)
 }
 
 #[cold]
 #[inline(never)]
 fn mark_tag_broken(tag: usize) {
-    let bucket = tag_bucket(tag);
-    TAG_WRITES.0[bucket].fetch_add(1, SeqCst);
+    let epoch = QUIESCENCE_EPOCH.load(Relaxed);
+    let bucket = &TAG_STATE[tag_bucket(tag)];
+    let writes = bucket.writes.load(Relaxed);
+    if writes >= epoch
+        && writes != bucket.cleansed.load(Relaxed)
+        && bucket.recleanse_armed.load(Relaxed) == 0
+    {
+        return;
+    }
+    let next = if writes < epoch {
+        epoch
+    } else {
+        writes.wrapping_add(1)
+    };
+    bucket.writes.fetch_max(next, SeqCst);
 }
 
 #[inline(always)]
@@ -92,6 +122,67 @@ fn thread_slot() -> usize {
         claim_slot()
     } else {
         slot
+    }
+}
+
+const COUNTER_OWNED_SLOTS: usize = 16;
+
+#[repr(align(64))]
+struct CounterShard<const N: usize>([AtomicU64; N]);
+
+impl<const N: usize> CounterShard<N> {
+    const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; N])
+    }
+}
+
+pub struct CallCounters<const N: usize> {
+    owned: [CounterShard<N>; COUNTER_OWNED_SLOTS],
+    shared: CounterShard<N>,
+}
+
+impl<const N: usize> Default for CallCounters<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> CallCounters<N> {
+    pub const fn new() -> Self {
+        Self {
+            owned: [const { CounterShard::new() }; COUNTER_OWNED_SLOTS],
+            shared: CounterShard::new(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn bump(&self, index: usize) {
+        let slot = thread_slot();
+        if slot < COUNTER_OWNED_SLOTS {
+            let cell = &self.owned[slot].0[index];
+            cell.store(cell.load(Relaxed).wrapping_add(1), Relaxed);
+        } else {
+            self.shared.0[index].fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn load(&self, index: usize) -> u64 {
+        let mut total = self.shared.0[index].load(Relaxed);
+        for shard in &self.owned {
+            total = total.wrapping_add(shard.0[index].load(Relaxed));
+        }
+        total
+    }
+
+    pub fn reset(&self) {
+        for cell in &self.shared.0 {
+            cell.store(0, Relaxed);
+        }
+        for shard in &self.owned {
+            for cell in &shard.0 {
+                cell.store(0, Relaxed);
+            }
+        }
     }
 }
 
@@ -206,13 +297,12 @@ impl Drop for CaptureQuiescence {
 }
 
 pub fn begin_capture_quiescence(_all_other_hooks_quiet: impl FnMut() -> bool) -> CaptureQuiescence {
+    let epoch = QUIESCENCE_EPOCH
+        .fetch_add(EPOCH_STEP, SeqCst)
+        .wrapping_add(EPOCH_STEP);
     QUIESCENCE.store(QUIESCENCE_ARMING, SeqCst);
     // SAFETY: `FlushProcessWriteBuffers` is a stateless kernel32 synchronization barrier.
     unsafe { FlushProcessWriteBuffers() };
-    let mut snapshot = [0_u64; TAG_BUCKETS];
-    for (dst, src) in snapshot.iter_mut().zip(&TAG_WRITES.0) {
-        *dst = src.load(SeqCst);
-    }
     let count = CLAIMED.load(Acquire);
     for slot in &SLOTS[..count] {
         let mut mask = slot.active_mask.load(SeqCst);
@@ -221,12 +311,9 @@ pub fn begin_capture_quiescence(_all_other_hooks_quiet: impl FnMut() -> bool) ->
             mask &= mask - 1;
             let tag = slot.active[entry].load(SeqCst);
             if tag != 0 {
-                mark_tag_broken(tag);
+                TAG_STATE[tag_bucket(tag)].writes.fetch_max(epoch, SeqCst);
             }
         }
-    }
-    for (cleansed, &value) in TAG_CLEANSED.0.iter().zip(&snapshot) {
-        cleansed.fetch_max(value, SeqCst);
     }
     QUIESCENCE.store(QUIESCENCE_ACTIVE, SeqCst);
     CaptureQuiescence { active: true }
@@ -250,44 +337,54 @@ pub fn flush_writers_for(tag: usize) -> bool {
     }
     let bucket = tag_bucket(tag);
     let active_before = QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE;
-    let writes_before = if active_before {
-        TAG_WRITES.0[bucket].load(SeqCst)
+    let epoch_before = if active_before {
+        TAG_STATE[bucket].recleanse_armed.fetch_add(1, SeqCst);
+        QUIESCENCE_EPOCH.load(Acquire)
     } else {
         0
     };
     let flushed = flush_writers_uncached();
-    if active_before && QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE {
-        let count = CLAIMED.load(Acquire);
-        let mut busy = false;
-        'scan: for slot in &SLOTS[..count] {
-            let mut mask = slot.active_mask.load(SeqCst);
-            while mask != 0 {
-                let entry = mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                let active_tag = slot.active[entry].load(SeqCst);
-                if active_tag != 0 && tag_bucket(active_tag) == bucket {
-                    busy = true;
-                    break 'scan;
+    if active_before {
+        if QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE
+            && QUIESCENCE_EPOCH.load(Acquire) == epoch_before
+        {
+            let writes_after = TAG_STATE[bucket].writes.load(SeqCst);
+            let count = CLAIMED.load(Acquire);
+            let mut busy = false;
+            'scan: for slot in &SLOTS[..count] {
+                let mut mask = slot.active_mask.load(SeqCst);
+                while mask != 0 {
+                    let entry = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let active_tag = slot.active[entry].load(SeqCst);
+                    if active_tag != 0 && tag_bucket(active_tag) == bucket {
+                        busy = true;
+                        break 'scan;
+                    }
                 }
             }
+            if !busy
+                && writes_after >= epoch_before
+                && TAG_STATE[bucket].writes.load(SeqCst) == writes_after
+            {
+                TAG_STATE[bucket].cleansed.fetch_max(writes_after, SeqCst);
+            }
         }
-        if !busy && TAG_WRITES.0[bucket].load(SeqCst) == writes_before {
-            TAG_CLEANSED.0[bucket].fetch_max(writes_before, SeqCst);
-        }
+        TAG_STATE[bucket].recleanse_armed.fetch_sub(1, SeqCst);
     }
     flushed
 }
 
 #[inline]
 pub fn flush_writers() -> bool {
-    if QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE
-        && TAG_WRITES
-            .0
-            .iter()
-            .zip(&TAG_CLEANSED.0)
-            .all(|(writes, cleansed)| writes.load(SeqCst) == cleansed.load(SeqCst))
-    {
-        return false;
+    if QUIESCENCE.load(Acquire) == QUIESCENCE_ACTIVE {
+        let epoch = QUIESCENCE_EPOCH.load(Acquire);
+        if TAG_STATE.iter().all(|bucket| {
+            let writes = bucket.writes.load(SeqCst);
+            writes < epoch || writes == bucket.cleansed.load(SeqCst)
+        }) {
+            return false;
+        }
     }
     flush_writers_uncached()
 }

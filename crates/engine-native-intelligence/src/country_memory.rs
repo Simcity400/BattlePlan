@@ -38,6 +38,8 @@ pub struct Cache {
     front_filter: Box<[u64]>,
     filter_mask: usize,
     lengths: u64,
+    min_address: usize,
+    max_address: usize,
     len: usize,
     observed_reads: usize,
     status: SeedStatus,
@@ -91,7 +93,7 @@ impl Cache {
                 .checked_next_power_of_two()
                 .ok_or_else(engine_allocation::oom)?
         };
-        let words = cells.div_ceil(u64::BITS as usize);
+        let words = cells.saturating_mul(4).div_ceil(u64::BITS as usize);
         Ok(Self {
             entries: engine_allocation::boxed_slice(engine_allocation::filled(
                 cells,
@@ -101,6 +103,8 @@ impl Cache {
             front_filter: engine_allocation::boxed_slice(engine_allocation::filled(words, 0)?)?,
             filter_mask: (words * u64::BITS as usize).saturating_sub(1),
             lengths: 0,
+            min_address: usize::MAX,
+            max_address: 0,
             len: 0,
             observed_reads: 0,
             status: SeedStatus::Capacity { required_cells: 1 },
@@ -156,6 +160,8 @@ impl Cache {
         self.filter.fill(0);
         self.front_filter.fill(0);
         self.lengths = 0;
+        self.min_address = usize::MAX;
+        self.max_address = 0;
         self.len = 0;
         self.observed_reads = 0;
         self.status = SeedStatus::Ready;
@@ -265,6 +271,8 @@ impl Cache {
             || len == 0
             || len > MAX_BYTES
             || self.lengths & (1_u64 << len) == 0
+            || address < self.min_address
+            || address > self.max_address
             || self.entries.is_empty()
         {
             return None;
@@ -325,6 +333,12 @@ impl Cache {
                     let (word, bit) = self.front_filter_bit(address, bytes.len());
                     self.front_filter[word] |= bit;
                     self.lengths |= 1_u64 << bytes.len();
+                    if address < self.min_address {
+                        self.min_address = address;
+                    }
+                    if address > self.max_address {
+                        self.max_address = address;
+                    }
                     self.len += 1;
                     return;
                 }

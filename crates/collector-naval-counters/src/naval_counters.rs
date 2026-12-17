@@ -997,16 +997,93 @@ impl Captured {
         }
     }
 
+    fn port_inputs_match(
+        &self,
+        row: &ctask_force::CounterRow,
+        previous: &Recorded<Option<NavalPortMissionInputs>>,
+    ) -> bool {
+        let Recorded::Value(previous) = previous else {
+            return false;
+        };
+        match (row.port_mission, previous) {
+            (None, None) => true,
+            (Some(input), Some(prev)) => {
+                if prev.sample_hour != replay_data::rows::PacketHour::Host {
+                    return false;
+                }
+                let target_eq = match (input.engagement_target, &prev.engagement_target) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.reference == b.reference && a.resolves == b.resolves,
+                    _ => false,
+                };
+                if !target_eq {
+                    return false;
+                }
+                let span = |(start, len): engine_native::cname_group_member::Span| {
+                    start.checked_add(len).map(|end| start..end)
+                };
+                let cur_searchers = input.searching.and_then(|range| {
+                    self.port_searchers
+                        .first
+                        .get(..self.port_searchers.len)?
+                        .get(span(range)?)
+                });
+                let searchers_eq = match (cur_searchers, &prev.searching) {
+                    (None, None) => true,
+                    (Some(cur), Some(p)) => {
+                        cur.len() == p.len()
+                            && cur.iter().zip(p).all(|(a, b)| {
+                                a.reference == b.reference
+                                    && a.resolves == b.resolves
+                                    && a.roster_owner == b.roster_owner
+                            })
+                    }
+                    _ => false,
+                };
+                if !searchers_eq {
+                    return false;
+                }
+                let cur_avoided = input.avoided_ship_types.and_then(|range| {
+                    self.port_avoided
+                        .first
+                        .get(..self.port_avoided.len)?
+                        .get(span(range)?)
+                });
+                match (cur_avoided, &prev.avoided_ship_types) {
+                    (None, None) => true,
+                    (Some(cur), Some(p)) => {
+                        if cur.len() != p.len() {
+                            return false;
+                        }
+                        let Some(port_bytes) = self.port_bytes.first.get(..self.port_bytes.len)
+                        else {
+                            return false;
+                        };
+                        cur.iter().zip(p).all(|(entry, prev_entry)| match (entry, prev_entry) {
+                            (None, None) => true,
+                            (Some(range), Some(prev_bytes)) => span(*range)
+                                .and_then(|r| port_bytes.get(r))
+                                .is_some_and(|bytes| bytes == prev_bytes.as_slice()),
+                            _ => false,
+                        })
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     pub fn table_inputs(
         &self,
-        projection: Option<&mut collector_projection::projection::Projection<'_>>,
+        mut projection: Option<&mut collector_projection::projection::Projection<'_>>,
     ) -> [replay_frame::frame::TableInput; N] {
         use replay_frame::frame::TableInput;
         let [tasks, fleets, ..] = self.outcomes();
         let names = self.names.first.get(..self.names.len);
         let task_input =
             collector_projection::projection::project_table::<tables::TaskForceCounterInputs, _>(
-            projection,
+            projection.as_deref_mut(),
             tasks,
             &self.task_forces.rows,
             |row| u128::from(row.id),
@@ -1036,27 +1113,11 @@ impl Captured {
                 if !name_eq {
                     return false;
                 }
-                let supply_eq = match (row.supply, &prev.supply) {
-                    (None, Recorded::Value(None)) => true,
-                    (Some(_), Recorded::Value(Some(_))) => {
-                        prev.supply
-                            == Recorded::Value(super::supply_inputs::project(
-                                row.supply,
-                                self.supply_origins(row),
-                            ))
-                    }
-                    _ => false,
-                };
-                if !supply_eq {
+                if !super::supply_inputs::matches(row.supply, self.supply_origins(row), &prev.supply)
+                {
                     return false;
                 }
-                match (row.port_mission, &prev.port_mission) {
-                    (None, Recorded::Value(None)) => true,
-                    (Some(_), Recorded::Value(Some(_))) => {
-                        prev.port_mission == Recorded::Value(self.port_inputs(row))
-                    }
-                    _ => false,
-                }
+                self.port_inputs_match(row, &prev.port_mission)
             },
             |row| {
                 task(
@@ -1067,8 +1128,8 @@ impl Captured {
                 )
             },
         );
-        let motion = TableInput::Sampled(self.motion_table());
-        let missions = TableInput::Sampled(self.mission_table());
+        let motion = self.motion_input(projection.as_deref_mut());
+        let missions = self.mission_input(projection.as_deref_mut());
         let Some(rosters) = self.rosters.first.get(..self.rosters.len) else {
             return [
                 task_input,
@@ -1092,9 +1153,32 @@ impl Captured {
         }
         [
             task_input,
-            TableInput::Sampled(table::<tables::FleetCounterInputs, _>(
+            collector_projection::projection::project_table::<tables::FleetCounterInputs, _>(
+                projection,
                 fleets,
                 &self.fleets.rows,
+                |r| u128::from(r.id),
+                |r, prev| {
+                    if prev.fleet != r.id
+                        || prev.red != r.rgba[0]
+                        || prev.green != r.rgba[1]
+                        || prev.blue != r.rgba[2]
+                        || prev.alpha != r.rgba[3]
+                        || prev.mission_region_count != r.mission_region_count
+                        || prev.task_forces.as_slice() != &rosters[r.start..r.start + r.len]
+                    {
+                        return false;
+                    }
+                    let cur_regions = self
+                        .fleet_regions
+                        .get(&r.id)
+                        .and_then(|held| held.regions.as_deref());
+                    match (cur_regions, &prev.mission_regions) {
+                        (None, Recorded::Value(None)) => true,
+                        (Some(cur), Recorded::Value(Some(p))) => p.as_slice() == cur,
+                        _ => false,
+                    }
+                },
                 |r| FleetCounterInputRow {
                     fleet: r.id,
                     red: r.rgba[0],
@@ -1109,7 +1193,7 @@ impl Captured {
                     .into(),
                     task_forces: owned_vec(copy_vec(&rosters[r.start..r.start + r.len])),
                 },
-            )),
+            ),
             motion,
             missions,
         ]
@@ -1173,9 +1257,13 @@ impl Captured {
         ]
     }
 
-    fn mission_table(&self) -> TableView {
+    fn mission_input(
+        &self,
+        projection: Option<&mut collector_projection::projection::Projection<'_>>,
+    ) -> replay_frame::frame::TableInput {
+        use replay_frame::frame::TableInput;
         let Some(regions) = self.regions.first.get(..self.regions.len) else {
-            return unavailable("task-force mission region arena length invalid");
+            return TableInput::Sampled(unavailable("task-force mission region arena length invalid"));
         };
         let rows = &self.missions.rows[..self.missions.outcome.len().min(self.missions.rows.len())];
         if rows.iter().any(|row| {
@@ -1183,23 +1271,46 @@ impl Captured {
                 .checked_add(row.regions_len)
                 .is_none_or(|end| end > regions.len())
         }) {
-            return unavailable("task-force mission regions lie outside the captured arena");
+            return TableInput::Sampled(unavailable(
+                "task-force mission regions lie outside the captured arena",
+            ));
         }
-        table::<tables::TaskForceMissions, _>(self.missions.outcome, &self.missions.rows, |r| {
-            TaskForceMissionRow {
+        collector_projection::projection::project_table::<tables::TaskForceMissions, _>(
+            projection,
+            self.missions.outcome,
+            &self.missions.rows,
+            |r| u128::from(r.id),
+            |r, prev| {
+                prev.task_force == r.id
+                    && prev.owner == r.owner
+                    && prev.current_region == r.current_region
+                    && prev.regions.as_slice() == &regions[r.regions_start..r.regions_start + r.regions_len]
+            },
+            |r| TaskForceMissionRow {
                 task_force: r.id,
                 owner: r.owner,
                 current_region: r.current_region,
                 regions: owned_vec(copy_vec(
                     &regions[r.regions_start..r.regions_start + r.regions_len],
                 )),
-            }
-        })
+            },
+        )
     }
 
-    fn motion_table(&self) -> TableView {
+    fn mission_table(&self) -> TableView {
+        match self.mission_input(None) {
+            replay_frame::frame::TableInput::Sampled(view) => view,
+            _ => unreachable!("no projection supplied"),
+        }
+    }
+
+    fn motion_input(
+        &self,
+        projection: Option<&mut collector_projection::projection::Projection<'_>>,
+    ) -> replay_frame::frame::TableInput {
+        use replay_frame::frame::TableInput;
         let Some(paths) = self.paths.first.get(..self.paths.len) else {
-            return unavailable("task-force route arena length invalid");
+            return TableInput::Sampled(unavailable("task-force route arena length invalid"));
         };
         let rows = &self.motion.rows[..self.motion.outcome.len().min(self.motion.rows.len())];
         if rows.iter().any(|row| {
@@ -1208,39 +1319,81 @@ impl Captured {
                 .and_then(|end| end.checked_add(row.alternate_len))
                 .is_none_or(|end| end > paths.len())
         }) {
-            return unavailable("task-force route lies outside the captured arena");
+            return TableInput::Sampled(unavailable(
+                "task-force route lies outside the captured arena",
+            ));
         }
         let Ok(mut handles) = collect_vec(rows.iter().map(|row| row.id)) else {
-            return unavailable("collector allocation failed");
+            return TableInput::Sampled(unavailable("collector allocation failed"));
         };
         handles.sort_unstable();
         if handles.windows(2).any(|pair| pair[0] == pair[1]) {
-            return unavailable("task force appears in more than one fleet roster");
+            return TableInput::Sampled(unavailable(
+                "task force appears in more than one fleet roster",
+            ));
         }
-        table::<tables::TaskForceMapMotion, _>(self.motion.outcome, &self.motion.rows, |r| {
-            let alternate = r.ordinary_start + r.ordinary_len;
-            TaskForceMapMotionRow {
-                task_force: r.id,
-                target: r.target,
-                combat_role: r.combat_role,
-                path: owned_vec(copy_vec(&paths[r.ordinary_start..alternate])),
-                alternate_path: owned_vec(copy_vec(&paths[alternate..alternate + r.alternate_len])),
-                movement_numerator: Recorded::Value(r.movement_numerator),
-                retreat: Recorded::Value(r.retreat),
-                withdrawal: Recorded::Value(r.withdrawal),
-                naval_transfer: Recorded::Value(r.naval_transfer),
-                combat_links: Recorded::Value(r.combat_links),
-                fresh: Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
-                    sample_hour: replay_data::rows::PacketHour::Host,
-                    base_speed: fresh.base_speed.ok(),
-                    speed_modifier: fresh.speed_modifier.ok(),
-                    terrain_class: fresh.terrain_class.ok(),
-                    modified_range: fresh.modified_range.ok(),
-                    exiled: fresh.exiled.ok(),
-                    strategic_redeployment: fresh.strategic_redeployment.ok(),
-                })),
-            }
-        })
+        collector_projection::projection::project_table::<tables::TaskForceMapMotion, _>(
+            projection,
+            self.motion.outcome,
+            &self.motion.rows,
+            |r| u128::from(r.id),
+            |r, prev| {
+                let alternate = r.ordinary_start + r.ordinary_len;
+                prev.task_force == r.id
+                    && prev.target == r.target
+                    && prev.combat_role == r.combat_role
+                    && prev.path.as_slice() == &paths[r.ordinary_start..alternate]
+                    && prev.alternate_path.as_slice() == &paths[alternate..alternate + r.alternate_len]
+                    && prev.movement_numerator == Recorded::Value(r.movement_numerator)
+                    && prev.retreat == Recorded::Value(r.retreat)
+                    && prev.withdrawal == Recorded::Value(r.withdrawal)
+                    && prev.naval_transfer == Recorded::Value(r.naval_transfer)
+                    && prev.combat_links == Recorded::Value(r.combat_links)
+                    && prev.fresh
+                        == Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
+                            sample_hour: replay_data::rows::PacketHour::Host,
+                            base_speed: fresh.base_speed.ok(),
+                            speed_modifier: fresh.speed_modifier.ok(),
+                            terrain_class: fresh.terrain_class.ok(),
+                            modified_range: fresh.modified_range.ok(),
+                            exiled: fresh.exiled.ok(),
+                            strategic_redeployment: fresh.strategic_redeployment.ok(),
+                        }))
+            },
+            |r| {
+                let alternate = r.ordinary_start + r.ordinary_len;
+                TaskForceMapMotionRow {
+                    task_force: r.id,
+                    target: r.target,
+                    combat_role: r.combat_role,
+                    path: owned_vec(copy_vec(&paths[r.ordinary_start..alternate])),
+                    alternate_path: owned_vec(copy_vec(
+                        &paths[alternate..alternate + r.alternate_len],
+                    )),
+                    movement_numerator: Recorded::Value(r.movement_numerator),
+                    retreat: Recorded::Value(r.retreat),
+                    withdrawal: Recorded::Value(r.withdrawal),
+                    naval_transfer: Recorded::Value(r.naval_transfer),
+                    combat_links: Recorded::Value(r.combat_links),
+                    fresh: Recorded::Value(r.fresh.map(|fresh| FreshTaskForceCounterEta {
+                        sample_hour: replay_data::rows::PacketHour::Host,
+                        base_speed: fresh.base_speed.ok(),
+                        speed_modifier: fresh.speed_modifier.ok(),
+                        terrain_class: fresh.terrain_class.ok(),
+                        modified_range: fresh.modified_range.ok(),
+                        exiled: fresh.exiled.ok(),
+                        strategic_redeployment: fresh.strategic_redeployment.ok(),
+                    })),
+                }
+            },
+        )
+    }
+
+    fn motion_table(&self) -> TableView {
+        match self.motion_input(None) {
+            replay_frame::frame::TableInput::Sampled(view) => view,
+            _ => unreachable!("no projection supplied"),
+        }
     }
 }
 

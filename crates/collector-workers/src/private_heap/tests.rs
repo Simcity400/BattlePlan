@@ -501,15 +501,15 @@ fn every_refused_page_call_returns_null_and_keeps_what_it_had() {
             .all(|&byte| byte == 0x6d)
     );
     unsafe { heap.dealloc(pointer, layout(9 * 1024 * 1024)) };
-    let kept = heap.pages.kept.load(Ordering::Relaxed);
+    let kept = heap.pages.large_kept.load(Ordering::Relaxed);
     assert_ne!(kept, 0);
     refuse(1);
     assert!(unsafe { heap.alloc(layout(12 * 1024 * 1024)) }.is_null());
     assert!(refused());
-    assert_eq!(heap.pages.kept.load(Ordering::Relaxed), kept);
+    assert_eq!(heap.pages.large_kept.load(Ordering::Relaxed), kept);
     let reused = unsafe { heap.alloc(layout(12 * 1024 * 1024)) };
     assert_eq!(reused, pointer);
-    assert_eq!(heap.pages.kept.load(Ordering::Relaxed), 0);
+    assert_eq!(heap.pages.large_kept.load(Ordering::Relaxed), 0);
     unsafe { heap.dealloc(reused, layout(12 * 1024 * 1024)) };
     assert!(!collector_memory::terminal::failed());
 }
@@ -522,7 +522,9 @@ fn a_freed_large_body_past_the_bound_is_decommitted_off_the_hold_path_and_kept_o
     let pointer = unsafe { heap.alloc(layout) };
     assert!(!pointer.is_null());
     unsafe { pointer.write_bytes(0x51, layout.size()) };
-    heap.pages.kept.store(KEPT_BYTES, Ordering::Relaxed);
+    heap.pages
+        .large_kept
+        .store(LARGE_KEPT_BYTES + SYNC_LARGE_OVERFLOW_BYTES, Ordering::Relaxed);
     let before = heap.hold();
     unsafe { heap.dealloc(pointer, layout) };
     assert_eq!(heap.hold().pages.calls, before.pages.calls);
@@ -533,11 +535,16 @@ fn a_freed_large_body_past_the_bound_is_decommitted_off_the_hold_path_and_kept_o
             off_hold_path();
             let reused = unsafe { heap.alloc(layout) };
             assert_eq!(reused as usize, address);
-            heap.pages.kept.store(KEPT_BYTES, Ordering::Relaxed);
+            heap.pages
+                .large_kept
+                .store(LARGE_KEPT_BYTES + SYNC_LARGE_OVERFLOW_BYTES, Ordering::Relaxed);
             unsafe { heap.dealloc(reused, layout) };
             let body = (reused as usize / GRANULARITY * GRANULARITY + PAGE) as *const u8;
             assert_eq!(region(body).State, MEM_RESERVE);
-            assert_eq!(heap.pages.kept.load(Ordering::Relaxed), KEPT_BYTES);
+            assert_eq!(
+                heap.pages.large_kept.load(Ordering::Relaxed),
+                LARGE_KEPT_BYTES + SYNC_LARGE_OVERFLOW_BYTES
+            );
         });
     });
     let reused = unsafe { heap.alloc_zeroed(layout) };
@@ -549,14 +556,16 @@ fn a_freed_large_body_past_the_bound_is_decommitted_off_the_hold_path_and_kept_o
     );
     let warm = unsafe { heap.alloc(layout) };
     assert!(!warm.is_null());
-    heap.pages.kept.store(0, Ordering::Relaxed);
+    heap.pages.large_kept.store(0, Ordering::Relaxed);
     unsafe { heap.dealloc(warm, layout) };
     let warm_address = warm as usize;
     let cold_address = reused as usize;
     std::thread::scope(|scope| {
         scope.spawn(move || {
             off_hold_path();
-            heap.pages.kept.store(KEPT_BYTES, Ordering::Relaxed);
+            heap.pages
+                .large_kept
+                .store(LARGE_KEPT_BYTES + SYNC_LARGE_OVERFLOW_BYTES, Ordering::Relaxed);
             unsafe { heap.dealloc(cold_address as *mut u8, layout) };
         });
     });
@@ -571,7 +580,7 @@ fn a_freed_large_body_past_the_bound_is_decommitted_off_the_hold_path_and_kept_o
 fn freeing_a_small_large_block_past_the_bound_evicts_larger_warm_blocks_first() {
     let heap = Heap::new();
     let heap = &heap.0;
-    let big = Layout::from_size_align(1024 * 1024, 16).unwrap();
+    let big = Layout::from_size_align(256 * 1024, 16).unwrap();
     let small = Layout::from_size_align(48 * 1024, 16).unwrap();
     let big_ptr = unsafe { heap.alloc(big) };
     let small_ptr = unsafe { heap.alloc(small) };
@@ -582,7 +591,9 @@ fn freeing_a_small_large_block_past_the_bound_evicts_larger_warm_blocks_first() 
     std::thread::scope(|scope| {
         scope.spawn(move || {
             off_hold_path();
-            heap.pages.kept.store(KEPT_BYTES, Ordering::Relaxed);
+            heap.pages
+                .kept
+                .store(KEPT_BYTES + SYNC_SMALL_OVERFLOW_BYTES, Ordering::Relaxed);
             unsafe { heap.dealloc(small_addr as *mut u8, small) };
             let big_body = (big_addr / GRANULARITY * GRANULARITY + PAGE) as *const u8;
             let small_body = (small_addr / GRANULARITY * GRANULARITY + PAGE) as *const u8;
@@ -713,7 +724,7 @@ fn detach_forgets_cached_blocks_and_releases_every_reservation() {
     assert!(!process_heaps().contains(&handle));
     assert!((0..CLASSES).all(|class| heap.0.depot.take(class).is_null()));
     assert!((0..CLASSES).all(|class| heap.0.depot.take_single(class).is_null()));
-    assert!(heap.0.pages.free.iter().all(|list| list.pop().is_null()));
+    assert!(heap.0.pages.free.iter().flatten().all(|list| list.pop().is_null()));
     assert!(heap.0.pages.made.load(Ordering::Relaxed).is_null());
     assert_eq!(heap.0.pages.kept.load(Ordering::Relaxed), 0);
     let cache = unsafe { &(*thread()).cache };
@@ -757,10 +768,11 @@ fn reclaim_empty_slabs_decommits_idle_slabs_and_reuses_reservations() {
     let heap = Heap::new();
     let heap = &heap.0;
     let layout = Layout::from_size_align(SMALL_LIMIT, 16).unwrap();
+    let per_slab = slab_count(super::class(SMALL_LIMIT).unwrap());
     std::thread::scope(|scope| {
         scope.spawn(move || {
             off_hold_path();
-            let blocks: Vec<*mut u8> = (0..(WARM_PAGE_BLOCKS + (WARM_EMPTY_SLABS + 16) * 4))
+            let blocks: Vec<*mut u8> = (0..(WARM_PAGE_BLOCKS + (WARM_EMPTY_SLABS + 16) * per_slab))
                 .map(|_| {
                     let block = unsafe { heap.alloc(layout) };
                     assert!(!block.is_null());
@@ -896,7 +908,7 @@ fn warm_large_reservation_reused_by_zeroed_page_class_is_zeroed() {
 fn reclaim_empty_slabs_decommits_subpage_4k_pages_and_zeroes_reused_allocations() {
     let heap = Heap::new();
     let heap = &heap.0;
-    for size in [32, 48, 2048] {
+    for size in [32, 48, 1344, 2048] {
         let layout = Layout::from_size_align(size, 16).unwrap();
         let per_slab = slab_count(super::class(size).unwrap());
         let total = per_slab * (WARM_SUBPAGE_PAGES / 15 + 4);
@@ -987,4 +999,29 @@ fn dealloc_and_alloc_after_detach_do_not_touch_freed_memory() {
         assert!(heap.alloc_zeroed(small).is_null());
         assert!(heap.realloc(p_small, small, 128).is_null());
     }
+}
+
+#[test]
+fn commit_with_reserve_tracks_full_reservation_and_trims_tail_pages() {
+    let heap = Heap::new();
+    let heap = &heap.0;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            off_hold_path();
+            let layout = Layout::from_size_align(48 * 1024, 16).unwrap();
+            let ptr = unsafe { heap.alloc(layout) };
+            assert!(!ptr.is_null());
+            let record = PrivateHeap::record(ptr);
+            let reserved = unsafe { (*record).reserved };
+            assert_eq!(reserved, GRANULARITY);
+            assert_eq!(unsafe { (*record).committed.load(Ordering::Relaxed) }, reserved);
+            let base = record.cast::<u8>();
+            unsafe { heap.dealloc(ptr, layout) };
+            let reclaimed = heap.trim_large_to(0, 0);
+            assert_eq!(reclaimed, reserved - PAGE);
+            assert_eq!(unsafe { (*record).committed.load(Ordering::Relaxed) }, PAGE);
+            assert_eq!(region(unsafe { base.add(reserved - PAGE) }).State, MEM_RESERVE);
+            unsafe { heap.thread_exit() };
+        });
+    });
 }

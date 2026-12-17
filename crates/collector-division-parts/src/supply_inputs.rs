@@ -163,6 +163,42 @@ pub fn project_division(
     project(current, origins).map(Into::into)
 }
 
+pub fn matches(
+    current: Option<Inputs>,
+    origins: Option<&[Origin]>,
+    previous: &Recorded<Option<UnitSupplyInputs>>,
+) -> bool {
+    let Recorded::Value(previous) = previous else {
+        return false;
+    };
+    match (current, previous) {
+        (None, None) => true,
+        (Some(current), Some(previous)) => {
+            displayed(current.asked) == previous.asked
+                && displayed(current.received) == previous.received
+                && displayed(current.from_state) == previous.from_state
+                && displayed(current.air_drops) == previous.air_drops
+                && displayed(current.disruption) == previous.disruption
+                && demand(current.division_demand) == previous.division_demand
+                && demand(current.airplane_demand) == previous.airplane_demand
+                && demand(current.ship_demand) == previous.ship_demand
+                && match (origins, &previous.origins) {
+                    (None, None) => true,
+                    (Some(current), Some(previous)) => {
+                        current.len() == previous.len()
+                            && current.iter().zip(previous).all(|(a, b)| {
+                                a.province == b.province
+                                    && displayed(a.requested) == b.requested
+                                    && displayed(a.received) == b.received
+                            })
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
 pub fn matches_division(
     current: Option<Inputs>,
     origins: Option<&[Origin]>,

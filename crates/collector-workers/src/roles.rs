@@ -199,36 +199,41 @@ impl Role {
 impl Role {
     pub fn priority(self) -> u8 {
         match self {
-            Self::ShipModels | Self::ShipModelDetails => 0,
-            Self::DivisionInputs
+            Self::ObserverBoundary
+            | Self::ShipModels
+            | Self::ShipModelDetails
+            | Self::DivisionInputs
             | Self::DivisionInputParts
-            | Self::Divisions
             | Self::PresentationPrepare
             | Self::PresentationPreparation
             | Self::PresentationSettle
             | Self::PresentationStatus
             | Self::Presentation
-            | Self::PresentationSpeedTerms
-            | Self::PresentationMovement
             | Self::OrderRoots
             | Self::Orders
             | Self::OrdersPart
             | Self::OrdersStitch
-            | Self::Naval
+            | Self::OrdinaryTaskForces
+            | Self::Variants
+            | Self::Templates
+            | Self::Countries
+            | Self::IntelResidual
+            | Self::ScriptVariables
+            | Self::GatedProjects => 0,
+            Self::Divisions
+            | Self::PresentationSpeedTerms
+            | Self::PresentationMovement
+            | Self::AirWing
+            | Self::AirBases => 1,
+            Self::Naval
             | Self::ChildFronts
             | Self::ArmyIcons
-            | Self::AirWing
             | Self::AirMissions
-            | Self::AirBases
             | Self::Characters
-            | Self::OrdinaryTaskForces
             | Self::OrdinaryNavies
             | Self::OrdinaryMap
-            | Self::GatedProjects
             | Self::Late
-            | Self::Variants
             | Self::FinalInputs
-            | Self::ScriptVariables
             | Self::Governance
             | Self::RaidState
             | Self::Stability
@@ -236,7 +241,6 @@ impl Role {
             | Self::World
             | Self::Economy
             | Self::FuelDemand
-            | Self::IntelResidual
             | Self::IntelResidualAux
             | Self::Slow
             | Self::WarOverview
@@ -254,12 +258,10 @@ impl Role {
             | Self::Provinces
             | Self::States
             | Self::Buildings
-            | Self::Countries
-            | Self::Templates
             | Self::CharacterInputs
             | Self::CountryLeaderRoles
             | Self::CharacterPortraits
-            | Self::Weather => 1,
+            | Self::Weather => 2,
             Self::RaidStateInputs
             | Self::ProjectsRestPrimary
             | Self::ProjectsRestAux
@@ -270,24 +272,23 @@ impl Role {
             | Self::Ordinary
             | Self::MapCombats
             | Self::Capitulation
-            | Self::CharacterTraits => 2,
-            Self::ObserverBoundary
-            | Self::Intel
+            | Self::CharacterTraits => 3,
+            Self::Intel
             | Self::Radar
             | Self::Players
             | Self::AirSupply
             | Self::Gated
             | Self::OrdinaryNaval
             | Self::DivisionModelInputs
-            | Self::Session => 3,
+            | Self::Session => 4,
             Self::Wars
             | Self::ProvinceUnitOrder
-            | Self::Fronts => 4,
+            | Self::Fronts => 5,
             Self::Factions
             | Self::RaidLaunch
             | Self::RaidTargets
             | Self::AirRelations
-            | Self::AirHistories => 5,
+            | Self::AirHistories => 6,
         }
     }
 }
@@ -385,4 +386,4 @@ pub const ROLES: [Role; ROLE_COUNT] = [
     Role::ScriptVariables,
     Role::FuelDemand,
 ];
-pub const MAX_JOBS: usize = 340;
+pub const MAX_JOBS: usize = 331;

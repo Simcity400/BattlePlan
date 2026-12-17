@@ -60,9 +60,50 @@ const MIN_SLOTS: usize = 1024;
 
 static DUMMY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[repr(C)]
+#[derive(Default)]
+struct Slot {
+    address: AtomicUsize,
+    sequence: AtomicU64,
+}
+
+enum Entries {
+    Sequenced(Vec<Slot>),
+    Plain(Vec<AtomicUsize>),
+}
+
+impl Entries {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        match self {
+            Self::Sequenced(slots) => slots.len(),
+            Self::Plain(addresses) => addresses.len(),
+        }
+    }
+
+    #[inline(always)]
+    fn address_at(&self, index: usize) -> &AtomicUsize {
+        match self {
+            Self::Sequenced(slots) => &slots[index].address,
+            Self::Plain(addresses) => &addresses[index],
+        }
+    }
+
+    #[inline(always)]
+    fn get_slot(&self, index: usize) -> Option<(&AtomicUsize, &AtomicU64)> {
+        match self {
+            Self::Sequenced(slots) => slots
+                .get(index)
+                .map(|slot| (&slot.address, &slot.sequence)),
+            Self::Plain(addresses) => addresses
+                .get(index)
+                .map(|addr| (addr, &DUMMY_SEQUENCE)),
+        }
+    }
+}
+
 struct Table {
-    addresses: Vec<AtomicUsize>,
-    sequences: Vec<AtomicU64>,
+    entries: Entries,
     marks: Vec<AtomicU64>,
     min_addr: AtomicUsize,
     max_addr: AtomicUsize,
@@ -92,17 +133,20 @@ impl Table {
 
     fn new_with(len: usize, marking: bool, with_sequences: bool) -> Option<Box<Self>> {
         debug_assert!(len.is_power_of_two());
-        let mut addresses = engine_allocation::vec(len).ok()?;
-        addresses.resize_with(len, AtomicUsize::default);
-        let seq_len = if with_sequences { len } else { 0 };
-        let mut sequences = engine_allocation::vec(seq_len).ok()?;
-        sequences.resize_with(seq_len, AtomicU64::default);
+        let entries = if with_sequences {
+            let mut slots = engine_allocation::vec(len).ok()?;
+            slots.resize_with(len, Slot::default);
+            Entries::Sequenced(slots)
+        } else {
+            let mut addresses = engine_allocation::vec(len).ok()?;
+            addresses.resize_with(len, AtomicUsize::default);
+            Entries::Plain(addresses)
+        };
         let words = if marking { len.div_ceil(MARK_BITS) } else { 0 };
         let mut marks = engine_allocation::vec(words).ok()?;
         marks.resize_with(words, AtomicU64::default);
         engine_allocation::boxed(Self {
-            addresses,
-            sequences,
+            entries,
             marks,
             min_addr: AtomicUsize::new(usize::MAX),
             max_addr: AtomicUsize::new(0),
@@ -111,8 +155,16 @@ impl Table {
     }
 
     #[inline(always)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline(always)]
     fn sequence_at(&self, index: usize) -> &AtomicU64 {
-        self.sequences.get(index).unwrap_or(&DUMMY_SEQUENCE)
+        match &self.entries {
+            Entries::Sequenced(slots) => slots.get(index).map_or(&DUMMY_SEQUENCE, |s| &s.sequence),
+            Entries::Plain(_) => &DUMMY_SEQUENCE,
+        }
     }
 
     #[inline(always)]
@@ -121,33 +173,70 @@ impl Table {
             return Lookup::Unwatched;
         }
         if !REGISTER {
-            let lo = self.min_addr.load(Relaxed);
-            let hi = self.max_addr.load(Relaxed);
+            let lo = self.min_addr.load(Acquire);
+            let hi = self.max_addr.load(Acquire);
             if address < lo || address > hi {
                 return Lookup::Unwatched;
             }
         }
-        let len = self.addresses.len();
-        let mask = len - 1;
-        let first = crate::table_hash::slot(address as u64, len);
-        for probe in 0..PROBES.min(len) {
-            let index = (first + probe) & mask;
-            // SAFETY: `self.addresses.len()` is a non-zero power of two and `mask == len - 1`, so `index < len`.
-            let slot_addr = unsafe { self.addresses.get_unchecked(index) };
-            let mut current = slot_addr.load(Relaxed);
-            if REGISTER && current == 0 {
-                self.min_addr.fetch_min(address, Relaxed);
-                self.max_addr.fetch_max(address, Relaxed);
-                match slot_addr.compare_exchange(0, address, SeqCst, SeqCst) {
-                    Ok(_) => return Lookup::Registered(index, self.sequence_at(index)),
-                    Err(winner) => current = winner,
+        match &self.entries {
+            Entries::Sequenced(slots) => {
+                let len = slots.len();
+                let mask = len - 1;
+                let first = crate::table_hash::slot(address as u64, len);
+                for probe in 0..PROBES.min(len) {
+                    let index = (first + probe) & mask;
+                    // SAFETY: `slots.len()` is a non-zero power of two and `mask == len - 1`, so `index < len`.
+                    let slot = unsafe { slots.get_unchecked(index) };
+                    let mut current = slot.address.load(Relaxed);
+                    if REGISTER && current == 0 {
+                        if address < self.min_addr.load(Relaxed) {
+                            self.min_addr.fetch_min(address, Release);
+                        }
+                        if address > self.max_addr.load(Relaxed) {
+                            self.max_addr.fetch_max(address, Release);
+                        }
+                        match slot.address.compare_exchange(0, address, SeqCst, SeqCst) {
+                            Ok(_) => return Lookup::Registered(index, &slot.sequence),
+                            Err(winner) => current = winner,
+                        }
+                    }
+                    if current == address {
+                        return Lookup::Watched(index, &slot.sequence);
+                    }
+                    if current == 0 {
+                        return Lookup::Unwatched;
+                    }
                 }
             }
-            if current == address {
-                return Lookup::Watched(index, self.sequence_at(index));
-            }
-            if current == 0 {
-                return Lookup::Unwatched;
+            Entries::Plain(addresses) => {
+                let len = addresses.len();
+                let mask = len - 1;
+                let first = crate::table_hash::slot(address as u64, len);
+                for probe in 0..PROBES.min(len) {
+                    let index = (first + probe) & mask;
+                    // SAFETY: `addresses.len()` is a non-zero power of two and `mask == len - 1`, so `index < len`.
+                    let slot_addr = unsafe { addresses.get_unchecked(index) };
+                    let mut current = slot_addr.load(Relaxed);
+                    if REGISTER && current == 0 {
+                        if address < self.min_addr.load(Relaxed) {
+                            self.min_addr.fetch_min(address, Release);
+                        }
+                        if address > self.max_addr.load(Relaxed) {
+                            self.max_addr.fetch_max(address, Release);
+                        }
+                        match slot_addr.compare_exchange(0, address, SeqCst, SeqCst) {
+                            Ok(_) => return Lookup::Registered(index, &DUMMY_SEQUENCE),
+                            Err(winner) => current = winner,
+                        }
+                    }
+                    if current == address {
+                        return Lookup::Watched(index, &DUMMY_SEQUENCE);
+                    }
+                    if current == 0 {
+                        return Lookup::Unwatched;
+                    }
+                }
             }
         }
         if REGISTER {
@@ -184,15 +273,24 @@ impl Table {
     }
 
     fn clear(&self) {
-        for sequence in &self.sequences {
-            sequence.store(0, Relaxed);
-        }
-        for address in &self.addresses {
-            address.store(0, Relaxed);
+        match &self.entries {
+            Entries::Sequenced(slots) => {
+                for slot in slots {
+                    slot.sequence.store(0, Relaxed);
+                    slot.address.store(0, Relaxed);
+                }
+            }
+            Entries::Plain(addresses) => {
+                for address in addresses {
+                    address.store(0, Relaxed);
+                }
+            }
         }
         for word in &self.marks {
             word.store(0, Relaxed);
         }
+        self.min_addr.store(usize::MAX, Release);
+        self.max_addr.store(0, Release);
     }
 }
 
@@ -799,7 +897,7 @@ impl WatchRegistry {
             while value != 0 {
                 let slot = index * MARK_BITS + value.trailing_zeros() as usize;
                 value &= value - 1;
-                let address = table.addresses[slot].load(SeqCst);
+                let address = table.entries.address_at(slot).load(SeqCst);
                 if address != 0 {
                     visit(address);
                     taken += 1;
@@ -892,10 +990,10 @@ impl WatchRegistry {
         let epoch = self.epoch.load(SeqCst);
         let table = self.table()?;
         let lookup = table
-            .addresses
-            .get(held_slot)
-            .filter(|addr| receiver != 0 && addr.load(Relaxed) == receiver)
-            .map(|_| Lookup::Watched(held_slot, table.sequence_at(held_slot)))
+            .entries
+            .get_slot(held_slot)
+            .filter(|(addr, _)| receiver != 0 && addr.load(Relaxed) == receiver)
+            .map(|(_, seq)| Lookup::Watched(held_slot, seq))
             .unwrap_or_else(|| table.find_read(receiver));
         let Lookup::Watched(index, sequence) = lookup else {
             return None;
@@ -913,10 +1011,10 @@ impl WatchRegistry {
         let epoch = self.epoch.load(SeqCst);
         let table = self.table()?;
         let lookup = table
-            .addresses
-            .get(held_slot)
-            .filter(|addr| receiver != 0 && addr.load(Relaxed) == receiver)
-            .map(|_| Lookup::Watched(held_slot, table.sequence_at(held_slot)))
+            .entries
+            .get_slot(held_slot)
+            .filter(|(addr, _)| receiver != 0 && addr.load(Relaxed) == receiver)
+            .map(|(_, seq)| Lookup::Watched(held_slot, seq))
             .unwrap_or_else(|| table.find_or_register(receiver));
         let (index, sequence, fresh) = match lookup {
             Lookup::Watched(index, sequence) => (index, sequence, false),
@@ -1026,7 +1124,7 @@ impl WatchRegistry {
         if self.draining.load(SeqCst).is_null() && self.retired.load(SeqCst).is_null() {
             let next = self.offered.swap(ptr::null_mut(), SeqCst);
             // SAFETY: an offered table is owned here once swapped out.
-            if let Some(len) = unsafe { next.as_ref() }.map(|table| table.addresses.len()) {
+            if let Some(len) = unsafe { next.as_ref() }.map(Table::len) {
                 self.new_epoch();
                 let previous = self.table.swap(next, SeqCst);
                 self.new_epoch();
@@ -1099,9 +1197,9 @@ impl WatchRegistry {
             return false;
         };
         let mut copied_count = 0usize;
-        let copied = next.addresses.len() > old.addresses.len()
-            && old.addresses.iter().enumerate().all(|(old_index, addr)| {
-                let receiver = addr.load(SeqCst);
+        let copied = next.len() > old.len()
+            && (0..old.len()).all(|old_index| {
+                let receiver = old.entries.address_at(old_index).load(SeqCst);
                 if receiver == 0 {
                     return true;
                 }
@@ -1130,14 +1228,14 @@ impl WatchRegistry {
             || self.table.load(SeqCst) != previous
         {
             self.requested
-                .compare_exchange(next.addresses.len(), old.addresses.len(), SeqCst, SeqCst)
+                .compare_exchange(next.len(), old.len(), SeqCst, SeqCst)
                 .ok();
             self.failed_offers.fetch_add(1, Relaxed);
             self.retired.store(offered, SeqCst);
             return false;
         }
         self.table.store(offered, SeqCst);
-        self.capacity.store(next.addresses.len(), Relaxed);
+        self.capacity.store(next.len(), Relaxed);
         self.registered.store(copied_count, SeqCst);
         self.installs.fetch_add(1, Relaxed);
         self.refused_at_clear
@@ -1638,7 +1736,7 @@ mod tests {
         let (held, slot) = registry.sequence_at(8, usize::MAX).unwrap();
         let other = registry.sequence_at(16, usize::MAX).unwrap();
         assert_eq!(
-            registry.table().unwrap().addresses[slot].load(SeqCst),
+            registry.table().unwrap().entries.address_at(slot).load(SeqCst),
             8
         );
         assert_eq!(registry.sequence(8), Some(held));
@@ -2278,8 +2376,8 @@ mod tests {
         let registry = WatchRegistry::enabled(64);
         let certificate = registry.sequence(0x1000).unwrap();
         let rejected = Table::new(128, false).unwrap();
-        for (index, addr) in rejected.addresses.iter().enumerate() {
-            addr.store(0x10000 + index * 8, SeqCst);
+        for index in 0..rejected.len() {
+            rejected.entries.address_at(index).store(0x10000 + index * 8, SeqCst);
         }
         registry.offered.store(Box::into_raw(rejected), SeqCst);
         registry.requested.store(128, SeqCst);

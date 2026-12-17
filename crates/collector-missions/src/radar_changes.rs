@@ -13,7 +13,6 @@ use std::{
 
 static WATCHES: WatchRegistry = WatchRegistry::new();
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-static CALLS: AtomicU64 = AtomicU64::new(0);
 static CARRIED: AtomicU64 = AtomicU64::new(0);
 static READ: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
@@ -216,7 +215,6 @@ unsafe extern "system" fn update(
 ) -> usize {
     let timing =
         collector_timing::hook_timing::enter(collector_timing::hook_timing::Family::MissionChanges);
-    CALLS.fetch_add(1, Ordering::Relaxed);
     let _notification = WATCHES.notify(group);
     let original: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };

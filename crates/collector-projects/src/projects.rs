@@ -103,7 +103,7 @@ fn freeze_project_variables(
 ) -> std::io::Result<std::sync::Arc<rows::ProjectVariableStore>> {
     let entries = map_slice(entries, |entry| rows::ProjectVariable {
         name: owned_vec(copy_vec(
-            &names[entry.name_start..entry.name_start + entry.name_len],
+            &names[entry.start()..entry.start() + entry.len()],
         )),
         value_raw: entry.value_raw,
     })?;
@@ -299,6 +299,7 @@ pub struct Captured {
     cold_parts: Vec<cold_parts::ProjectPart>,
     scientist_injury_read: bool,
     rest_lent: bool,
+    transient_released: bool,
 }
 
 impl Captured {
@@ -395,6 +396,29 @@ impl Captured {
             acquisition_phases: [0; 5],
             scientist_injury_read: false,
             rest_lent: false,
+            transient_released: false,
+        }
+    }
+
+    pub fn release_transient(&mut self) {
+        let cold_bytes: usize = self.cold_parts.capacity() * size_of::<cold_parts::ProjectPart>()
+            + self
+                .cold_parts
+                .iter()
+                .map(cold_parts::ProjectPart::allocated_bytes)
+                .sum::<usize>();
+        let bytes = self.projects.allocated_bytes()
+            + self.history.allocated_bytes()
+            + self.runtime_snapshots.capacity() * size_of::<runtime::Snapshot>()
+            + self.project_runtime.allocated_bytes()
+            + cold_bytes;
+        if bytes > 8 * 1024 * 1024 {
+            self.projects.release();
+            self.history.release();
+            self.runtime_snapshots = Vec::new();
+            self.project_runtime = runtime::Runtime::default();
+            self.cold_parts = Vec::new();
+            self.transient_released = true;
         }
     }
 
@@ -513,8 +537,14 @@ impl Captured {
         self.raid_intel.grow(&mut capacity.rows[17]);
         self.tooltip_operands.grow(&mut capacity.rows[18]);
         self.counteroperatives.grow(&mut capacity.counteroperatives);
-        self.projects.grow(&mut capacity.rows[1]);
-        self.history.grow(&mut capacity.rows[2]);
+        if !self.transient_released
+            || matches!(self.projects.outcome, Outcome::Truncated { .. })
+            || matches!(self.history.outcome, Outcome::Truncated { .. })
+        {
+            self.projects.grow(&mut capacity.rows[1]);
+            self.history.grow(&mut capacity.rows[2]);
+            self.transient_released = false;
+        }
         self.breakthroughs.grow(&mut capacity.rows[3]);
         self.nukes.grow(&mut capacity.rows[4]);
         self.raid_countries.grow(&mut capacity.rows[5]);

@@ -1,21 +1,18 @@
-use crate::{Snapshot, changes};
+use crate::{FastMap, Snapshot, changes};
 use engine_native_memory::{Memory, read};
 use engine_native_naval::naval_management as native;
 use replay_data::rows::*;
-use std::{
-    collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
-};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub const TABLES: [TableId; 2] = [TableId::NavalRepairBases, TableId::NavalRepairQueue];
 pub type Captured = Snapshot<2>;
 #[derive(Default)]
 struct Store {
     epoch: Option<u64>,
-    entries: HashMap<usize, u32>,
-    bases: HashMap<u32, NavalRepairBaseRow>,
-    queues: HashMap<u128, NavalRepairQueueRow>,
-    queue_lengths: HashMap<u32, usize>,
+    entries: FastMap<usize, u32>,
+    bases: FastMap<u32, NavalRepairBaseRow>,
+    queues: FastMap<u128, NavalRepairQueueRow>,
+    queue_lengths: FastMap<u32, usize>,
     scratch: Vec<u64>,
     dirty: Vec<usize>,
     changed: bool,

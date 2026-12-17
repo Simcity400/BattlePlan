@@ -1978,3 +1978,114 @@ fn the_capture_paths_write_their_pinned_bytes() {
     let (bytes, hasher) = WRITTEN.take().expect("the digest was started");
     assert_eq!((bytes, hasher.finalize()), (3_500_717, 991_493_997));
 }
+
+#[test]
+fn rejected_cold_freeze_does_not_starve_other_quiet_tables_and_backs_off_on_thaw() {
+    use replay_data::rows::LexicalTokenRow;
+    let mut writer = FrameWriter::new().unwrap();
+    let blocked_idx = TableId::ResearchInputs.index();
+    let cold_idx = TableId::LexicalTokens.index();
+    writer.tables[blocked_idx].keep_last();
+    let make_research = |n: u32, salt: u32| {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15 ^ u64::from(salt);
+        let mut rows = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            rows.push(ResearchInputRow {
+                country: i + 1,
+                research_speed_raw: x as i64,
+                ..ResearchInputRow::default()
+            });
+        }
+        Arc::new(TableRows::ResearchInputs(rows))
+    };
+    let make_lexical = |n: u32| {
+        let rows: Vec<LexicalTokenRow> = (0..n)
+            .map(|id| LexicalTokenRow {
+                token: id,
+                literal: format!("repeated_lexical_token_{id:05}").into_bytes(),
+            })
+            .collect();
+        Arc::new(TableRows::LexicalTokens(rows))
+    };
+    let make_input = |hour: i32, research: TableInput, lexical: TableInput| {
+        let mut tables = std::array::from_fn(|_| {
+            TableInput::Sampled(TableView::Unavailable {
+                reason: "fixture".into(),
+            })
+        });
+        tables[blocked_idx] = research;
+        tables[cold_idx] = lexical;
+        FrameInput {
+            branch: 1,
+            hour,
+            tables,
+            metrics: Metrics::default(),
+        }
+    };
+    let research_rows = make_research(24_000, 1);
+    let lexical_rows = make_lexical(30_000);
+    let h0 = make_input(
+        0,
+        TableInput::SharedComplete(Arc::clone(&research_rows)),
+        TableInput::SharedComplete(Arc::clone(&lexical_rows)),
+    );
+    let prepared = writer.hour(&h0).unwrap();
+    writer.commit(prepared).unwrap();
+    assert!(writer.tables[blocked_idx].held_bytes() >= 512 * 1024);
+    assert!(writer.tables[cold_idx].held_bytes() >= 512 * 1024);
+    let base_after = 4i32;
+    writer.order.retain(|&i| i != blocked_idx && i != cold_idx);
+    writer.order.insert(0, cold_idx);
+    writer.order.insert(0, blocked_idx);
+    for hour in 1..=(base_after + 1) {
+        let quiet = make_input(
+            hour,
+            TableInput::SharedComplete(Arc::clone(&research_rows)),
+            TableInput::SharedComplete(Arc::clone(&lexical_rows)),
+        );
+        let prepared = writer.hour(&quiet).unwrap();
+        writer.commit(prepared).unwrap();
+    }
+    assert!(
+        writer.tables[cold_idx].is_cold(),
+        "quiet LexicalTokens must freeze even when an earlier table fails freeze_cold"
+    );
+    let lexical_rows_v2 = make_lexical(30_001);
+    let change_hour = base_after + 2;
+    let h_change = make_input(
+        change_hour,
+        TableInput::SharedComplete(Arc::clone(&research_rows)),
+        TableInput::SharedComplete(Arc::clone(&lexical_rows_v2)),
+    );
+    let prepared = writer.hour(&h_change).unwrap();
+    writer.commit(prepared).unwrap();
+    assert!(!writer.tables[cold_idx].is_cold());
+    assert_eq!(writer.freeze_thaws[cold_idx], 1);
+    for step in 1..=(base_after * 2 - 1) {
+        let quiet = make_input(
+            change_hour + step,
+            TableInput::SharedComplete(Arc::clone(&research_rows)),
+            TableInput::SharedComplete(Arc::clone(&lexical_rows_v2)),
+        );
+        let prepared = writer.hour(&quiet).unwrap();
+        writer.commit(prepared).unwrap();
+    }
+    assert!(
+        !writer.tables[cold_idx].is_cold(),
+        "thawed table must back off before freezing again"
+    );
+    let quiet = make_input(
+        change_hour + base_after * 2,
+        TableInput::SharedComplete(Arc::clone(&research_rows)),
+        TableInput::SharedComplete(Arc::clone(&lexical_rows_v2)),
+    );
+    let prepared = writer.hour(&quiet).unwrap();
+    writer.commit(prepared).unwrap();
+    assert!(
+        writer.tables[cold_idx].is_cold(),
+        "backed-off table must freeze once its longer quiet streak completes"
+    );
+}

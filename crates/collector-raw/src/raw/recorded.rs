@@ -170,6 +170,10 @@ impl RecordedIndex {
             return Ok(true);
         }
         self.prepared = false;
+        self.next.clear();
+        self.shape.clear();
+        self.repeated.clear();
+        self.bulk.clear();
         crate::allocation::reserve_raw(&mut self.next, spans.len(), "raw index next")?;
         crate::allocation::reserve_raw(&mut self.shape, spans.len(), "raw index shape")?;
         let bulk_count = if has_bulk {
@@ -189,18 +193,26 @@ impl RecordedIndex {
             .checked_next_power_of_two()
             .unwrap_or(self.slots.len())
             .max(8);
-        if self.slots.len() > target {
-            self.slots.truncate(target);
+        let desired = if spans.len() >= 16 { target } else { 8 };
+        let prev_len = self.slots.len();
+        if prev_len < desired {
+            crate::allocation::reserve_raw(
+                &mut self.slots,
+                desired - prev_len,
+                "raw index buckets",
+            )?;
+            self.slots[..prev_len].fill(std::cell::Cell::new(EMPTY));
+            self.slots.resize(desired, std::cell::Cell::new(EMPTY));
+        } else {
+            if prev_len > target {
+                self.slots.truncate(target);
+            }
+            self.slots.fill(std::cell::Cell::new(EMPTY));
         }
-        self.slots.fill(std::cell::Cell::new(EMPTY));
         self.distinct = 0;
         self.has_bulk = has_bulk;
         self.exact_lengths = [0; 4];
-        self.next.clear();
         self.next.resize(spans.len(), EMPTY);
-        self.repeated.clear();
-        self.bulk.clear();
-        self.shape.clear();
         let mut grew_after_repeat = false;
         for (index, span) in spans.iter().enumerate() {
             let index_u32 = index as u32;

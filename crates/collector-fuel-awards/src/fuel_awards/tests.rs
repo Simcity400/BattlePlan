@@ -374,14 +374,14 @@ fn started(root: u64) -> Pending {
             country: root as u32,
             ..Default::default()
         },
-        located: native::Located {
-            owner: 0,
-            country: engine_native_memory::country_identity::Country {
+        located: native::Located::new(
+            0,
+            engine_native_memory::country_identity::Country {
                 pointer: 0,
                 canonical_slot: 0,
                 id: root as u32,
             },
-        },
+        ),
         stamp: (0, 0),
         received: [0; 3],
         refused: false,

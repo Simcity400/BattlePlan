@@ -6,7 +6,10 @@ use std::{
     mem::{ManuallyDrop, size_of},
     ops::Range,
     ptr,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -40,8 +43,19 @@ pub struct TapSafety {
 const PUSH_FRAME_CODE: usize = 32;
 const PUSH_FRAME_UNWIND: usize = 64;
 const PUSH_FRAME_TABLE: usize = 80;
+const RELAY_SLOT: usize = 16;
+const RELAY_SLAB_BYTES: usize = 65536;
+const RELAY_SLAB_SLOTS: usize = RELAY_SLAB_BYTES / RELAY_SLOT;
 
-fn allocate_near(site: usize, bytes: usize) -> *mut c_void {
+struct RelaySlab {
+    base: usize,
+    used: usize,
+    live: usize,
+}
+
+static RELAY_SLABS: Mutex<Vec<RelaySlab>> = Mutex::new(Vec::new());
+
+fn allocate_near_protect(site: usize, bytes: usize, protect: u32) -> *mut c_void {
     let aligned = site & !0xffff;
     for distance in (0x10000..0x7000_0000_usize).step_by(0x10000) {
         for address in [aligned.checked_sub(distance), aligned.checked_add(distance)]
@@ -53,7 +67,7 @@ fn allocate_near(site: usize, bytes: usize) -> *mut c_void {
                     address as *const c_void,
                     bytes,
                     MEM_RESERVE | MEM_COMMIT,
-                    PAGE_READWRITE,
+                    protect,
                 )
             };
             if !memory.is_null() {
@@ -64,10 +78,69 @@ fn allocate_near(site: usize, bytes: usize) -> *mut c_void {
     ptr::null_mut()
 }
 
+fn allocate_near(site: usize, bytes: usize) -> *mut c_void {
+    allocate_near_protect(site, bytes, PAGE_READWRITE)
+}
+
+fn allocate_relay(site: usize, dedicated: bool) -> Option<(*mut c_void, Option<usize>)> {
+    if dedicated {
+        let relay = allocate_near(site, 4096);
+        return (!relay.is_null()).then_some((relay, None));
+    }
+    let mut slabs = RELAY_SLABS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for slab in slabs.iter_mut() {
+        if slab.used >= RELAY_SLAB_SLOTS {
+            continue;
+        }
+        let slot = slab.base + slab.used * RELAY_SLOT;
+        if i32::try_from(slot as i64 - (site + 5) as i64).is_ok() {
+            slab.used += 1;
+            slab.live += 1;
+            return Some((slot as *mut c_void, Some(slab.base)));
+        }
+    }
+    let raw = allocate_near_protect(site, RELAY_SLAB_BYTES, PAGE_EXECUTE_READWRITE);
+    if raw.is_null() {
+        return None;
+    }
+    unsafe { ptr::write_bytes(raw.cast::<u8>(), 0xcc, RELAY_SLAB_BYTES) };
+    if slabs.try_reserve(1).is_err() {
+        unsafe { VirtualFree(raw, 0, MEM_RELEASE) };
+        return None;
+    }
+    let base = raw as usize;
+    slabs.push(RelaySlab {
+        base,
+        used: 1,
+        live: 1,
+    });
+    Some((raw, Some(base)))
+}
+
+fn release_relay(relay: *mut c_void, slab_base: Option<usize>) {
+    let Some(slab_base) = slab_base else {
+        unsafe { VirtualFree(relay, 0, MEM_RELEASE) };
+        return;
+    };
+    let mut slabs = RELAY_SLABS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pos) = slabs.iter().position(|slab| slab.base == slab_base) {
+        slabs[pos].live = slabs[pos].live.saturating_sub(1);
+        if slabs[pos].live == 0 {
+            slabs.swap_remove(pos);
+            unsafe { VirtualFree(slab_base as *mut c_void, 0, MEM_RELEASE) };
+        }
+    }
+}
+
 pub struct Hook {
     relocation: ManuallyDrop<RawDetour>,
     push_frame: bool,
     relay: *mut c_void,
+    relay_slab: Option<usize>,
     site: usize,
     original: [u8; 16],
     sentinel_len: usize,
@@ -111,7 +184,7 @@ impl Hook {
             if safety.stub.is_empty() || !safety.stub.contains(&callback) {
                 return Err("hook safety stub must contain its callback".into());
             }
-            let mut hook = unsafe { Self::new(site, callback, original) }?;
+            let mut hook = unsafe { Self::new_span_mode(site, callback, original, original.len(), true) }?;
             hook.tap = Some(safety);
             Ok(hook)
         })
@@ -126,6 +199,16 @@ impl Hook {
         original: [u8; 16],
         sentinel_len: usize,
     ) -> Result<Self, String> {
+        unsafe { Self::new_span_mode(site, callback, original, sentinel_len, false) }
+    }
+
+    unsafe fn new_span_mode(
+        site: usize,
+        callback: usize,
+        original: [u8; 16],
+        sentinel_len: usize,
+        dedicated: bool,
+    ) -> Result<Self, String> {
         installation::construct(site, || {
             if !(5..=original.len()).contains(&sentinel_len) {
                 return Err("hook sentinel must cover the patch within its storage".into());
@@ -133,10 +216,9 @@ impl Hook {
             if site.checked_add(sentinel_len).is_none() {
                 return Err("hook sentinel address overflow".into());
             }
-            let relay = allocate_near(site, 4096);
-            if relay.is_null() {
+            let Some((relay, relay_slab)) = allocate_relay(site, dedicated) else {
                 return Err("cannot allocate a nearby detour relay".into());
-            }
+            };
             let result = (|| {
                 let mut code = [0_u8; 14];
                 code[..6].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0]);
@@ -144,10 +226,15 @@ impl Hook {
                 unsafe {
                     ptr::copy_nonoverlapping(code.as_ptr(), relay.cast(), code.len());
                 }
-                let mut previous = 0;
-                if unsafe { VirtualProtect(relay, 4096, PAGE_EXECUTE_READ, &raw mut previous) } == 0
-                    || unsafe { FlushInstructionCache(GetCurrentProcess(), relay, code.len()) } == 0
-                {
+                if relay_slab.is_none() {
+                    let mut previous = 0;
+                    if unsafe { VirtualProtect(relay, 4096, PAGE_EXECUTE_READ, &raw mut previous) }
+                        == 0
+                    {
+                        return Err(io::Error::last_os_error().to_string());
+                    }
+                }
+                if unsafe { FlushInstructionCache(GetCurrentProcess(), relay, code.len()) } == 0 {
                     return Err(io::Error::last_os_error().to_string());
                 }
                 let relocation = unsafe { RawDetour::new(site as *const (), relay.cast()) }
@@ -175,6 +262,7 @@ impl Hook {
                     relocation: ManuallyDrop::new(relocation),
                     push_frame: false,
                     relay,
+                    relay_slab,
                     site,
                     original,
                     sentinel_len,
@@ -193,9 +281,7 @@ impl Hook {
                 })
             })();
             if result.is_err() {
-                unsafe {
-                    VirtualFree(relay, 0, MEM_RELEASE);
-                }
+                release_relay(relay, relay_slab);
             }
             result
         })
@@ -221,7 +307,8 @@ impl Hook {
             {
                 return Err("hook push-frame prologue unsupported".into());
             }
-            let mut hook = unsafe { Self::new(site, callback, original) }?;
+            let mut hook =
+                unsafe { Self::new_span_mode(site, callback, original, original.len(), true) }?;
             let code = hook.relay.cast::<u8>();
             let mut previous = 0;
             if unsafe { VirtualProtect(hook.relay, 4096, PAGE_READWRITE, &raw mut previous) } == 0 {
@@ -381,7 +468,12 @@ impl Hook {
             if safety.stub.is_empty() || !safety.stub.contains(&callback) {
                 return Err("call tap stub must contain its callback".into());
             }
-            let mut hook = unsafe { Self::new_call(site, callback, original) }?;
+            if original[0] != 0xe8 {
+                return Err("call hook requires a five-byte rel32 CALL".into());
+            }
+            let mut hook =
+                unsafe { Self::new_span_mode(site, callback, original, original.len(), true) }?;
+            hook.patch[0] = 0xe8;
             hook.tap = Some(safety);
             Ok(hook)
         })
@@ -410,7 +502,8 @@ impl Hook {
             if safety.stub.is_empty() || !safety.stub.contains(&callback) {
                 return Err("indirect call tap stub must contain its callback".into());
             }
-            let mut hook = unsafe { Self::new(site, callback, original) }?;
+            let mut hook =
+                unsafe { Self::new_span_mode(site, callback, original, original.len(), true) }?;
             hook.patch[0] = 0xe8;
             hook.patch[5] = 0x90;
             hook.patch_len = 6;
@@ -421,8 +514,13 @@ impl Hook {
 
     pub fn executable_ranges(&self) -> [Range<usize>; 2] {
         let trampoline = self.trampoline();
+        let relay_len = if self.relay_slab.is_some() {
+            RELAY_SLOT
+        } else {
+            4096
+        };
         [
-            self.relay as usize..self.relay as usize + 4096,
+            self.relay as usize..self.relay as usize + relay_len,
             trampoline & !0xfff..(trampoline & !0xfff) + 4096,
         ]
     }
@@ -860,8 +958,8 @@ impl Drop for Hook {
         {
             return;
         }
+        release_relay(self.relay, self.relay_slab);
         unsafe {
-            VirtualFree(self.relay, 0, MEM_RELEASE);
             ManuallyDrop::drop(&mut self.relocation);
         }
     }

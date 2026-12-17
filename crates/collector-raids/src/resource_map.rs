@@ -44,6 +44,8 @@ pub struct Captured {
     descriptors: Vec<cstrategic_resource::Row>,
     descriptors_world: Option<(usize, u64)>,
     descriptors_len: usize,
+    temp_version: Option<(usize, u64, u64)>,
+    temp_len: usize,
     census: Vec<(RouteKey, usize, bool)>,
     routes: Vec<native::RouteRow>,
     path: Vec<u32>,
@@ -76,6 +78,8 @@ impl Captured {
             descriptors: Vec::new(),
             descriptors_world: None,
             descriptors_len: 0,
+            temp_version: None,
+            temp_len: 0,
             census: Vec::new(),
             routes: Vec::new(),
             path: Vec::new(),
@@ -147,6 +151,8 @@ pub struct TempWeightsPart {
     descriptors: Vec<cstrategic_resource::Row>,
     descriptors_world: Option<(usize, u64)>,
     descriptors_len: usize,
+    temp_version: Option<(usize, u64, u64)>,
+    temp_len: usize,
     temporary: Vec<native::TemporaryRow>,
     weights: Vec<native::RegionWeightRow>,
     temp_outcome: Outcome,
@@ -186,17 +192,42 @@ impl TempWeightsPart {
                 }
                 walked
             };
+            let temp_key = world_key.and_then(|(base, tok)| {
+                crate::raid_changes::temporary_quiet().map(|ver| (base, tok, ver))
+            });
             self.temp_outcome = match descriptors {
-                Outcome::Rows { len } => native::walk_temporary(
-                    memory,
-                    self.base,
-                    self.game_state,
-                    &self.descriptors[..len],
-                    Buffer::Growing(&mut self.temporary),
-                ),
-                _ => Outcome::Unavailable {
-                    reason: "resource descriptor census incomplete or inconsistent",
-                },
+                Outcome::Rows { .. }
+                    if !self.force_full
+                        && self.hour.rem_euclid(24) != 0
+                        && temp_key.is_some()
+                        && temp_key == self.temp_version =>
+                {
+                    Outcome::Rows { len: self.temp_len }
+                }
+                Outcome::Rows { len } => {
+                    let walked = native::walk_temporary(
+                        memory,
+                        self.base,
+                        self.game_state,
+                        &self.descriptors[..len],
+                        Buffer::Growing(&mut self.temporary),
+                    );
+                    if let Outcome::Rows { len: temp_len } = walked {
+                        self.temp_version = temp_key;
+                        self.temp_len = temp_len;
+                    } else {
+                        self.temp_version = None;
+                        self.temp_len = 0;
+                    }
+                    walked
+                }
+                _ => {
+                    self.temp_version = None;
+                    self.temp_len = 0;
+                    Outcome::Unavailable {
+                        reason: "resource descriptor census incomplete or inconsistent",
+                    }
+                }
             };
         }
         self.temp_ticks = elapsed(begin);
@@ -274,6 +305,8 @@ impl Captured {
             descriptors: std::mem::take(&mut self.descriptors),
             descriptors_world: self.descriptors_world,
             descriptors_len: self.descriptors_len,
+            temp_version: self.temp_version,
+            temp_len: self.temp_len,
             temporary: std::mem::take(&mut self.temporary),
             weights: std::mem::take(&mut self.weights),
             temp_outcome: crate::MISSING,
@@ -287,6 +320,8 @@ impl Captured {
         self.descriptors = part.descriptors;
         self.descriptors_world = part.descriptors_world;
         self.descriptors_len = part.descriptors_len;
+        self.temp_version = part.temp_version;
+        self.temp_len = part.temp_len;
         self.temporary = part.temporary;
         self.weights = part.weights;
         self.outcomes[3] = part.temp_outcome;

@@ -286,7 +286,12 @@ impl Source for Fold<'_, '_> {
             Some(Ok(Recorded::Value(state))) => Some(ranking(state)),
             _ => None,
         };
-        Some(Variant { archetype: number(1), equipment: number(0), creator: number(2), stats: variant_stats(state.as_ref().map(|read| read.as_ref().map_err(|_| ())), lane), version: None, design })
+        let state = state.as_ref().map(|read| match read {
+            Ok(Recorded::Value(state)) => Ok(Recorded::Value(state)),
+            Ok(Recorded::NotRecorded) => Ok(Recorded::NotRecorded),
+            Err(_) => Err(()),
+        });
+        Some(Variant { archetype: number(1), equipment: number(0), creator: number(2), stats: variant_stats(state, lane), version: None, design })
     }
 
     fn literal(&self, token: u32) -> Result<String, String> {
@@ -334,7 +339,11 @@ impl Source for Rows<'_> {
             Recorded::Value(state) => Some(ranking(state)),
             Recorded::NotRecorded => None,
         };
-        Some(Variant { archetype: row.archetype_token, equipment: row.equipment_token, creator: row.creator_link, stats: variant_stats(Some(Ok(&row.design)), lane), version, design })
+        let state = match &row.design {
+            Recorded::Value(state) => Recorded::Value(state.as_ref()),
+            Recorded::NotRecorded => Recorded::NotRecorded,
+        };
+        Some(Variant { archetype: row.archetype_token, equipment: row.equipment_token, creator: row.creator_link, stats: variant_stats(Some(Ok(state)), lane), version, design })
     }
 
     fn literal(&self, token: u32) -> Result<String, String> {
@@ -350,7 +359,7 @@ fn ranking(state: &VariantDesignState) -> [i32; 2] {
     [state.module_priority_sum, state.design_team_traits]
 }
 
-fn variant_stats(state: Option<Result<&Recorded<VariantDesignState>, ()>>, lane: Option<[Option<i64>; 10]>) -> Result<Box<[i64; STATS]>, String> {
+fn variant_stats(state: Option<Result<Recorded<&VariantDesignState>, ()>>, lane: Option<[Option<i64>; 10]>) -> Result<Box<[i64; STATS]>, String> {
     let mut stats = Box::new([0_i64; STATS]);
     match state {
         Some(Ok(Recorded::Value(state))) if !state.stat_cache.is_empty() => {

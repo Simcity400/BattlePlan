@@ -147,6 +147,11 @@ pub struct HeaderResolver {
 }
 
 impl HeaderResolver {
+    pub fn clear(&mut self) {
+        self.headers = [None; 4];
+        self.next = 0;
+    }
+
     pub fn holds(&self, base: usize, handle: u64) -> bool {
         if handle == 0 {
             return false;

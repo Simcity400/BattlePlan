@@ -2,6 +2,7 @@ use crate::{
     dirty_set::{Dirty, DirtySet},
     hook::Hook,
     hook_timing::CallCounters,
+    opinion_changes::Padded,
 };
 use engine_mutations::raid_mutations::{
     self, DAILY_CAPACITIES, MUTATIONS, ORIGIN_ROUTE_SITE, Receiver,
@@ -14,6 +15,13 @@ use std::{
 };
 
 const SITES: usize = MUTATIONS.len();
+const ADD_RESOURCE_SITE: usize = 3;
+const EXPIRE_TIMED_RESOURCE_SITE: usize = 4;
+const DESTROY_STATE_SITE: usize = 5;
+const _: () = assert!(MUTATIONS[ADD_RESOURCE_SITE].0.name.len() == "add_resource".len());
+const _: () =
+    assert!(MUTATIONS[EXPIRE_TIMED_RESOURCE_SITE].0.name.len() == "expire_timed_resource".len());
+const _: () = assert!(MUTATIONS[DESTROY_STATE_SITE].0.name.len() == "destroy_state".len());
 const CAPACITY_SITE: usize = 24;
 const STAT_BUILDING_NAMED: usize = 0;
 const STAT_BUILDING_UNNAMED: usize = 1;
@@ -48,14 +56,15 @@ pub struct Watches {
     countries: DirtySet,
     sites: DirtySet,
     routes: DirtySet,
-    sites_version: AtomicU64,
-    origin_flights: collector_primitives::asymmetric::FlightGate,
+    sites_version: Padded<AtomicU64>,
+    temp_version: Padded<AtomicU64>,
+    origin_flights: Padded<collector_primitives::asymmetric::FlightGate>,
     calls: CallCounters<SITES>,
     origin_calls: CallCounters<1>,
-    unnamed: AtomicU64,
+    unnamed: Padded<AtomicU64>,
     stats: CallCounters<STATS>,
-    hooks: AtomicBool,
-    forwarder: AtomicBool,
+    hooks: Padded<AtomicBool>,
+    forwarder: Padded<AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,14 +91,15 @@ impl Watches {
             countries: DirtySet::new(),
             sites: DirtySet::new(),
             routes: DirtySet::new(),
-            sites_version: AtomicU64::new(1),
-            origin_flights: collector_primitives::asymmetric::FlightGate::new(0),
+            sites_version: Padded(AtomicU64::new(1)),
+            temp_version: Padded(AtomicU64::new(1)),
+            origin_flights: Padded(collector_primitives::asymmetric::FlightGate::new(0)),
             calls: CallCounters::new(),
             origin_calls: CallCounters::new(),
-            unnamed: AtomicU64::new(0),
+            unnamed: Padded(AtomicU64::new(0)),
             stats: CallCounters::new(),
-            hooks: AtomicBool::new(false),
-            forwarder: AtomicBool::new(false),
+            hooks: Padded(AtomicBool::new(false)),
+            forwarder: Padded(AtomicBool::new(false)),
         }
     }
 
@@ -101,7 +111,7 @@ impl Watches {
         match id {
             Some(id) => set.notify(id),
             None => {
-                self.unnamed.fetch_add(1, Ordering::Relaxed);
+                self.unnamed.0.fetch_add(1, Ordering::Relaxed);
                 set.notify_every()
             }
         }
@@ -114,17 +124,23 @@ impl Watches {
         } else {
             self.calls.increment(site);
         }
+        if matches!(
+            site,
+            ADD_RESOURCE_SITE | EXPIRE_TIMED_RESOURCE_SITE | DESTROY_STATE_SITE
+        ) {
+            self.temp_version.0.fetch_add(1, Ordering::Release);
+        }
         match target {
             Target::State(id) => Some(self.mark(&self.states, id)),
             Target::Country(id) => Some(self.mark(&self.countries, id)),
             Target::Site(id) => {
                 let guard = self.mark(&self.sites, id);
-                self.sites_version.fetch_add(1, Ordering::SeqCst);
+                self.sites_version.0.fetch_add(1, Ordering::Release);
                 Some(guard)
             }
             Target::EverySite => {
                 let guard = self.sites.notify_every();
-                self.sites_version.fetch_add(1, Ordering::SeqCst);
+                self.sites_version.0.fetch_add(1, Ordering::Release);
                 Some(guard)
             }
             Target::Route(id) => Some(self.mark(&self.routes, id)),
@@ -150,7 +166,7 @@ impl Watches {
             }
         }
         let _flight = Flight {
-            _guard: self.origin_flights.enter(true),
+            _guard: self.origin_flights.0.enter(true),
             previous_origin: REFRESHING_ORIGIN.with(|current| current.replace(Some(origin))),
         };
         let before = kind();
@@ -194,15 +210,16 @@ impl Watches {
     }
 
     fn apply(&self) {
-        let hooks = self.hooks.load(Ordering::SeqCst);
+        let hooks = self.hooks.0.load(Ordering::SeqCst);
         crate::division_panel_changes::state_forwarder(
-            hooks && self.forwarder.load(Ordering::SeqCst) && !self.states.poisoned(),
+            hooks && self.forwarder.0.load(Ordering::SeqCst) && !self.states.poisoned(),
         );
         self.states
-            .set_enabled(hooks && self.forwarder.load(Ordering::SeqCst));
+            .set_enabled(hooks && self.forwarder.0.load(Ordering::SeqCst));
         self.countries.set_enabled(hooks);
         self.sites.set_enabled(hooks);
-        self.sites_version.fetch_add(1, Ordering::SeqCst);
+        self.sites_version.0.fetch_add(1, Ordering::SeqCst);
+        self.temp_version.0.fetch_add(1, Ordering::SeqCst);
         self.routes.set_enabled(hooks);
     }
 
@@ -216,8 +233,8 @@ impl Watches {
         for set in watches.sets() {
             set.boundary(false);
         }
-        watches.hooks.store(true, Ordering::SeqCst);
-        watches.forwarder.store(true, Ordering::SeqCst);
+        watches.hooks.0.store(true, Ordering::SeqCst);
+        watches.forwarder.0.store(true, Ordering::SeqCst);
         watches.apply();
         watches
     }
@@ -235,9 +252,9 @@ impl Watches {
     }
 
     fn forward(&self, enabled: bool) {
-        self.forwarder.store(enabled, Ordering::SeqCst);
+        self.forwarder.0.store(enabled, Ordering::SeqCst);
         self.states
-            .set_enabled(enabled && self.hooks.load(Ordering::SeqCst));
+            .set_enabled(enabled && self.hooks.0.load(Ordering::SeqCst));
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -258,7 +275,7 @@ pub trait Changes: Sync {
 impl Changes for Watches {
     fn take(&self, family: Family, visit: &mut dyn FnMut(usize)) -> Option<u64> {
         let origin_before = if family == Family::Routes {
-            let epoch = self.origin_flights.quiet_epoch()?;
+            let epoch = self.origin_flights.0.quiet_epoch()?;
             let calls = self.origin_calls.total(0);
             Some((calls, epoch))
         } else {
@@ -266,7 +283,7 @@ impl Changes for Watches {
         };
         let epoch = self.sets()[family as usize].take(visit);
         if let Some((before_calls, before_epoch)) = origin_before
-            && (self.origin_flights.quiet_epoch() != Some(before_epoch)
+            && (self.origin_flights.0.quiet_epoch() != Some(before_epoch)
                 || self.origin_calls.total(0) != before_calls)
         {
             return None;
@@ -348,6 +365,7 @@ pub fn air_clear_token() -> Option<u64> {
     }
     WATCHES
         .hooks
+        .0
         .load(Ordering::SeqCst)
         .then(|| AIR_CLEARS.load(Ordering::SeqCst))
 }
@@ -361,12 +379,13 @@ std::thread_local! {
 pub fn active() -> usize {
     WATCHES.sets().iter().map(|set| set.active()).sum::<usize>()
         + DAILY_FLIGHTS.active()
-        + WATCHES.origin_flights.active()
+        + WATCHES.origin_flights.0.active()
 }
 
 pub fn boundary(invalidate: bool) {
     if invalidate {
-        WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
+        WATCHES.sites_version.0.fetch_add(1, Ordering::SeqCst);
+        WATCHES.temp_version.0.fetch_add(1, Ordering::SeqCst);
     }
     for set in WATCHES.sets() {
         set.boundary(invalidate);
@@ -374,15 +393,29 @@ pub fn boundary(invalidate: bool) {
 }
 
 pub fn sites_quiet() -> Option<u64> {
-    let version = WATCHES.sites_version.load(Ordering::SeqCst);
-    if !WATCHES.hooks.load(Ordering::SeqCst)
+    let version = WATCHES.sites_version.0.load(Ordering::Acquire);
+    if !WATCHES.hooks.0.load(Ordering::Acquire)
         || WATCHES.sites.poisoned()
         || WATCHES.sites.active() != 0
         || DAILY_FLIGHTS.active() != 0
     {
         return None;
     }
-    if WATCHES.sites_version.load(Ordering::SeqCst) != version {
+    if WATCHES.sites_version.0.load(Ordering::Acquire) != version {
+        return None;
+    }
+    Some(version)
+}
+
+pub fn temporary_quiet() -> Option<u64> {
+    let version = WATCHES.temp_version.0.load(Ordering::Acquire);
+    if !WATCHES.hooks.0.load(Ordering::Acquire)
+        || WATCHES.states.poisoned()
+        || WATCHES.states.active() != 0
+    {
+        return None;
+    }
+    if WATCHES.temp_version.0.load(Ordering::Acquire) != version {
         return None;
     }
     Some(version)
@@ -536,7 +569,7 @@ impl Hooks {
             crate::division_panel_changes::state_forwarder(false);
             crate::territory_changes::modifier_forwarder(false);
             AIR_CLEARS.fetch_add(1, Ordering::SeqCst);
-            WATCHES.hooks.store(false, Ordering::SeqCst);
+            WATCHES.hooks.0.store(false, Ordering::SeqCst);
             WATCHES.apply();
             crate::country_input_changes::forwarder(
                 crate::country_input_changes::Forwarder::Raid,
@@ -559,6 +592,7 @@ impl Hooks {
         }
         WATCHES
             .hooks
+            .0
             .store(enabled && !self.hooks.is_empty(), Ordering::SeqCst);
         WATCHES.apply();
         crate::country_input_changes::forwarder(
@@ -690,24 +724,63 @@ unsafe extern "system" fn set_country_pool_capacity(
     let memory = unsafe { LiveMemory::new() };
     if let Some(links) = DAILY_LINKS.get() {
         DAILY_SEEN.set(DAILY_SEEN.get().wrapping_add(1));
-        let raw = read::<u32>(&memory, third);
+        let (raw, containers) = if DAILY_LAST_BASE.get() == first {
+            (read::<u32>(&memory, third), DAILY_LAST_CONTAINERS.get())
+        } else {
+            let mut raw_bytes = [0_u8; 4];
+            let mut containers_bytes = [0_u8; 16];
+            if let Some(header) =
+                first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)
+                && memory.copy_scattered(
+                    [third, header],
+                    &mut [&mut raw_bytes[..], &mut containers_bytes[..]],
+                ) == 2
+            {
+                let containers = Array::from_header(containers_bytes, 8);
+                if let Some(containers) = containers {
+                    DAILY_LAST_BASE.set(first);
+                    DAILY_LAST_CONTAINERS.set(Some(containers));
+                }
+                (Some(u32::from_le_bytes(raw_bytes)), containers)
+            } else {
+                let raw = read::<u32>(&memory, third);
+                let containers = first
+                    .checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)
+                    .and_then(|header| Array::read(&memory, header, 8));
+                (raw, containers)
+            }
+        };
         let held = raw.and_then(|raw| {
-            let header = first.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
-            let containers = Array::read(&memory, header, 8)?;
-            raid_mutations::pool_capacity_in(&memory, containers, Some(links), raw)
+            let containers = containers?;
+            let slot = if raw == 0 {
+                Some(0_u32)
+            } else {
+                daily_slot(&memory, links, raw)
+            }?;
+            let container = read::<u64>(&memory, containers.element(slot, 8)?)?;
+            if container == 0 {
+                return None;
+            }
+            read::<i64>(
+                &memory,
+                usize::try_from(container)
+                    .ok()?
+                    .checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?,
+            )
         });
         if held == Some(second as i64) {
             DAILY_UNCHANGED.set(DAILY_UNCHANGED.get().wrapping_add(1));
             return unsafe { original(first, second, third, fourth) };
         }
+        DAILY_LAST_BASE.set(0);
         let _mark = match raw.filter(|&r| r != 0) {
             Some(r) => WATCHES.sites.notify(r as usize),
             None => {
-                WATCHES.unnamed.fetch_add(1, Ordering::Relaxed);
+                WATCHES.unnamed.0.fetch_add(1, Ordering::Relaxed);
                 WATCHES.sites.notify_every()
             }
         };
-        WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
+        DAILY_CHANGED.set(DAILY_CHANGED.get().wrapping_add(1));
         let _carry = crate::air_base_carry_changes::capacity_written(first);
         return unsafe { original(first, second, third, fourth) };
     }
@@ -760,20 +833,48 @@ thread_local! {
     static DAILY_LINKS: Cell<Option<Array>> = const { Cell::new(None) };
     static DAILY_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static DAILY_UNCHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static DAILY_CHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static DAILY_LAST_BASE: Cell<usize> = const { Cell::new(0) };
+    static DAILY_LAST_CONTAINERS: Cell<Option<Array>> = const { Cell::new(None) };
+    static DAILY_SLOT_GEN: Cell<u64> = const { Cell::new(0) };
+    static DAILY_SLOTS: std::cell::RefCell<[(u64, u32, u32); 512]> =
+        const { std::cell::RefCell::new([(0, 0, 0); 512]) };
+}
+
+#[inline]
+fn daily_slot(memory: &impl Memory, links: Array, raw: u32) -> Option<u32> {
+    let gen_id = DAILY_SLOT_GEN.get();
+    let idx = (raw as usize) & 511;
+    if let Some(slot) = DAILY_SLOTS.with(|table| {
+        let entry = table.borrow()[idx];
+        (entry.0 == gen_id && entry.1 == raw).then_some(entry.2)
+    }) {
+        return Some(slot);
+    }
+    let slot = read::<u32>(memory, links.element(raw, 4)?)?;
+    DAILY_SLOTS.with(|table| {
+        table.borrow_mut()[idx] = (gen_id, raw, slot);
+    });
+    Some(slot)
 }
 
 struct DailyFastPass {
     prev_links: Option<Array>,
     prev_seen: u64,
     prev_unchanged: u64,
+    prev_changed: u64,
 }
 
 impl DailyFastPass {
     fn enter(links: Array) -> Self {
+        DAILY_SLOT_GEN.set(DAILY_SLOT_GEN.get().wrapping_add(1).max(1));
+        DAILY_LAST_BASE.set(0);
+        DAILY_LAST_CONTAINERS.set(None);
         Self {
             prev_links: DAILY_LINKS.replace(Some(links)),
             prev_seen: DAILY_SEEN.replace(0),
             prev_unchanged: DAILY_UNCHANGED.replace(0),
+            prev_changed: DAILY_CHANGED.replace(0),
         }
     }
 }
@@ -782,7 +883,13 @@ impl Drop for DailyFastPass {
     fn drop(&mut self) {
         let seen = DAILY_SEEN.replace(self.prev_seen);
         let unchanged = DAILY_UNCHANGED.replace(self.prev_unchanged);
+        let changed = DAILY_CHANGED.replace(self.prev_changed);
+        DAILY_LAST_BASE.set(0);
+        DAILY_LAST_CONTAINERS.set(None);
         DAILY_LINKS.set(self.prev_links);
+        if changed != 0 {
+            WATCHES.sites_version.0.fetch_add(changed, Ordering::Release);
+        }
         if unchanged != 0 {
             WATCHES.stats.add(STAT_UNCHANGED_CAPACITIES, unchanged);
         }
