@@ -10,7 +10,7 @@ Format 1 embedded every derived analytics form (~200 form groups), its companion
 
 ## Decision
 
-### 1. Format 2 (`FORMAT = 2`)
+### 1. Format 2 (`FORMAT = 2`, superseded by [Format 3](1449-format-3-compact-recordings.md))
 
 - Bump `recording_format::FORMAT` from `1` to `2` under `BPRECORD`. Pre-release Format 1 files (`format < FORMAT`) are refused by name as `Refused::DevelopmentBuild`.
 - Raw recorded table schemas remain monotonic extensions of `schema-v1.json` (`recording-schema` CI check).

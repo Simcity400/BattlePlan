@@ -6,23 +6,90 @@ use crate::envelope::{SectionKind, open_section, section};
 use crate::ids::{Key, Ordinal};
 use crate::refused::Refused;
 
-pub(crate) fn zig128(value: i128) -> u128 {
-    ((value << 1) ^ (value >> 127)) as u128
+pub(crate) fn write_keys_split(keys: &[Key], out: &mut Out) {
+    let mut mask = 0u8;
+    for &key in keys {
+        if (key as u32) != 0 {
+            mask |= 1;
+        }
+        if ((key >> 32) as u32) != 0 {
+            mask |= 2;
+        }
+        if ((key >> 64) as u32) != 0 {
+            mask |= 4;
+        }
+        if ((key >> 96) as u32) != 0 {
+            mask |= 8;
+        }
+        if mask == 0x0F {
+            break;
+        }
+    }
+    out.u8(mask);
+    let mut deltas = Vec::with_capacity(keys.len());
+    for lane in 0..4u32 {
+        if (mask & (1u8 << lane)) == 0 {
+            continue;
+        }
+        let shift = lane * 32;
+        deltas.clear();
+        let mut prev = 0u32;
+        for &key in keys {
+            let word = (key >> shift) as u32;
+            deltas.push(i64::from(word.wrapping_sub(prev) as i32));
+            prev = word;
+        }
+        out.pack_zigzag_varint(&deltas);
+    }
 }
 
-pub(crate) fn unzig128(value: u128) -> i128 {
-    ((value >> 1) as i128) ^ -((value & 1) as i128)
+pub(crate) fn read_keys_split(
+    bytes: &mut crate::bits::Bytes<'_>,
+    count: usize,
+    unique: bool,
+    keys: &mut Vec<Key>,
+    what: &'static str,
+) -> Result<(), Refused> {
+    let mask = bytes.u8()?;
+    if (mask & !0x0F) != 0 {
+        return Err(Refused::damaged(what, "holds an unknown key lane mask"));
+    }
+    if mask == 0 {
+        if unique && count > 1 {
+            return Err(Refused::damaged(what, "holds duplicate zero keys"));
+        }
+        if count > (1 << 24) {
+            return Err(Refused::damaged(what, "counts more keys than a block may hold"));
+        }
+    } else if count > bytes.remaining().saturating_mul(8) {
+        return Err(Refused::damaged(what, "counts more keys than its bytes can hold"));
+    }
+    let start = keys.len();
+    keys.resize(start + count, 0);
+    let mut deltas = Vec::new();
+    for lane in 0..4u32 {
+        if (mask & (1u8 << lane)) == 0 {
+            continue;
+        }
+        let shift = lane * 32;
+        deltas.clear();
+        bytes.unpack_zigzag_varint(count, &mut deltas)?;
+        let mut prev = 0u32;
+        for (dst, &delta) in keys[start..].iter_mut().zip(&deltas) {
+            let step = i32::try_from(delta).map_err(|_| Refused::damaged(what, "holds a key lane delta out of range"))?;
+            let word = prev.wrapping_add(step as u32);
+            prev = word;
+            *dst |= u128::from(word) << shift;
+        }
+    }
+    Ok(())
 }
 
 pub fn encode_keys(first: Ordinal, keys: &[Key]) -> Vec<u8> {
     let mut out = Out::new();
     out.varint(u64::from(first));
     out.varint(keys.len() as u64);
-    let mut previous = 0u128;
-    for &key in keys {
-        out.varint128(zig128(key.wrapping_sub(previous) as i128));
-        previous = key;
-    }
+    write_keys_split(keys, &mut out);
     section(SectionKind::Keys, &out.bytes)
 }
 
@@ -37,11 +104,7 @@ fn decode_keys_into(raw: &[u8], keys: &mut Vec<Key>) -> Result<Ordinal, Refused>
     let first = bytes.varint_u32()?;
     let count = bytes.count()?;
     keys.reserve(count.min(bytes.remaining()));
-    let mut previous = 0u128;
-    for _ in 0..count {
-        previous = previous.wrapping_add(unzig128(bytes.varint128()?) as u128);
-        keys.push(previous);
-    }
+    read_keys_split(&mut bytes, count, true, keys, "a key block")?;
     bytes.finish("a key block")?;
     Ok(first)
 }

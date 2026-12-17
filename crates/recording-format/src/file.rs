@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cell::{Cell, ColumnKind};
@@ -17,6 +18,69 @@ use crate::refused::Refused;
 
 pub type FactLoader = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
 
+const BUNDLE_CACHE_ENTRIES: usize = 8;
+const BUNDLE_CACHE_BYTES: usize = 8 << 20;
+
+struct BundleFlight {
+    done: Mutex<Option<Option<Arc<Vec<u8>>>>>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct BundleCache {
+    entries: VecDeque<(Extent, Arc<Vec<u8>>)>,
+    bytes: usize,
+    in_flight: HashMap<Extent, Arc<BundleFlight>>,
+}
+
+impl BundleCache {
+    fn get(&mut self, extent: Extent) -> Option<Arc<Vec<u8>>> {
+        let pos = self.entries.iter().position(|(ext, _)| *ext == extent)?;
+        let item = self.entries.remove(pos)?;
+        let hit = Arc::clone(&item.1);
+        self.entries.push_back(item);
+        Some(hit)
+    }
+
+    fn insert(&mut self, extent: Extent, raw: Arc<Vec<u8>>) {
+        let size = raw.len();
+        if size > BUNDLE_CACHE_BYTES {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(ext, _)| *ext == extent)
+            && let Some((_, old)) = self.entries.remove(pos)
+        {
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        while self.entries.len() >= BUNDLE_CACHE_ENTRIES || self.bytes.saturating_add(size) > BUNDLE_CACHE_BYTES {
+            let Some((_, evicted)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(evicted.len());
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        self.entries.push_back((extent, raw));
+    }
+}
+
+struct FlightGuard<'a> {
+    cache: &'a Mutex<BundleCache>,
+    extent: Extent,
+    flight: Arc<BundleFlight>,
+    finished: bool,
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).in_flight.remove(&self.extent);
+        *self.flight.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(None);
+        self.flight.wake.notify_all();
+    }
+}
+
 pub struct RecordingFile {
     read: Arc<dyn ReadAt + Send + Sync>,
     format: u32,
@@ -25,6 +89,7 @@ pub struct RecordingFile {
     root: Root,
     runs: Vec<RunRef>,
     superseded: AtomicBool,
+    bundles: Mutex<BundleCache>,
 }
 
 impl RecordingFile {
@@ -46,6 +111,7 @@ impl RecordingFile {
             root,
             runs: Vec::new(),
             superseded: AtomicBool::new(false),
+            bundles: Mutex::new(BundleCache::default()),
         };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
@@ -73,6 +139,7 @@ impl RecordingFile {
             },
             runs: Vec::new(),
             superseded: AtomicBool::new(false),
+            bundles: Mutex::new(BundleCache::default()),
         }
     }
 
@@ -221,11 +288,18 @@ impl RecordingFile {
             return Ok(Some(entry.clone()));
         }
         let year = year_of(dir.start.first, hour);
-        for year in [Some(year), year.checked_sub(1)].into_iter().flatten() {
-            if let Some(Some(extent)) = held.years.get(year as usize)
-                && let Some(entry) = self.year_page(extent)?.holding(hour)
-            {
-                return Ok(Some(entry.clone()));
+        let top = (year as usize).min(held.years.len().saturating_sub(1));
+        if !held.years.is_empty() {
+            for y in (0..=top).rev() {
+                if let Some(extent) = held.years[y] {
+                    let page = self.year_page(&extent)?;
+                    if let Some(entry) = page.holding(hour) {
+                        return Ok(Some(entry.clone()));
+                    }
+                    if page.epochs.last().is_some_and(|e| e.last < hour) {
+                        break;
+                    }
+                }
             }
         }
         Ok(None)
@@ -263,13 +337,64 @@ impl RecordingFile {
         Ok(())
     }
 
-    fn read_part_into(&self, entry: &EpochEntry, index: usize, raw: &mut Vec<u8>) -> Result<(), Refused> {
-        let part = entry.parts.get(index).ok_or_else(|| differs(entry))?;
-        self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
+    fn read_bundle(&self, extent: &Extent) -> Result<Arc<Vec<u8>>, Refused> {
+        let key = *extent;
+        loop {
+            let wait_on = {
+                let mut cache = self.bundles.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(hit) = cache.get(key) {
+                    return Ok(hit);
+                }
+                if let Some(existing) = cache.in_flight.get(&key) {
+                    Some(Arc::clone(existing))
+                } else {
+                    let flight = Arc::new(BundleFlight { done: Mutex::new(None), wake: Condvar::new() });
+                    cache.in_flight.insert(key, Arc::clone(&flight));
+                    drop(cache);
+                    let mut guard = FlightGuard { cache: &self.bundles, extent: key, flight: Arc::clone(&flight), finished: false };
+                    let mut raw = Vec::new();
+                    self.held(extent.read_into(&*self.read, self.revision.length, &mut raw))?;
+                    let arc = Arc::new(raw);
+                    {
+                        let mut cache = self.bundles.lock().unwrap_or_else(PoisonError::into_inner);
+                        cache.in_flight.remove(&key);
+                        cache.insert(key, Arc::clone(&arc));
+                    }
+                    *flight.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(Some(Arc::clone(&arc)));
+                    flight.wake.notify_all();
+                    guard.finished = true;
+                    return Ok(arc);
+                }
+            };
+            if let Some(flight) = wait_on {
+                let mut done = flight.done.lock().unwrap_or_else(PoisonError::into_inner);
+                while done.is_none() {
+                    done = flight.wake.wait(done).unwrap_or_else(PoisonError::into_inner);
+                }
+                if let Some(Some(arc)) = done.as_ref() {
+                    return Ok(Arc::clone(arc));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn read_part_extent_into(&self, extent: &Extent, slot: Option<u16>, raw: &mut Vec<u8>) -> Result<(), Refused> {
+        match slot {
+            None => self.held(extent.read_into(&*self.read, self.revision.length, raw))?,
+            Some(slot) => {
+                let bundle = self.read_bundle(extent)?;
+                crate::bundle::extract_epoch(&bundle, slot, raw)?;
+            }
+        }
         if raw.capacity() > raw.len().max(4096).saturating_mul(4) {
             raw.shrink_to_fit();
         }
         Ok(())
+    }
+
+    fn read_part_into(&self, entry: &EpochEntry, index: usize, raw: &mut Vec<u8>) -> Result<(), Refused> {
+        let part = entry.parts.get(index).ok_or_else(|| differs(entry))?;
+        self.read_part_extent_into(&part.extent, part.slot, raw)
     }
 
     fn check_parts(entry: &EpochEntry) -> Result<Hour, Refused> {

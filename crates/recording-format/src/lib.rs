@@ -1,4 +1,5 @@
 pub mod bits;
+pub(crate) mod bundle;
 pub mod cell;
 pub mod census;
 pub mod close;

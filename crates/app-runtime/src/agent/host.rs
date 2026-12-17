@@ -170,6 +170,10 @@ impl Frames for Headless {
         self.driver.popout_shot(&self.shell).map(Some)
     }
 
+    fn drawing(&self) -> bool {
+        self.driver.drawing
+    }
+
     fn set_drawing(&mut self, on: bool) {
         self.driver.drawing = on;
     }

@@ -263,7 +263,7 @@ const BRANCH: Arg = Arg::flag("branch", Kind::Int, "a history number from `recor
 const JOIN: Arg = Arg::flag("join", Kind::Text, "CHILD:PARENT history numbers: where a history goes on from").repeated();
 const LIMIT: Arg = Arg::flag("limit", Kind::Int, "at most this many entries in the reply (0 = all)");
 const AFTER: Arg = Arg::flag("after", Kind::Text, "the next cursor of a cut reply, for the following page");
-const TIMEOUT: Arg = Arg::flag("timeout", Kind::Number, "seconds to wait for the change to settle and be pictured (default 10)");
+const TIMEOUT: Arg = Arg::flag("timeout", Kind::Number, "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)");
 const NO_SETTLE: Arg = Arg::switch("no-settle", "reply at once, without waiting for the change to be pictured");
 const STATE: Arg = Arg::switch("state", "add the app's compact state to the reply");
 const UI: Arg = Arg::switch("ui", "add the UI tree (as `app ui`) to the reply");

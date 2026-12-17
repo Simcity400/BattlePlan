@@ -36,6 +36,8 @@ const COPY_BYTES: usize = 1 << 20;
 
 const STAGE_RAM_LIMIT: u64 = 4 << 20;
 
+const BUNDLE_MAX_RAW: u64 = 2 << 20;
+
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct StagingFile {
@@ -396,7 +398,9 @@ fn page_extents(page: &mut YearPage, mut each: impl FnMut(&mut Extent)) {
 
 enum Work {
     Copy(Extent),
-    Merge { kind: ColumnKind, head: bool, first: Hour, keys: u32, parts: Vec<Extent> },
+    Recompress(Extent),
+    Merge { kind: ColumnKind, head: bool, first: Hour, keys: u32, parts: Vec<(Extent, Option<u16>)> },
+    Bundle { first: Hour, through: Hour, keys: u32, members: Vec<Vec<(Extent, Option<u16>)>> },
     Raw(Vec<u8>),
 }
 
@@ -408,14 +412,30 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
             extent.read_stored(&**input.reader(), length, &mut stored)?;
             Ok(Item::Data { stored, raw: extent.raw, codec: extent.codec })
         }
+        Work::Recompress(extent) => {
+            let mut raw = Vec::new();
+            extent.read_into(&**input.reader(), length, &mut raw)?;
+            if let Some(spent) = spent {
+                spent.decoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
+                spent.encoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
+            }
+            let (new_codec, stored) = codec.compress_settled(raw);
+            if stored.len() < extent.stored as usize {
+                Ok(Item::Data { stored, raw: extent.raw, codec: new_codec })
+            } else {
+                let mut orig = vec![0; extent.stored as usize];
+                extent.read_stored(&**input.reader(), length, &mut orig)?;
+                Ok(Item::Data { stored: orig, raw: extent.raw, codec: extent.codec })
+            }
+        }
         Work::Merge { kind, head, first, keys, parts } => {
             let mut raw = Vec::new();
             let mut joined = None;
             let mut head_raw = None;
             let mut snap_range = 0..0;
-            for (at, extent) in parts.iter().enumerate() {
+            for (at, &(extent, slot)) in parts.iter().enumerate() {
                 raw.clear();
-                extent.read_into(&**input.reader(), length, &mut raw)?;
+                input.read_part_extent_into(&extent, slot, &mut raw)?;
                 if let Some(spent) = spent {
                     spent.decoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
                 }
@@ -438,7 +458,7 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
             let joined = joined.ok_or_else(|| io::Error::other("a merge of no parts"))?;
             if head {
                 let head_bytes = head_raw.take().ok_or_else(|| io::Error::other("a merge of no parts"))?;
-                let (header, run_bytes) = encode_epoch_parts(kind, first, joined.through, keys as usize, snap_range.len(), &joined.run);
+                let (header, run_bytes) = encode_epoch_parts(kind, first, joined.through, keys as usize, &head_bytes[snap_range.clone()], &joined.run);
                 drop(joined);
                 raw_parts_item(codec, settled, &[&header, &head_bytes[snap_range], &run_bytes], spent)
             } else {
@@ -446,6 +466,42 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
                 drop(joined);
                 raw_item(codec, settled, encoded_raw, spent)
             }
+        }
+        Work::Bundle { first, through, keys, members } => {
+            let mut cols = Vec::with_capacity(members.len());
+            let mut raw = Vec::new();
+            for parts in &members {
+                let mut joined = None;
+                let mut snap = Vec::new();
+                for (at, &(extent, slot)) in parts.iter().enumerate() {
+                    raw.clear();
+                    input.read_part_extent_into(&extent, slot, &mut raw)?;
+                    if let Some(spent) = spent {
+                        spent.decoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
+                    }
+                    let run = stored_run(&raw)?;
+                    if at == 0 {
+                        let snap_range = head_snapshot_range(&raw)?;
+                        snap = raw[snap_range].to_vec();
+                        joined = Some(run);
+                    } else if let Some(held) = joined.as_mut() {
+                        if run.after != held.through || run.kind != ColumnKind::Number {
+                            return Err(Refused::damaged("an epoch's part", format!("does not continue its epoch from hour {}", held.through)).into());
+                        }
+                        held.through = run.through;
+                        held.run.append(run.run);
+                    }
+                }
+                let joined = joined.ok_or_else(|| io::Error::other("a bundle of no parts"))?;
+                if joined.kind != ColumnKind::Number || joined.after != first || joined.through != through {
+                    return Err(Refused::damaged("a table bundle", "combines mismatched epochs").into());
+                }
+                cols.push((snap, joined.run));
+            }
+            drop(raw);
+            let encoded = crate::bundle::encode_bundle(first, through, keys, &cols);
+            drop(cols);
+            raw_item(codec, settled, encoded, spent)
         }
         Work::Raw(raw) => raw_item(codec, settled, raw, spent),
     }
@@ -551,8 +607,10 @@ struct Laying<'f, 'h> {
     input: &'f RecordingFile,
     from: u64,
     how: &'f Layout<'h>,
+    settled: bool,
     image: Image,
     works: Vec<(usize, Work)>,
+    copied: HashMap<(Extent, u8), Extent>,
     queued_raw_bytes: u64,
 }
 
@@ -564,13 +622,34 @@ impl Laying<'_, '_> {
     }
 
     fn work(&mut self, role: Role, work: Work) -> Extent {
-        if let Work::Copy(extent) = work {
-            return self.image.slot(role, Some(Item::Copy(extent)));
+        match work {
+            Work::Copy(extent) => {
+                let key = (extent, role as u8);
+                if let Some(&existing) = self.copied.get(&key) {
+                    return existing;
+                }
+                let placed = self.image.slot(role, Some(Item::Copy(extent)));
+                self.copied.insert(key, placed);
+                return placed;
+            }
+            Work::Recompress(extent) => {
+                let key = (extent, role as u8 | 0x80);
+                if let Some(&existing) = self.copied.get(&key) {
+                    return existing;
+                }
+                let placed = self.image.slot(role, None);
+                let at = tagged(&placed).expect("a slot just made");
+                self.works.push((at, Work::Recompress(extent)));
+                self.copied.insert(key, placed);
+                return placed;
+            }
+            other => {
+                let extent = self.image.slot(role, None);
+                let at = tagged(&extent).expect("a slot just made");
+                self.works.push((at, other));
+                extent
+            }
         }
-        let extent = self.image.slot(role, None);
-        let at = tagged(&extent).expect("a slot just made");
-        self.works.push((at, work));
-        extent
     }
 
     fn block(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
@@ -599,13 +678,28 @@ impl Laying<'_, '_> {
         let tail: Vec<EpochPart> = entry.parts.split_off(kept);
         let (Some(first), Some(last)) = (tail.first(), tail.last()) else { return Ok(()) };
         let changes = tail.iter().map(|part| part.changes).sum();
-        let work = if tail.len() == 1 {
-            Work::Copy(first.extent)
+        let (work, slot) = if tail.len() == 1 {
+            let recompress = self.settled
+                && role == Role::Final
+                && first.slot.is_none()
+                && self.how.codec == Codec::Zstd
+                && first.extent.codec == Codec::Zstd
+                && first.extent.raw >= 4096;
+            (if recompress { Work::Recompress(first.extent) } else { Work::Copy(first.extent) }, first.slot)
         } else {
-            Work::Merge { kind, head: kept == 0, first: entry.first, keys: entry.keys, parts: tail.iter().map(|part| part.extent).collect() }
+            (
+                Work::Merge {
+                    kind,
+                    head: kept == 0,
+                    first: entry.first,
+                    keys: entry.keys,
+                    parts: tail.iter().map(|part| (part.extent, part.slot)).collect(),
+                },
+                None,
+            )
         };
         let extent = self.work(role, work);
-        entry.parts.push(EpochPart { after: first.after, through: last.through, changes, extent });
+        entry.parts.push(EpochPart { after: first.after, through: last.through, changes, extent, slot });
         Ok(())
     }
 
@@ -616,21 +710,136 @@ impl Laying<'_, '_> {
             let kinds: Vec<ColumnKind> = table.spec.columns.iter().map(|column| column.kind).collect();
             match table.spec.shape {
                 Shape::State => {
-                    for (column, held) in table.columns.iter_mut().enumerate() {
-                        let kind = kinds[column];
-                        for year in held.years.iter_mut().flatten() {
-                            if year.offset < from {
+                    let mut pages: Vec<(usize, usize, YearPage)> = Vec::new();
+                    for (column, held) in table.columns.iter().enumerate() {
+                        for (yidx, year) in held.years.iter().enumerate() {
+                            if let Some(extent) = year
+                                && extent.offset >= from
+                            {
+                                pages.push((column, yidx, self.input.year_page(extent)?));
+                            }
+                        }
+                    }
+
+                    #[derive(Clone, Copy)]
+                    enum Loc {
+                        Page(usize, usize),
+                        Recent(usize, usize),
+                    }
+                    let mut groups: BTreeMap<(Hour, Hour, u32), Vec<(usize, Loc, u64)>> = BTreeMap::new();
+                    for (pidx, (col, _, page)) in pages.iter().enumerate() {
+                        if kinds[*col] != ColumnKind::Number {
+                            continue;
+                        }
+                        for (eidx, entry) in page.epochs.iter().enumerate() {
+                            if !entry.parts.is_empty()
+                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
+                            {
+                                let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
+                                if raw_sum <= BUNDLE_MAX_RAW {
+                                    let through = entry.parts.last().expect("non-empty").through;
+                                    groups.entry((entry.first, through, entry.keys)).or_default().push((*col, Loc::Page(pidx, eidx), raw_sum));
+                                }
+                            }
+                        }
+                    }
+                    for (col, held) in table.columns.iter().enumerate() {
+                        if kinds[col] != ColumnKind::Number {
+                            continue;
+                        }
+                        for (eidx, entry) in held.recent.iter().enumerate() {
+                            let role = if entry.closed { closed } else { open };
+                            if role == Role::Final
+                                && !entry.parts.is_empty()
+                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
+                            {
+                                let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
+                                if raw_sum <= BUNDLE_MAX_RAW {
+                                    let through = entry.parts.last().expect("non-empty").through;
+                                    groups.entry((entry.first, through, entry.keys)).or_default().push((col, Loc::Recent(col, eidx), raw_sum));
+                                }
+                            }
+                        }
+                    }
+
+                    let mut bundled_pages = vec![Vec::new(); pages.len()];
+                    for (pidx, (_, _, page)) in pages.iter().enumerate() {
+                        bundled_pages[pidx].resize(page.epochs.len(), false);
+                    }
+                    let mut bundled_recent: Vec<Vec<bool>> = table.columns.iter().map(|c| vec![false; c.recent.len()]).collect();
+
+                    for ((first, through, keys), items) in groups {
+                        if items.len() < 2 {
+                            continue;
+                        }
+                        let mut batches: Vec<Vec<Loc>> = Vec::new();
+                        let mut cur_batch: Vec<Loc> = Vec::new();
+                        let mut cur_raw = 0u64;
+                        for (_, loc, raw_sum) in items {
+                            if !cur_batch.is_empty() && (cur_batch.len() >= crate::bundle::MAX_BUNDLE_COLS || cur_raw + raw_sum > BUNDLE_MAX_RAW) {
+                                batches.push(std::mem::take(&mut cur_batch));
+                                cur_raw = 0;
+                            }
+                            cur_batch.push(loc);
+                            cur_raw += raw_sum;
+                        }
+                        if !cur_batch.is_empty() {
+                            batches.push(cur_batch);
+                        }
+                        for batch in batches {
+                            if batch.len() < 2 {
                                 continue;
                             }
-                            let mut page = self.input.year_page(year)?;
-                            for entry in &mut page.epochs {
+                            let mut members = Vec::with_capacity(batch.len());
+                            for &loc in &batch {
+                                let entry = match loc {
+                                    Loc::Page(pidx, eidx) => &pages[pidx].2.epochs[eidx],
+                                    Loc::Recent(col, eidx) => &table.columns[col].recent[eidx],
+                                };
+                                members.push(entry.parts.iter().map(|p| (p.extent, p.slot)).collect());
+                            }
+                            let extent = self.work(Role::Final, Work::Bundle { first, through, keys, members });
+                            for (slot_idx, &loc) in batch.iter().enumerate() {
+                                let entry = match loc {
+                                    Loc::Page(pidx, eidx) => {
+                                        bundled_pages[pidx][eidx] = true;
+                                        &mut pages[pidx].2.epochs[eidx]
+                                    }
+                                    Loc::Recent(col, eidx) => {
+                                        bundled_recent[col][eidx] = true;
+                                        &mut table.columns[col].recent[eidx]
+                                    }
+                                };
+                                let changes: u32 = entry.parts.iter().map(|p| p.changes).sum();
+                                entry.parts = crate::directory::EpochParts::from_one(EpochPart {
+                                    after: first,
+                                    through,
+                                    changes,
+                                    extent,
+                                    slot: Some(slot_idx as u16),
+                                });
+                            }
+                        }
+                    }
+
+                    for (pidx, (col, yidx, mut page)) in pages.into_iter().enumerate() {
+                        let kind = kinds[col];
+                        for (eidx, entry) in page.epochs.iter_mut().enumerate() {
+                            if !bundled_pages[pidx][eidx] {
                                 self.entry(kind, entry, closed)?;
                             }
-                            *year = self.image.slot(Role::Final, Some(Item::Page(page)));
                         }
-                        for entry in &mut held.recent {
-                            let role = if entry.closed { closed } else { open };
-                            self.entry(kind, entry, role)?;
+                        table.columns[col].years[yidx] = Some(self.image.slot(Role::Final, Some(Item::Page(page))));
+                    }
+                    for (column, held) in table.columns.iter_mut().enumerate() {
+                        let kind = kinds[column];
+                        for (eidx, entry) in held.recent.iter_mut().enumerate() {
+                            if !bundled_recent[column][eidx] {
+                                let role = if entry.closed { closed } else { open };
+                                self.entry(kind, entry, role)?;
+                            }
                         }
                     }
                     let at = table.key_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.key_blocks.len());
@@ -883,7 +1092,7 @@ fn layout_with(input: &RecordingFile, from: u64, how: &Layout<'_>, settled: bool
         staging: None,
         ram_bytes: 0,
     };
-    let mut laying = Laying { input, from, how, image, works: Vec::new(), queued_raw_bytes: 0 };
+    let mut laying = Laying { input, from, how, settled, image, works: Vec::new(), copied: HashMap::new(), queued_raw_bytes: 0 };
     let open: HashSet<RunId> = root.open.iter().map(|run| run.run).collect();
     for run in input.runs() {
         let finished = !open.contains(&run.run);
